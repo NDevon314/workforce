@@ -57,6 +57,11 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/brain` | `{text, category?, source?, pinned?}` adds a fact (category: `brand`, `product`, `rules`, `pricing`, `customers`, `other`) |
 | PATCH | `/api/brain` | `{id, text?, category?, pinned?, approved?}`; `approved: true` lets a suggested fact into prompts |
 | DELETE | `/api/brain?id=` | deletes a fact (or rejects a suggestion) |
+| GET | `/api/goals` | `{goals, statuses, summary: {met, total, overdue}, in_prompts, today}`: the business's goals and the section the CEO's briefing gets |
+| POST | `/api/goals` | `{text, metric?, target?, current?, due?, owner_id?, notes?}` adds a goal. `metric` is a unit (`sales`) or what done looks like; `"10 sales"` also sets `target: 10`. `due` is `YYYY-MM-DD`. No `target` makes a yes/no goal |
+| PATCH | `/api/goals` | `{id, text?, metric?, target?, current?, due?, status?, owner_id?, notes?}` edits a goal (`status`: `open`, `met`, `dropped`; `target: null` makes it yes/no; `""` clears `due` or `owner_id`) |
+| POST | `/api/goals/progress` | `{id, current?, status?, note?}` records progress. Reaching the target marks it met; the note is added to the goal's notes |
+| DELETE | `/api/goals?id=` | deletes a goal |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
 | GET | `/api/audit.csv?agent=&action=&since=&limit=` | the same, as a CSV download |

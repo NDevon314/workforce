@@ -18,6 +18,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Insights](#insights)
 - [Files](#files)
 - [Brain](#brain)
+- [Goals](#goals)
 - [Gallery](#gallery)
 - [Playbook](#playbook)
 - [Import](#import)
@@ -104,6 +105,7 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 | **Fired** | Agents fired so far, listed under *Former staff* on the org chart. |
 | **Tokens** | All tokens used by all staff, past and present. |
 | **Claude Code $** | Shown once there's a cost: the summed list-price cost of all staff. |
+| **Goals: 2/5 met** | Shown once the business has a goal: goals met out of all goals that aren't dropped, and "· N late" for overdue ones. Opens [Goals](#goals). |
 | **Questions for you N** | Red. Opens the [Questions panel](#questions-panel). |
 | **Claude today** | Claude tokens used today across all your businesses, with the cost. With a daily budget set it shows "used / budget" and a bar, and turns red once over. Click to set the budget (0 = unlimited). When the budget is reached, every business switches to Local. The same box sets this business's **company budget**: tokens (and an optional dollar cap) per day, week, month or in total. When the company budget runs out, everyone in the business is paused until you raise it. See [Budgets](how-it-works.md#budgets). |
 | **Plan 5h N%** | Shown when Claude runs on your subscription. Your plan's 5-hour use, when it resets, the weekly %, and Workforce's own tokens in this 5-hour window. It turns red at your switch-to-Local % (90% if none is set) or when Claude refuses calls. Click to set the switch-to-Local % (0 = off). See [Brains and tokens](brains-and-tokens.md#saving-claude-tokens). |
@@ -428,6 +430,7 @@ Recorded:
 - your answers to questions
 - cancelled and reassigned tasks
 - team token budgets, the daily Claude budget and brain mode changes
+- business goals added, edited, updated or deleted, by you or a leader
 
 **Filters:** pick a person (shows what they did and what was done to them) and an action. **⬇ CSV** downloads what the
 filters show as a spreadsheet. The tab refreshes every 10 seconds.
@@ -509,6 +512,36 @@ has its own Brain. (Not the same thing as Brain mode in the header, which picks 
   line becomes a fact in the right category. Turn it off with `brain: {gap_questions: false}` in the config.
 - Facts are saved with the business and listed in the [Audit](#audit) log (`brain_add`, `brain_edit`,
   `brain_approve`, `brain_delete`).
+## Goals
+
+A few measurable goals for this business, such as "First Etsy listing live by Jan 15", "10 sales in January" or "Site
+has an order page". Leaders steer the work by them instead of drifting into plans and paperwork. Each business has its
+own goals.
+
+- **+ Add goal**: the goal in a line, what it's measured in (a unit such as `sales`, or what done looks like, such as
+  `order page live`), a **Target** number (leave it empty for a yes/no goal), progress so far, an optional **Due**
+  date, an optional **Owner** and notes. Typing a number in "Measured in" (`10 sales`) fills the target for you.
+- Each goal shows a progress bar, "3 / 10 sales · 30%", the due date and the owner. An open goal past its due date has
+  a red edge and says **overdue**.
+- **Update** sets the progress number; reaching the target marks the goal met. **Mark met** and **Reopen** change the
+  status. **Edit** changes anything, including Status (Open, Met or Dropped: a dropped goal stays on record but
+  leaders stop seeing it). **Delete** removes it.
+- The header shows **Goals: 2/5 met** once the business has a goal (dropped goals don't count). Click it to open this
+  view. "· N late" means N open goals are overdue.
+- **Who sees them**: the CEO and the Chief of Staff get a short "Business goals" section in every briefing: the open
+  goals, most urgent first (overdue, then soonest due), with progress, due dates and **OVERDUE** flags. It is at most 8
+  lines. Other leaders see only the goals owned by someone in their team. When staff sit idle with no directive, the
+  wake-up note to the CEO names the most urgent open goal.
+- **What leaders can do**: report progress with `update_goal` (a new number, met, or a note; the note is added to the
+  goal's notes with the date and who wrote it). The CEO and Chief of Staff can update any goal, other leaders only
+  their team's. Leaders can't add, delete or drop goals. They can suggest one with `propose_goal`: you get a question
+  starting "Goal proposal:" with **A) Add it** and **B) Don't add it**. Only A (or a plain "yes") adds it; any other
+  answer goes back to the leader and nothing is added.
+- When a goal is met the feed says **Goal met**. Every change is in the [Audit](#audit) log (`goal_add`, `goal_edit`,
+  `goal_progress`, `goal_delete`).
+- A [template](#business-menu) carries the goals as targets: progress starts again at 0 and every goal is open.
+  Dropped goals stay behind.
+
 ## Gallery
 
 Everything your team made, newest first, for you to approve or reject. Every file an agent creates or overwrites with
@@ -660,7 +693,8 @@ Click the business name at the top left.
   the people you want working. A tier this computer doesn't have becomes the usual tier for that job.
 - **Rename**.
 - **Export "<name>" as template**: downloads the business as a `.zip` you can keep, share, or start new businesses
-  from. It holds the org chart, coaching notes, notebooks, team budgets, routines, playbook and brain mode. It doesn't
+  from. It holds the org chart, coaching notes, notebooks, team budgets, routines, playbook, brain mode and business
+  goals (as targets: progress starts at 0 and each goal is open again). It doesn't
   hold tasks, history, token counts or keys: anything that looks like a key is replaced with `[REDACTED]`. Tick
   **Include workspace files** to add the business's files too. Files over 20 MB and secret-looking files (like
   `.env` or `secrets.env`) are left out.
@@ -676,7 +710,7 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **Org**, **Tasks**, **Files**.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Gallery (approve outputs), Brain, Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
+- **More**: Gallery (approve outputs), Brain, Goals, Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
   **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.
 

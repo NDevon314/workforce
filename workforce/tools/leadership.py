@@ -274,6 +274,37 @@ async def cancel_routine(rt, args):
     return f"Cancelled routine {r.id} \"{r.title}\"."
 
 
+@tool("update_goal",
+      "Report progress on a business goal (the ids are in your briefing): a new current number, status 'met' when it's "
+      "done, and a short note on what moved it. A number that reaches the target marks the goal met by itself. You "
+      "can't add, delete or drop goals: the boss decides those.",
+      {"goal_id": S("Goal id (gl_...)."), "current": {"type": "number", "description": "New progress value, e.g. 3 (of 10 sales)."},
+       "status": S("'met' when done, or 'open' to reopen.", enum=["open", "met"]),
+       "note": S("One line: what changed, e.g. 'First listing went live: shop/listing-1.md'.")},
+      ["goal_id", "note"])
+@_org_err
+async def update_goal(rt, args):
+    from .. import goals
+    g = goals.progress(rt.org, str(args["goal_id"]).strip(), by=rt.agent.id, current=args.get("current"),
+                       status=args.get("status") or None, note=args.get("note", ""))
+    return f"Goal {g['id']} \"{g['text']}\": {goals.progress_text(g)}, {g['status']}."
+
+
+@tool("propose_goal",
+      "Suggest a measurable business goal the boss hasn't set, e.g. '10 sales in January'. The boss gets a question "
+      "with A) Add / B) Don't, and you hear back. Only for a clearly missing goal that the company should steer by.",
+      {"text": S("The goal in a short line, e.g. 'First Etsy listing live'."),
+       "metric": S("Optional target: a number with a unit ('10 sales', '$500 revenue') or a yes/no result ('order page live')."),
+       "due": S("Optional due date, YYYY-MM-DD."), "why": S("Optional: one line on why it matters now.")},
+      ["text"])
+@_org_err
+async def propose_goal(rt, args):
+    from .. import goals
+    q = goals.propose(rt.org, rt.agent.id, args["text"], metric=args.get("metric") or "", due=args.get("due") or "",
+                      why=args.get("why") or "")
+    return f"Asked the boss ({q.id}). You'll hear whether it was added."
+
+
 @tool("team_status", "Live view of your whole organization below you: who's doing what, who's stuck, task states.")
 async def team_status(rt, args):
     return rt.org.render_subtree(rt.agent.id)

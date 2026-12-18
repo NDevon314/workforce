@@ -29,6 +29,11 @@ def _brain_block(org: "Org") -> str:
     return prompt_block(org)
 
 
+def _goals_block(org: "Org", a: "Agent") -> str:
+    from .goals import prompt_block
+    return prompt_block(org, a) if getattr(org, "goals", None) else ""
+
+
 def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
     ls = org.relevant_lessons(query, trigger_text=trigger_text)
     if not ls:
@@ -147,6 +152,8 @@ Worker tiers:
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
 - Anything the boss wants done regularly (a daily summary, a weekly check) is a routine (create_routine), not something to remember to assign.
+- Business goals (in your briefing when the boss has set some) are how the boss measures the company. Pick work that
+  moves them, and report a change with update_goal. Only the boss adds goals: suggest a missing one with propose_goal.
 - Review results before passing them up. If something falls short, send it back with specific feedback (a new assign_task).
 - Supervision: on a stuck alert or repeated failure, first send_message with concrete guidance. If it's still stuck or clearly
   unsuited, fire it with replace=true, upgrading the tier if the work was too hard for it. Never let work rot.
@@ -225,6 +232,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     dirs = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if dirs:
         parts.append("## Open directives from the boss\n" + "\n".join(f"- {d.id}: {_clip(d.text, 2000)}" for d in dirs))
+    goals = _goals_block(org, a)
+    if goals:
+        parts.append(goals)
     parts.append("## Your organization (everyone below you)\n" +
                  _cap_lines(org.render_subtree(a.id), 4 * n, "people (use team_status for the rest)"))
     parts.append(_capacity_line(org))
@@ -405,6 +415,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
 9. Lasting facts about the business (brand voice, what we sell, prices, customers, rules) belong in the Brain: suggest
    them with add_brain_fact. Don't ask the boss for missing Brain facts yourself: Workforce asks at most once a day in
    your name (questions starting "Brain gap:"; leave them open) and saves the boss's answer to the Brain itself.
+10. Business goals (in your briefing) are what the boss measures. When a report shows a goal moved, record it with
+   update_goal. Suggest a clearly missing goal with propose_goal; only the boss adds goals.
 
 {TO_THE_BOSS}
 {_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief', _events_text(events))}
@@ -487,6 +499,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
             lines.append(f"- {d.id}: \"{_clip(d.text, 600)}\"  → briefs: " +
                          (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}]" for b in briefs) or "none yet"))
         parts.append("## The boss's open requests\n" + "\n".join(lines))
+    goals = _goals_block(org, a)
+    if goals:
+        parts.append(goals)
     parts.append("## Company overview\n" + _cap_lines("\n".join(f"{t.name} ({t.id}) {t.title}\n{org.render_subtree(t.id, 1)}"
                                                                  for t in org.top_leaders()) or "(no one)",
                                                        4 * n, "people"))
