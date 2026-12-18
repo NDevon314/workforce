@@ -1,7 +1,8 @@
 """Company templates: export a business as a .zip and start a new business from one.
 
 A template holds the shape of a company, not its history: the org chart (names, titles, tiers, specialties, coaching
-notes, notebooks, who reports to whom, team and company budgets), its routines, its playbook of lessons and its brain mode.
+notes, notebooks, who reports to whom, team and company budgets), its routines, its playbook of lessons, its brain mode and
+its business goals (as targets: progress starts again at 0 and every goal is open).
 No tasks, inbox, logs, token counts or costs, and never a key: every text goes through `redact`, and workspace files
 (optional) skip secret-looking names, big files and Workforce's own `.workforce` folder.
 
@@ -117,13 +118,16 @@ def build(org, company_name: str = "") -> dict:
     playbook = [{"topic": l.get("topic", "general"), "text": l.get("text", ""), "ts": l.get("ts"),
                  "author": key(l.get("author_id")), **({"triggers": list(l["triggers"])} if l.get("triggers") else {})}
                 for l in org.lessons]
+    goal_list = [{"text": g["text"], "metric": g.get("metric") or "", "target": g.get("target"), "due": g.get("due") or "",
+                  "owner": keys.get(g.get("owner_id") or ""), "notes": g.get("notes") or ""}
+                 for g in getattr(org, "goals", []) if g.get("status") != "dropped"]
     cb = org.company_budget or {}
     company_budget = ({"tokens": cb.get("tokens"), "cost_usd": cb.get("cost_usd"), "period": cb.get("period") or "total"}
                       if cb.get("tokens") or cb.get("cost_usd") else None)
     data = {"format": FORMAT, "version": VERSION, "exported_at": time.time(),
             "name": company_name or org.company_name or "Business",
             "settings": {"brain_mode": org.brain_mode, "company_budget": company_budget},
-            "agents": agents, "routines": routines, "playbook": playbook}
+            "agents": agents, "routines": routines, "playbook": playbook, "goals": goal_list}
     return _clean(data)
 
 
@@ -384,6 +388,18 @@ def plan(company: dict, cfg: dict) -> dict:
             lesson["triggers"] = [redact(w) for w in words]
         lessons.append(lesson)
 
+    from . import goals as goal_mod
+    goal_list = []
+    raw_goals = company.get("goals") if isinstance(company.get("goals"), list) else []
+    for g in raw_goals[:goal_mod.MAX_GOALS]:
+        if not isinstance(g, dict) or not str(g.get("text") or "").strip():
+            continue
+        clean = goal_mod.normalize({"text": _s(g.get("text"), goal_mod.MAX_TEXT), "metric": _s(g.get("metric"), goal_mod.MAX_METRIC),
+                                    "target": g.get("target"), "due": g.get("due"), "notes": _s(g.get("notes"), goal_mod.MAX_NOTES),
+                                    "owner_id": ids.get(str(g.get("owner"))) or "", "by": "human"})
+        clean.update(id=new_id("gl"), current=0, status="open", updated_ts=now, created_ts=now)   # targets, not results
+        goal_list.append(clean)
+
     raw_settings = company.get("settings") if isinstance(company.get("settings"), dict) else {}
     mode = str(raw_settings.get("brain_mode") or "")
     settings = {"brain_mode": mode, "local_reason": "Imported from template" if mode == "local" else ""} \
@@ -400,7 +416,7 @@ def plan(company: dict, cfg: dict) -> dict:
             company_budget = {"tokens": tokens if tokens and tokens > 0 else None, "cost_usd": cost,
                               "period": period if period in PERIODS else "total"}
     return {"agents": agents, "routines": routines, "lessons": lessons, "settings": settings,
-            "company_budget": company_budget}
+            "company_budget": company_budget, "goals": goal_list}
 
 
 def _money(v) -> float | None:
@@ -426,7 +442,7 @@ def write_state(folder: Path, p: dict, files: list[tuple[str, bytes]]) -> None:
     meta.mkdir(parents=True, exist_ok=True)
     state = {"version": 1, "agents": [{**a.to_dict(), "log": []} for a in p["agents"]], "tasks": [], "questions": [],
              "directives": [], "feed": [], "lessons": p["lessons"], "routines": [r.to_dict() for r in p["routines"]],
-             "settings": p["settings"], "company_budget": p.get("company_budget") or {}}
+             "settings": p["settings"], "company_budget": p.get("company_budget") or {}, "goals": p.get("goals") or []}
     (meta / "state.json").write_text(redact(json.dumps(state, default=str)), encoding="utf-8")
 
 
@@ -439,7 +455,8 @@ def after_start(org, source: str) -> None:
             org.log(a, "system", IMPORTED_NOTE + ".")
     org._write_playbook()
     org.audit("human", "import_template", "company", {"from": source, "agents": len(org.agents),
-                                                      "routines": len(org.routines), "lessons": len(org.lessons)})
+                                                      "routines": len(org.routines), "lessons": len(org.lessons),
+                                                      "goals": len(getattr(org, "goals", []))})
     org._feed("system", f"{IMPORTED_NOTE}. ({len([a for a in org.agents.values() if a.alive])} staff, "
                         f"{len(org.routines)} routine(s), {len(org.lessons)} lesson(s) from \"{source}\".)",
               from_id="system")

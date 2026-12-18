@@ -691,6 +691,24 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .bfact .bm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
 .bfact .bacts { margin-left: auto; display: inline-flex; gap: 6px; }
 .fi .brainadd { flex: none; margin-left: auto; font-size: 11px; padding: 0 7px; }
+/* Goals tab: measurable business goals, with a progress bar each */
+.goals { display: grid; gap: 14px; max-width: 900px; }
+.goals section { display: grid; gap: 8px; margin-top: 6px; }
+.goals .gsum { color: var(--muted); }
+.goal { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 8px; padding: 9px 12px; display: grid; gap: 6px; }
+.goal.met { border-left-color: var(--green); }
+.goal.dropped { opacity: .6; border-left-color: var(--line); }
+.goal.late { border-left-color: var(--red); }
+.goal .gt { font-weight: 600; line-height: 1.4; word-break: break-word; }
+.goal .gbar { height: 6px; border-radius: 99px; background: var(--panel2); overflow: hidden; }
+.goal .gbar > span { display: block; height: 100%; background: var(--blue); border-radius: 99px; }
+.goal.met .gbar > span { background: var(--green); }
+.goal .gm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
+.goal .gprog { color: var(--text); font-variant-numeric: tabular-nums; }
+.goal .bacts { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.goal .gnotes { font-size: 12px; color: var(--muted); }
+.goal .gnotes div { white-space: pre-wrap; padding-top: 4px; }
+.stat.goalchip { cursor: pointer; font: inherit; }
 @media (hover: none) { .fi .brainadd { min-width: 36px; min-height: 32px; } }
 @media (hover: hover) { .fi .brainadd { opacity: 0; } .fi:hover .brainadd, .fi .brainadd:focus { opacity: 1; } }
 .fi .fans { font-size: 13px; color: var(--muted); padding-left: 26px; }

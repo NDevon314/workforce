@@ -27,6 +27,7 @@ Leaders (CEO, VPs, managers) are event-driven:
     `withdraw_question`
   - oversight: `team_status`, `read_file`, `list_files`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
+  - business goals: `update_goal` (progress), `propose_goal` (asks you A) Add / B) Don't)
 - **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
   - `insert_layer` puts a new head over existing teams.
   - To add a level above the CEO, hire a new top-level leader from the dashboard and **Move** the CEO under it.
@@ -42,6 +43,10 @@ Leaders (CEO, VPs, managers) are event-driven:
   agents' rule is never to ask you to approve art or visual changes without them, describing each change against its
   picture. A leader's images reach the Chief of Staff, who passes them on. A question sent with `replaces` and no
   pictures of its own keeps the pictures of the question it replaces.
+- **Business goals.** The [goals](features.md#goals) you set for a business are in the briefing: the CEO and Chief
+  of Staff see every open goal (most urgent first, overdue ones flagged, at most 8 lines), other leaders see the goals
+  their team owns. Leaders pick work that moves them and report progress with `update_goal`; a number that reaches
+  its target marks the goal met. Only you add, drop or delete goals.
 - **Directives** go to the CEO by default. You can also give a *direct order* to any leader; the top executive is told for awareness.
 
 ## Workers
@@ -332,5 +337,6 @@ Fetching private or LAN addresses is blocked unless `web.allow_private: true`. O
 When you haven't given a business a directive and 2 or more of its staff have had nothing to do for 30 minutes, the CEO
 is woken to pick the next steps toward a finished, sellable product from its own plan and hand them out. It's told to
 build real things, spend nothing, and ask you only if something truly can't move without you. This happens at most
-every 2 hours, and only while the Claude plan has room. Settings: `limits.self_direct_after_s` (0 turns it off) and
+every 2 hours, and only while the Claude plan has room. When the business has open [goals](features.md#goals), the
+note names the most urgent one (overdue first, then the soonest due). Settings: `limits.self_direct_after_s` (0 turns it off) and
 `limits.self_direct_every_s`.

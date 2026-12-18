@@ -153,6 +153,8 @@ class Org:
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
+        self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
+        self.goal_proposals: dict = {}       # question id -> a goal a leader proposed, waiting for the boss
         self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
         self._review_counts: dict[str, int] = {}
         self.company_budget: dict = {}       # tokens, cost_usd, period, state (budgets.py)
@@ -401,6 +403,9 @@ class Org:
             a = self.agents[ref_id]
             return {"id": a.id, "name": f"{a.name} ({a.title})"}
         thing = self.tasks.get(ref_id) or self.directives.get(ref_id) or self.questions.get(ref_id)
+        goal = next((g for g in self.goals if g.get("id") == ref_id), None) if str(ref_id).startswith("gl_") else None
+        if goal:
+            return {"id": ref_id, "name": " ".join(str(goal.get("text") or ref_id).split())[:120]}
         label = getattr(thing, "title", None) or getattr(thing, "text", None) or ref_id
         return {"id": ref_id, "name": " ".join(str(label).split())[:120]}
 
@@ -1389,6 +1394,9 @@ class Org:
                 if q.future and not q.future.done():
                     q.future.set_result(answer)
                 return q
+            from .goals import on_answer as goal_answer
+            if goal_answer(self, q):   # A) Add / B) Don't on a leader's proposed goal
+                return q
         if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
             return q
         if any(hook(q) for hook in list(self.answer_hooks)):
@@ -2120,13 +2128,17 @@ class Org:
             return
         self._capacity_nudged = now
         names = ", ".join(f"{a.name}" for a in idle[:8]) + (f" and {len(idle) - 8} more" if len(idle) > 8 else "")
+        from .goals import line as goal_line, most_urgent
+        goal = most_urgent(self)
+        goal_s = (f" Most urgent business goal: {goal_line(self, goal)[2:]}. Start with work that moves it."
+                  if goal else "")
         self.log(top, "system", f"{len(idle)} people idle for {int((now - since) / 60)} min with no directive: waking the top leader.")
         self.notify(top.id, {"kind": "nudge", "text": (
             f"SYSTEM CHECK: {len(idle)} people on your team have had nothing to do for {int((now - since) / 60)}+ minutes "
             f"({names}), and the boss has no open directive. Don't wait: pick the next most valuable steps toward a "
             "finished, sellable product from your plan and assign them now, in parallel, to the idle people who fit. "
             "Build real things (no new plans or reviews of documents), spend no money and sign up for nothing. If truly "
-            "nothing can move without the boss, ask ONE short question naming exactly what is blocked.")})
+            "nothing can move without the boss, ask ONE short question naming exactly what is blocked." + goal_s)})
 
     # ------------------------------------------------------------------ persistence
     async def _saver(self) -> None:
@@ -2149,6 +2161,8 @@ class Org:
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
             "brain": self.brain,
+            "goals": self.goals,
+            "goal_proposals": self.goal_proposals,
             "routines": [r.to_state() for r in self.routines.values()],
             "artifacts": self.artifacts,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
@@ -2186,6 +2200,9 @@ class Org:
         self.company_budget = dict(data.get("company_budget") or {})
         budgets.migrate(self)
         self.brain = [c for c in data.get("brain") or [] if isinstance(c, dict) and c.get("text")]
+        from . import goals as _goals
+        self.goals = _goals.load(data.get("goals"))
+        self.goal_proposals = _goals.load_proposals(data.get("goal_proposals"))
         from .routines import load as load_routines
         self.routines = load_routines(data.get("routines"))
         from .artifacts import load as load_artifacts
@@ -2267,6 +2284,7 @@ class Org:
             "compute": self.compute.status(),
             "lessons": self.lessons[-300:],
             "brain": self.brain,
+            "goals": self.goals,
             "routines": [r.to_dict() for r in self.routines.values()],
             "config": self.config_view(),
         }

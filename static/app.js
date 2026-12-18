@@ -1,11 +1,11 @@
 // Workforce dashboard: live org chart, task board, files, directives and HR controls.
-const S = { agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+const S = { agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], goals: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
             settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
             metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } };
 const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "all", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
              logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false,
              company: localStorage.getItem("wf.company") || null, companies: [], wsGen: 0 };
-const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], goals: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
   settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
   metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } });
 
@@ -72,6 +72,7 @@ function loadSnapshot(d) {
   S.feed = d.feed; S.logs = d.logs; S.config = d.config;
   S.routines = d.routines || [];
   S.brain = d.brain || [];
+  S.goals = d.goals || [];
   if (d.settings) S.settings = d.settings;
   S.compute = d.compute || [];
   if (d.metrics) S.metrics = d.metrics;
@@ -84,6 +85,7 @@ function loadSnapshot(d) {
   UI.ready = true;
   if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
   if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
+  if (UI.view === "goals" && typeof renderGoals === "function") renderGoals();
 }
 function apply(ev) {
   const d = ev.data;
@@ -95,6 +97,7 @@ function apply(ev) {
     case "directive": S.directives[d.id] = d; break;
     case "routines": S.routines = d.list || []; break;
     case "brain": S.brain = d.list || []; if (UI.view === "brain") renderBrain(); break;
+    case "goals": S.goals = d.list || []; break;   // render() redraws the view and the header chip
     case "feed":
       S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
       if (!UI.seenFeed.has(d.id)) {
@@ -128,6 +131,7 @@ function render() {
   if (UI.view === "org") renderOrg();
   if (UI.view === "tasks") renderTasks();
   if (UI.view === "insights") renderInsights();
+  if (UI.view === "goals") renderGoals();
   renderDrawer();
 }
 const PAID = new Set(["anthropic", "claude_code"]);
@@ -262,6 +266,7 @@ function renderStats() {
     `<span class="stat">Fired <b>${as.length - live.length}</b></span>`,
     `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
     cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
+    goalChip(),
     openQ ? `<button class="stat alert qbubble" data-openq title="Show only the questions waiting for you">Questions for you <b>${openQ}</b></button>` : "",
   ].join("");
 }
@@ -1142,10 +1147,11 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "gallery", "insights", "brain", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
     else if (UI.view === "brain") renderBrain();
+    else if (UI.view === "goals") renderGoals();
     else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
     return;
   }
@@ -1235,6 +1241,7 @@ function switchCompany(id) {
   closeCoMenu(); render();
   if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
   else if (UI.view === "brain") renderBrain();
+  else if (UI.view === "goals") renderGoals();
   else if (UI.view === "gallery") renderGallery(true);
   connect();
 }
@@ -1641,6 +1648,121 @@ document.addEventListener("click", (e) => {
   else if (kind === "del" && confirm(c.status === "suggested" ? "Reject this suggested fact?" : "Delete this fact? Agents stop reading it.")) api("DELETE", "/api/brain?id=" + encodeURIComponent(c.id)).catch(() => {});
 });
 
+// ---------------------------------------------------------------- Goals tab: what the business is aiming for
+const GOAL_STATUS = { open: "Open", met: "Met", dropped: "Dropped" };
+const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const goalOverdue = (g) => g.status === "open" && !!g.due && g.due < todayIso();
+const hasTarget = (g) => g.target !== null && g.target !== undefined;
+const goalNum = (n) => String(Math.round(Number(n || 0) * 100) / 100);
+function goalPct(g) {
+  if (hasTarget(g)) return g.target ? Math.max(0, Math.min(100, Math.round(100 * Number(g.current || 0) / g.target))) : 100;
+  return g.status === "met" ? 100 : 0;
+}
+function goalProgressText(g) {
+  if (hasTarget(g)) return `${goalNum(g.current)} / ${goalNum(g.target)}${g.metric ? " " + g.metric : ""}`;
+  return (g.metric ? g.metric + ": " : "") + (g.status === "met" ? "done" : "not yet");
+}
+function goalSummary() {
+  const live = (S.goals || []).filter((g) => g.status !== "dropped");
+  return { met: live.filter((g) => g.status === "met").length, total: live.length, overdue: live.filter(goalOverdue).length };
+}
+// Header chip: "Goals: 2/5 met". data-mview opens the Goals view (mobile.js switches the tab, on any screen size).
+function goalChip() {
+  const s = goalSummary();
+  if (!s.total) return "";
+  return `<button class="stat goalchip" data-mview="goals" title="Business goals${s.overdue ? ` (${s.overdue} overdue)` : ""}: click to open">Goals: <b>${s.met}/${s.total}</b> met${s.overdue ? ` <span class="red">· ${s.overdue} late</span>` : ""}</button>`;
+}
+function goalOwnerOptions() {
+  const rank = (a) => (a.role_tag === "comms" ? 2 : a.kind === "leader" ? 0 : 1);
+  const people = Object.values(S.agents).filter(alive).sort((a, b) => rank(a) - rank(b) || a.hired_ts - b.hired_ts);
+  return [{ value: "", label: "Nobody: the whole business" }, ...people.map((a) => ({ value: a.id, label: who(a) + (a.kind === "worker" ? " · worker" : "") }))];
+}
+function goalForm(g = null) {
+  const num = (v) => (v === "" ? null : Number(v));
+  form({ title: g ? "Edit goal" : "Add a goal", submit: g ? "Save" : "Add goal", fields: [
+    { type: "info", text: "A goal leaders can measure, e.g. \"10 sales in January\" or \"Site has an order page\". Leave Target empty for a yes/no goal." },
+    { name: "text", label: "Goal", value: g ? g.text : "", placeholder: "e.g. First Etsy listing live" },
+    { name: "metric", label: "Measured in (a unit, or what done looks like)", value: g ? g.metric : "", placeholder: "e.g. sales, or order page live" },
+    { name: "target", type: "number", label: "Target (a number; empty for yes/no)", value: g && hasTarget(g) ? goalNum(g.target) : "" },
+    { name: "current", type: "number", label: "Progress so far", value: g ? goalNum(g.current) : "0" },
+    { name: "due", type: "date", label: "Due (optional)", value: g ? g.due || "" : "" },
+    { name: "owner_id", type: "select", label: "Owner (their team sees it in briefings)", value: g ? g.owner_id || "" : "", options: goalOwnerOptions() },
+    ...(g ? [{ name: "status", type: "select", label: "Status", value: g.status, options: Object.entries(GOAL_STATUS).map(([value, label]) => ({ value, label })) }] : []),
+    { name: "notes", type: "textarea", label: "Notes", value: g ? g.notes : "" }],
+    onSubmit: (v) => {
+      if (!v.text) { toast("Type the goal first.", "error"); throw new Error("empty"); }
+      const body = { text: v.text, metric: v.metric, target: num(v.target), current: num(v.current) || 0, due: v.due, owner_id: v.owner_id, notes: v.notes };
+      if (!g) return post("/api/goals", body);
+      return api("PATCH", "/api/goals", { id: g.id, ...body, status: v.status });
+    } });
+}
+function goalCard(g) {
+  const pct = goalPct(g), late = goalOverdue(g), owner = g.owner_id && S.agents[g.owner_id];
+  const acts = g.status === "open"
+    ? `${hasTarget(g) ? `<button class="chip" data-gact="progress">Update</button>` : ""}<button class="chip" data-gact="met">Mark met</button>`
+    : `<button class="chip" data-gact="reopen">Reopen</button>`;
+  return `<div class="goal ${esc(g.status)}${late ? " late" : ""}" data-goal="${esc(g.id)}">
+    <div class="gt">${esc(g.text)}</div>
+    <div class="gbar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div>
+    <div class="gm"><span class="gprog">${esc(goalProgressText(g))}${hasTarget(g) ? ` · ${pct}%` : ""}</span>
+      ${g.status !== "open" ? `<span class="badge">${esc(GOAL_STATUS[g.status] || g.status)}</span>` : ""}
+      ${g.due ? `<span class="${late ? "red" : ""}">${late ? "overdue: was due" : "due"} ${esc(g.due)}</span>` : ""}
+      ${owner ? `<span>owner ${esc(who(owner))}</span>` : ""}
+      <span class="bacts">${acts}<button class="chip" data-gact="edit">Edit</button><button class="chip" data-gact="del">Delete</button></span></div>
+    ${g.notes ? `<details class="gnotes"><summary>Notes</summary><div>${esc(g.notes)}</div></details>` : ""}</div>`;
+}
+function renderGoals() {
+  const el = $("#view-goals");
+  if (!el) return;
+  if (!$("#goalsBody", el)) {
+    el.innerHTML = `<div class="goals"><p class="muted">A few measurable goals for this business, such as "First Etsy listing live by Jan 15" or "10 sales in January". The CEO and Chief of Staff see every open goal in their briefing, overdue ones flagged; other leaders see the goals their team owns. Leaders report progress, and can propose a goal: you get an A/B question.</p>
+      <div><button class="btn primary" id="goalAdd">+ Add goal</button></div><div id="goalsBody"></div></div>`;
+    $("#goalAdd").onclick = () => goalForm();
+  }
+  const gs = [...(S.goals || [])];
+  const open = gs.filter((g) => g.status === "open")
+    .sort((a, b) => (goalOverdue(b) - goalOverdue(a)) || (a.due || "9999").localeCompare(b.due || "9999") || a.created_ts - b.created_ts);
+  const met = gs.filter((g) => g.status === "met").sort((a, b) => b.updated_ts - a.updated_ts);
+  const dropped = gs.filter((g) => g.status === "dropped").sort((a, b) => b.updated_ts - a.updated_ts);
+  const s = goalSummary();
+  const sec = (title, list) => list.length ? `<section><h3 class="section-h">${esc(title)} <span class="muted">· ${list.length}</span></h3>${list.map(goalCard).join("")}</section>` : "";
+  const html = gs.length
+    ? `<div class="gsum"><b>${s.met}/${s.total}</b> met${s.overdue ? ` · <span class="red">${s.overdue} overdue</span>` : ""}</div>${sec("Open", open)}${sec("Met", met)}${sec("Dropped", dropped)}`
+    : `<div class="empty">No goals yet. Add two or three things you can measure, with a date. Leaders then steer the work by them.</div>`;
+  const body = $("#goalsBody");
+  if (body && body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
+}
+function goalAuditDetail(x) {
+  const val = (k, v) => (v === null || v === undefined || v === "" ? "none" : k === "owner_id" ? nameOf(v) : String(v));
+  const fmt = (o) => Object.entries(o || {}).map(([k, v]) => `${k.replace("_id", "")} ${val(k, v)}`).join(", ");
+  const bits = [];
+  if (x.before && x.after) bits.push(`${fmt(x.before)} → ${fmt(x.after)}`);
+  else if (x.target !== undefined || x.metric) bits.push(hasTarget(x) ? `target ${goalNum(x.target)}${x.metric ? " " + x.metric : ""}` : x.metric || "yes/no");
+  if (x.due) bits.push("due " + x.due);
+  if (x.note) bits.push("“" + x.note + "”");
+  if (x.source) bits.push(x.source);
+  if (x.status && !x.before) bits.push("was " + x.status);
+  const t = bits.join(" · ");
+  return esc(t.length > 220 ? t.slice(0, 220) + "…" : t);
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-gact]"); if (!b) return;
+  const card = b.closest("[data-goal]"), g = card && (S.goals || []).find((x) => x.id === card.dataset.goal);
+  if (!g) return;
+  const kind = b.dataset.gact;
+  if (kind === "progress") {
+    const v = prompt(`Progress on "${g.text}" (target ${goalNum(g.target)}${g.metric ? " " + g.metric : ""}):`, goalNum(g.current));
+    if (v === null || v.trim() === "") return;
+    const n = Number(v.trim().replace(/,/g, ""));
+    if (!Number.isFinite(n) || n < 0) { toast("Type a number of 0 or more.", "error"); return; }
+    post("/api/goals/progress", { id: g.id, current: n }).catch(() => {});
+  } else if (kind === "met") post("/api/goals/progress", { id: g.id, status: "met" }).catch(() => {});   // the feed says "Goal met"
+  else if (kind === "reopen") post("/api/goals/progress", { id: g.id, status: "open" }).catch(() => {});
+  else if (kind === "edit") goalForm(g);
+  else if (kind === "del" && confirm(`Delete the goal "${g.text}"? Leaders stop seeing it. To keep it on record, Edit it and set Status to Dropped instead.`))
+    api("DELETE", "/api/goals?id=" + encodeURIComponent(g.id)).catch(() => {});
+});
+
 // ------------------------------------------------------------------ Quit: save everything and close Workforce
 async function quitWorkforce() {
   if (!confirm("Quit Workforce?\n\nEverything is saved. Agents stop, and pick up where they left off next time you start Workforce.")) return;
@@ -1684,7 +1806,7 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
@@ -1699,6 +1821,7 @@ function auditDetail(e) {
   const x = e.detail || {};
   const who = (id) => id ? (id === "human" ? "you" : nameOf(id)) : "top level";
   const cut = (v) => { const t = typeof v === "string" ? v : JSON.stringify(v); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
+  if (String(e.action || "").startsWith("goal_")) return goalAuditDetail(x);
   if ("before" in x && "after" in x) {
     const b = e.action === "move" || e.action === "reassign_task" ? who(x.before) : cut(x.before ?? "—");
     const a = e.action === "move" || e.action === "reassign_task" ? who(x.after) : cut(x.after ?? "—");
