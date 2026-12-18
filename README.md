@@ -118,6 +118,23 @@ The alert goes to its direct leader's inbox (or to you, for a top-level agent). 
 
 **Budgets.** You can set a token budget on any leader. When its whole subtree goes over budget, the leader gets an alert and hiring under it freezes. Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost.
 
+## Running several businesses
+
+The business menu at the top left (next to the Workforce logo) switches between businesses and starts new ones:
+
+- **+ New business** creates a separate company with its own CEO, Chief of Staff, staff, tasks, playbook and workspace
+  folder (`workspaces/<name>`). You can give it a first directive right away.
+- Every business keeps running while you look at another. The menu shows each one's working, stuck and
+  question counts, and a red dot on the menu button means another business needs your attention.
+- All businesses share your GPU machines (one queue, so two busy businesses don't overload a graphics card), the
+  Claude daily budget (when it's reached, every business switches to Local), installed agents and settings. Each has its
+  own brain mode switch.
+- **Rename** and **Archive** are in the same menu. Archiving stops a business's staff and keeps its files and memory;
+  restore it from the menu's *Archived* list any time.
+- Businesses are listed in `workspaces/companies.json`. Your original workspace is the first business.
+
+Inside one business, **+ New division** still adds another top-level leader (a division with its own head).
+
 ## Talking to the company: the Chief of Staff
 
 You don't need to write good prompts. Your directives go to the **Chief of Staff**, a communications office beside the

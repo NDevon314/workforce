@@ -1,0 +1,241 @@
+"""Several businesses side by side in one Workforce.
+
+Each business is a full company with its own staff, tasks, notebooks, playbook and workspace folder. They share
+this computer's GPU machines (one queue, so they don't overload a graphics card), the Claude daily budget,
+the installed agents and the configuration. Archiving a business stops its staff and keeps its files.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+from .compute import ComputePool
+from .metrics import Metrics
+from .org import ClaudeLedger, Org
+
+COLORS = ["#4f8cff", "#34d399", "#f59e0b", "#f472b6", "#a78bfa", "#22d3ee", "#f87171", "#a3e635"]
+NAME_MAX = 60
+
+
+class CompanyError(Exception):
+    pass
+
+
+def slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return (s or "business")[:40]
+
+
+class Companies:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.default_root = Path(cfg["workspace_root"]).resolve()
+        self.base = self.default_root.parent
+        mock = bool(cfg.get("mock_mode"))
+        self.registry = self.base / ("companies.demo.json" if mock else "companies.json")
+        self.ledger = ClaudeLedger()
+        self.compute = ComputePool(cfg, on_change=self._compute_changed)
+        self.meta: dict[str, dict] = {}
+        self.orgs: dict[str, Org] = {}
+        self.metrics: dict[str, Metrics] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._compute_task: asyncio.Task | None = None
+        self._load_registry()
+        for cid, m in self.meta.items():
+            if not m.get("archived"):
+                self._make(cid)
+
+    # ------------------------------------------------------------------ registry
+    def _abs(self, ws: str) -> Path:
+        p = Path(ws)
+        return (p if p.is_absolute() else self.base / p).resolve()
+
+    def _rel(self, p: Path) -> str:
+        p = p.resolve()
+        try:
+            return p.relative_to(self.base).as_posix()
+        except ValueError:
+            return str(p)
+
+    def _load_registry(self) -> None:
+        data = {}
+        if self.registry.exists():
+            try:
+                data = json.loads(self.registry.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+        for m in data.get("companies", []):
+            if m.get("id") and m.get("workspace"):
+                self.meta[m["id"]] = m
+        # The configured workspace is always one of the businesses (the first one, for existing users).
+        if not any(self._abs(m["workspace"]) == self.default_root for m in self.meta.values()):
+            cid = self._unique_id(slugify(self.default_root.name))
+            name = "Demo company" if self.cfg.get("mock_mode") else "My company"
+            self.meta = {cid: {"id": cid, "name": name, "workspace": self._rel(self.default_root),
+                               "color": COLORS[0], "created": time.time(), "archived": False}, **self.meta}
+        self._save_registry()
+
+    def _save_registry(self) -> None:
+        self.base.mkdir(parents=True, exist_ok=True)
+        tmp = self.registry.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"version": 1, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
+        os.replace(tmp, self.registry)
+
+    def _unique_id(self, base: str) -> str:
+        cid, n = base, 2
+        while cid in self.meta:
+            cid, n = f"{base}-{n}", n + 1
+        return cid
+
+    def _make(self, cid: str) -> Org:
+        m = self.meta[cid]
+        org = Org(self.cfg, root=self._abs(m["workspace"]), compute=self.compute, ledger=self.ledger,
+                  company_id=cid, company_name=m["name"])
+        self.orgs[cid] = org
+        self.metrics[cid] = Metrics(org)
+        return org
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self, load: bool = True) -> None:
+        for cid in list(self.orgs):
+            await self._start_one(cid, load)
+        if not self.cfg.get("mock_mode"):
+            self._compute_task = asyncio.get_running_loop().create_task(self.compute.run_forever())
+
+    async def _start_one(self, cid: str, load: bool = True) -> None:
+        org = self.orgs[cid]
+        await org.start(load=load)
+        self._tasks[cid] = asyncio.get_running_loop().create_task(self.metrics[cid].run_forever())
+
+    async def _stop_one(self, cid: str) -> None:
+        t = self._tasks.pop(cid, None)
+        if t:
+            t.cancel()
+        org = self.orgs.pop(cid, None)
+        self.metrics.pop(cid, None)
+        if org:
+            await org.stop()
+
+    async def stop(self) -> None:
+        if self._compute_task:
+            self._compute_task.cancel()
+        for cid in list(self.orgs):
+            await self._stop_one(cid)
+
+    def _compute_changed(self) -> None:
+        hosts = self.compute.status()
+        for org in self.orgs.values():
+            org.bus.emit("compute", {"hosts": hosts})
+
+    # ------------------------------------------------------------------ queries
+    @property
+    def default_id(self) -> str:
+        return next(iter(self.orgs))
+
+    def get(self, cid: str | None) -> Org:
+        if not cid:
+            return self.orgs[self.default_id]
+        org = self.orgs.get(cid)
+        if not org:
+            if cid in self.meta:
+                raise CompanyError(f"'{self.meta[cid]['name']}' is archived. Restore it first.")
+            raise CompanyError(f"No business with id '{cid}'.")
+        return org
+
+    def summary(self, cid: str) -> dict:
+        m = dict(self.meta[cid])
+        org = self.orgs.get(cid)
+        if org:
+            alive = [a for a in org.agents.values() if a.alive]
+            m.update({
+                "staff": len(alive),
+                "working": sum(1 for a in alive if a.status in ("thinking", "acting")),
+                "stuck": sum(1 for a in alive if a.stuck),
+                "questions": sum(1 for q in org.questions.values() if q.status == "open" and q.to_id in (None, "", "human")),
+                "open_tasks": sum(1 for t in org.tasks.values() if t.open),
+                "tokens": sum(a.tokens_in + a.tokens_out for a in org.agents.values()),
+                "brain_mode": org.brain_mode,
+            })
+        m["workspace_path"] = str(self._abs(m["workspace"]))
+        return m
+
+    def list(self) -> list[dict]:
+        return [self.summary(cid) for cid in self.meta]
+
+    def active_orgs(self) -> list[Org]:
+        return list(self.orgs.values())
+
+    # ------------------------------------------------------------------ changes
+    def _check_name(self, name: str) -> str:
+        name = " ".join((name or "").split())
+        if not name or len(name) > NAME_MAX:
+            raise CompanyError(f"Give the business a name of 1 to {NAME_MAX} characters.")
+        if any(m["name"].lower() == name.lower() for m in self.meta.values()):
+            raise CompanyError(f"There's already a business called '{name}'.")
+        return name
+
+    async def create(self, name: str, brief: str = "") -> dict:
+        name = self._check_name(name)
+        cid = self._unique_id(slugify(name))
+        stem = ("demo-" if self.cfg.get("mock_mode") else "") + cid
+        folder, n = self.base / stem, 2
+        while folder.exists() and any(folder.iterdir()):   # never reuse a folder that already has files
+            folder = self.base / f"{stem}-{n}"
+            n += 1
+        used = {m.get("color") for m in self.meta.values()}
+        color = next((c for c in COLORS if c not in used), COLORS[len(self.meta) % len(COLORS)])
+        self.meta[cid] = {"id": cid, "name": name, "workspace": self._rel(folder), "color": color,
+                          "created": time.time(), "archived": False}
+        self._save_registry()
+        org = self._make(cid)
+        await self._start_one(cid, load=True)
+        if brief.strip():
+            org.directive(brief.strip())
+        for other in self.active_orgs():
+            other.bus.emit("companies", {"list": self.list()})
+        return self.summary(cid)
+
+    def rename(self, cid: str, name: str) -> dict:
+        if cid not in self.meta:
+            raise CompanyError(f"No business with id '{cid}'.")
+        if self.meta[cid]["name"].lower() != " ".join(name.split()).lower():
+            name = self._check_name(name)
+        else:
+            name = " ".join(name.split())
+        self.meta[cid]["name"] = name
+        if cid in self.orgs:
+            self.orgs[cid].company_name = name
+        self._save_registry()
+        for other in self.active_orgs():
+            other.bus.emit("companies", {"list": self.list()})
+        return self.summary(cid)
+
+    async def archive(self, cid: str) -> dict:
+        if cid not in self.orgs:
+            raise CompanyError("That business isn't running.")
+        if len(self.orgs) == 1:
+            raise CompanyError("You can't archive your only running business.")
+        await self._stop_one(cid)
+        self.meta[cid]["archived"] = True
+        self.meta[cid]["archived_at"] = time.time()
+        self._save_registry()
+        for other in self.active_orgs():
+            other.bus.emit("companies", {"list": self.list()})
+        return self.summary(cid)
+
+    async def restore(self, cid: str) -> dict:
+        m = self.meta.get(cid)
+        if not m or not m.get("archived"):
+            raise CompanyError("That business isn't archived.")
+        m["archived"] = False
+        m.pop("archived_at", None)
+        self._save_registry()
+        self._make(cid)
+        await self._start_one(cid, load=True)
+        for other in self.active_orgs():
+            other.bus.emit("companies", {"list": self.list()})
+        return self.summary(cid)

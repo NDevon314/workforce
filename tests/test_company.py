@@ -173,12 +173,15 @@ def test_state_survives_restart(tmp_path):
         t = org.assign(by="human", assignee_id=w.id, title="Long job", instructions="...")
         assert await wait_for(lambda: t.status == "in_progress")
         await org.stop()
+        # The CEO may have rewritten its own notebook in a turn after we set it; what matters is what was saved.
+        saved_notebook = ceo.notebook
+        assert saved_notebook
 
         org2 = Org(cfg)
         org2.cfg["mock"]["hang_first_n"] = 0
         await org2.start(load=True)
         assert len(org2.agents) == len(org.agents) and len(org2.tasks) == len(org.tasks)
-        assert org2.top_leaders()[0].notebook == "remember me"
+        assert org2.agents[ceo.id].notebook == saved_notebook
         assert org2.directives[d.id].status == "closed"
         # the interrupted task is resumed and finishes
         assert await wait_for(lambda: org2.tasks[t.id].status == "done", timeout=10)

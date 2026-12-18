@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import parse_qs
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .companies import Companies, CompanyError
 from .config import ROOT
-from .metrics import Metrics
-from .org import Org, OrgError
+from .org import OrgError
 from .tools.base import ToolError, safe_path
 
 STATIC = ROOT / "static"
@@ -83,33 +85,135 @@ class AnswerIn(BaseModel):
     answer: str
 
 
+class CompanyIn(BaseModel):
+    name: str
+    brief: str = ""
+
+
+class NameIn(BaseModel):
+    name: str
+
+
+# Which business a request is for: the X-Company header, or ?company= (links, images, the WebSocket).
+_current: contextvars.ContextVar[str | None] = contextvars.ContextVar("company", default=None)
+
+
+def _company_from_scope(scope) -> str | None:
+    for k, v in scope.get("headers") or []:
+        if k == b"x-company":
+            return v.decode("latin-1").strip() or None
+    q = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+    return (q.get("company") or [None])[0] or None
+
+
+class _Current:
+    """Stands in for the business selected by the current request (so every route stays a plain org.x call)."""
+
+    def __init__(self, resolve):
+        object.__setattr__(self, "_resolve", resolve)
+
+    def __getattr__(self, name):
+        return getattr(self._resolve(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._resolve(), name, value)
+
+
 def create_app(cfg: dict) -> FastAPI:
-    org = Org(cfg)
-    metrics = Metrics(org)
+    companies = Companies(cfg)
+
+    def cur_id() -> str:
+        cid = _current.get()
+        return cid if cid in companies.orgs else companies.default_id
+
+    def cur_org():
+        return companies.get(cur_id())
+
+    org = _Current(cur_org)
+    metrics = _Current(lambda: companies.metrics[cur_id()])
 
     def full_snapshot() -> dict:
         snap = org.snapshot()
         snap["metrics"] = metrics.compute()
+        cid = cur_id()
+        snap["company"] = {k: companies.meta[cid].get(k) for k in ("id", "name", "color")}
+        snap["companies"] = companies.list()
         return snap
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        await org.start(load=not cfg.get("fresh"))
-        mtask = asyncio.get_running_loop().create_task(metrics.run_forever())
+        await companies.start(load=not cfg.get("fresh"))
         yield
-        mtask.cancel()
-        await org.stop()
+        await companies.stop()
 
     app = FastAPI(title="Workforce", lifespan=lifespan)
-    app.state.org = org
-    from .setup_api import same_site, setup_router; app.include_router(setup_router(lambda: org))  # noqa: E702
-    from .files_api import files_router; app.include_router(files_router(lambda: org, same_site))  # noqa: E702
-    app.state.metrics = metrics
+    app.state.companies = companies
+    app.state.org = companies.orgs[companies.default_id]
+    app.state.metrics = companies.metrics[companies.default_id]
+
+    class SelectCompany:
+        """Pick the business for each request; an unknown or archived one gets a clear error, not the wrong company."""
+
+        def __init__(self, asgi):
+            self.asgi = asgi
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] not in ("http", "websocket"):
+                return await self.asgi(scope, receive, send)
+            cid = _company_from_scope(scope)
+            if (cid and cid not in companies.orgs and scope["type"] == "http" and scope["path"].startswith("/api/")
+                    and not scope["path"].startswith("/api/companies")):
+                body = json.dumps({"detail": "That business isn't running (archived or removed).",
+                                   "code": "unknown_company"}).encode()
+                await send({"type": "http.response.start", "status": 409,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            token = _current.set(cid if cid in companies.orgs else None)
+            try:
+                await self.asgi(scope, receive, send)
+            finally:
+                _current.reset(token)
+
+    app.add_middleware(SelectCompany)
+    from .setup_api import same_site, setup_router
+    app.include_router(setup_router(cur_org, companies.active_orgs))
+    from .files_api import files_router; app.include_router(files_router(cur_org, same_site))  # noqa: E702
 
     def guard(fn):
         try:
             return fn()
-        except (OrgError, ToolError) as e:
+        except (OrgError, ToolError, CompanyError) as e:
+            raise HTTPException(400, str(e))
+
+    # ------------------------------------------------------------------ businesses
+    @app.get("/api/companies")
+    async def list_companies():
+        return {"current": cur_id(), "companies": companies.list()}
+
+    @app.post("/api/companies", dependencies=[Depends(same_site)])
+    async def new_company(body: CompanyIn):
+        try:
+            return await companies.create(body.name, body.brief)
+        except CompanyError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/companies/{cid}/rename", dependencies=[Depends(same_site)])
+    async def rename_company(cid: str, body: NameIn):
+        return guard(lambda: companies.rename(cid, body.name))
+
+    @app.post("/api/companies/{cid}/archive", dependencies=[Depends(same_site)])
+    async def archive_company(cid: str):
+        try:
+            return await companies.archive(cid)
+        except CompanyError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/companies/{cid}/restore", dependencies=[Depends(same_site)])
+    async def restore_company(cid: str):
+        try:
+            return await companies.restore(cid)
+        except CompanyError as e:
             raise HTTPException(400, str(e))
 
     @app.get("/")
@@ -128,8 +232,14 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
+        cid = _current.get()
+        requested = _company_from_scope(sock.scope)
+        if requested and not cid:
+            await sock.close(code=4404)   # archived or removed business: the page falls back to the default
+            return
         await sock.accept()
-        q = org.bus.subscribe()
+        o = companies.get(cid)        # this socket stays on one business, even if it's later archived
+        q = o.bus.subscribe()
         try:
             await sock.send_text(json.dumps({"type": "snapshot", "data": full_snapshot()}, default=str))
             while True:
@@ -141,7 +251,7 @@ def create_app(cfg: dict) -> FastAPI:
         except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
             pass
         finally:
-            org.bus.unsubscribe(q)
+            o.bus.unsubscribe(q)
 
     @app.post("/api/directives")
     async def directive(body: DirectiveIn):

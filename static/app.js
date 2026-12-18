@@ -3,7 +3,11 @@ const S = { agents: {}, tasks: {}, questions: {}, directives: {}, feed: [], logs
             settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
             metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } };
 const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "all", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
-             logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false };
+             logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false,
+             company: localStorage.getItem("wf.company") || null, companies: [], wsGen: 0 };
+const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+  settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
+  metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } });
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -21,10 +25,14 @@ const kids = (id) => Object.values(S.agents).filter((a) => alive(a) && a.parent_
 const provOf = (a) => (S.config.tiers[a.tier] || {}).provider || a.provider;
 
 // ---------------------------------------------------------------- API
+// Every request says which business it's for: a header for fetches, ?company= for links, images and the WebSocket.
+const coHeaders = () => (UI.company ? { "X-Company": UI.company } : {});
+const co = (url) => (UI.company ? url + (url.includes("?") ? "&" : "?") + "company=" + encodeURIComponent(UI.company) : url);
 async function api(method, url, body) {
   try {
-    const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(url, { method, headers: { "Content-Type": "application/json", ...coHeaders() }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
+    if (r.status === 409 && data.code === "unknown_company") { switchCompany(null); throw new Error("That business was archived. Showing your first business."); }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     return data;
   } catch (e) { toast(e.message, "error"); throw e; }
@@ -33,10 +41,18 @@ const post = (u, b) => api("POST", u, b || {});
 
 // ---------------------------------------------------------------- live updates
 function connect() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-  ws.onopen = () => { $("#conn").textContent = "● live"; $("#conn").className = "conn on"; };
-  ws.onclose = () => { $("#conn").textContent = "● reconnecting…"; $("#conn").className = "conn"; setTimeout(connect, 1500); };
+  const gen = ++UI.wsGen;
+  if (UI.ws) { try { UI.ws.close(); } catch {} }
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + co("/ws"));
+  UI.ws = ws;
+  ws.onopen = () => { if (gen !== UI.wsGen) return; $("#conn").textContent = "● live"; $("#conn").className = "conn on"; };
+  ws.onclose = (ev) => {
+    if (gen !== UI.wsGen) return;   // an old connection, replaced by a business switch
+    if (ev.code === 4404) { switchCompany(null); return; }   // that business was archived
+    $("#conn").textContent = "● reconnecting…"; $("#conn").className = "conn"; setTimeout(() => gen === UI.wsGen && connect(), 1500);
+  };
   ws.onmessage = (m) => {
+    if (gen !== UI.wsGen) return;
     const msg = JSON.parse(m.data);
     if (msg.type === "snapshot") loadSnapshot(msg.data);
     else if (msg.type === "batch") msg.data.forEach(apply);
@@ -55,6 +71,9 @@ function loadSnapshot(d) {
   S.feed.forEach((f) => UI.seenFeed.add(f.id));
   UI.logRendered = { id: null, n: 0 };
   $("#mockBadge").hidden = !S.config.mock;
+  if (d.company) { UI.company = d.company.id; UI.companyMeta = d.company; localStorage.setItem("wf.company", d.company.id); }
+  if (d.companies) UI.companies = d.companies;
+  renderCompanies();
   UI.ready = true;
 }
 function apply(ev) {
@@ -74,6 +93,7 @@ function apply(ev) {
       break;
     case "settings": S.settings = d; break;
     case "config": S.config = d; break;
+    case "companies": UI.companies = d.list || []; renderCompanies(); break;
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
     case "lesson":
@@ -273,8 +293,8 @@ async function renderFiles() {
         <span class="hint">${new Date(m.deleted * 1000).toLocaleString()}</span><button class="btn small" data-fx="restore" data-id="${esc(m.id)}">Restore</button></div>`).join("")
         : `<div class="hint">Nothing here.</div>`}`;
   } else if (f) {
-    const url = "/api/file?path=" + encodeURIComponent(f);
-    const dl = "/api/file/download?path=" + encodeURIComponent(f);
+    const url = co("/api/file?path=" + encodeURIComponent(f));
+    const dl = co("/api/file/download?path=" + encodeURIComponent(f));
     const head = `<div class="fhead"><b title="${esc(f)}">${esc(f.split("/").pop())}</b><span class="acts">
       <a class="btn small" href="${dl}">Download</a>
       ${isText(f) && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="edit" data-path="${esc(f)}">Edit</button>` : ""}
@@ -285,7 +305,7 @@ async function renderFiles() {
     if (isImage(f)) prev = head + `<img src="${url}&t=${Date.now()}">`;
     else if (!isText(f)) prev = head + `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
     else {
-      const txt = await fetch(url).then((r) => r.ok ? r.text() : "(cannot read)");
+      const txt = await fetch(url, { headers: coHeaders() }).then((r) => r.ok ? r.text() : "(cannot read)");
       prev = UI.fileMode === "edit"
         ? head + `<textarea id="fedit" spellcheck="false">${esc(txt)}</textarea><div class="row" style="gap:8px;margin-top:8px">
             <button class="btn primary small" data-fx="save" data-path="${esc(f)}">Save</button><button class="btn small" data-fx="canceledit">Cancel</button></div>`
@@ -294,8 +314,8 @@ async function renderFiles() {
   }
   const row = (i) => `<div class="fitem" ${i.dir ? `data-dir="${esc(i.path)}"` : `data-file="${esc(i.path)}"`} draggable="true" data-drag="${esc(i.path)}">
       <span class="fname">${i.dir ? "📁" : "📄"} ${esc(i.name)}</span><span class="sz">${i.dir ? "" : fmtSize(i.size)}</span>
-      <span class="facts">${i.dir ? `<a class="ib" title="Download as zip" href="/api/files/zip?path=${encodeURIComponent(i.path)}">⬇</a>`
-        : `<a class="ib" title="Download" href="/api/file/download?path=${encodeURIComponent(i.path)}">⬇</a>`}
+      <span class="facts">${i.dir ? `<a class="ib" title="Download as zip" href="${co("/api/files/zip?path=" + encodeURIComponent(i.path))}">⬇</a>`
+        : `<a class="ib" title="Download" href="${co("/api/file/download?path=" + encodeURIComponent(i.path))}">⬇</a>`}
         <button class="ib" title="Rename" data-fx="rename" data-path="${esc(i.path)}">✎</button>
         <button class="ib" title="Delete" data-fx="delete" data-path="${esc(i.path)}">✕</button></span></div>`;
   el.innerHTML = `<div class="files"><div class="flist" id="fdrop">
@@ -304,7 +324,7 @@ async function renderFiles() {
       <button class="btn small primary" data-fx="upload">Upload</button>
       <button class="btn small" data-fx="mkdir">New folder</button>
       <button class="btn small" data-fx="newfile">New file</button>
-      <a class="btn small" href="/api/files/zip?path=${encodeURIComponent(UI.filesPath)}" title="Download this folder as a zip">Zip</a>
+      <a class="btn small" href="${co("/api/files/zip?path=" + encodeURIComponent(UI.filesPath))}" title="Download this folder as a zip">Zip</a>
       <button class="btn small" data-fx="trash" title="Recently deleted">Deleted</button>
       <button class="btn small" data-fx="refresh" title="Refresh">↻</button>
       <input type="file" id="fupload" multiple hidden></div>
@@ -316,7 +336,7 @@ async function renderFiles() {
 function uploadOne(file, dir, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open("POST", `/api/files/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`);
+    x.open("POST", co(`/api/files/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`));
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     x.onload = () => (x.status < 300 ? resolve(JSON.parse(x.responseText)) : reject(new Error((JSON.parse(x.responseText || "{}").detail) || x.statusText)));
     x.onerror = () => reject(new Error("Upload failed"));
@@ -626,6 +646,71 @@ $("#newDivision").onclick = () => form({ title: "New top-level leader", submit: 
   { name: "first_task", type: "textarea", label: "First directive (optional)" }],
   onSubmit: (v) => post("/api/hire", { ...v, kind: "leader", parent_id: null }) });
 
+// ---------------------------------------------------------------- businesses (switcher)
+function switchCompany(id) {
+  if (id && id === UI.company) { closeCoMenu(); return; }
+  UI.company = id || null;
+  if (id) localStorage.setItem("wf.company", id); else localStorage.removeItem("wf.company");
+  Object.assign(S, freshState());
+  Object.assign(UI, { sel: null, openTask: null, filesPath: ".", filePreview: null, fileMode: null, playbook: null,
+                      seenFeed: new Set(), logRendered: { id: null, n: 0 }, ready: false, collapsed: new Set() });
+  closeCoMenu(); render();
+  if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook();
+  connect();
+}
+function coBadges(c) {
+  if (c.archived) return `<span class="hint">archived</span>`;
+  return [c.working ? `<span class="cob work" title="working now">${c.working} working</span>` : "",
+          c.stuck ? `<span class="cob stuck" title="stuck">${c.stuck} stuck</span>` : "",
+          c.questions ? `<span class="cob q" title="questions for you">${c.questions} ?</span>` : ""].join("");
+}
+function renderCompanies() {
+  const list = UI.companies || [], cur = list.find((c) => c.id === UI.company) || UI.companyMeta || {};
+  const others = list.filter((c) => c.id !== cur.id && !c.archived);
+  const alert = others.some((c) => c.stuck || c.questions);
+  $("#coSwitch").innerHTML = `<span class="codot" style="background:${esc(cur.color || "#4f8cff")}"></span><span class="coname">${esc(cur.name || "…")}</span>${alert ? `<span class="coalert" title="Another business needs attention"></span>` : ""}<span class="caret">▾</span>`;
+  const menu = $("#coMenu");
+  if (menu.hidden) return;
+  const active = list.filter((c) => !c.archived), archived = list.filter((c) => c.archived);
+  menu.innerHTML = `<div class="cohead">Your businesses</div>
+    ${active.map((c) => `<button class="coitem ${c.id === cur.id ? "on" : ""}" data-co="${esc(c.id)}"><span class="codot" style="background:${esc(c.color)}"></span>
+      <span class="coname">${esc(c.name)}</span><span class="cobs">${coBadges(c)}</span><span class="hint">${c.staff ?? 0} staff</span></button>`).join("")}
+    <div class="cosep"></div>
+    <button class="coitem" data-coact="new">+ New business</button>
+    <button class="coitem" data-coact="rename">Rename "${esc(cur.name || "")}"</button>
+    ${active.length > 1 ? `<button class="coitem danger" data-coact="archive">Archive "${esc(cur.name || "")}"</button>` : ""}
+    ${archived.length ? `<div class="cosep"></div><div class="cohead">Archived</div>${archived.map((c) => `<div class="coitem dim"><span class="codot" style="background:${esc(c.color)}"></span>
+      <span class="coname">${esc(c.name)}</span><button class="btn small" data-corestore="${esc(c.id)}">Restore</button></div>`).join("")}` : ""}`;
+}
+function closeCoMenu() { $("#coMenu").hidden = true; }
+async function refreshCompanies() {
+  try {
+    const r = await fetch("/api/companies", { headers: coHeaders() }).then((x) => x.json());
+    UI.companies = r.companies || []; renderCompanies();
+  } catch {}
+}
+$("#coSwitch").onclick = (e) => { e.stopPropagation(); const m = $("#coMenu"); m.hidden = !m.hidden; if (!m.hidden) { renderCompanies(); refreshCompanies(); } };
+document.addEventListener("click", (e) => { if (!e.target.closest("#coMenu,#coSwitch")) closeCoMenu(); });
+$("#coMenu").addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-co],[data-coact],[data-corestore]"); if (!t) return;
+  e.stopPropagation();
+  if (t.dataset.co) return switchCompany(t.dataset.co);
+  if (t.dataset.corestore) { await post(`/api/companies/${encodeURIComponent(t.dataset.corestore)}/restore`); await refreshCompanies(); return switchCompany(t.dataset.corestore); }
+  const cur = (UI.companies || []).find((c) => c.id === UI.company) || {};
+  closeCoMenu();
+  if (t.dataset.coact === "new") form({ title: "New business", submit: "Create", fields: [
+      { type: "info", text: "A separate company with its own CEO, Chief of Staff, staff and files. All your businesses share your GPUs and Claude budget." },
+      { name: "name", label: "Name", placeholder: "e.g. Bike Shop" },
+      { name: "brief", type: "textarea", label: "What should it do? (optional: sent to its Chief of Staff as the first directive)" }],
+    onSubmit: async (v) => { const c = await post("/api/companies", v); await refreshCompanies(); switchCompany(c.id); toast(`Started ${c.name}.`, "report"); } });
+  else if (t.dataset.coact === "rename") form({ title: "Rename business", fields: [{ name: "name", label: "Name", value: cur.name || "" }],
+    onSubmit: async (v) => { await post(`/api/companies/${encodeURIComponent(cur.id)}/rename`, v); refreshCompanies(); } });
+  else if (t.dataset.coact === "archive") form({ title: `Archive "${cur.name}"?`, submit: "Archive", danger: true, fields: [
+      { type: "info", text: "Its staff stop working and its files stay where they are. You can restore it from this menu any time." }],
+    onSubmit: async () => { await post(`/api/companies/${encodeURIComponent(cur.id)}/archive`); await refreshCompanies(); switchCompany(null); } });
+});
+setInterval(refreshCompanies, 5000);
+
 setInterval(() => { document.querySelectorAll("[data-ago]").forEach((el) => (el.textContent = ago(+el.dataset.ago))); }, 1000);
 setInterval(() => { if (UI.view === "files" && !UI.filePreview && !UI.fileMode && !UI.dragging) renderFiles(); }, 5000);
 setInterval(() => { if (UI.view === "playbook") renderPlaybook(); }, 10000);
@@ -778,7 +863,7 @@ async function askAdvisor(task) {
   if (task) out.innerHTML = `<div class="muted">Thinking about "${esc(task)}"…</div>`;
   let r;
   try {
-    const res = await fetch("/api/recommend?task=" + encodeURIComponent(task || ""));
+    const res = await fetch(co("/api/recommend?task=" + encodeURIComponent(task || "")));
     if (!res.ok) { out.innerHTML = `<div class="muted">Advisor not available yet (${res.status}).</div>`; return; }
     r = await res.json();
   } catch (e) { out.innerHTML = `<div class="muted">Advisor unreachable.</div>`; return; }

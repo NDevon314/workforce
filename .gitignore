@@ -21,3 +21,4 @@ id_rsa*
 credentials*.json
 .workforce/
 custom_agents.yaml
+.claude/worktrees/

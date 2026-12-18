@@ -28,10 +28,29 @@ class OrgError(Exception):
     pass
 
 
+class ClaudeLedger:
+    """Claude API usage for the day, shared by every company on this computer (one account, one budget)."""
+
+    def __init__(self) -> None:
+        self.usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
+        self.orgs: list["Org"] = []
+
+    def merge_saved(self, saved: dict | None) -> None:
+        """Take usage saved by a company before a restart, if it's from today and higher than what's known."""
+        if not saved or saved.get("day") != time.strftime("%Y-%m-%d"):
+            return
+        if self.usage["day"] != saved["day"] or saved.get("tokens", 0) > self.usage["tokens"]:
+            self.usage = {"day": saved["day"], "tokens": int(saved.get("tokens", 0)),
+                          "cost_usd": float(saved.get("cost_usd", 0.0))}
+
+
 class Org:
-    def __init__(self, cfg: dict, bus: EventBus | None = None):
+    def __init__(self, cfg: dict, bus: EventBus | None = None, root: str | Path | None = None,
+                 compute: ComputePool | None = None, ledger: ClaudeLedger | None = None,
+                 company_id: str = "", company_name: str = ""):
         self.cfg = cfg
-        self.root = Path(cfg["workspace_root"])
+        self.company_id, self.company_name = company_id, company_name
+        self.root = Path(root or cfg["workspace_root"])
         self.root.mkdir(parents=True, exist_ok=True)
         self.meta = self.root / ".workforce"
         self.meta.mkdir(exist_ok=True)
@@ -48,10 +67,21 @@ class Org:
         self._bg: list[asyncio.Task] = []
         self.started = False
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
-        self.compute = ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
-        self.claude_usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
+        # GPU machines and the Claude budget are shared when several companies run side by side.
+        self.owns_compute = compute is None
+        self.compute = compute or ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
+        self.ledger = ledger or ClaudeLedger()
+        self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
         self._review_counts: dict[str, int] = {}
+
+    @property
+    def claude_usage(self) -> dict:
+        return self.ledger.usage
+
+    @claude_usage.setter
+    def claude_usage(self, value: dict) -> None:
+        self.ledger.usage = value
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, load: bool = True) -> None:
@@ -73,7 +103,7 @@ class Org:
                       parent_id=None, by="system", role_tag="comms")
         loop = asyncio.get_running_loop()
         self._bg = [loop.create_task(self._watchdog()), loop.create_task(self._saver())]
-        if not self.cfg.get("mock_mode"):
+        if not self.cfg.get("mock_mode") and self.owns_compute:
             self._bg.append(loop.create_task(self.compute.run_forever()))
         self.started = True
 
@@ -84,6 +114,9 @@ class Org:
             rt.stop()
         await asyncio.sleep(0)
         self.save_state()
+        if self in self.ledger.orgs:
+            self.ledger.orgs.remove(self)
+        self.started = False
 
     def _spawn(self, a: Agent) -> None:
         from .runtime import make_runtime
@@ -234,9 +267,10 @@ class Org:
             self.claude_usage["tokens"] += tin + tout
             self.claude_usage["cost_usd"] += cost
             budget = int(self.cfg["limits"].get("claude_daily_token_budget") or 0)
-            if budget and self.claude_usage["tokens"] >= budget and not self.local_only:
-                self.set_local_only(True, reason=f"Daily Claude budget of {budget:,} tokens reached")
-            self.bus.emit("settings", self.settings())
+            for o in self.ledger.orgs:   # the budget covers every company
+                if budget and self.claude_usage["tokens"] >= budget and not o.local_only:
+                    o.set_local_only(True, reason=f"Daily Claude budget of {budget:,} tokens reached")
+                o.bus.emit("settings", o.settings())
         # budgets: alert the first over-budget leader up the chain
         cur = a
         while cur:
@@ -767,7 +801,8 @@ class Org:
 
     def set_claude_budget(self, tokens: int) -> None:
         self.cfg["limits"]["claude_daily_token_budget"] = max(0, int(tokens or 0))
-        self.bus.emit("settings", self.settings())
+        for o in self.ledger.orgs:
+            o.bus.emit("settings", o.settings())
         self._dirty = True
 
     # ------------------------------------------------------------------ control
@@ -1145,7 +1180,7 @@ class Org:
         if st:
             saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")
             self.brain_mode = "local" if self.cfg.get("local_only") else saved
-            self.claude_usage = st.get("claude_usage") or self.claude_usage
+            self.ledger.merge_saved(st.get("claude_usage"))
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
         # Recover from the restart.

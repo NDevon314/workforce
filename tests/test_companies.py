@@ -1,0 +1,114 @@
+"""Several businesses in one Workforce: separate staff and files, shared GPUs and Claude budget, archive/restore."""
+import time
+
+from fastapi.testclient import TestClient
+
+from conftest import make_cfg
+
+from workforce.server import create_app
+
+
+def _app(tmp_path, monkeypatch, **kw):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    cfg = make_cfg(tmp_path, **kw)
+    cfg["config_path"] = str(tmp_path / "config.yaml")
+    return cfg, TestClient(create_app(cfg))
+
+
+def _wait(cond, timeout=10):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_first_business_is_the_existing_workspace(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        r = c.get("/api/companies").json()
+        assert len(r["companies"]) == 1 and r["current"] == r["companies"][0]["id"]
+        first = r["companies"][0]
+        assert first["workspace_path"] == str((tmp_path / "ws").resolve())
+        snap = c.get("/api/state").json()
+        assert snap["company"]["id"] == first["id"] and snap["companies"][0]["staff"] >= 1
+
+
+def test_businesses_are_separate(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        first = c.get("/api/companies").json()["current"]
+        bike = c.post("/api/companies", json={"name": "Bike Shop", "brief": "Plan a landing page"}).json()
+        assert bike["id"] == "bike-shop" and bike["staff"] >= 2   # its own CEO and Chief of Staff
+        assert c.post("/api/companies", json={"name": "bike shop"}).status_code == 400, "names are unique"
+        h = {"X-Company": "bike-shop"}
+        companies = c.app.state.companies
+        o1, o2 = companies.orgs[first], companies.orgs["bike-shop"]
+        assert o1.root != o2.root and o2.root.name == "demo-bike-shop"
+        assert o1.compute is o2.compute and o1.ledger is o2.ledger, "GPUs and the Claude budget are shared"
+        assert set(o1.agents).isdisjoint(o2.agents)
+        assert o2.company_name == "Bike Shop"
+        # The first directive went to the new business only.
+        assert any(d.text == "Plan a landing page" for d in o2.directives.values())
+        assert not any(d.text == "Plan a landing page" for d in o1.directives.values())
+        # Each request goes to the business it names.
+        c.post("/api/directives", json={"text": "Only for the bike shop"}, headers=h)
+        assert any(d.text == "Only for the bike shop" for d in o2.directives.values())
+        assert not any(d.text == "Only for the bike shop" for d in o1.directives.values())
+        # Files too, including links that carry ?company=.
+        c.post("/api/files/upload?dir=.&name=bike.txt", content=b"bikes", headers=h)
+        assert (o2.root / "bike.txt").exists() and not (o1.root / "bike.txt").exists()
+        assert c.get("/api/file/download?path=bike.txt&company=bike-shop").content == b"bikes"
+        assert c.get("/api/file/download?path=bike.txt").status_code == 404
+        # The WebSocket snapshot is for the business asked for.
+        with c.websocket_connect("/ws?company=bike-shop") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "snapshot" and msg["data"]["company"]["name"] == "Bike Shop"
+            assert {a["id"] for a in msg["data"]["agents"]} == set(o2.agents)
+        # The CEO's prompt names its business.
+        from workforce.prompts import leader_system
+        ceo = next(a for a in o2.agents.values() if a.title == "CEO")
+        assert '"Bike Shop"' in leader_system(o2, ceo)
+
+
+def test_claude_budget_covers_every_business(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        c.post("/api/companies", json={"name": "Second"})
+        companies = c.app.state.companies
+        o1, o2 = companies.active_orgs()
+        c.post("/api/settings", json={"claude_daily_token_budget": 1000})
+        a = next(iter(o2.agents.values()))
+        o2.add_usage(a, 600, 500, paid=True)   # spent in the second business
+        assert o1.claude_usage["tokens"] == 1100
+        assert o1.local_only and o2.local_only, "reaching the budget switches every business to local"
+
+
+def test_archive_restore_and_restart(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        first = c.get("/api/companies").json()["current"]
+        assert c.post(f"/api/companies/{first}/archive").status_code == 400, "can't archive the only one"
+        c.post("/api/companies", json={"name": "Side Project"})
+        companies = c.app.state.companies
+        side = companies.orgs["side-project"]
+        side_root = side.root
+        assert c.post("/api/companies/side-project/rename", json={"name": "Side Hustle"}).json()["name"] == "Side Hustle"
+        r = c.post("/api/companies/side-project/archive").json()
+        assert r["archived"] and "side-project" not in companies.orgs
+        assert side not in companies.ledger.orgs
+        assert side.runtimes and all(rt.stopped for rt in side.runtimes.values()), "its staff stop working"
+        assert side_root.exists() and (side_root / ".workforce" / "state.json").exists(), "files and state are kept"
+        # A page still pointing at the archived business gets a clear answer, not another company's data.
+        stale = c.get("/api/state", headers={"X-Company": "side-project"})
+        assert stale.status_code == 409 and stale.json()["code"] == "unknown_company"
+        assert c.get("/api/companies", headers={"X-Company": "side-project"}).status_code == 200
+        restored = c.post("/api/companies/side-project/restore").json()
+        assert not restored["archived"] and restored["name"] == "Side Hustle"
+        assert set(companies.orgs["side-project"].agents) == set(side.agents), "staff come back from saved state"
+    # After a restart, both businesses come back.
+    with TestClient(create_app(cfg)) as c2:
+        names = {x["name"] for x in c2.get("/api/companies").json()["companies"]}
+        assert names == {"Demo company", "Side Hustle"}

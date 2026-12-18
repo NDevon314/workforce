@@ -73,7 +73,7 @@ def leader_system(org: "Org", a: "Agent") -> str:
                 "images, routine code via OpenClaw/Hermes); use Claude tiers for judgment, quality-critical or tricky work. "
                 "Call recommend_brains to see what's ready before hiring.",
     }.get(org.brain_mode, "")
-    return f"""You are {a.name}, {a.title} in an AI-run company. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
+    return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}
 
 ## How you operate
@@ -156,6 +156,11 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
+def _company(org) -> str:
+    name = getattr(org, "company_name", "")
+    return f'the AI-run company "{name}"' if name else "an AI-run company"
+
+
 def worker_system(org: "Org", a: "Agent") -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     t = org.cfg["tiers"].get(a.tier, {})
@@ -170,7 +175,7 @@ def worker_system(org: "Org", a: "Agent") -> str:
                       "(dir, type, copy, python, git), not bash.")
     if org.cfg["comfyui"].get("enabled"):
         extras.append("- For images, use generate_image (ComfyUI). Write rich visual prompts and save under your department's folder.")
-    return f"""You are {a.name}, {a.title}: a hands-on WORKER in an AI-run company.
+    return f"""You are {a.name}, {a.title}: a hands-on WORKER in {_company(org)}.
 Your manager: {boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. {('Their charter: ' + boss.specialty) if boss and boss.specialty else ''}
 Your specialty: {a.specialty or a.title}
 
@@ -208,7 +213,7 @@ def worker_task_message(org: "Org", a: "Agent", t) -> str:
 def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     parts = [
-        f"You are {a.name}, {a.title}, an engineer in an AI-run company. Your manager is "
+        f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
         f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace.",
         f"# Task {t.id}: {t.title}", t.instructions,
     ]

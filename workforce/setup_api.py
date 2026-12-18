@@ -114,8 +114,10 @@ async def _probe(url: str, kind: str) -> dict:
         return {"url": url, "up": False, "error": f"{type(e).__name__}: {e}"[:200]}
 
 
-def setup_router(get_org) -> APIRouter:
+def setup_router(get_org, all_orgs=None) -> APIRouter:
+    """get_org: the business the request is for. all_orgs: every running business (installs and keys affect them all)."""
     r = APIRouter()
+    all_orgs = all_orgs or (lambda: [get_org()])
 
     @r.get("/setup")
     async def setup_page():
@@ -161,10 +163,11 @@ def setup_router(get_org) -> APIRouter:
             anth.configure(org.cfg)
         except Exception:
             pass
-        if getattr(org, "claude_key_missing", False):
-            org.claude_key_missing = False
-            if org.local_only:
-                org.set_local_only(False, "API key added")
+        for o in all_orgs():
+            if getattr(o, "claude_key_missing", False):
+                o.claude_key_missing = False
+                if o.local_only:
+                    o.set_local_only(False, "API key added")
         return {"ok": True, "saved_to": str(path), "key_hint": "…" + key[-4:]}
 
     @r.get("/api/setup/config")
@@ -228,7 +231,8 @@ def setup_router(get_org) -> APIRouter:
         for k in new:
             item = cat.get(k, {})
             tier = item.get("tier") or k
-            org.agents_changed(f"{item.get('name', k)} is installed. Managers can now hire it (tier {tier}).")
+            for o in all_orgs():
+                o.agents_changed(f"{item.get('name', k)} is installed. Managers can now hire it (tier {tier}).")
         return new
 
     def item_view(org, key: str, item: dict) -> dict:
@@ -329,7 +333,8 @@ def setup_router(get_org) -> APIRouter:
                 await inst.pull_model(job, host["url"], model)
                 await org.compute.refresh()
                 if job.status == "done":
-                    org.agents_changed(f"Model {model} downloaded on {host['name']}. Local tiers that use it can run there now.")
+                    for o in all_orgs():
+                        o.agents_changed(f"Model {model} downloaded on {host['name']}. Local tiers that use it can run there now.")
             jobs.spawn(go())
         return {"ok": True, "job": job.to_dict()}
 
@@ -354,8 +359,9 @@ def setup_router(get_org) -> APIRouter:
         inst.write_custom_agents(path, agents)
         inst.merge_custom_agents(org.cfg, {**org.cfg.get("custom_agents", {}), name: spec})
         found = bool(detect_agents(org.cfg).get(name))
-        org.agents_changed(f"New agent type added: {spec['label']} (tier {name})."
-                           + (" Managers can hire it now." if found else " It isn't installed yet."))
+        for o in all_orgs():
+            o.agents_changed(f"New agent type added: {spec['label']} (tier {name})."
+                             + (" Managers can hire it now." if found else " It isn't installed yet."))
         return {"ok": True, "name": name, "installed": found, "saved_to": str(path)}
 
     @r.delete("/api/install/custom_agent/{name}", dependencies=guard)
@@ -363,7 +369,7 @@ def setup_router(get_org) -> APIRouter:
         org = get_org()
         if name not in (org.cfg.get("custom_agents") or {}):
             raise HTTPException(404, f"'{name}' isn't an agent you added.")
-        staff = [a.name for a in org.agents.values() if a.alive and a.tier == name]
+        staff = [a.name for o in all_orgs() for a in o.agents.values() if a.alive and a.tier == name]
         if staff:
             return {"ok": False, "error": f"{len(staff)} staff use this tier ({', '.join(staff[:5])}). "
                                           "Change their tier or fire them first."}
@@ -372,7 +378,8 @@ def setup_router(get_org) -> APIRouter:
         agents.pop(name, None)
         inst.write_custom_agents(path, agents)
         inst.remove_custom_agent(org.cfg, name)
-        org.agents_changed(f"Agent type removed: {name}.")
+        for o in all_orgs():
+            o.agents_changed(f"Agent type removed: {name}.")
         return {"ok": True}
 
     return r
