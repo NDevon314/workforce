@@ -25,7 +25,9 @@ def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
         if cfg.get("web", {}).get("enabled", True):
             tools += WEB_TOOLS
         return tools + WORKER_COMMS + lessons_only
-    return [*LEADER_TOOLS, *COACH_TOOLS, *LESSON_TOOLS, *READ_TOOLS]
+    # Leaders plan the art, so they can see which image models and LoRAs are installed (read-only).
+    image_info = [t for t in COMFY_TOOLS if t.name in ("list_image_models", "list_workflows")] if cfg["comfyui"].get("enabled") else []
+    return [*LEADER_TOOLS, *COACH_TOOLS, *LESSON_TOOLS, *READ_TOOLS, *image_info]
 
 
 __all__ = ["tools_for", "Tool", "ToolError"]

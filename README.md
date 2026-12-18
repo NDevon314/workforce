@@ -106,7 +106,8 @@ State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A r
 - files: `list_files`, `read_file`, `write_file`, `edit_file`, `search_files`
 - shell: `run_command`, run inside the workspace
 - local models: `ask_local_model`, `list_local_models` (Ollama)
-- images: `generate_image`, `list_workflows` (ComfyUI)
+- images: `generate_image`, `list_image_models`, `list_workflows` (ComfyUI). Leaders can also call `list_image_models`
+  and `list_workflows`, to plan art around what's installed.
 - communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout), `withdraw_question`
 
 Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their output streams into the dashboard, and they're killed when fired. Pause sends SIGSTOP/SIGCONT.
@@ -331,6 +332,25 @@ How requests are routed:
 - To pin a tier to one machine, set `host: gpu-box` on it. For ComfyUI, set `comfyui.host`.
 
 OpenClaw and Hermes use their own model settings. Point their Ollama provider at the box, `http://192.168.1.50:11434`, so they use its GPU too.
+
+## Images: models, LoRAs and samplers
+
+`list_image_models` shows what each ComfyUI machine has: LoRAs, diffusion models, checkpoints, text encoders, VAEs,
+samplers and schedulers. It only reads. Agents are told to check it before planning art that needs a particular LoRA or
+model, and to ask their boss to approve a download (naming the exact file and where it comes from) when it isn't installed.
+
+`generate_image` takes these optional settings on top of the prompt, size, steps and seed:
+- `sampler`, `scheduler`, `cfg`: set on the workflow's sampler nodes (`KSampler`, `KSamplerAdvanced`, `KSamplerSelect`,
+  `BasicScheduler`, `CFGGuider`). Left out, the workflow's own values are used.
+- `loras`: a list of `{name, strength}`, strength 1.0 by default. Workforce adds the LoRA loaders to any workflow, right
+  after the model loader: `LoraLoaderModelOnly` for a diffusion model (`UNETLoader`), or `LoraLoader` when the
+  workflow's prompt takes its CLIP from a checkpoint. No separate template is needed per LoRA.
+- A LoRA name can leave out its folder and extension (`coloring_book` finds `styles/coloring_book.safetensors`). A LoRA,
+  sampler or scheduler that isn't installed is an error that lists the installed ones, before anything is rendered.
+
+Workflow templates can give placeholders a default: `"{{sampler|er_sde}}"` uses `er_sde` when no sampler is given, and
+`"{{cfg|1.0}}"` becomes the number 1.0. The built-in `txt2img.json` and `krea2_turbo.json` use this, and templates
+without defaults work as before.
 
 ## Ollama and ComfyUI on one graphics card
 

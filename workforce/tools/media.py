@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 import time
 import uuid
 from pathlib import Path
@@ -57,14 +58,240 @@ async def list_local_models(rt, args):
     return "\n".join(f"{h.name} ({h.url}): {', '.join(h.models) or 'no models'}" for h in hosts if h.up)
 
 
+_PLACEHOLDER = re.compile(r'("?)\{\{(\w+)(?:\|([^{}"]*))?\}\}("?)')
+
+
 def render_workflow(template_text: str, values: dict) -> dict:
-    """Fill {{placeholders}} in an API-format ComfyUI workflow. Numbers replace "{{x}}" including quotes."""
-    text = template_text
-    for k, v in values.items():
-        if isinstance(v, (int, float)):
-            text = text.replace(f'"{{{{{k}}}}}"', str(v))
-        text = text.replace(f"{{{{{k}}}}}", json.dumps(str(v))[1:-1])
-    return json.loads(text)
+    """Fill {{placeholders}} in an API-format ComfyUI workflow. "{{x}}" (a whole JSON string) given a number becomes that
+    number. {{x|default}} uses the default when no value is given ("{{cfg|1.0}}" becomes the number 1.0)."""
+    def fill(m: re.Match) -> str:
+        q1, name, default, q2 = m.group(1), m.group(2), m.group(3), m.group(4)
+        if name in values:
+            v = values[name]
+        elif default is not None:
+            try:
+                v = json.loads(default)
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    v = default
+            except ValueError:
+                v = default
+        else:
+            return m.group(0)       # unknown placeholder: left as it is
+        if q1 and q2:
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return str(v)
+            return json.dumps(str(v))
+        return q1 + json.dumps(str(v))[1:-1] + q2
+    return json.loads(_PLACEHOLDER.sub(fill, template_text))
+
+
+# ------------------------------------------------------------------ what ComfyUI has installed
+MODEL_FOLDERS = [("LoRAs", ["loras"]), ("Diffusion models", ["diffusion_models", "unet"]), ("Checkpoints", ["checkpoints"]),
+                 ("Text encoders", ["text_encoders", "clip"]), ("VAEs", ["vae"])]
+
+
+async def comfy_models(c: httpx.AsyncClient, base: str, folders: list[str]) -> list[str]:
+    """Files ComfyUI has in a model folder (GET /models/<folder>; older builds call some folders unet and clip)."""
+    found: list[str] = []
+    for folder in folders:
+        try:
+            r = await c.get(f"{base}/models/{folder}")
+        except httpx.HTTPError:
+            continue
+        if r.status_code == 200 and isinstance(r.json(), list):
+            found += [str(x) for x in r.json() if str(x) not in found]
+    if not found and folders[0] == "loras":     # very old builds: no /models route
+        from ..discover import parse_checkpoint_list
+        try:
+            r = await c.get(f"{base}/object_info/LoraLoaderModelOnly")
+            if r.status_code == 200:
+                found = parse_checkpoint_list(r.json(), "LoraLoaderModelOnly", "lora_name")
+        except (httpx.HTTPError, ValueError):
+            pass
+    return found
+
+
+async def comfy_samplers(c: httpx.AsyncClient, base: str) -> tuple[list[str], list[str]]:
+    from ..discover import parse_checkpoint_list
+    try:
+        r = await c.get(f"{base}/object_info/KSampler")
+        if r.status_code != 200:
+            return [], []
+        info = r.json()
+    except (httpx.HTTPError, ValueError):
+        return [], []
+    return parse_checkpoint_list(info, "KSampler", "sampler_name"), parse_checkpoint_list(info, "KSampler", "scheduler")
+
+
+def _short(names: list[str], limit: int = 30) -> str:
+    if not names:
+        return "none"
+    more = f", +{len(names) - limit} more" if len(names) > limit else ""
+    return ", ".join(names[:limit]) + more
+
+
+def _stem(name: str) -> str:
+    base = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"):
+        if base.endswith(ext):
+            return base[: -len(ext)]
+    return base
+
+
+def resolve_name(want: str, have: list[str]) -> str | None:
+    """The installed file an agent means: exact, any case, or without folder and extension."""
+    if want in have:
+        return want
+    low = {h.lower(): h for h in have}
+    if want.lower() in low:
+        return low[want.lower()]
+    stems = {_stem(h): h for h in have}
+    return stems.get(_stem(want))
+
+
+@ctool("list_image_models",
+       "List what ComfyUI has installed: LoRAs, diffusion models, checkpoints, text encoders, VAEs, samplers and "
+       "schedulers. Read-only. Call it before planning art that depends on a particular LoRA or model.",
+       {"host": S("Optional: one ComfyUI machine by name. Default: all of them.")})
+async def list_image_models(rt, args):
+    pool = rt.org.compute
+    hosts = [h for h in pool.hosts if h.kind == "comfyui" and (not args.get("host") or args["host"] in (h.name, h.url))]
+    if not hosts:
+        raise ToolError(f"No ComfyUI machine named {args['host']}." if args.get("host") else "No ComfyUI machines configured.")
+    out = []
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as c:
+        for h in hosts:
+            try:
+                r = await c.get(f"{h.url}/system_stats")
+            except httpx.HTTPError as e:
+                out.append(f"{h.name} ({h.url}): not reachable ({type(e).__name__}). Is ComfyUI running?")
+                continue
+            if r.status_code >= 500:
+                out.append(f"{h.name} ({h.url}): {comfyui_restart_msg(h, r.status_code)}")
+                continue
+            lines = [f"{h.name} ({h.url}):"]
+            for label, folders in MODEL_FOLDERS:
+                names = await comfy_models(c, h.url, folders)
+                lines.append(f"  {label} ({len(names)}): {_short(names)}")
+            samplers, schedulers = await comfy_samplers(c, h.url)
+            if samplers:
+                lines.append(f"  Samplers: {_short(samplers, 50)}")
+                lines.append(f"  Schedulers: {_short(schedulers)}")
+            out.append("\n".join(lines))
+    out.append("Use these exact names in generate_image (loras: [{name, strength}], sampler, scheduler). "
+               "Workflow templates: list_workflows.")
+    return "\n".join(out)
+
+
+# ------------------------------------------------------------------ changing any workflow: sampler settings, LoRAs
+MODEL_LOADERS = {"UNETLoader", "CheckpointLoaderSimple", "CheckpointLoader", "UnetLoaderGGUF", "UNETLoaderGGUF",
+                 "ImageOnlyCheckpointLoader", "DiffusersLoader"}
+LOADERS_WITH_CLIP = {"CheckpointLoaderSimple", "CheckpointLoader"}     # outputs: MODEL 0, CLIP 1, VAE 2
+SAMPLER_INPUTS = {"KSampler": ("sampler_name", "scheduler", "cfg"), "KSamplerAdvanced": ("sampler_name", "scheduler", "cfg"),
+                  "KSamplerSelect": ("sampler_name", None, None), "BasicScheduler": (None, "scheduler", None),
+                  "CFGGuider": (None, None, "cfg")}
+
+
+def set_sampler(workflow: dict, sampler: str | None = None, scheduler: str | None = None, cfg: float | None = None) -> None:
+    """Set the sampler, scheduler and CFG on every sampler node of a workflow, whatever its template says."""
+    for want, idx, what in ((sampler, 0, "sampler"), (scheduler, 1, "scheduler"), (cfg, 2, "cfg")):
+        if want is None:
+            continue
+        hit = False
+        for node in workflow.values():
+            key = SAMPLER_INPUTS.get(node.get("class_type", ""), (None, None, None))[idx]
+            if key:
+                node.setdefault("inputs", {})[key] = want
+                hit = True
+        if not hit:
+            raise ToolError(f"This workflow has no node that takes a {what}, so it can't be set.")
+
+
+def _consumers(workflow: dict, src: str, out: int) -> list[tuple[dict, str]]:
+    return [(node["inputs"], key) for node in workflow.values() for key, v in (node.get("inputs") or {}).items()
+            if isinstance(v, list) and len(v) == 2 and str(v[0]) == src and v[1] == out]
+
+
+def add_loras(workflow: dict, loras: list[dict]) -> None:
+    """Put LoRA loaders right after each model loader, for any workflow. A checkpoint whose CLIP feeds the prompt gets
+    LoraLoader (model and CLIP); a separate diffusion model gets LoraLoaderModelOnly."""
+    sources = [(nid, 0) for nid, n in workflow.items() if n.get("class_type") in MODEL_LOADERS]
+    if not sources:     # unknown loader: patch the model where the samplers take it
+        links = {(str(n["inputs"]["model"][0]), n["inputs"]["model"][1]) for n in workflow.values()
+                 if n.get("class_type") in SAMPLER_INPUTS and isinstance((n.get("inputs") or {}).get("model"), list)}
+        sources = sorted(links)
+    if not sources:
+        raise ToolError("Couldn't find where this workflow loads its model, so LoRAs can't be added to it.")
+    ids = iter(str(i) for i in range(1000, 100000) if str(i) not in workflow)
+    for src, out in sources:
+        model_users = _consumers(workflow, src, out)
+        with_clip = workflow[src].get("class_type") in LOADERS_WITH_CLIP if src in workflow else False
+        clip_users = _consumers(workflow, src, 1) if with_clip else []
+        model, clip = [src, out], [src, 1]
+        for lora in loras:
+            nid = next(ids)
+            strength = float(lora.get("strength", 1.0))
+            if clip_users:
+                workflow[nid] = {"class_type": "LoraLoader", "inputs": {
+                    "lora_name": lora["name"], "strength_model": strength, "strength_clip": strength, "model": model, "clip": clip}}
+                clip = [nid, 1]
+            else:
+                workflow[nid] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+                    "lora_name": lora["name"], "strength_model": strength, "model": model}}
+            model = [nid, 0]
+        for inputs, key in model_users:
+            inputs[key] = model
+        for inputs, key in clip_users:
+            inputs[key] = clip
+
+
+async def check_image_args(hosts: list, args: dict) -> tuple[list, list[dict]]:
+    """Which ComfyUI machines have the asked-for LoRAs, sampler and scheduler, with the LoRAs' exact file names.
+    Raises a ToolError naming what is installed when none has them."""
+    loras = args.get("loras") or []
+    if isinstance(loras, (str, dict)):
+        loras = [loras]
+    loras = [{"name": x} if isinstance(x, str) else dict(x) for x in loras]
+    for x in loras:
+        if not x.get("name"):
+            raise ToolError("Each LoRA needs a name, e.g. loras: [{\"name\": \"my_style.safetensors\", \"strength\": 0.8}].")
+        try:
+            x["strength"] = float(x.get("strength", 1.0))
+        except (TypeError, ValueError):
+            raise ToolError(f"LoRA strength must be a number, got {x.get('strength')!r}.")
+    if not loras and not args.get("sampler") and not args.get("scheduler"):
+        return hosts, loras
+    ok, why, resolved = [], [], loras
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as c:
+        for h in hosts:
+            problems = []
+            if loras:
+                have = await comfy_models(c, h.url, ["loras"])
+                fixed = []
+                for x in loras:
+                    name = resolve_name(x["name"], have)
+                    if name is None:
+                        problems.append(f"LoRA '{x['name']}' isn't installed on ComfyUI ({h.name}). "
+                                        f"Installed LoRAs: {_short(have)}.")
+                    else:
+                        fixed.append({**x, "name": name})
+            if args.get("sampler") or args.get("scheduler"):
+                samplers, schedulers = await comfy_samplers(c, h.url)
+                if args.get("sampler") and samplers and args["sampler"] not in samplers:
+                    problems.append(f"Sampler '{args['sampler']}' isn't available. Samplers: {_short(samplers, 50)}.")
+                if args.get("scheduler") and schedulers and args["scheduler"] not in schedulers:
+                    problems.append(f"Scheduler '{args['scheduler']}' isn't available. Schedulers: {_short(schedulers)}.")
+            if problems:
+                why += problems
+            else:
+                ok.append(h)
+                if loras:
+                    resolved = fixed
+    if not ok:
+        raise ToolError(" ".join(dict.fromkeys(why)) + (" Use list_image_models to see what's installed. To use a LoRA "
+                        "that isn't installed, ask your boss to approve downloading it (name the exact file and where "
+                        "it comes from)." if loras else ""))
+    return ok, resolved
 
 
 @ctool("list_workflows", "List the ComfyUI workflow templates available to generate_image.")
@@ -79,7 +306,14 @@ async def list_workflows(rt, args):
        {"prompt": S("Positive prompt describing the image."), "output_path": S("Where to save, e.g. 'art/hero.png'."),
         "negative_prompt": S("Things to avoid."), "width": I("Pixels. Default 1024."), "height": I("Pixels. Default 1024."),
         "steps": I("Sampler steps. Default 25."), "seed": I("Seed; random if omitted."),
-        "workflow": S("Workflow template file name from list_workflows. Default: the configured default.")},
+        "workflow": S("Workflow template file name from list_workflows. Default: the configured default."),
+        "sampler": S("Optional sampler, e.g. euler, er_sde, dpmpp_2m. Default: the workflow's."),
+        "scheduler": S("Optional scheduler, e.g. simple, normal, karras. Default: the workflow's."),
+        "cfg": {"type": "number", "description": "Optional CFG scale. Default: the workflow's (turbo models want about 1)."},
+        "loras": {"type": "array", "description": "Optional LoRAs to apply, from list_image_models.",
+                  "items": {"type": "object", "properties": {"name": S("LoRA file name."),
+                                                             "strength": {"type": "number", "description": "Default 1.0."}},
+                            "required": ["name"]}}},
        ["prompt", "output_path"])
 async def generate_image(rt, args):
     cc = rt.cfg["comfyui"]
@@ -93,12 +327,24 @@ async def generate_image(rt, args):
         "steps": int(args.get("steps", 25)), "seed": int(args.get("seed", random.randint(1, 2**31 - 1))),
         "checkpoint": cc["checkpoint"],
     }
+    for k in ("sampler", "scheduler"):
+        if args.get(k):
+            values[k] = str(args[k])
+    if args.get("cfg") is not None:
+        try:
+            values["cfg"] = float(args["cfg"])
+        except (TypeError, ValueError):
+            raise ToolError(f"cfg must be a number, got {args['cfg']!r}.")
     workflow = render_workflow(wf_path.read_text(encoding="utf-8"), values)
     pool = rt.org.compute
     # Fail in seconds, before the GPU is cleared for this job, when ComfyUI is down or broken.
     ready, why = await pool.comfyui_ready(cc.get("host"))
     if not ready:
         raise ToolError(why or "No ComfyUI machine is reachable.")
+    ready, loras = await check_image_args(ready, args)
+    set_sampler(workflow, values.get("sampler"), values.get("scheduler"), values.get("cfg"))
+    if loras:
+        add_loras(workflow, loras)
     not_ready = {h.name for h in pool.candidates("comfyui", pin=cc.get("host"))} - {h.name for h in ready}
     try:
         async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt)) as host:

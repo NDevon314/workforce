@@ -240,3 +240,151 @@ def test_web_tools(tmp_path, monkeypatch):
         assert False
     except ToolError:
         pass
+
+
+# ------------------------------------------------------------------ image models, LoRAs and sampler settings
+from pathlib import Path
+
+import pytest
+
+from workforce.tools.base import ToolError
+
+WORKFLOWS = Path(__file__).resolve().parent.parent / "workforce" / "workflows"
+
+
+class FakeComfy:
+    """A ComfyUI with Krea 2 Turbo and two LoRAs installed. Records the workflow it is sent."""
+
+    def __init__(self):
+        self.posted: dict = {}
+        self.paths: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        self.paths.append(p)
+        if p == "/system_stats":
+            return httpx.Response(200, json={"devices": [{"name": "AMD Radeon RX 9070 XT"}]})
+        if p == "/models/loras":
+            return httpx.Response(200, json=["styles/coloring_book.safetensors", "pixel_art_v2.safetensors"])
+        if p == "/models/diffusion_models":
+            return httpx.Response(200, json=["krea2_turbo_fp8_scaled.safetensors"])
+        if p == "/models/text_encoders":
+            return httpx.Response(200, json=["qwen3vl_4b_fp8_scaled.safetensors"])
+        if p == "/models/vae":
+            return httpx.Response(200, json=["qwen_image_vae.safetensors"])
+        if p == "/models/checkpoints":
+            return httpx.Response(200, json=[])
+        if p == "/object_info/KSampler":
+            return httpx.Response(200, json={"KSampler": {"input": {"required": {
+                "sampler_name": [["euler", "er_sde", "dpmpp_2m"]], "scheduler": ["COMBO", {"options": ["simple", "karras"]}]}}}})
+        if p == "/prompt":
+            self.posted.update(json.loads(request.content))
+            return httpx.Response(200, json={"prompt_id": "p1"})
+        if p == "/history/p1":
+            return httpx.Response(200, json={"p1": {"status": {"status_str": "success"},
+                                                    "outputs": {"9": {"images": [{"filename": "a.png", "type": "output"}]}}}})
+        if p == "/view":
+            return httpx.Response(200, content=b"\x89PNG")
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def comfy(monkeypatch):
+    fake = FakeComfy()
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(fake.handler), **kw))
+    return fake
+
+
+def _image_rt(tmp_path, workflow="krea2_turbo.json"):
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["comfyui"]["default_workflow"] = workflow
+    cfg["ollama"]["enabled"] = False
+    org = Org(cfg)
+    rt = type("RT", (), {})()
+    rt.org, rt.cfg = org, cfg
+    rt.note_activity = rt.note_wait = rt.touch = lambda *a: None
+    return rt
+
+
+def _krea(**values):
+    base = {"prompt": "a fox", "negative": "", "width": 1024, "height": 1024, "steps": 25, "seed": 1, "checkpoint": "x"}
+    return media.render_workflow((WORKFLOWS / "krea2_turbo.json").read_text(encoding="utf-8"), {**base, **values})
+
+
+def test_template_defaults_keep_old_workflows_working():
+    wf = _krea()
+    ks = wf["8"]["inputs"]
+    assert (ks["sampler_name"], ks["scheduler"], ks["cfg"], ks["steps"]) == ("er_sde", "simple", 1.0, 8)
+    wf = _krea(sampler="dpmpp_2m", cfg=3.5)
+    assert wf["8"]["inputs"]["sampler_name"] == "dpmpp_2m" and wf["8"]["inputs"]["cfg"] == 3.5
+    assert media.render_workflow('{"a": "{{x}}", "b": "pre {{y|z}} post", "c": "{{n|2}}"}', {"x": 5}) == {"a": 5, "b": "pre z post", "c": 2}
+    assert media.render_workflow('{"a": "{{unknown}}"}', {}) == {"a": "{{unknown}}"}
+
+
+def test_loras_go_after_the_model_loader_in_any_workflow():
+    wf = _krea()
+    media.add_loras(wf, [{"name": "a.safetensors", "strength": 0.7}, {"name": "b.safetensors", "strength": 1.0}])
+    loras = {k: n for k, n in wf.items() if n["class_type"] == "LoraLoaderModelOnly"}
+    first = next(k for k, n in loras.items() if n["inputs"]["model"] == ["1", 0])
+    second = next(k for k, n in loras.items() if n["inputs"]["model"] == [first, 0])
+    assert loras[first]["inputs"]["strength_model"] == 0.7 and loras[second]["inputs"]["lora_name"] == "b.safetensors"
+    assert wf["8"]["inputs"]["model"] == [second, 0]
+
+    sd = media.render_workflow((WORKFLOWS / "txt2img.json").read_text(encoding="utf-8"),
+                               {"prompt": "p", "negative": "n", "width": 512, "height": 512, "steps": 20, "seed": 1, "checkpoint": "sd.safetensors"})
+    media.add_loras(sd, [{"name": "a.safetensors", "strength": 0.5}])
+    lora_id, lora = next((k, n) for k, n in sd.items() if n["class_type"] == "LoraLoader")
+    assert lora["inputs"]["model"] == ["4", 0] and lora["inputs"]["clip"] == ["4", 1] and lora["inputs"]["strength_clip"] == 0.5
+    assert sd["3"]["inputs"]["model"] == [lora_id, 0]
+    assert sd["6"]["inputs"]["clip"] == [lora_id, 1] and sd["7"]["inputs"]["clip"] == [lora_id, 1]
+    assert sd["8"]["inputs"]["vae"] == ["4", 2], "the VAE still comes from the checkpoint"
+
+
+def test_generate_image_with_loras_and_sampler(tmp_path, comfy):
+    async def go():
+        rt = _image_rt(tmp_path)
+        out = await media.generate_image(rt, {"prompt": "a fox to colour in", "output_path": "fox.png", "sampler": "euler",
+                                              "scheduler": "karras", "cfg": 2,
+                                              "loras": [{"name": "coloring_book", "strength": 0.8}]})
+        assert "fox.png" in out
+        wf = comfy.posted["prompt"]
+        lora_id, lora = next((k, n) for k, n in wf.items() if n["class_type"] == "LoraLoaderModelOnly")
+        assert lora["inputs"]["lora_name"] == "styles/coloring_book.safetensors", "matched by name without folder or extension"
+        assert lora["inputs"]["strength_model"] == 0.8 and lora["inputs"]["model"] == ["1", 0]
+        ks = wf["8"]["inputs"]
+        assert ks["model"] == [lora_id, 0] and (ks["sampler_name"], ks["scheduler"], ks["cfg"]) == ("euler", "karras", 2.0)
+
+        comfy.posted.clear()
+        await media.generate_image(rt, {"prompt": "plain", "output_path": "plain.png"})   # no new args: as before
+        ks = comfy.posted["prompt"]["8"]["inputs"]
+        assert ks["model"] == ["1", 0] and (ks["sampler_name"], ks["cfg"]) == ("er_sde", 1.0)
+    run(go())
+
+
+def test_missing_lora_or_sampler_is_a_clear_error(tmp_path, comfy):
+    async def go():
+        rt = _image_rt(tmp_path)
+        with pytest.raises(ToolError) as e:
+            await media.generate_image(rt, {"prompt": "x", "output_path": "x.png", "loras": [{"name": "colouring-book-lora"}]})
+        msg = str(e.value)
+        assert "colouring-book-lora" in msg and "styles/coloring_book.safetensors" in msg and "pixel_art_v2" in msg
+        assert "approve" in msg
+        with pytest.raises(ToolError, match="Samplers: euler, er_sde, dpmpp_2m"):
+            await media.generate_image(rt, {"prompt": "x", "output_path": "x.png", "sampler": "magic"})
+        assert "/prompt" not in comfy.paths, "nothing is rendered when the arguments are wrong"
+    run(go())
+
+
+def test_list_image_models(tmp_path, comfy):
+    async def go():
+        rt = _image_rt(tmp_path)
+        out = await media.list_image_models(rt, {})
+        assert "LoRAs (2): styles/coloring_book.safetensors, pixel_art_v2.safetensors" in out
+        assert "Diffusion models (1): krea2_turbo_fp8_scaled.safetensors" in out
+        assert "Checkpoints (0): none" in out and "Text encoders (1)" in out and "VAEs (1)" in out
+        assert "Samplers: euler, er_sde, dpmpp_2m" in out and "Schedulers: simple, karras" in out
+        assert len(out) < 1500
+        with pytest.raises(ToolError):
+            await media.list_image_models(rt, {"host": "nope"})
+    run(go())

@@ -70,7 +70,9 @@ def leader_system(org: "Org", a: "Agent") -> str:
     if org.cfg["ollama"].get("enabled"):
         tools_note += "- Workers can call free local Ollama models (ask_local_model) for bulk drafting.\n"
     if org.cfg["comfyui"].get("enabled"):
-        tools_note += "- Workers can generate images with ComfyUI (generate_image).\n"
+        tools_note += ("- Workers can generate images with ComfyUI (generate_image). Before planning art that depends on a "
+                       "particular LoRA or model, check it's installed (list_image_models). If it isn't, ask your boss to "
+                       "approve downloading it, naming the exact file and where it comes from.\n")
     if org.cfg["tools"].get("allow_shell"):
         tools_note += "- Workers can run shell commands in the workspace.\n"
     if org.cfg.get("web", {}).get("enabled", True):
@@ -190,7 +192,9 @@ def worker_system(org: "Org", a: "Agent") -> str:
         extras.append("- This computer runs Windows: run_command uses cmd.exe, so use Windows commands "
                       "(dir, type, copy, python, git), not bash.")
     if org.cfg["comfyui"].get("enabled"):
-        extras.append("- For images, use generate_image (ComfyUI). Write rich visual prompts and save under your department's folder.")
+        extras.append("- For images, use generate_image (ComfyUI). Write rich visual prompts and save under your department's folder. "
+                      "Before planning art that depends on a LoRA or model, call list_image_models. If what you need isn't "
+                      "installed, ask your manager to approve downloading it, naming the exact file and where it comes from.")
     return f"""You are {a.name}, {a.title}: a hands-on WORKER in {_company(org)}.
 Your manager: {boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. {('Their charter: ' + boss.specialty) if boss and boss.specialty else ''}
 Your specialty: {a.specialty or a.title}
