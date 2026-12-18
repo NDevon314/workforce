@@ -242,24 +242,34 @@ def run_all(root: Path, checks: list[dict]) -> list[dict]:
     return [run_check(Path(root), c) for c in checks]
 
 
+def sent_back(t) -> int:
+    """Times the task was sent back: done-check send-backs plus the one-time guardrail send-back."""
+    return int(getattr(t, "bounces", 0) or 0) + (1 if getattr(t, "guard_bounced", False) else 0)
+
+
+def _capped(lines: list[str], n: int = 5) -> list[str]:
+    return lines[:n] + ([f"- +{len(lines) - n} more"] if len(lines) > n else [])
+
+
 def task_note(t) -> str:
     """What the assignee is told: the checks that decide 'done', and why it was sent back, if it was (failed done
-    checks, or guardrail findings in the customer-facing files it touched)."""
+    checks, or blocked words it added to customer-facing files)."""
     failed = [r for r in (t.check_results or []) if not r["ok"]]
-    if not getattr(t, "done_checks", None) and not (t.bounces and failed):
+    n = sent_back(t)
+    if not getattr(t, "done_checks", None) and not (n and failed):
         return ""
     lines = []
     if t.done_checks:
         lines = ["## Definition of done (checked automatically when you finish)"]
         lines += [f"- {describe(c)}" for c in t.done_checks]
-    if t.bounces and failed:
-        lines.append(f"\nSENT BACK ({t.bounces}x): you reported success but these checks failed:")
-        lines += [f"- {r['label']}: {r['detail']}" for r in failed]
+    if n and failed:
+        lines.append(f"\nSENT BACK ({n}x): you reported success but these checks failed:")
+        lines += _capped([f"- {r['label']}: {r['detail']}" for r in failed])
         if t.result:
             from .models import quoted
             lines.append("Your report was:\n" + quoted(t.result, 600))
         if any(r.get("guardrail") for r in failed):
-            lines.append("Guardrail findings: rewrite that text in the files. If one is a false alarm (the insect, not "
-                         "the brand) or the boss allowed it, say so in your report and finish again.")
+            lines.append("Guardrail findings: you added words the boss blocks in customer-facing files. Rewrite that "
+                         "text. If one is a false alarm or the boss allowed it, say so in your report and finish again.")
         lines.append("Fix them (the files must really exist in the workspace), then finish again.")
     return "\n".join(lines).strip()

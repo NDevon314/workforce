@@ -36,7 +36,8 @@ MAX_FILES = 20000                      # files walked per workspace
 MAX_CACHE_TEXT = 64 * 1024 ** 2        # total text kept per workspace
 WALK_EVERY_S = 3.0
 SNIPPET = 180
-SKIP_DIRS = {".git", ".workforce", "node_modules", ".venv", "venv", "__pycache__", ".hg", ".svn"}
+SKIP_DIRS = {".git", ".workforce", "node_modules", ".venv", "venv", "__pycache__", ".hg", ".svn",
+             ".ssh", ".aws", ".gnupg", ".claude", ".kube", ".docker"}   # never index credentials or agent settings
 _BINARY_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".pdf", ".zip", ".gz", ".7z", ".rar", ".exe",
                ".dll", ".bin", ".mp3", ".wav", ".ogg", ".mp4", ".mov", ".webm", ".safetensors", ".ckpt", ".pt",
                ".onnx", ".woff", ".woff2", ".ttf", ".otf", ".psd", ".so", ".pyc", ".sqlite", ".db"}

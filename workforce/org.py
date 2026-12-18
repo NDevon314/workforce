@@ -623,6 +623,11 @@ class Org:
         a.task_steps = a.progress_step = 0
         a.progress_seen, a.runaway = 0, ""
         a.ctx_tokens, a.ctx_pct, a.ctx_alerted = 0, 0.0, False
+        if a.kind == "worker":   # what the customer-facing files looked like before (guardrails: only blame what's added)
+            try:
+                guardrails.snapshot_start(self, t)
+            except Exception as e:   # noqa: BLE001 - a snapshot problem never stops the work
+                self._feed("alert", f"Guardrail snapshot for {t.id} failed: {type(e).__name__}: {e}", from_id="system")
         self.log(a, "system", f"Started {t.id} \"{t.title}\"")
         self.emit_task(t)
         self.emit_agent(a)
@@ -641,21 +646,30 @@ class Org:
             if t.done_checks:   # definition of done: the files must really be there
                 t.check_results = donechecks.run_all(self.root, t.done_checks)
                 failed = [r for r in t.check_results if not r["ok"]]
-            # Output guardrails: risky words in the customer-facing files it touched send it back once.
-            guard = self._guard_check(t)
-            if guard and not t.guard_bounced:
+            # Output guardrails: blocked words this task added to customer-facing files send it back, once (its own
+            # one-time send-back, not counted against done_check_bounces). Warn findings, and anything that can't
+            # be pinned on this task, go to the leader with the result.
+            g_back, g_tell = self._guard_check(t)
+            limit = int(self.cfg["limits"].get("done_check_bounces", 2))
+            if g_back and not t.guard_bounced:
                 t.guard_bounced = True
-                t.check_results = [*(t.check_results if t.done_checks else []), *guard]
-                return self._bounce(t, result, failed + guard)
-            if failed and t.bounces < int(self.cfg["limits"].get("done_check_bounces", 2)):
+                t.check_results = [*(t.check_results if t.done_checks else []), *g_back]
+                return self._bounce(t, result, failed + g_back, count=bool(failed) and t.bounces < limit)
+            if failed and t.bounces < limit:
                 return self._bounce(t, result, failed)
             if failed:   # sent back too often: it goes to the leader as a failure, with the reasons
                 ok = False
                 result = (f"Definition of done not met after {t.bounces} send-back(s). Failed checks:\n"
-                          + "\n".join(f"- {r['label']}: {r['detail']}" for r in failed) + f"\n\nTheir report:\n{result}")
-            if guard:     # already sent back once for these: the leader decides
-                result += ("\n\nGuardrail findings still in the files (sent back once already; check them, or ask the "
-                           "boss for an exception):\n" + "\n".join(f"- {r['label']}: {r['detail']}" for r in guard[:10]))
+                          + "\n".join(guardrails.capped([f"- {r['label']}: {r['detail']}" for r in failed]))
+                          + f"\n\nTheir report:\n{result}")
+            left = g_back + g_tell
+            if left or t.guard_bounced:   # the task card shows what's still there
+                t.check_results = [*(t.check_results if t.done_checks else []), *left]
+            if left:      # for the leader to decide: rewrite, or ask the boss for an exception
+                head = ("Guardrail findings in text this task added (blocked ones were sent back once already)"
+                        if g_back else "Guardrail notes on text this task added")
+                result += (f"\n\n{head}; check them, or ask the boss for an exception:\n"
+                           + "\n".join(guardrails.capped([f"- {r['label']}: {r['detail']}" for r in left])))
         if why and t.retries < int(self.cfg["limits"].get("infra_max_retries", 3)):
             return self._block(t, result, why)
         recovered, recovery_note = (False, "") if ok or why else \
@@ -665,6 +679,7 @@ class Org:
         t.status = "done" if ok else "failed"
         t.result = result
         t.infra, t.infra_service = (why[1], why[0]) if why else ("", "")
+        guardrails.forget(self, t.id)
         t.updated_ts = time.time()
         a = self.agents.get(t.assignee_id or "")
         if a:
@@ -694,20 +709,24 @@ class Org:
             pip.after_task(self, a, t, ok)
         return t
 
-    def _guard_check(self, t: Task) -> list[dict]:
-        """Guardrail findings in the customer-facing files this task touched. Never stops the task on its own error."""
+    def _guard_check(self, t: Task) -> tuple[list[dict], list[dict]]:
+        """(send back, tell the leader): guardrail findings in what this task added. Never stops the task on its own
+        error."""
         try:
             return guardrails.task_check(self, t)
         except Exception as e:   # noqa: BLE001 - a scan problem must not lose the work
             self._feed("alert", f"Guardrail check on {t.id} failed: {type(e).__name__}: {e}", from_id="system")
-            return []
+            return [], []
 
-    def _bounce(self, t: Task, result: str, failed: list[dict]) -> Task:
-        """The assignee said done but a done check failed: give the task straight back to them, with the reasons."""
-        t.bounces += 1
+    def _bounce(self, t: Task, result: str, failed: list[dict], count: bool = True) -> Task:
+        """The assignee said done but a done check failed: give the task straight back to them, with the reasons.
+        count: False for the one-time guardrail send-back, which doesn't use up a done-check send-back."""
+        if count:
+            t.bounces += 1
         t.result = result
         t.updated_ts = time.time()
-        reasons = "; ".join(f"{r['label']} ({r['detail']})" for r in failed)
+        n = donechecks.sent_back(t)
+        reasons = "; ".join(guardrails.capped([f"{r['label']} ({r['detail']})" for r in failed]))
         what = " and ".join(x for x, on in (("its done checks failed", any(not r.get("guardrail") for r in failed)),
                                             ("guardrails found risky text", any(r.get("guardrail") for r in failed))) if on)
         a = self.agents.get(t.assignee_id or "")
@@ -716,7 +735,7 @@ class Org:
                 a.current_task_id = None
             if t.id in a.queue:
                 a.queue.remove(t.id)
-            self.log(a, "system", f"SENT BACK {t.id} \"{t.title}\" ({t.bounces}x): definition of done not met: {reasons}")
+            self.log(a, "system", f"SENT BACK {t.id} \"{t.title}\" ({n}x): definition of done not met: {reasons}")
             if a.kind == "worker":
                 t.status = "queued"
                 a.queue.insert(0, t.id)
@@ -732,7 +751,7 @@ class Org:
         who = a.name if a else "Someone"
         self.notify(t.assigned_by, {"kind": "system", "ref": t.id, "from": t.assignee_id or "system",
                                     "text": f"{who} reported {t.id} \"{t.title}\" done, but {what}, so it went back "
-                                            f"to them ({t.bounces}x): {reasons}"}, wake=False)
+                                            f"to them ({n}x): {reasons}"}, wake=False)
         return t
 
     # ------------------------------------------------------------------ infrastructure: blocked tasks and retries
@@ -845,6 +864,7 @@ class Org:
         t.status = "cancelled"
         t.result = f"Cancelled by {self.name_of(by)}: {reason}"
         t.updated_ts = time.time()
+        guardrails.forget(self, t.id)
         self.emit_task(t)
         self.audit(by, "cancel_task", t.id, {"reason": reason, "assignee_id": t.assignee_id}, task_id=t.id)
         a = self.agents.get(t.assignee_id or "")
@@ -895,6 +915,7 @@ class Org:
         t.result, t.run_tier = "", ""      # a stronger tier picked by automatic recovery was for the old assignee
         t.bounces = 0   # a new person gets the full number of send-backs
         t.guard_bounced = False
+        guardrails.forget(self, t.id)   # the new person is answerable from their own start, not the last person's
         self._deliver(t, new)
         self.audit(by, "reassign_task", t.id, {"before": old.id if old else None, "after": new.id}, task_id=t.id)
         return t

@@ -47,8 +47,9 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
   files. OpenClaw and Hermes run their own tools, so gates don't reach inside them.
 - **Output guardrails.** Customer-facing files (`site/`, `storefront/`, listings, `.html` pages) are checked for
   trademarks, unproven claims, personal data and leftover placeholders when an agent writes them with `write_file` or
-  `edit_file` (warn: a note; block: the write is refused) and when its task finishes (sent back once). They're a safety
-  net, not a lawyer: words only, no images, and a worker with shell or Claude Code can write files the write check
+  `edit_file` (warn: a note; block: the write is refused) and when its task finishes (blocked words it added send it
+  back once). A broken or slow rule is skipped and never stops a write; custom regexes that could backtrack forever
+  are refused when saved. They're a safety net, not a lawyer: words only, no images, and a worker with shell or Claude Code can write files the write check
   doesn't see until the task ends. Phone numbers and emails found are never sent anywhere; they're only shown to the
   agent and to you. See [Guardrails](features.md#guardrails).
 - Ollama and ComfyUI on a second machine are unauthenticated. Expose them to your LAN only.

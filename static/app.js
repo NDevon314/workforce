@@ -639,7 +639,8 @@ function doneChecks(t, full) {
   const passed = rs.slice(0, cs.length).filter((r) => r.ok).length;
   const sum = !cs.length ? "" : rs.length ? `Done checks: ${passed}/${cs.length} passed` : `Done checks: ${cs.length} not run yet`;
   const gsum = guard.length ? `<span class="gwarn" title="Risky words in customer-facing files it wrote">⚠ ${guard.length} guardrail finding${guard.length > 1 ? "s" : ""}</span>` : "";
-  const head = `<div class="tm dchk">${[sum, gsum].filter(Boolean).join(" · ")}${t.bounces ? ` · sent back ${t.bounces}×` : ""}</div>`;
+  const sent = (t.bounces || 0) + (t.guard_bounced ? 1 : 0);
+  const head = `<div class="tm dchk">${[sum, gsum].filter(Boolean).join(" · ")}${sent ? ` · sent back ${sent}×` : ""}</div>`;
   if (!full) return head;
   const grows = guard.map((r) => `<li class="bad"><span class="ic">⚠</span> ${esc(r.label)} <span class="muted">(${esc(r.detail)})</span></li>`).join("");
   return head + `<ul class="dchecks">${grows}${cs.map((c, i) => {

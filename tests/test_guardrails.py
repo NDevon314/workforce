@@ -142,45 +142,116 @@ async def _started(tmp_path):
     return org, ceo, w
 
 
-def test_findings_send_the_task_back_once(tmp_path):
+def _restart(org, w, t):
+    w.queue.remove(t.id)
+    org.start_task(t, w)
+
+
+def test_blocked_words_it_added_send_the_task_back_once(tmp_path):
     async def go():
         org, ceo, w = await _started(tmp_path)
-        t = org.assign(by=ceo.id, assignee_id=w.id, title="Shop page", instructions="Write it")
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Shop page", instructions="Write it",
+                       done_checks=[{"exists": "storefront/about.md"}])
         org.start_task(t, w)
         await write_file(_rt(org, w, t), {"path": "storefront/about.md", "content": "Call [PHONE NUMBER] today"})
+        (org.root / "storefront/about.md").write_text("Paw Patrol fans! Call [PHONE NUMBER]", encoding="utf-8")
         org.complete(t.id, by=w.id, result="Page done", ok=True)
-        assert t.status == "queued" and t.guard_bounced and t.bounces == 1 and w.queue[0] == t.id
-        assert any(r.get("guardrail") and "storefront/about.md" in r["label"] for r in t.check_results)
+        assert t.status == "queued" and t.guard_bounced and w.queue[0] == t.id
+        assert t.bounces == 0, "the guardrail send-back doesn't use up a done-check send-back"
+        rows = [r for r in t.check_results if r.get("guardrail")]
+        assert [r["severity"] for r in rows] == ["block"] and "Paw Patrol" in rows[0]["detail"]
         msg = prompts.worker_task_message(org, w, t)
-        assert "SENT BACK (1x)" in msg and "[PHONE NUMBER]" in msg and "Guardrail findings" in msg
+        assert "SENT BACK (1x)" in msg and "Paw Patrol" in msg and "Guardrail findings" in msg
         assert any("guardrails found risky text" in e["text"] for e in ceo.inbox)
 
-        w.queue.remove(t.id)
-        org.start_task(t, w)
-        org.complete(t.id, by=w.id, result="It's a real number now? No: left it", ok=True)
+        _restart(org, w, t)
+        org.complete(t.id, by=w.id, result="Left it: we're licensed", ok=True)
         assert t.status == "done", "sent back only once"
-        assert "Guardrail findings still in the files" in t.result
-
-        t2 = org.assign(by=ceo.id, assignee_id=w.id, title="Notes", instructions="Internal notes")
-        w.queue.remove(t2.id)
-        org.start_task(t2, w)
-        await write_file(_rt(org, w, t2), {"path": "notes/todo.md", "content": "TODO: Paw Patrol idea"})
-        org.complete(t2.id, by=w.id, result="ok", ok=True)
-        assert t2.status == "done" and not t2.guard_bounced       # not a customer-facing file
+        assert "Guardrail findings in text this task added" in t.result and "[PHONE NUMBER]" in t.result
+        assert not (org.meta / "guard" / f"pre_{t.id}.json").exists(), "closed tasks drop their pre-images"
         await org.stop()
     run(go())
 
 
-def test_files_written_outside_the_tools_are_checked(tmp_path):
-    """Claude Code workers and shell commands write files directly: recently changed customer-facing files count."""
+def test_warn_findings_go_to_the_leader_without_a_bounce(tmp_path):
+    async def go():
+        org, ceo, w = await _started(tmp_path)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Listing", instructions="Write it")
+        org.start_task(t, w)
+        await write_file(_rt(org, w, t), {"path": "listing.md", "content": "Satisfaction guaranteed. TODO price"})
+        org.complete(t.id, by=w.id, result="Done", ok=True)
+        assert t.status == "done" and not t.guard_bounced
+        assert "Guardrail notes on text this task added" in t.result
+        done = next(e for e in ceo.inbox if e["kind"] == "task_done")
+        assert "TODO" in done["text"]
+        await org.stop()
+    run(go())
+
+
+def test_text_that_was_already_there_isnt_blamed(tmp_path):
+    async def go():
+        org, ceo, w = await _started(tmp_path)
+        (org.root / "site").mkdir()
+        (org.root / "site/index.html").write_text("<h1>Disney-style fun</h1>", encoding="utf-8")
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Fix typo", instructions="Fix it")
+        org.start_task(t, w)
+        # write_file over a page that already has a blocked word: not refused for it, and no bounce for it
+        out = await write_file(_rt(org, w, t), {"path": "site/index.html", "content": "<h1>Disney-style fun!</h1>"})
+        assert out.startswith("Wrote") and "Guardrail" not in out
+        org.complete(t.id, by=w.id, result="Fixed", ok=True)
+        assert t.status == "done" and not t.guard_bounced and "Guardrail" not in t.result
+        await org.stop()
+    run(go())
+
+
+def test_files_written_outside_the_tools(tmp_path):
+    """Claude Code workers and shell commands write files directly: compared with the snapshot from the task start."""
+    async def go():
+        org, ceo, w = await _started(tmp_path)
+        (org.root / "site").mkdir()
+        (org.root / "site/old.html").write_text("<p>LEGO compatible</p>", encoding="utf-8")
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Site", instructions="Build it")
+        org.start_task(t, w)
+        (org.root / "site/index.html").write_text("<p>Paw Patrol pups</p>", encoding="utf-8")
+        (org.root / "site/old.html").write_text("<p>LEGO compatible, now bigger</p>", encoding="utf-8")
+        org.complete(t.id, by=w.id, result="Built", ok=True)
+        assert t.status == "queued" and t.guard_bounced
+        labels = " ".join(r["label"] + r["detail"] for r in t.check_results)
+        assert "site/index.html" in labels and "LEGO" not in labels, "only what this task added"
+        await org.stop()
+    run(go())
+
+
+def test_another_busy_worker_means_report_not_bounce(tmp_path):
+    async def go():
+        org, ceo, w = await _started(tmp_path)
+        w2 = org.hire(kind="worker", tier="local", title="Designer", specialty="", parent_id=ceo.id, by="human")
+        org.pause(w2.id)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Site", instructions="Build it")
+        t2 = org.assign(by=ceo.id, assignee_id=w2.id, title="Art", instructions="Draw")
+        org.start_task(t, w)
+        org.start_task(t2, w2)        # someone else is working at the same time
+        (org.root / "site").mkdir()
+        (org.root / "site/index.html").write_text("<p>Paw Patrol pups</p>", encoding="utf-8")
+        org.complete(t.id, by=w.id, result="Built", ok=True)
+        assert t.status == "done" and not t.guard_bounced, "can't tell who wrote it: no bounce"
+        assert "Paw Patrol" in t.result and "not sent back" in t.result
+        await org.stop()
+    run(go())
+
+
+def test_lists_are_capped(tmp_path):
     async def go():
         org, ceo, w = await _started(tmp_path)
         t = org.assign(by=ceo.id, assignee_id=w.id, title="Site", instructions="Build it")
         org.start_task(t, w)
         (org.root / "site").mkdir()
-        (org.root / "site/index.html").write_text("<p>lorem ipsum</p>", encoding="utf-8")
+        words = ["Disney", "Pixar", "Paw Patrol", "LEGO", "Peppa Pig", "Pikachu", "Minecraft", "Nintendo"]
+        (org.root / "site/index.html").write_text("\n".join(words), encoding="utf-8")
         org.complete(t.id, by=w.id, result="Built", ok=True)
-        assert t.status == "queued" and t.guard_bounced
+        msg = prompts.worker_task_message(org, w, t)
+        assert "- +3 more" in msg
+        assert "+3 more" in next(e["text"] for e in ceo.inbox if "went back" in e["text"])
         await org.stop()
     run(go())
 
@@ -257,3 +328,104 @@ def test_gallery_shows_findings(tmp_path):
         rows = {a["path"]: a for a in c.get("/api/artifacts").json()["artifacts"]}
         assert [f["match"] for f in rows["site/index.html"]["findings"]] == ["Best in the world"]
         assert rows["site/about.html"]["findings"] == []
+
+
+# --------------------------------------------------------------------------- review fixes
+def test_ordinary_words_arent_brands(tmp_path):
+    org, *_ = _team(tmp_path)
+    for phrase in ("a tonka bean ice cream", "Tonka beans", "bluey-green tiles", "Bluey-green tiles",
+                   "step-down transformers", "Vision Transformers for upscaling", "hello kitty, come here",
+                   "a mickey mouse operation", "my little pony loves carrots", "the villain's minions",
+                   "hot wheels on the road", "a sesame street food stall", "star wars of the 80s",
+                   "fire up the barbie", "care bears in mind", "adobe houses", "a gigapixel panorama"):
+        assert [h for h in _hits(org, phrase) if h[0] == "block"] == [], phrase
+    for phrase, word in (("Tonka truck colouring", "Tonka"), ("Bluey and Bingo", "Bluey"),
+                         ("Hello Kitty stickers", "Hello Kitty"), ("Hot Wheels cars", "Hot Wheels"),
+                         ("Barbie dream house", "Barbie"), ("Mickey Mouse ears", "Mickey Mouse")):
+        assert ("block", word) in _hits(org, phrase), phrase
+    assert ("warn", "Transformers") in _hits(org, "Transformers toys")       # a note, not a block
+
+
+def test_a_bad_custom_regex_never_breaks_writes(tmp_path):
+    org, ceo, w, t = _team(tmp_path)
+    for bad in (["ok", "x(?i)y"], ["(?P<a>x)", "(?P<a>y)"]):          # fine alone, broken when joined
+        with pytest.raises(guardrails.GuardrailError):
+            guardrails.add_rule(org, name="Bad", patterns=bad)
+    with pytest.raises(guardrails.GuardrailError, match="repeats a repeat"):
+        guardrails.add_rule(org, name="Slow", patterns=[r"(a+)+b"])
+    # A broken rule saved by hand is left out, and a rule that fails at scan time is skipped with one alert.
+    (org.meta / "guardrails.yaml").write_text("rules:\n- name: Hand\n  patterns: ['x(?i)y']\n", encoding="utf-8")
+    assert guardrails.load(org)["rules"] == []
+    monkey = {"name": "Boom", "words": ["boom"], "patterns": [], "globs": ["site/**"], "severity": "block",
+              "why": "", "enabled": True}
+    real = guardrails.rules
+    guardrails.rules = lambda o, s=None: [*real(o, s), {**monkey, "builtin": False, "patterns": ["(?P<a>x)|(?P<a>y)"]}]
+    try:
+        out = run(write_file(_rt(org, w, t), {"path": "site/a.html", "content": "<p>boom</p>"}))
+        assert out.startswith("Wrote")
+        run(write_file(_rt(org, w, t), {"path": "site/b.html", "content": "<p>boom</p>"}))
+    finally:
+        guardrails.rules = real
+    alerts = [f.text for f in org.feed if "Boom" in f.text]
+    assert len(alerts) == 1 and "skipped" in alerts[0]
+
+
+def test_slow_regex_is_refused_when_saved(tmp_path, monkeypatch):
+    org, *_ = _team(tmp_path)
+    monkeypatch.setattr(guardrails, "_too_slow", lambda joined: True)
+    with pytest.raises(guardrails.GuardrailError, match="too slow"):
+        guardrails.add_rule(org, name="Slow", patterns=[r"(?:a|aa)*b"])
+    assert guardrails.add_rule(org, name="Words only", words=["Upscale Pro"])["name"] == "Words only"
+
+
+def test_write_notes_are_short_and_only_new(tmp_path):
+    org, ceo, w, t = _team(tmp_path)
+    rt = _rt(org, w, t)
+    text = "Guaranteed. Number one. Risk-free. FDA. Cures. TODO. lorem ipsum. XXX. jo@gmail.com"
+    out = run(write_file(rt, {"path": "site/x.html", "content": text}))
+    assert "- +" in out and out.count("Why [Claims that need proof]") == 1
+    assert len([ln for ln in out.splitlines() if ln.startswith("- '")]) == guardrails.NOTE_ROWS
+    again = run(write_file(rt, {"path": "site/x.html", "content": text + " More words."}))
+    assert "Guardrail" not in again, "findings already in the file aren't repeated"
+
+
+def test_exception_questions_are_deduped(tmp_path):
+    org, ceo, w, t = _team(tmp_path)
+    run(ask_boss(_rt(org, ceo), {"question": "Licensed", "guardrail_exception": "Bluey"}))
+    run(ask_boss(_rt(org, ceo), {"question": "Licensed, again", "guardrail_exception": "bluey"}))
+    assert len([q for q in org.questions.values() if q.status == "open"]) == 1
+
+
+def test_full_allow_list_still_answers_the_asker(tmp_path, monkeypatch):
+    org, ceo, w, t = _team(tmp_path)
+    run(ask_boss(_rt(org, ceo), {"question": "Licensed", "guardrail_exception": "Bluey"}))
+    q = next(q for q in org.questions.values() if q.status == "open")
+    monkeypatch.setattr(guardrails, "MAX_ALLOW", 0)
+    org.answer(q.id, by="human", answer="A")
+    assert any("couldn't be added" in f.text for f in org.feed)
+    assert any("couldn't be added" in e["text"] for e in ceo.inbox)
+    assert guardrails.load(org)["pending"] == {}
+
+
+def test_walk_skips_links(tmp_path):
+    import os
+    org, *_ = _team(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.html").write_text("Disney", encoding="utf-8")
+    (org.root / "site").mkdir()
+    (org.root / "site/real.html").write_text("Disney", encoding="utf-8")
+    try:
+        os.symlink(outside, org.root / "site" / "linked", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        import subprocess
+        if os.name != "nt" or subprocess.run(["cmd", "/c", "mklink", "/J", str(org.root / "site" / "linked"),
+                                              str(outside)], capture_output=True).returncode:
+            pytest.skip("can't make a link here")
+    rels = [rel for rel, _, _ in guardrails.walk_customer_files(org, guardrails.load(org))]
+    assert rels == ["site/real.html"]
+
+
+def test_search_skips_credential_folders():
+    from workforce import search
+    assert {".ssh", ".aws", ".gnupg", ".claude", ".kube", ".docker"} <= search.SKIP_DIRS

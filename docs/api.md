@@ -247,7 +247,8 @@ title, specialty) and workspace files (names, and the text of text files up to 2
 
 Agents have the same search as the `search_company` tool (`query`, optional `kinds`): the top 10 hits as short lines.
 Each artifact also has `findings`: the [guardrail](#guardrails) findings in the file as it is now (an empty list for
-pictures and for files no rule looks at).
+pictures and for files no rule looks at). They're cached by file size and time. The scan runs off the event loop and
+spends at most about 2 seconds on files it hasn't seen before; the rest (a big PDF, say) show `[]` until a later load.
 
 ## Guardrails
 
@@ -267,7 +268,9 @@ pictures and for files no rule looks at).
   `*.html`). Code files are only checked when a glob names their extension.
 - `auto_allow`: always allowed: the business's name, and the emails and phone numbers in its Brain facts.
 - Built-in rules can only be switched on or off and set to warn or block (400 for anything else, and for deleting
-  them). An unknown rule name is a 404; a bad regex, an empty rule or a duplicate name is a 400.
+  them). An unknown rule name is a 404; an empty rule or a duplicate name is a 400. So is a regex that doesn't compile,
+  doesn't compile together with the rule's other patterns (an unscoped `(?i)` in the middle, a group name used twice),
+  repeats a repeat (`(a+)+`), or takes over 3 s on long test text.
 - `POST /api/guardrails/check` returns `{"findings": [{"rule", "severity", "match", "line", "why", "path", "count"}]}`,
   block findings first. `path` (default `site/index.html`) decides which rules apply.
 - Settings are saved in the business's `.workforce/guardrails.yaml`. Changes are in the audit log (`guardrail_add`,

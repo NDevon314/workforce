@@ -587,15 +587,16 @@ The built-in rules:
 | Rule | Catches | Default |
 |---|---|---|
 | Trademarked characters and toys | Disney, Pixar, Marvel, Paw Patrol, Thomas the Tank Engine, LEGO, Hot Wheels, Bluey, Peppa Pig, John Deere, CAT® and Caterpillar machines, and more | block |
-| Other companies' brands | Nvidia, Topaz, Adobe, iPhone, Crayola, Cricut and similar; Caterpillar with a capital C | warn |
+| Other companies' brands | Nvidia, Topaz, Adobe, iPhone, Crayola, Cricut, Transformers, Minions and similar; Caterpillar with a capital C | warn |
 | Claims that need proof | "guaranteed", "100% satisfaction", "best in the world", "#1", "risk-free" | warn |
 | Medical claims | "FDA", "clinically proven", "cures", "therapeutic" | warn |
 | Personal data | phone numbers, email addresses, street addresses | warn |
 | Placeholders left in | `[PHONE NUMBER]`, `TODO`, `TBD`, lorem ipsum, `XXX`, "insert your name here", `you@example.com` | warn |
 
-Matching is whole words, any case, so "cat" never matches "Caterpillar" and "Disneyland" isn't "Disney". A few brands
-that are also ordinary words only count in their brand form: the topaz gem and the caterpillar insect (lower case)
-are fine, "marvel at" is fine, and CAT counts only as "CAT®".
+Matching is whole words, any case, so "cat" never matches "Caterpillar" and "Disneyland" isn't "Disney". Brands that
+are also ordinary words only count capitalised, and with context where the ordinary phrase is common: "tonka bean",
+"bluey-green", "hello kitty", "a mickey mouse operation", "step-down transformers", the topaz gem and the caterpillar
+insect are all fine; "marvel at" is fine; CAT counts only as "CAT®".
 
 **Which files.** Customer-facing files only: `site/`, `website/`, `storefront/`, `shop/`, `etsy/`, `listings/`, any file
 whose name starts with `listing`, and any `.html` page. PDFs are checked too when pypdf is installed. Code files (`.py`,
@@ -604,14 +605,18 @@ whose name starts with `listing`, and any `.html` page. PDFs are checked too whe
 
 **What happens:**
 - **Warn**: when an agent saves the file with `write_file` or `edit_file`, the save goes through and the agent gets a
-  note: the words, the line, why, and "rewrite unless the boss allowed it".
-- **Block**: the save is refused with the same explanation. An edit is only refused for words it adds, so an old
-  file can still be fixed.
-- **When a task finishes**: if files it touched have findings (warn or block), the task goes back to the worker
-  once, with the findings listed, like a failed [done check](#done-checks-definition-of-done). The second time it
-  finishes it's done, and the findings that are left go to their leader with the result. Files written by Claude
-  Code workers or shell commands count too: any customer-facing file changed since the task was made, unless
-  another task's output claims it.
+  short note (up to 5 findings, each rule's reason once): the words, the line, why, and "rewrite unless the boss
+  allowed it".
+- **Block**: the save is refused with the same explanation.
+- Only what a save **adds** counts. Rewriting or editing a page that already had a flagged word isn't refused or
+  noted again for it, so old files can still be fixed.
+- **When a task finishes**: blocked words the task **added** to customer-facing files send it back to the worker
+  once, with the findings listed, like a failed [done check](#done-checks-definition-of-done) (it doesn't use up one of
+  the done-check send-backs). Warn findings don't send it back: they go to the leader with the result, and so do
+  blocked words still there the second time. "Added" is measured against the file before the task's first save, or,
+  for files written by Claude Code workers or shell commands, against a snapshot taken when the task started. If
+  another worker was busy at the same time (or another task's output claims the file), Workforce can't tell who wrote
+  it, so it tells the leader instead of sending the task back.
 - **Gallery**: an output with findings shows ⚠ and a list of them. **Approve** and **Approve all shown** ask
   "Approve anyway?".
 
@@ -619,7 +624,10 @@ whose name starts with `listing`, and any `.html` page. PDFs are checked too whe
 - Switch each rule on or off, and set it to **warn** or **block**.
 - **Use the built-in rules** switches all the built-in rules off or on at once.
 - **Add a rule**: a name, words or phrases (one per line) and/or a regex, warn or block, why (the agent sees it), and
-  optionally which files (globs). Your rules can be deleted; built-in ones can only be switched off.
+  optionally which files (globs). Your rules can be deleted; built-in ones can only be switched off. A regex is
+  refused if it doesn't work together with the rule's other patterns, repeats a repeat (like `(a+)+`), or takes more
+  than 3 seconds on long test text. A rule that still fails while checking is skipped, with one alert in the feed;
+  it never stops a save.
 - **Allowed words** are never flagged in this business, for example a brand you're licensed to use. The business's
   own name is always allowed, and so are the email addresses and phone numbers in its Brain facts (put your contact
   details there).
@@ -627,7 +635,8 @@ whose name starts with `listing`, and any `.html` page. PDFs are checked too whe
 
 **Exceptions.** A leader can ask you for one with `ask_boss` and `guardrail_exception` (the exact words). It shows in
 Questions as "Guardrail exception: ..." with **A) Allow** and **B) Keep blocked**. Allow adds the words to the allowed
-list; either way the leader is told. Workers ask their manager.
+list; either way the leader is told. Asking again for the same words while the question is open doesn't ask twice.
+If the allowed list is full, the feed says so and the leader is told. Workers ask their manager.
 
 Changes are in the [Audit](#audit) log: `guardrail_add`, `guardrail_edit`, `guardrail_delete`,
 `guardrail_defaults`, `guardrail_allow`, `guardrail_unallow`.

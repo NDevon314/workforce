@@ -98,21 +98,34 @@ def _refuse_claude_settings(rt, p) -> None:
         raise ToolError("Files under .claude/ can't be written while shell commands need the boss's approval.")
 
 
-def _guardrails(rt, p, text: str, before: str | None = None) -> str:
-    """Output guardrails on a customer-facing file: a block finding refuses the write (ToolError), warn findings come
-    back as a note for the tool result. An edit is only answerable for what it adds."""
+def _guardrails(rt, p, text: str, before: str | None = None, read_before: bool = False) -> str:
+    """Output guardrails on a customer-facing file: a block finding in text this write ADDS refuses it (ToolError);
+    warn findings it adds come back as a note for the tool result. Text already in the file isn't blamed again.
+    The first write of a file in a task keeps the file's text before, for the check when the task finishes.
+    A broken rule or any other guardrail problem never stops the write."""
     from .. import guardrails
+    blocks, found = [], []
     try:
         rel = p.resolve().relative_to(rt.org.root.resolve()).as_posix()
         s = guardrails.load(rt.org)
         if not guardrails.applies(rt.org, rel, s):
             return ""
+        existed = before is not None or p.is_file()
+        if read_before and existed:      # write_file over an existing page: only what it adds counts
+            before = p.read_text(encoding="utf-8", errors="replace")[:guardrails.MAX_TEXT]
+        t = getattr(rt, "current_task", None)
+        task_id = getattr(t, "id", None) or getattr(getattr(rt, "agent", None), "current_task_id", None)
+        guardrails.note_pre_image(rt.org, task_id, rel, before if existed else None)
         found = guardrails.scan_text(rt.org, rel, text, s)
-        if before is not None and found:
+        if before and found:
             found = guardrails.new_findings(guardrails.scan_text(rt.org, rel, before, s), found)
-    except (ValueError, OSError, AttributeError):
+        blocks = [f for f in found if f["severity"] == "block"]
+    except Exception as e:   # noqa: BLE001 - guardrails are a safety net: never a reason a write fails
+        try:
+            rt.org._feed("alert", f"Guardrail check skipped on a write: {type(e).__name__}: {e}", from_id="system")
+        except Exception:   # noqa: BLE001
+            pass
         return ""
-    blocks = [f for f in found if f["severity"] == "block"]
     if blocks:
         raise ToolError(guardrails.note(blocks, blocked=True))
     return ("\n\n" + guardrails.note(found)) if found else ""
@@ -124,7 +137,7 @@ async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     _refuse_claude_settings(rt, p)
     content = redact(args["content"])
-    guard = _guardrails(rt, p, content)
+    guard = _guardrails(rt, p, content, read_before=True)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
     record_from_tool(rt, p)
