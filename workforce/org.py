@@ -524,7 +524,10 @@ class Org:
                 raise OrgError(f"Max org depth {h['max_depth']} reached; hire workers or restructure.")
             if kind == "leader" and d + 1 >= h["max_depth"]:
                 raise OrgError("A leader at that depth couldn't hire anyone. Hire a worker instead.")
-            if parent and len(self.reports(parent.id)) >= h["max_reports"]:
+            # Temporary research assistants (role_tag "temp", research.py) sit outside max_reports: they never use up
+            # a leader's slots, and research.py caps them at its parallel limit instead.
+            if parent and role_tag != "temp" and len([r for r in self.reports(parent.id) if r.role_tag != "temp"]) \
+                    >= h["max_reports"]:
                 raise OrgError(f"{parent.name} already has {h['max_reports']} direct reports. Use insert_layer, or fire someone.")
             over = self._over_budget(parent_id)
             if over:
@@ -718,7 +721,7 @@ class Org:
             self.emit_agent(a)
         self.emit_task(t)
         who = a.name if a else "Wide research" if t.fanout else "Someone"
-        if a and a.parent_id:
+        if a and a.parent_id and not t.fanout_of:   # wide research rows don't count toward performance reviews
             self._count_for_review(a.parent_id)
         note = (f"\n(Not {who}'s fault: {why[1]}, still after {t.retries} automatic retries. Don't fire or re-tier "
                 f"them for it; check the service.)") if why else recovery_note
@@ -773,9 +776,10 @@ class Org:
             self.emit_agent(a)
         self.emit_task(t)
         who = a.name if a else "Someone"
-        self.notify(t.assigned_by, {"kind": "system", "ref": t.id, "from": t.assignee_id or "system",
-                                    "text": f"{who} reported {t.id} \"{t.title}\" done, but {what}, so it went back "
-                                            f"to them ({n}x): {reasons}"}, wake=False)
+        if not t.fanout_of:   # a wide research row's send-back stays out of the leader's inbox
+            self.notify(t.assigned_by, {"kind": "system", "ref": t.id, "from": t.assignee_id or "system",
+                                        "text": f"{who} reported {t.id} \"{t.title}\" done, but {what}, so it went "
+                                                f"back to them ({n}x): {reasons}"}, wake=False)
         return t
 
     # ------------------------------------------------------------------ infrastructure: blocked tasks and retries
@@ -2092,15 +2096,30 @@ class Org:
             self.check_idle_capacity(now)
             self.retry_blocked(now)
             self.resume_held(now)
-            budgets.tick(self, now)
-            from . import research
-            research.tick(self)
+            for name, tick in (("budgets", lambda: budgets.tick(self, now)), ("wide research", self._research_tick)):
+                try:   # one failing check never stops the watchdog
+                    tick()
+                except Exception as e:  # noqa: BLE001
+                    self.log_watchdog_error(name, e)
             if not self.cfg.get("mock_mode"):
                 from .brain import maybe_ask_gap
                 try:
                     maybe_ask_gap(self, now)
                 except Exception:
                     pass
+
+    def _research_tick(self) -> None:
+        from . import research
+        research.tick(self)
+
+    def log_watchdog_error(self, what: str, e: Exception) -> None:
+        """A watchdog check failed: say so once per kind of error, and carry on."""
+        key = f"{what}:{type(e).__name__}:{e}"
+        seen = self.__dict__.setdefault("_watchdog_errors", set())
+        if key not in seen:
+            seen.add(key)
+            self._feed("alert", f"Watchdog: the {what} check failed ({type(e).__name__}: {e}); everything else carries on.",
+                       from_id="system")
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
     def directive_moving(self, d: Directive) -> bool:

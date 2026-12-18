@@ -12,7 +12,18 @@ temporary "Research Assistant" workers hired for the fan-out (role_tag "temp", n
 If nobody can be hired, the children run one after another on a single worker of that tier.
 
 Tier: `assignee_tier` when given; otherwise the junior tier while Claude has room (recovery.claude_room), else its
-local fallback. Local tiers share the GPU anyway, so they run at most LOCAL_PARALLEL at a time."""
+local fallback. Local tiers share the GPU anyway, so they run at most LOCAL_PARALLEL at a time.
+
+Limits: temporary assistants are hired as the leader's own hires (tier allowed for workers, org depth, team budget),
+but they sit outside hiring.max_reports: they never take one of the leader's slots, and a leader's own hire is never
+refused because of them. Instead, a leader has at most MAX_PARALLEL of them alive at once.
+
+While the parent's directive waits for its plan to be approved (plans.py), the rows are read-only research
+(research_only, with the "build nothing" preamble), run at most plans.MAX_RESEARCH at a time, and no one is hired:
+idle workers, or one after another on one worker.
+
+A row queued behind unrelated work for QUEUED_TOO_LONG_S moves to a free worker of the fan-out, if there is one.
+Needs web research: with web.enabled off the tool isn't offered and start() refuses."""
 from __future__ import annotations
 
 import asyncio
@@ -42,6 +53,9 @@ RESERVED = {"item", "notes", "sources", "status"}
 CELL_CHARS = 400             # a table cell is cut to this
 RAW_NOTES_CHARS = 600        # an unparsable answer kept in notes, cut to this
 FAILED_LISTED = 10           # failed items named in the summary
+QUEUED_TOO_LONG_S = 120      # a row waiting this long behind other work moves to a free worker of the fan-out
+RESEARCH_ONLY_NOTE = ("Research only: read, search and report back what you find. Build, buy, send or publish "
+                      "nothing yet; the plan for this work is still waiting for the boss.\n\n")   # as Org.assign words it
 
 
 # ---------------------------------------------------------------------------------------------- input
@@ -168,10 +182,14 @@ def _staff(org: "Org", leader_id: str, tier: str, want: int, exclude=()) -> list
 
 
 def _hire_temps(org: "Org", leader_id: str, tier: str, n: int) -> tuple[list["Agent"], str]:
+    """Hired as the leader's own hires, so the usual limits apply (worker tiers, depth, the team's budget); only
+    max_reports leaves them out (see the module notes). At most MAX_PARALLEL alive per leader."""
     out, err = [], ""
-    for _ in range(max(0, n)):
+    have = sum(1 for a in org.reports(leader_id) if a.role_tag == TEMP_TAG)
+    n = min(max(0, n), MAX_PARALLEL - have)
+    for _ in range(n):
         try:
-            out.append(org.hire(kind="worker", tier=tier, title=TEMP_TITLE, by="system", parent_id=leader_id,
+            out.append(org.hire(kind="worker", tier=tier, title=TEMP_TITLE, by=leader_id, parent_id=leader_id,
                                 specialty="Temporary: answers one item of a wide research question at a time "
                                           "(web_search, fetch_url), then is let go.",
                                 role_tag=TEMP_TAG, quiet=True))
@@ -214,6 +232,9 @@ def start(org: "Org", leader_id: str, question: str, items, columns=None, tier: 
     leader = org.live(leader_id)
     if leader.kind != "leader":
         raise OrgError("Only leaders can start a wide research.")
+    if not org.cfg.get("web", {}).get("enabled", True):
+        raise OrgError("Wide research needs web search, and web access is turned off for this company (web.enabled). "
+                       "Assign the work as normal tasks, or ask the boss to turn web access on.")
     question = " ".join(str(question or "").split())
     if not question:
         raise OrgError("Give the question to answer for each item.")
@@ -234,10 +255,15 @@ def start(org: "Org", leader_id: str, question: str, items, columns=None, tier: 
     tier, why = choose_tier(org, leader, tier)
     cap = parallel_cap(org, tier, max_parallel, len(items))
     parent_task_id, directive_id = org.link_for(leader.id, for_task_id, directive_id)
+    from . import plans
+    plan_wait = plans.waiting(org, org.directives.get(directive_id or ""))
+    if plan_wait:   # the plan isn't approved yet: read-only research, few at a time, nobody hired for it
+        cap = min(cap, plans.MAX_RESEARCH)
 
     # Who runs it: idle workers of the leader's on that tier, then temporary hires for the rest of the slots.
     pool = _staff(org, leader.id, tier, cap)
-    temps, err = _hire_temps(org, leader.id, tier, cap - len(pool))
+    temps, err = ([], "the plan isn't approved yet, so no one is hired") if plan_wait else \
+        _hire_temps(org, leader.id, tier, cap - len(pool))
     pool += temps
     sequential = False
     if not pool:   # nobody to hire: queue the rows one after another on one worker of that tier, busy or not
@@ -257,12 +283,13 @@ def start(org: "Org", leader_id: str, question: str, items, columns=None, tier: 
     parent.fanout = {"question": question, "columns": columns, "items": items, "tier": tier, "why": why,
                      "max_parallel": cap, "sequential": sequential, "workers": [a.id for a in pool],
                      "temps": [a.id for a in temps], "slug": slug, "path": f"research/{slug}.md",
-                     "csv": f"research/{slug}.csv", "rows": {}, "started_ts": time.time()}
+                     "csv": f"research/{slug}.csv", "rows": {}, "started_ts": time.time(), "no_temps": plan_wait}
     org.tasks[parent.id] = parent
     for i, item in enumerate(items):
         c = Task(new_id("tk"), f"Research {i + 1}/{len(items)}: {item}"[:120],
-                 child_brief(question, item, columns, i + 1, len(items)), assigned_by=leader.id,
-                 parent_task_id=parent.id, directive_id=directive_id, fanout_of=parent.id, fanout_item=item)
+                 (RESEARCH_ONLY_NOTE if plan_wait else "") + child_brief(question, item, columns, i + 1, len(items)),
+                 assigned_by=leader.id, parent_task_id=parent.id, directive_id=directive_id, fanout_of=parent.id,
+                 fanout_item=item, research_only=plan_wait)
         org.tasks[c.id] = c
         parent.fanout["rows"][c.id] = i
         org.emit_task(c)
@@ -292,15 +319,16 @@ def dispatch(org: "Org", parent: Task) -> None:
         finish(org, parent)
         return
     waiting = [c for c in kids if c.status == "pending" and not c.assignee_id]
-    if not waiting:
-        return
     active = [c for c in kids if c.open and c.assignee_id]
+    if not waiting:
+        _move_stuck_rows(org, active, _pool(org, parent), {c.assignee_id for c in active})
+        return
     pool = _pool(org, parent)
     if not pool:     # everyone it had was let go or fired without a replacement: find staff again
         leader_id = parent.assigned_by
         if leader_id in org.agents and org.agents[leader_id].alive:
             pool = _staff(org, leader_id, fo["tier"], fo["max_parallel"])
-            if not pool:
+            if not pool and not fo.get("no_temps") and not org._over_budget(leader_id):
                 temps, _ = _hire_temps(org, leader_id, fo["tier"], fo["max_parallel"])
                 fo["temps"] = list(fo.get("temps") or []) + [a.id for a in temps]
                 pool = temps
@@ -309,7 +337,9 @@ def dispatch(org: "Org", parent: Task) -> None:
         if not pool:
             return
     busy = {c.assignee_id for c in active}
+    _move_stuck_rows(org, active, pool, busy)
     slots = int(fo.get("max_parallel") or 1) - len(active)
+    pool = sorted(pool, key=lambda w: (bool(w.queue) or bool(w.current_task_id), len(w.queue)))   # free ones first
     for w in pool:
         if slots <= 0 or not waiting:
             break
@@ -319,6 +349,29 @@ def dispatch(org: "Org", parent: Task) -> None:
         org._deliver(waiting.pop(0), w)
         busy.add(w.id)
         slots -= 1
+
+
+def _move_stuck_rows(org: "Org", active: list[Task], pool: list["Agent"], busy: set) -> None:
+    """A row still queued behind someone's other work after QUEUED_TOO_LONG_S goes to a free worker of the fan-out."""
+    now = time.time()
+    free = [w for w in pool if w.id not in busy and _idle(org, w)
+            and not (org.runtimes.get(w.id) and org.runtimes[w.id].paused)]
+    for c in active:
+        if not free:
+            return
+        old = org.agents.get(c.assignee_id or "")
+        if c.status != "queued" or not old or now - c.updated_ts < QUEUED_TOO_LONG_S:
+            continue
+        if old.queue and old.queue[0] == c.id and not old.current_task_id:
+            continue          # next up anyway: it just hasn't been picked up yet
+        new = free.pop(0)
+        if c.id in old.queue:
+            old.queue.remove(c.id)
+        org.log(old, "system", f"{c.id} \"{c.title}\" moved to {new.name}: it was waiting behind other work.")
+        org.emit_agent(old)
+        busy.discard(old.id)
+        busy.add(new.id)
+        org._deliver(c, new)
 
 
 def child_closed(org: "Org", child: Task) -> None:
@@ -345,14 +398,17 @@ def tick(org: "Org") -> None:
     for t in [t for t in org.tasks.values() if t.fanout and t.open]:
         try:
             dispatch(org, t)
+            if t.open:
+                in_use |= {a.id for a in _pool(org, t)}
         except Exception as e:   # noqa: BLE001 - one bad fan-out must not stop the watchdog
-            org._feed("alert", f"Wide research {t.id} couldn't hand out its next rows: {type(e).__name__}: {e}",
-                      from_id="system")
-        if t.open:
-            in_use |= {a.id for a in _pool(org, t)}
+            in_use |= set(t.fanout.get("workers") or [])
+            org.log_watchdog_error(f"wide research {t.id}", e)
     for a in list(org.agents.values()):
-        if a.alive and a.role_tag == TEMP_TAG and a.id not in in_use and _free(org, a):
-            _dismiss(org, a, "its wide research is over")
+        try:
+            if a.alive and a.role_tag == TEMP_TAG and a.id not in in_use and _free(org, a):
+                _dismiss(org, a, "its wide research is over")
+        except Exception as e:   # noqa: BLE001 - nor one temp that can't be let go
+            org.log_watchdog_error("letting temporary research staff go", e)
 
 
 def _later(org: "Org", fn, *args) -> None:
