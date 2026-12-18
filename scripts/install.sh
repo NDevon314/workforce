@@ -29,3 +29,6 @@ Workforce is installed.
   Local models only:    bash scripts/run.sh --local
 Then open Setup (⚙ in the dashboard, or /setup) to add your Claude API key and GPU machines.
 MSG
+
+# Block commits/pushes that contain API keys
+if [ -d .git ]; then git config core.hooksPath .githooks && echo "Secret-scan git hooks enabled."; fi

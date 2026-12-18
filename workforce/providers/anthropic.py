@@ -15,6 +15,8 @@ _settings = {"api_key_env": "ANTHROPIC_API_KEY", "max_concurrent": 4}
 def configure(cfg: dict) -> None:
     global _client, _sem
     _settings.update(cfg.get("anthropic", {}))
+    from ..secrets import register_secret_names
+    register_secret_names(_settings["api_key_env"], cfg.get("web", {}).get("brave_api_key_env", ""))
     _client, _sem = None, None
 
 

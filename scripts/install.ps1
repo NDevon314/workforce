@@ -27,3 +27,6 @@ Write-Host "  Start the app:      double-click scripts\Workforce.bat   (or: .\sc
 Write-Host "  Try the demo:       .\scripts\run.ps1 --mock"
 Write-Host "  Local models only:  .\scripts\run.ps1 --local"
 Write-Host "Then open Setup in the dashboard to add your Claude API key and GPU machines."
+
+# Block commits/pushes that contain API keys
+if (Test-Path .git) { git config core.hooksPath .githooks; Write-Host "Secret-scan git hooks enabled." }

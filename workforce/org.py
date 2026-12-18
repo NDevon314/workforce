@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .bus import EventBus
 from .compute import ComputePool
+from .secrets import redact
 from .models import (ACTIVE_STATES, ERROR, FIRED, IDLE, PAUSED, Agent, Directive, FeedItem, LogEntry,
                      Question, Task, new_id)
 
@@ -212,7 +213,7 @@ class Org:
         self._dirty = True
 
     def log(self, a: Agent, kind: str, text: str) -> None:
-        e = LogEntry(time.time(), kind, text[:4000])
+        e = LogEntry(time.time(), kind, redact(text[:4000]))
         a.log.append(e)
         self.bus.emit("log", {"agent_id": a.id, **e.to_dict()})
 
@@ -259,7 +260,7 @@ class Org:
 
     def _feed(self, kind: str, text: str, from_id: str = "human", directive_id: str | None = None,
               question_id: str | None = None) -> FeedItem:
-        f = FeedItem(new_id("fd"), kind, text, from_id, directive_id, question_id)
+        f = FeedItem(new_id("fd"), kind, redact(text), from_id, directive_id, question_id)
         self.feed.append(f)
         self.bus.emit("feed", f.to_dict())
         self._dirty = True
@@ -980,7 +981,7 @@ class Org:
 
     def record_lesson(self, by: str, topic: str, text: str) -> dict:
         lesson = {"id": new_id("ls"), "ts": time.time(), "author_id": by, "topic": topic.strip()[:60] or "general",
-                  "text": text.strip()[:600]}
+                  "text": redact(text.strip()[:600])}
         self.lessons.append(lesson)
         self.lessons = self.lessons[-500:]
         if by in self.agents:
@@ -1116,7 +1117,7 @@ class Org:
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0)},
         }
         tmp = self.meta / "state.json.tmp"
-        tmp.write_text(json.dumps(data, default=str))
+        tmp.write_text(redact(json.dumps(data, default=str)))
         os.replace(tmp, self.meta / "state.json")
 
     def load_state(self) -> bool:

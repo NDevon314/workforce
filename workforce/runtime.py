@@ -13,6 +13,7 @@ from . import prompts
 from .config import PAID, real_provider, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
+from .secrets import redact, scrubbed_env
 from .tools import ToolError, tools_for
 
 if TYPE_CHECKING:
@@ -218,6 +219,7 @@ class BaseRuntime:
             self.org.flag_stuck(a, f"Repeating the same call {repeats}x: {desc}")
             content += (f"\n\nNOTE: you've made this exact call {repeats} times in a row. Change approach, "
                         f"or report the blocker.")
+        content = redact(content)
         max_chars = int(self.cfg["limits"]["tool_output_chars"])
         if len(content) > max_chars:
             content = content[:max_chars] + f"\n…[truncated {len(content) - max_chars} chars]"
@@ -550,7 +552,8 @@ class WorkerRuntime(BaseRuntime):
         self.org.log(a, "system", f"Launching {cmd[0]} {' '.join(x if len(x) < 60 else x[:57] + '...' for x in args)}")
         try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, cwd=str(self.org.root), stdin=asyncio.subprocess.PIPE if via_stdin else asyncio.subprocess.DEVNULL,
+                *cmd, cwd=str(self.org.root), env=scrubbed_env(set(spec.get("pass_env", []))),
+                stdin=asyncio.subprocess.PIPE if via_stdin else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=2 ** 24)
         except FileNotFoundError:
             self.org.flag_stuck(a, f"{cmd[0]} not installed")

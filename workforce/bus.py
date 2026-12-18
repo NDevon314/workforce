@@ -30,7 +30,8 @@ class EventBus:
                 pass  # slow client; it resyncs from a snapshot on reconnect
         if self.logfile and type_ != "log":
             try:
+                from .secrets import redact
                 with open(self.logfile, "a") as f:
-                    f.write(json.dumps(event, default=str) + "\n")
+                    f.write(redact(json.dumps(event, default=str)) + "\n")
             except OSError:
                 pass

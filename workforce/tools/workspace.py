@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 
+from ..secrets import redact, scrubbed_env
 from .base import B, I, S, ToolError, make_registry, safe_path
 
 READ_TOOLS, tool = make_registry()
@@ -90,8 +91,10 @@ async def search_files(rt, args):
 async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(args["content"])
-    return f"Wrote {len(args['content'])} chars to {args['path']}."
+    content = redact(args["content"])
+    p.write_text(content)
+    note = " (secret values were redacted; never write credentials into files)" if content != args["content"] else ""
+    return f"Wrote {len(content)} chars to {args['path']}.{note}"
 
 
 @wtool("edit_file", "Replace one exact occurrence of old_text with new_text in a file.",
@@ -105,8 +108,9 @@ async def edit_file(rt, args):
     n = text.count(args["old_text"])
     if n != 1:
         raise ToolError(f"old_text found {n} times; it must match exactly once. Include more context.")
-    p.write_text(text.replace(args["old_text"], args["new_text"]))
-    return f"Edited {args['path']}."
+    new_text = redact(args["new_text"])
+    p.write_text(text.replace(args["old_text"], new_text))
+    return f"Edited {args['path']}." + (" (secret values were redacted)" if new_text != args["new_text"] else "")
 
 
 @stool("run_command", "Run a shell command in the workspace (or a subfolder). Returns exit code and output.",
@@ -118,7 +122,7 @@ async def run_command(rt, args):
     timeout = min(int(args.get("timeout_s", limit)), limit)
     proc = await asyncio.create_subprocess_shell(
         args["command"], cwd=str(cwd), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True)
+        start_new_session=True, env=scrubbed_env())
     rt.attach_process(proc)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)

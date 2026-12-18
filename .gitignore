@@ -9,3 +9,14 @@ dist/
 build/
 scripts/_entry.py
 *.yaml.bak
+# --- never commit credentials ---
+.env
+.env.*
+!.env.example
+*.env
+secrets.env
+*.pem
+*.key
+id_rsa*
+credentials*.json
+.workforce/

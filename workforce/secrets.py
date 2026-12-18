@@ -50,4 +50,87 @@ def write_secret(name: str, value: str) -> Path:
             f.write(f"{k}={v}\n")
     os.replace(tmp, p)
     os.chmod(p, 0o600)
+    forget_cache()
     return p
+
+
+# ---------------------------------------------------------------- leak prevention
+import re as _re
+
+# Environment variable names that hold credentials.
+SECRET_NAME = _re.compile(r"(API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_?KEY|AUTH(?!OR))", _re.I)
+# Variables that name *where* a secret lives (a path or folder), not the secret itself.
+NOT_SECRET_NAME = _re.compile(r"(_FILE|_PATH|_DIR)$", _re.I)
+_extra_names: set[str] = {"ANTHROPIC_API_KEY", "BRAVE_API_KEY"}
+
+# Well-known credential formats (used by the scanner and as a last-resort redaction).
+SECRET_PATTERNS = [
+    ("Anthropic API key", _re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
+    ("OpenAI-style key", _re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}")),
+    ("GitHub token", _re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}")),
+    ("AWS access key", _re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("Google API key", _re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("Hugging Face token", _re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
+    ("Slack token", _re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}")),
+    ("Private key block", _re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("Assigned secret", _re.compile(
+        r"(?i)\b[A-Z0-9_]*(?:api[_-]?key|secret|token|password)[A-Z0-9_]*\s*[:=]\s*['\"]?([A-Za-z0-9_\-/+]{24,})")),
+]
+
+
+def register_secret_names(*names: str) -> None:
+    _extra_names.update(n for n in names if n)
+
+
+def looks_like_secret(value: str | None) -> bool:
+    """A key/token/password value, not an ordinary word or name: no spaces, and long or mixed characters."""
+    if not value or len(value) < 8 or any(c.isspace() for c in value):
+        return False
+    classes = sum(bool(_re.search(rx, value)) for rx in ("[a-z]", "[A-Z]", "[0-9]", "[^A-Za-z0-9]"))
+    return len(value) >= 20 or (classes >= 2 and not value.isalpha())
+
+
+def secret_env_names(env: dict | None = None) -> set[str]:
+    env = os.environ if env is None else env
+    names = {k for k, v in env.items()
+             if SECRET_NAME.search(k) and not NOT_SECRET_NAME.search(k) and looks_like_secret(v)}
+    return names | (_extra_names & set(env)) | (set(read_secrets()) & set(env))
+
+
+_cache: dict = {"t": 0.0, "vals": []}
+
+
+def secret_values() -> list[str]:
+    """Actual secret values on this machine (env + secrets file), longest first. Cached for 5s."""
+    import time
+    now = time.monotonic()
+    if now - _cache["t"] < 5:
+        return _cache["vals"]
+    vals = {os.environ[k] for k in secret_env_names() if len(os.environ.get(k, "")) >= 8}
+    vals |= {v for v in read_secrets().values() if len(v) >= 8}
+    _cache["t"], _cache["vals"] = now, sorted(vals, key=len, reverse=True)
+    return _cache["vals"]
+
+
+def forget_cache() -> None:
+    _cache["t"] = 0.0
+
+
+def redact(text: str) -> str:
+    """Replace any real secret value or well-known key format with [REDACTED]."""
+    if not text:
+        return text
+    for v in secret_values():
+        if v in text:
+            text = text.replace(v, "[REDACTED]")
+    for name, rx in SECRET_PATTERNS[:-1]:  # skip the broad assignment pattern for runtime text
+        text = rx.sub("[REDACTED]", text)
+    return text
+
+
+def scrubbed_env(keep: set[str] | None = None) -> dict:
+    """A copy of os.environ with credential variables removed (for agent-run commands)."""
+    env = dict(os.environ)
+    for k in secret_env_names(env) - (keep or set()):
+        env.pop(k, None)
+    return env
