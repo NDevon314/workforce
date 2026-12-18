@@ -85,3 +85,18 @@ def test_withdrawing_unblocks_a_waiting_worker(tmp_path):
         assert "withdrawn" in text and "the brief now names the font" in text
         await org.stop()
     run(go())
+
+
+def test_questions_to_the_boss_are_short_and_plain(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        for system in (prompts.comms_system(org, zoe), prompts.leader_system(org, ceo)):
+            assert "First line: the decision you need or the news" in system and "A) " in system
+        long = "Update: " + "lots of background and context " * 30 + "\nA) one\nB) two"
+        with pytest.raises(ToolError, match="Rewrite it in about 60 words"):
+            await _call(org, zoe, "report_to_boss", {"message": long, "needs_reply": True})
+        assert not org.open_questions_from(zoe.id), "nothing was sent"
+        r = await _call(org, zoe, "report_to_boss", {"message": long})   # a report may be long
+        assert r == "Reported to the boss."
+        await org.stop()
+    run(go())

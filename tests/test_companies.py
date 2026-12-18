@@ -141,3 +141,15 @@ def test_quit_saves_and_stops(tmp_path):
         time.sleep(0.8)
         assert stopped == [1]
         assert (tmp_path / "ws" / ".workforce" / "state.json").exists() or any((tmp_path / "ws").rglob("state.json"))
+
+
+def test_unknown_business_socket_says_so(tmp_path, monkeypatch):
+    """A page remembering a business that's gone gets close code 4404 (after accept, so browsers see it) and falls back."""
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        with pytest.raises(WebSocketDisconnect) as e:
+            with c.websocket_connect("/ws?company=gone-for-good") as ws:
+                ws.receive_json()
+        assert e.value.code == 4404

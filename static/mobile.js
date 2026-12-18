@@ -41,7 +41,7 @@
   // Badge on "Talk" for questions waiting for you.
   const qs = document.getElementById("questions"), badge = document.getElementById("mQ");
   function countQuestions() {
-    const n = qs ? qs.querySelectorAll("[data-q]").length || qs.querySelectorAll(".q").length : 0;
+    const n = qs ? qs.querySelectorAll(".q").length : 0;
     badge.hidden = !n;
     badge.textContent = n > 9 ? "9+" : String(n);
   }

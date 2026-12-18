@@ -256,7 +256,10 @@ def create_app(cfg: dict) -> FastAPI:
         cid = _current.get()
         requested = _company_from_scope(sock.scope)
         if requested and not cid:
-            await sock.close(code=4404)   # archived or removed business: the page falls back to the default
+            # Archived or removed business: the page falls back to the default. Accept first: a browser only sees the
+            # close code of an accepted socket (closed before that, it reports 1006 and keeps retrying forever).
+            await sock.accept()
+            await sock.close(code=4404)
             return
         await sock.accept()
         o = companies.get(cid)        # this socket stays on one business, even if it's later archived

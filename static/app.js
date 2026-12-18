@@ -222,21 +222,69 @@ function leaders() { return Object.values(S.agents).filter((a) => alive(a) && a.
 function renderTargets() {
   const sel = $("#dirTarget"), cur = sel.value;
   const ls = leaders();
-  const label = (a) => (a.parent_id ? "Direct order → " : "→ ") + a.name + " (" + a.title + ")";
-  const html = ls.sort((a, b) => (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0) || a.hired_ts - b.hired_ts)
+  const label = (a) => a.role_tag === "comms" ? `→ ${a.name} (${a.title}): writes the brief for the right team`
+    : (a.parent_id ? "Direct order → " : "Straight to → ") + a.name + " (" + a.title + ")";
+  const rank = (a) => a.role_tag === "comms" ? 0 : a.parent_id ? 2 : 1;   // the Chief of Staff is the default
+  const html = ls.sort((a, b) => rank(a) - rank(b) || a.hired_ts - b.hired_ts)
     .map((a) => `<option value="${a.id}">${esc(label(a))}</option>`).join("");
   if (sel.dataset.h !== html) { sel.innerHTML = html; sel.dataset.h = html; if (cur && ls.some((a) => a.id === cur)) sel.value = cur; }
+  sendLabel();
+}
+// ---------------------------------------------------------------- right panel: questions and feed
+// A small, safe markdown renderer: the text is escaped first, then **bold**, *italic*, `code`, headings and lists.
+function mdInline(t) {
+  return esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,;:!?]|$)/g, "$1<i>$2</i>");
+}
+function md(text) {
+  const out = []; let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.replace(/\s+$/, ""), ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/), h = line.match(/^#{1,4}\s+(.*)$/);
+    if (ul || ol) {
+      const want = ul ? "ul" : "ol"; if (list !== want) { close(); out.push(`<${want}>`); list = want; }
+      out.push(`<li>${mdInline(ul ? ul[1] : ol[2])}</li>`);
+    } else if (!line.trim()) { close(); out.push(`<div class="gap"></div>`); }
+    else { close(); out.push(h ? `<div class="mh">${mdInline(h[1])}</div>` : `<div>${mdInline(line)}</div>`); }
+  }
+  close();
+  return out.join("");
+}
+const firstLine = (t) => String(t || "").trim().split("\n").find((l) => l.trim()) || "";
+// One-tap replies: "A) ...", "B: ...", "1. ..." option lines (two or more), and phrases like Reply "approve all".
+function quickReplies(text) {
+  const opts = [];
+  for (const l of String(text || "").split("\n")) {
+    const m = l.match(/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([A-H]|[1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$/i);
+    if (m && !opts.some((o) => o.key === m[1].toUpperCase())) opts.push({ key: m[1].toUpperCase(), label: m[2].replace(/\*\*/g, "").trim(), rec: /recommend/i.test(l) });
+  }
+  const out = opts.length >= 2 ? opts.slice(0, 6).map((o) => ({ send: `${o.key}: ${o.label}`, text: `${o.key} · ${o.label.length > 38 ? o.label.slice(0, 36) + "…" : o.label}`, rec: o.rec })) : [];
+  for (const m of String(text || "").matchAll(/\breply(?:\s+with)?\s+["“'`]?((?:approve|yes|no|go|ok|skip|stop|continue)[\w ]{0,24}?)["”'`]?(?=[.,;:!)]|$|\s+(?:to|if|for|and|or)\b)/gim))
+    if (!out.some((o) => o.send.toLowerCase() === m[1].toLowerCase())) out.push({ send: m[1], text: m[1], rec: false });
+  return out;
 }
 function renderQuestions() {
-  const qs = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human");
+  const qs = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").sort((a, b) => b.ts - a.ts);
   const el = $("#questions");
+  $("#qsec").hidden = !qs.length;
+  $("#qcount").innerHTML = `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
   const key = qs.map((q) => q.id).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
-  el.innerHTML = qs.map((q) => `<div class="q"><div class="who">${esc(nameOf(q.from_id))} asks you</div>
-    <div class="txt">${esc(q.text)}</div>
-    <div class="row"><input placeholder="Your answer…" data-q="${q.id}"><button class="btn small primary" data-answer="${q.id}">Answer</button></div></div>`).join("");
+  el.innerHTML = qs.map((q) => {
+    const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
+    const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
+    const long = rest.split("\n").length > 3 || rest.length > 260;
+    const qr = quickReplies(q.text);
+    return `<div class="q" data-qid="${q.id}">
+      <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
+      <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
+      ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
+      ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
+      <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
+  }).join("");
 }
+const KIND_ICON = { directive: "➤", brief: "✎", report: "✓", question: "?", withdrawn: "↶", alert: "!", hr: "👤", system: "·", lesson: "★" };
 function renderFeed() {
   const el = $("#feed");
   const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
@@ -246,13 +294,15 @@ function renderFeed() {
   if (el.dataset.k === key) return;
   el.dataset.k = key;
   const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
-  el.innerHTML = items.length ? items.map((f) => `<div class="fi ${f.kind}">
-      <div class="h"><span class="k">${label[f.kind] || f.kind}</span>${f.kind !== "directive" && f.from_id && f.from_id !== "human" ? "· " + esc(nameOf(f.from_id)) : ""}
-      ${f.directive_id && S.directives[f.directive_id] ? `<span class="badge">${S.directives[f.directive_id].status === "closed" ? "✓ closed" : "open"}</span>` : ""}
-      ${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}
-      <span style="margin-left:auto">${clock(f.ts)}</span></div>
-      <div class="t">${esc(f.text)}</div></div>`).join("")
-    : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
+  const open = UI.feedOpen || (UI.feedOpen = new Set());
+  el.innerHTML = items.length ? items.map((f) => {
+    const who = f.kind === "directive" ? "you" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
+    const d = f.directive_id && S.directives[f.directive_id];
+    const more = String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
+    return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}</div>
+      ${more ? `<div class="ft md">${md(f.text)}</div>` : ""}</div>`;
+  }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
 }
 
 // ---------------------------------------------------------------- render: org chart
@@ -643,6 +693,16 @@ function toast(text, kind = "") {
 
 // ---------------------------------------------------------------- events
 document.addEventListener("click", (e) => {
+  const qr = e.target.closest("[data-qreply]");
+  if (qr) { post(`/api/questions/${qr.dataset.qreply}/answer`, { answer: qr.dataset.send }); return; }
+  const mo = e.target.closest("[data-more]");
+  if (mo) { const b = mo.previousElementSibling; b.classList.toggle("clamp"); mo.textContent = b.classList.contains("clamp") ? "Show more" : "Show less"; return; }
+  const fi = e.target.closest("[data-fi]");
+  if (fi && fi.querySelector(".ft") && !e.target.closest("a,button,textarea,input")) {
+    const open = UI.feedOpen || (UI.feedOpen = new Set());
+    fi.classList.toggle("open") ? open.add(fi.dataset.fi) : open.delete(fi.dataset.fi);
+    return;
+  }
   const sk = e.target.closest("[data-sort]");
   if (sk) { const k = sk.dataset.sort; UI.deptSort = { key: k, dir: UI.deptSort.key === k ? -UI.deptSort.dir : -1 }; render(); return; }
   const t = e.target.closest("[data-ff],[data-collapse],[data-agent],[data-act],[data-view],[data-answer],[data-task],[data-cancel],[data-dir],[data-file],[data-close]");
@@ -660,7 +720,7 @@ document.addEventListener("click", (e) => {
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport(); else render();
     return;
   }
-  if (t.dataset.answer) { const inp = $(`input[data-q="${t.dataset.answer}"]`); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
+  if (t.dataset.answer) { const inp = $(`[data-qin="${t.dataset.answer}"]`); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
   if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
   if (t.dataset.task) { UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task; render(); return; }
   if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; if (UI.fileMode === "edit") UI.fileMode = null; renderFiles(); return; }
@@ -673,10 +733,24 @@ async function sendDirective() {
   const text = $("#dirText").value.trim(); if (!text) return;
   await post("/api/directives", { text, to_id: $("#dirTarget").value || null });
   $("#dirText").value = "";
+  autogrow($("#dirText"), 320);
 }
 $("#dirSend").onclick = sendDirective;
 $("#dirText").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendDirective(); });
-$("#questions").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.dataset.q) $(`[data-answer="${e.target.dataset.q}"]`).click(); });
+$("#questions").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && e.target.dataset.qin) { e.preventDefault(); $(`[data-answer="${e.target.dataset.qin}"]`).click(); } });
+// The directive box grows as you type; the answer boxes too.
+const autogrow = (el, max) => { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + 2, max) + "px"; };
+$("#dirText").addEventListener("input", (e) => autogrow(e.target, 320));
+$("#questions").addEventListener("input", (e) => { if (e.target.dataset.qin) autogrow(e.target, 200); });
+// Wider right panel, remembered on this device.
+const setWide = (on) => { document.body.classList.toggle("wide-right", on); $("#wideBtn").classList.toggle("on", on); localStorage.setItem("wf.wide", on ? "1" : ""); };
+$("#wideBtn").onclick = () => setWide(!document.body.classList.contains("wide-right"));
+setWide(localStorage.getItem("wf.wide") === "1");
+$("#dirTarget").addEventListener("change", sendLabel);
+function sendLabel() {
+  const a = S.agents[$("#dirTarget").value];
+  $("#dirSend").textContent = a ? `Send to ${a.name}` : "Send";
+}
 $("#expandAll").onclick = () => { UI.collapsed.clear(); UI.hideWorkers = false; $("#collapseWorkers").textContent = "Hide workers"; render(); };
 $("#collapseWorkers").onclick = (e) => { UI.hideWorkers = !UI.hideWorkers; e.target.textContent = UI.hideWorkers ? "Show workers" : "Hide workers"; render(); };
 $("#brainMode").onclick = async (e) => {

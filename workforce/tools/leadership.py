@@ -4,6 +4,7 @@ from __future__ import annotations
 from .base import REPLACES, A, B, S, ToolError, id_list, make_registry, withdraw_replaced
 
 LEADER_TOOLS, tool = make_registry()
+QUESTION_MAX_WORDS = 120   # a question to the boss longer than this is sent back to be shortened
 
 
 def _org_err(fn):
@@ -171,7 +172,8 @@ async def answer_question(rt, args):
 
 @tool("report_to_boss",
       "Report to the human owner. Use for directives the boss gave YOU directly: progress, final results "
-      "(close_directive=true), or a question that needs their decision (needs_reply=true).",
+      "(close_directive=true), or a question that needs their decision (needs_reply=true). First line = the news or the "
+      "decision needed; ~60 words; one question, options A/B/C with your recommendation; details in a file (give the path).",
       {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
        "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
        "needs_reply": B("True if you need a decision from the boss."),
@@ -179,6 +181,11 @@ async def answer_question(rt, args):
       ["message"])
 @_org_err
 async def report_to_boss(rt, args):
+    words = len(str(args.get("message", "")).split())
+    if args.get("needs_reply") and words > QUESTION_MAX_WORDS:
+        raise ToolError(f"That question is {words} words; the boss reads these on a phone. Rewrite it in about 60 words: "
+                        f"the decision first, then options A/B/C with your recommendation. Put the details in a workspace "
+                        f"file (write it, or ask your team to) and give its path.")
     before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
     rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
                           close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")))

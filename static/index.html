@@ -54,16 +54,20 @@
     </section>
     <aside id="right">
       <div class="cmd">
-        <h3>Directive</h3>
-        <textarea id="dirText" rows="3" placeholder="Tell upper management what you want: a project, a process to run, an idea to explore…"></textarea>
+        <div class="rhead"><h3>Directive</h3>
+          <button class="chip" id="wideBtn" title="Make this panel wider (remembered on this device)">⇔ Wide</button></div>
+        <textarea id="dirText" rows="4" placeholder="Tell the company what you want: a project, a process to run, an idea to explore…"></textarea>
         <div class="row">
-          <select id="dirTarget"></select>
+          <select id="dirTarget" title="Who gets it. The Chief of Staff turns it into a clear brief for the right team."></select>
           <button class="btn primary" id="dirSend">Send</button>
         </div>
         <div class="hint">Ctrl/⌘+Enter to send. Leadership decides who does it, and hires if needed.</div>
       </div>
-      <div id="questions"></div>
-      <div class="ffilter"><span class="section-h">Feed</span><button class="chip on" data-ff="all">All</button><button class="chip" data-ff="reports">Directives &amp; reports</button><button class="chip" data-ff="hr">HR &amp; alerts</button></div>
+      <section id="qsec" hidden>
+        <div class="rhead"><h3 id="qcount">Questions for you</h3></div>
+        <div id="questions"></div>
+      </section>
+      <div class="ffilter"><h3 class="section-h">Feed</h3><button class="chip on" data-ff="all">All</button><button class="chip" data-ff="reports">Directives &amp; reports</button><button class="chip" data-ff="hr">HR &amp; alerts</button></div>
       <div id="feed"></div>
     </aside>
     <!-- phone layout: the "More" panel (shown by the bottom bar below; hidden on wider screens) -->

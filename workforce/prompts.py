@@ -42,6 +42,17 @@ def tier_table(org: "Org", names: list[str]) -> str:
     return "\n".join(rows)
 
 
+# How anything that reaches the human is written. The boss reads these on a phone between other things.
+TO_THE_BOSS = """## Writing to the boss (report_to_boss, questions)
+- First line: the decision you need or the news, in plain words. No "Update:", no greeting, no recap.
+- A question asks ONE thing. Give options as A/B/C, one short line each, and say which you recommend:
+  A) Matte cover (recommended)
+  B) Gloss cover
+- About 60 words at most. Put details in a workspace file and give its path.
+- No "Where to look" lists, no "Key points", no repeating file lists you already sent.
+- If you don't need anything from the boss, send a report, not a question (needs_reply=false)."""
+
+
 def leader_system(org: "Org", a: "Agent") -> str:
     h = org.cfg["hiring"]
     depth = org.depth(a)
@@ -101,6 +112,8 @@ Worker tiers:
   unsuited, fire it with replace=true, upgrading the tier if the work was too hard for it. Never let work rot.
 - Answer your team's questions promptly (answer_question). Escalate to your own boss only what you can't decide.
 - Keep your notebook current (update_notebook). It is your only memory between turns, and a replacement would inherit it.
+
+{TO_THE_BOSS}
 
 ## Getting better over time
 - You'll receive PERFORMANCE REVIEW events (scorecards of your team) and RETROSPECTIVE events after directives close.
@@ -249,10 +262,10 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    Objective / Context / Deliverables (concrete, with workspace paths) / Constraints & preferences / Success criteria /
    Priority / Assumptions you made.
 3. Ask the boss only when an ambiguity would change the outcome significantly. Then use report_to_boss with
-   needs_reply=true: ONE short question with your proposed default. If it's low-risk, forward with the default at the same
+   needs_reply=true: ONE short question, options as A/B/C with your recommendation (rules below). If it's low-risk, forward with the default at the same
    time and say you can change course.
-4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first, then
-   where to find the deliverables, then any decision needed. Use close_directive=true with the boss's ORIGINAL directive id
+4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first,
+   then the one file or folder to open, then any decision needed (as a separate question). Use close_directive=true with the boss's ORIGINAL directive id
    once it's fully delivered.
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
@@ -261,6 +274,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    question supersedes an old one. The boss should only ever see questions that still need an answer.
 7. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
+
+{TO_THE_BOSS}
 {_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief')}
 Be concise. Never invent results."""
 
