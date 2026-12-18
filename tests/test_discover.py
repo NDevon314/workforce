@@ -138,6 +138,11 @@ def test_agent_readiness(home):
     cfg = {"tiers": {"openclaw": {"model": "ollama/qwen3.5:9b"}, "local": {"model": "qwen2.5-coder:14b"}}}
     assert agent_setup.agent_model(cfg, ["llama3.1:8b"]) == "llama3.1:8b"
     assert agent_setup.agent_model(cfg, []) == "qwen3.5:9b"
+    # Nothing on the list, but a close model is downloaded: use it rather than download another.
+    mine = ["mimo-v2.6:9b", "gemma4:12b", "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"]
+    assert agent_setup.agent_model(cfg, mine) == "mimo-v2.6:9b"
+    assert discover.pick_model("qwen2.5-coder:14b", mine) == "gemma4:12b"
+    assert discover.pick_model("qwen2.5:32b", mine) == "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake agents are shell scripts")

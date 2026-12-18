@@ -95,7 +95,9 @@ def agent_model(cfg: dict, installed: list[str]) -> str:
     for m in (oc, "qwen3.5:9b", "qwen3:8b", "llama3.1:8b", "qwen2.5-coder:7b", local):
         if m and _have(m, installed):
             return m
-    return oc
+    # None of those: the closest model already downloaded (no multi-GB download), else download OpenClaw's model.
+    from .discover import pick_model
+    return pick_model(oc, installed) or oc
 
 
 # --------------------------------------------------------------------------- doing it
