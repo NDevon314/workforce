@@ -71,6 +71,16 @@ async def cancel_task(rt, args):
     return f"Cancelled {args['task_id']}."
 
 
+@tool("restart_agent",
+      "Restart someone with a fresh context: their current run stops and they get the same task again, with handoff "
+      "notes (task, progress, last actions, questions) instead of the long conversation. For an agent whose context is "
+      "nearly full or who is going in circles. Not a firing: same person, same tier. Never for outages or GPU waits.",
+      {"agent_id": S("Who."), "reason": S("Why (shown in the feed).")}, ["agent_id", "reason"])
+@_org_err
+async def restart_agent(rt, args):
+    return rt.org.restart_agent(args["agent_id"], by=rt.agent.id, reason=args["reason"])
+
+
 @tool("complete_task",
       "Report one of YOUR OWN assignments as finished to whoever assigned it. Only do this once your team's work "
       "is reviewed and meets the brief. Summarize deliverables (file paths) and open issues.",

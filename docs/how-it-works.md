@@ -131,8 +131,35 @@ CEO. It:
   another. Withdrawn questions leave your panel; the feed shows "Withdrawn" with the reason
 - turns the CEO's reports back into plain summaries: outcome first, where the files are, what needs your decision
 
+- watches every agent's context and stops runaways (see below)
+
 You can see each brief in the feed. You can still give a direct order to any leader from the directive box or the drawer.
 To turn the Chief of Staff off, set `comms.enabled: false`.
+
+## Context watch and restarts
+
+A long task fills an agent's context window: each step re-sends the whole conversation. A nearly full context is slow,
+makes the model worse, and spends Claude usage. Workforce watches it:
+
+1. **Tracking.** After each model call, Workforce records the input tokens of that call (`ctx_tokens`) as a share of the
+   brain's context window (`ctx_pct`, `ctx_window`). The window is the tier's `context_window` if set, else Ollama's
+   `num_ctx` for local tiers (`ollama.num_ctx`, 16K by default), else 200K for Claude. Claude Code runs report it from
+   their usage. OpenClaw and Hermes manage their own context, so they show none. The values are in `/api/state`, and
+   cards and the drawer show a thin context bar: amber from 70%, red from 90%.
+2. **Restart with a fresh context.** `restart_agent` (a leader and Chief of Staff tool, `POST /api/agents/{id}/restart`,
+   or **⟳ Fresh context** in the drawer) stops the agent's current run. Workforce writes handoff notes (the task, the
+   progress they reported, their last actions and their questions) and gives the same task back to the same agent, who
+   starts again from those notes. It isn't a firing: same person, same tier, same record. Leaders already start every
+   turn from a fresh briefing, so for them it only resets the meter.
+3. **The Chief of Staff monitors.** It's alerted when an agent passes `limits.ctx_warn_pct` (70%), or looks like a
+   runaway: `limits.runaway_steps` (40) model calls without reporting progress (Workforce's own tool loop only; Claude
+   Code, OpenClaw and Hermes can't report progress), or more than `limits.runaway_token_factor` (5) times the median
+   finished task's tokens. Its briefing has a **Context watch** list. It can `restart_agent`, stop wasted work with
+   `cancel_task`, or ask the leader who owns the task. It never restarts, cancels or fires for outages or GPU waits:
+   those are retried by themselves (see above), and restarting someone held up by infrastructure is refused.
+4. **Safety net.** At `limits.ctx_restart_pct` (90%), Workforce restarts the worker itself and notes it in the feed, at
+   most `limits.max_ctx_restarts` (2) times per task. After that the Chief of Staff is told instead. Set
+   `ctx_restart_pct: 0` (or `ctx_warn_pct: 0`, `runaway_steps: 0`, `runaway_token_factor: 0`) to turn a check off.
 
 ## Running several businesses
 

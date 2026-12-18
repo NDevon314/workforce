@@ -200,6 +200,13 @@ function renderSettings() {
   const html = chips ? `<span class="section-h">Compute</span>${chips}${cards}` : "";
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.hidden = !chips; }
 }
+// How full an agent's context window is (input tokens of its latest model call). Amber from 70%, red from 90%.
+function ctxBar(a, inline) {
+  if (!a.ctx_window || !a.ctx_tokens) return "";
+  const p = Math.min(100, a.ctx_pct || 0), c = p >= 90 ? "var(--red)" : p >= 70 ? "var(--amber)" : "var(--slate)";
+  const tip = `Context ${Math.round(p)}% full: ${a.ctx_tokens.toLocaleString()} of ${a.ctx_window.toLocaleString()} tokens`;
+  return `<div class="bar ctx${inline ? " inl" : ""}" title="${tip}"><i style="width:${p}%;background:${c}"></i></div>`;
+}
 function renderStats() {
   const as = Object.values(S.agents), live = as.filter(alive);
   const c = (f) => live.filter(f).length;
@@ -420,6 +427,7 @@ function card(a) {
     <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : a.activity)}</div>
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
     ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
+    ${ctxBar(a)}
     ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_reason)}</div>` : ""}
     ${kpiRow(m)}
     ${dep ? rollup(dep) : ""}
@@ -629,6 +637,7 @@ function renderDrawer() {
       ${a.kind === "worker" && !myTasks.length ? `<button class="btn small" data-act="promote">⇧ Promote</button>` : ""}
       <button class="btn small" data-act="coach">🎯 Coach</button>
       <button class="btn small" data-act="retier">⇅ Change tier</button>
+      ${a.kind === "worker" ? `<button class="btn small" data-act="restart">⟳ Fresh context</button>` : ""}
       <button class="btn small" data-act="move">⇄ Move</button>
       <button class="btn small danger" data-act="replace">♻ Fire &amp; replace</button>
       <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
@@ -643,6 +652,7 @@ function renderDrawer() {
       <span class="k">${a.kind === "leader" ? "Charter" : "Specialty"}</span><span>${esc(a.specialty || "—")}</span>
       <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
       <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>
+      ${a.ctx_window ? `<span class="k">Context</span><span>${ctxBar(a, true)}${fmtTok(a.ctx_tokens)} of ${fmtTok(a.ctx_window)} (${Math.round(a.ctx_pct)}%)${a.restarts ? ` · restarted ${a.restarts}×` : ""}${a.runaway ? ` · <b style="color:var(--amber)">runaway: ${esc(a.runaway)}</b>` : ""}</span>` : ""}
       <span class="k">Tokens</span><span>${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}${a.token_budget ? " · team budget " + fmtTok(a.token_budget) : ""}</span>
       <span class="k">Hired</span><span>${clock(a.hired_ts)} by ${esc(nameOf(a.hired_by))}${a.replaces ? " · replaced " + esc(nameOf(a.replaces)) : ""}</span>
     </div>
@@ -770,6 +780,10 @@ function act(kind) {
       { name: "tier", type: "select", label: "New tier", value: a.tier, options: tierOptions(a.kind, a.kind === "leader") },
       { name: "reason", label: "Reason", placeholder: "e.g. reliable enough for a free tier" }],
       onSubmit: (v) => post(`/api/agents/${id}/tier`, { tier: v.tier, reason: v.reason || "Set by the boss" }) }),
+    restart: () => form({ title: `Restart ${a.name} with a fresh context`, submit: "Restart", fields: [
+      { type: "info", text: "Stops their current run and gives them the same task again, with handoff notes instead of the long conversation. Not a firing." },
+      { name: "reason", label: "Reason", placeholder: "e.g. context nearly full" }],
+      onSubmit: (v) => post(`/api/agents/${id}/restart`, { reason: v.reason || "Restarted by the boss with a fresh context" }) }),
     replace: () => form({ title: `Fire & replace ${a.name}`, submit: "Fire and replace", danger: true, fields: [
       { type: "info", text: "The replacement inherits their open work, notes" + (a.kind === "leader" ? ", notebook and team." : ".") },
       { name: "reason", label: "Reason (shown to the replacement)", value: a.stuck ? a.stuck_reason : "" },

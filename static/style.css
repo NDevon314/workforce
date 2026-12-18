@@ -116,6 +116,8 @@ main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
   border-radius: 99px; background: var(--panel2); border: 1px solid var(--line2); color: var(--muted); z-index: 2; }
 .bar { height: 3px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--green); transition: width .4s; }
+.bar.ctx { height: 2px; margin-top: 3px; opacity: .85; }
+.bar.ctx.inl { display: inline-block; width: 80px; height: 4px; margin: 0 8px 1px 0; vertical-align: middle; }
 
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--slate); }
 .s-idle .dot, .dot.s-idle { background: var(--slate); }

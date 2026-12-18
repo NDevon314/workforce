@@ -29,6 +29,10 @@ class TextIn(BaseModel):
     text: str
 
 
+class RestartIn(BaseModel):
+    reason: str = "Restarted by the boss with a fresh context"
+
+
 class FireIn(BaseModel):
     reason: str = "Fired by the boss"
     replace: bool = False
@@ -310,6 +314,10 @@ def create_app(cfg: dict) -> FastAPI:
         fired, repl = guard(lambda: org.fire(agent_id, by="human", reason=body.reason, replace=body.replace,
                                               new_tier=body.tier or None))
         return {"fired": fired.id, "replacement": repl.id if repl else None}
+
+    @app.post("/api/agents/{agent_id}/restart")
+    async def restart(agent_id: str, body: RestartIn):
+        return {"ok": True, "text": guard(lambda: org.restart_agent(agent_id, by="human", reason=body.reason))}
 
     @app.post("/api/agents/{agent_id}/pause")
     async def pause(agent_id: str):

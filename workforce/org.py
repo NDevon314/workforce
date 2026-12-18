@@ -136,6 +136,7 @@ class Org:
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
         # GPU machines and the Claude budget are shared when several companies run side by side.
         self.owns_compute = compute is None
+        self._restarting: set[str] = set()     # agents with an automatic context restart scheduled
         self.compute = compute or ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
@@ -215,6 +216,10 @@ class Org:
 
     def comms_agent(self) -> Agent | None:
         return next((a for a in self.agents.values() if a.alive and a.role_tag == "comms"), None)
+
+    def _is_comms(self, agent_id: str) -> bool:
+        a = self.agents.get(agent_id)
+        return bool(a and a.alive and a.role_tag == "comms")
 
     def reports(self, agent_id: str | None) -> list[Agent]:
         return [a for a in self.agents.values() if a.alive and a.parent_id == agent_id]
@@ -331,6 +336,9 @@ class Org:
         a.tokens_in += tin
         a.tokens_out += tout
         a.cost_usd += cost
+        cur_task = self.tasks.get(a.current_task_id or "")
+        if cur_task:
+            cur_task.tokens += tin + tout
         if subscription:
             self.ledger.log_sub(tin + tout)
         if paid:
@@ -507,6 +515,9 @@ class Org:
         t.updated_ts = time.time()
         a.current_task_id = t.id
         a.progress = 0
+        a.task_steps = a.progress_step = 0
+        a.progress_seen, a.runaway = 0, ""
+        a.ctx_tokens, a.ctx_pct, a.ctx_alerted = 0, 0.0, False
         self.log(a, "system", f"Started {t.id} \"{t.title}\"")
         self.emit_task(t)
         self.emit_agent(a)
@@ -642,7 +653,8 @@ class Org:
             raise OrgError(f"No task {task_id}")
         if not t.open:
             raise OrgError(f"Task {task_id} is already {t.status}.")
-        if by not in ("human", "system") and t.assigned_by != by and not (t.assignee_id and self.is_above(by, t.assignee_id)):
+        if (by not in ("human", "system") and t.assigned_by != by and not (t.assignee_id and self.is_above(by, t.assignee_id))
+                and not self._is_comms(by)):
             raise OrgError("You can only cancel tasks you assigned.")
         t.status = "cancelled"
         t.result = f"Cancelled by {self.name_of(by)}: {reason}"
@@ -1415,6 +1427,148 @@ class Org:
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} moved {a.name} from {old} to {tier}: {reason}", from_id=by)
         return a
+
+    # ------------------------------------------------------------------ context watch and restarts
+    def note_model_call(self, a: Agent, ctx_tokens: int, tier: str) -> None:
+        """After each model call: how full the agent's context is, and whether its task looks like a runaway."""
+        from .config import context_window
+        if a.current_task_id:
+            a.task_steps += 1
+        if a.progress != a.progress_seen:
+            a.progress_seen, a.progress_step = a.progress, a.task_steps
+        if ctx_tokens > 0:
+            win = context_window(self.cfg, tier)
+            a.ctx_tokens, a.ctx_window = int(ctx_tokens), win
+            a.ctx_pct = round(100.0 * ctx_tokens / win, 1) if win else 0.0
+        self._watch_context(a)
+        self.emit_agent(a)
+
+    def _watch_context(self, a: Agent) -> None:
+        lim = self.cfg["limits"]
+        if a.stuck_infra or not a.alive:      # outages and GPU waits are never the agent's fault
+            return
+        warn, restart = float(lim.get("ctx_warn_pct") or 0), float(lim.get("ctx_restart_pct") or 0)
+        t = self.tasks.get(a.current_task_id or "")
+        if a.kind == "worker" and t and restart and a.ctx_pct >= restart:
+            if t.restarts < int(lim.get("max_ctx_restarts", 2)):
+                if a.id not in self._restarting:
+                    self._restarting.add(a.id)
+                    asyncio.get_running_loop().call_soon(self._auto_restart, a.id, t.id)
+                return
+            if not a.ctx_alerted:
+                a.ctx_alerted = True
+                self._watch_alert(a, f"{a.name}'s context is {a.ctx_pct:.0f}% full on {t.id} \"{t.title}\", after "
+                                     f"{t.restarts} automatic restarts. Consider splitting the task, cancel_task, or asking "
+                                     f"{self.name_of(t.assigned_by)}.")
+            return
+        if warn and a.ctx_pct >= warn:
+            if not a.ctx_alerted:
+                a.ctx_alerted = True
+                self._watch_alert(a, f"{a.name}'s context is {a.ctx_pct:.0f}% full ({a.ctx_tokens:,} of {a.ctx_window:,} "
+                                     f"tokens){' on ' + t.id + ' ' + repr(t.title) if t else ''}. restart_agent gives "
+                                     f"them a fresh context with handoff notes.")
+        elif a.ctx_alerted:
+            a.ctx_alerted = False
+        why = self.runaway_reason(a, t)
+        if why and not a.runaway:
+            a.runaway = why
+            self._watch_alert(a, f"{a.name} looks like a runaway on {t.id} \"{t.title}\": {why}. Options: restart_agent "
+                                 f"(fresh context), cancel_task, or ask {self.name_of(t.assigned_by)}.")
+
+    def median_task_tokens(self) -> int:
+        used = sorted(t.tokens for t in self.tasks.values() if t.status == "done" and t.tokens > 0)
+        return used[len(used) // 2] if len(used) >= 5 else 0
+
+    def runaway_reason(self, a: Agent, t: Task | None) -> str:
+        if not t or a.kind != "worker":
+            return ""
+        from .config import real_provider
+        lim = self.cfg["limits"]
+        n = int(lim.get("runaway_steps") or 0)
+        # Claude Code, OpenClaw and Hermes can't report progress, so only Workforce's own tool loop is held to it.
+        whole_agent = real_provider(self.cfg["tiers"].get(a.effective_tier or a.tier, {})) in ("claude_code", "cli_agent")
+        if n and not whole_agent and a.task_steps - a.progress_step >= n:
+            return f"{a.task_steps - a.progress_step} model calls without reporting progress"
+        f = float(lim.get("runaway_token_factor") or 0)
+        med = self.median_task_tokens() if f else 0
+        if med and t.tokens > max(f * med, 50_000):
+            return f"{t.tokens // 1000}k tokens so far, {t.tokens / med:.0f}x the median task"
+        return ""
+
+    def _watch_alert(self, a: Agent, text: str) -> None:
+        """Tell the Chief of Staff (it watches context and runaways), or the agent's leader when there isn't one."""
+        comms = self.comms_agent()
+        if comms and comms.id != a.id:
+            self.notify(comms.id, {"kind": "alert", "ref": a.id, "text": "CONTEXT WATCH: " + text})
+        else:
+            self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text": "CONTEXT WATCH: " + text}, wake=False)
+
+    def _auto_restart(self, agent_id: str, task_id: str) -> None:
+        self._restarting.discard(agent_id)
+        a = self.agents.get(agent_id)
+        if a and a.alive and a.current_task_id == task_id:
+            try:
+                self.restart_agent(a.id, by="system", reason=f"context {a.ctx_pct:.0f}% full")
+            except OrgError:
+                pass
+
+    def restart_handoff(self, a: Agent, t: Task, reason: str) -> str:
+        lines = [f"You were restarted with a fresh context ({reason}). Your earlier conversation is gone: these notes "
+                 f"replace it. Check the workspace for what you already made, and don't redo finished parts.",
+                 f"Task: {t.id} \"{t.title}\". Progress you reported: {a.progress or 0}%."]
+        qs = [q for q in self.questions.values() if q.from_id == a.id and q.status in ("open", "answered")
+              and q.ts >= t.created_ts]
+        if qs:
+            lines.append("Your questions on it:\n" + "\n".join(
+                f"- {q.text[:300]}" + (f" -> answer: {q.answer[:300]}" if q.answer else " (no answer yet)")
+                for q in qs[-5:]))
+        lines.append(self._handoff(a, reason="before the restart"))
+        if t.handoff_notes:
+            lines.append("Earlier handoff notes:\n" + t.handoff_notes[-1500:])
+        return "\n\n".join(lines)
+
+    def restart_agent(self, agent_id: str, *, by: str, reason: str = "") -> str:
+        """Give an agent a fresh context: stop its current run and give it the same task again, with handoff notes
+        (task, progress, last actions, questions) instead of the long conversation. No firing, no replacement."""
+        a = self.live(agent_id)
+        if by == a.id:
+            raise OrgError("You can't restart yourself.")
+        if not self._is_comms(by):
+            self._authorize(by, a.id)
+        if by not in ("human", "system") and a.stuck_infra:
+            raise OrgError(f"{a.name} is held up by {a.stuck_infra}, which a restart won't fix. Their work resumes, and "
+                           f"blocked tasks are retried, when it's back.")
+        reason = reason or "fresh context"
+        old_pct = a.ctx_pct
+        a.ctx_tokens, a.ctx_pct, a.ctx_alerted, a.runaway = 0, 0.0, False, ""
+        t = self.tasks.get(a.current_task_id or "") if a.kind == "worker" else None
+        if t is None or not t.open:
+            self.log(a, "system", f"Context reset by {self.name_of(by)}: {reason}")
+            self.emit_agent(a)
+            if a.kind == "leader":
+                return f"{a.name} is a leader: each turn already starts from a fresh briefing. Context meter reset."
+            return f"{a.name} has no task running. Context meter reset; their next task starts fresh anyway."
+        t.handoff_notes = self.restart_handoff(a, t, reason)
+        t.restarts += 1
+        a.restarts += 1
+        a.task_steps = a.progress_step = 0
+        a.current_task_id = None
+        rt = self.runtimes.get(a.id)
+        if rt:
+            rt.abort_task(t.id)
+        t.status, t.updated_ts = "queued", time.time()
+        if t.id in a.queue:
+            a.queue.remove(t.id)
+        a.queue.insert(0, t.id)
+        if rt:
+            rt.wake()
+        msg = (f"{self.name_of(by)} restarted {a.name} with a fresh context on {t.id} \"{t.title}\""
+               f"{f' (context was {old_pct:.0f}% full)' if old_pct else ''}: {reason}")
+        self.log(a, "system", f"RESTARTED with a fresh context by {self.name_of(by)}: {reason}")
+        self.emit_task(t)
+        self.emit_agent(a)
+        self._feed("hr", msg, from_id=by)
+        return msg + ". Same task, same person; handoff notes replace the old conversation."
 
     # ------------------------------------------------------------------ stuck detection
     def flag_stuck(self, a: Agent, reason: str) -> None:

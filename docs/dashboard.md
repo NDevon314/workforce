@@ -14,11 +14,12 @@ Open it at http://127.0.0.1:8765, or in the desktop window. On a phone it switch
   - **⏻ Quit** (see [Stopping Workforce](installing.md#stopping-workforce))
   - GPU machine status, and who holds each card that Ollama and ComfyUI share
   - **+ New division**, to hire a top-level leader
-- **Org chart:** a collapsible tree of any depth. Each card shows status, tier and brain, current activity and task, progress, tokens, and time since last activity. Stuck cards pulse red. Fired agents are listed under *Former staff*.
+- **Org chart:** a collapsible tree of any depth. Each card shows status, tier and brain, current activity and task, progress, a thin context bar (how full its context window is; amber from 70%, red from 90%), tokens, and time since last activity. Stuck cards pulse red. Fired agents are listed under *Former staff*.
 - **Agent drawer** (click a card): live activity log, assignments, notebook and task history. Actions:
   - pause/resume, message
   - give a directive (leaders only), hire report, insert a layer above the team, budget
   - move, promote
+  - ⟳ Fresh context (workers): restart the current task with handoff notes instead of the long conversation
   - fire, or fire & replace with a choice of tier
 - **Tasks:** a board with columns Unassigned, Queued, In progress, **Blocked (not their fault)** (waiting on Ollama, ComfyUI or the Claude limit; retried by itself), Done, and Failed / cancelled. Click a task to see its brief, result and handoff notes, or cancel it.
 - **Files:** manage the company workspace:

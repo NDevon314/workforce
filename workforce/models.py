@@ -75,6 +75,15 @@ class Agent:
     times_stuck: int = 0
     tasks_blocked: int = 0               # tasks stopped by infrastructure (Ollama/ComfyUI down, rate limit): not their fault
     tier_moves: list = field(default_factory=list)   # recent [ts, from_tier, to_tier] by leaders, to stop tier-hopping
+    ctx_tokens: int = 0       # input tokens of the latest model call: how full its context is
+    ctx_window: int = 0       # that brain's context window
+    ctx_pct: float = 0.0
+    ctx_alerted: bool = False
+    runaway: str = ""         # why the current task looks like a runaway (many steps without progress, huge token use)
+    task_steps: int = 0       # model calls on the current task
+    progress_step: int = 0    # task_steps when progress last changed
+    progress_seen: int | None = None
+    restarts: int = 0         # restarted with a fresh context
     stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
     token_budget: int | None = None      # leaders: cap on tokens used by their whole subtree
     budget_alerted: bool = False
@@ -111,6 +120,8 @@ class Task:
     infra_service: str = ""   # ollama | comfyui | gpu | claude | service
     blocked_ts: float = 0.0
     retries: int = 0          # automatic retries after infrastructure came back
+    tokens: int = 0           # tokens spent on it
+    restarts: int = 0         # times its worker was restarted with a fresh context
     handoff_notes: str = ""
     attempts: list[str] = field(default_factory=list)
     created_ts: float = field(default_factory=time.time)

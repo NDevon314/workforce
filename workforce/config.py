@@ -96,6 +96,12 @@ DEFAULTS: dict = {
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
         "claude_plan_local_pct": 0,       # 0 = off; switch to local when the Claude plan's 5-hour use reaches this %
         "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback
+        # Context watch (the Chief of Staff monitors it). 0 turns a check off.
+        "ctx_warn_pct": 70,               # context this full: the Chief of Staff is told
+        "ctx_restart_pct": 90,            # this full: Workforce restarts the worker with a fresh context and handoff notes
+        "max_ctx_restarts": 2,            # per task, after which it's left to the Chief of Staff
+        "runaway_steps": 40,              # model calls on a task without reporting progress: flagged as a runaway
+        "runaway_token_factor": 5,        # a task using this many times the median task's tokens: flagged as a runaway
     },
     "tools": {"allow_shell": True, "shell_timeout_s": 180},
     # Demo brain settings (only used with --mock)
@@ -182,6 +188,20 @@ def tier_available(cfg: dict, tier: str) -> bool:
     if real_provider(tc) == "claude_code" and "claude_code" in cfg.get("detected_agents", {}):
         return bool(cfg["detected_agents"]["claude_code"])
     return True
+
+
+def context_window(cfg: dict, tier: str) -> int:
+    """How many tokens a tier's brain can hold: `context_window` on the tier, else the Ollama num_ctx for local models,
+    else 200K for Claude. 0 when unknown (OpenClaw and Hermes manage their own)."""
+    tc = cfg["tiers"].get(tier, {})
+    if tc.get("context_window"):
+        return int(tc["context_window"])
+    prov = real_provider(tc)
+    if prov == "ollama":
+        return int(tc.get("num_ctx") or cfg.get("ollama", {}).get("num_ctx", 16384))
+    if prov == "cli_agent":
+        return int(tc.get("num_ctx") or 0)
+    return 200_000
 
 
 def resolve_local(cfg: dict, tier: str) -> str | None:

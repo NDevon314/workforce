@@ -293,7 +293,11 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
 6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear; otherwise ask the boss.
    Don't let questions pile up: withdraw your own stale questions (withdraw_question) and use replaces when a new
    question supersedes an old one. The boss should only ever see questions that still need an answer.
-7. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
+7. Watch the staff's context and runaways (CONTEXT WATCH alerts, and the context watch in your briefing). For a context
+   that's nearly full or an agent going in circles, use restart_agent (fresh context, same task, same person). Stop a
+   task that's clearly wasted effort with cancel_task, or ask the leader who owns it. Never restart, cancel or fire for
+   outages or GPU waits (Ollama or ComfyUI down, waiting for the GPU, the rate limit): Workforce retries those itself.
+8. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 
 {TO_THE_BOSS}
@@ -323,6 +327,32 @@ def my_open_questions(org: "Org", a: "Agent", comms: bool = False) -> str:
     return "## Your open questions (asked, not answered yet)\n" + "\n".join(lines) + "\n" + rule
 
 
+def context_watch(org: "Org") -> str:
+    """Staff whose context is getting full or whose task looks like a runaway (for the Chief of Staff)."""
+    warn = float(org.cfg["limits"].get("ctx_warn_pct") or 0)
+    lines = []
+    for x in org.agents.values():
+        if not x.alive or x.role_tag == "comms" or not ((warn and x.ctx_pct >= warn) or x.runaway):
+            continue
+        t = org.tasks.get(x.current_task_id or "")
+        bits = [f"- {x.name} ({x.id}, {x.title}, tier {x.effective_tier or x.tier})"]
+        if x.ctx_window:
+            bits.append(f"context {x.ctx_pct:.0f}% ({x.ctx_tokens:,}/{x.ctx_window:,})")
+        if x.runaway:
+            bits.append(f"runaway: {x.runaway}")
+        if t:
+            bits.append(f"on {t.id} \"{t.title}\" for {org.name_of(t.assigned_by)}, {t.tokens // 1000}k tokens, "
+                        f"restarted {t.restarts}x")
+        if x.stuck_infra:
+            bits.append(f"held up by {x.stuck_infra}: leave them be")
+        lines.append(" | ".join(bits))
+    if not lines:
+        return ""
+    return ("## Context watch\n" + "\n".join(lines) + "\nrestart_agent gives a fresh context with handoff notes; "
+            "cancel_task stops wasted work. Workforce restarts a worker by itself at "
+            f"{org.cfg['limits'].get('ctx_restart_pct') or 'no'}% context.")
+
+
 def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", "## Your notebook\n" + (a.notebook or "(empty)")]
     raw = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
@@ -341,6 +371,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     mine = my_open_questions(org, a, comms=True)
     if mine:
         parts.append(mine)
+    watch = context_watch(org)
+    if watch:
+        parts.append(watch)
     parts.append(f"## New events ({len(events)})\n" + render_events(events))
     parts.append("Handle the new events with tools, then call end_turn.")
     return "\n\n".join(parts)

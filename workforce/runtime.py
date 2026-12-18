@@ -190,6 +190,7 @@ class BaseRuntime:
                 self.agent.steps += 1
                 self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=tier,
                                subscription=reply.subscription)
+                self.org.note_model_call(self.agent, reply.tokens_in, tier)
                 if reply.plan:
                     self.org.note_plan(reply.plan)
                 return reply
@@ -204,6 +205,7 @@ class BaseRuntime:
             reply = await self.provider_for(fb).chat(system, messages, specs)
             self.agent.steps += 1
             self.add_usage(reply.tokens_in, reply.tokens_out, tier=fb)
+            self.org.note_model_call(self.agent, reply.tokens_in, fb)
             return reply
         raise last_err  # type: ignore[misc]
 
@@ -544,6 +546,9 @@ class WorkerRuntime(BaseRuntime):
                 u = msg.get("usage") or {}
                 self.add_usage(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0),
                                int(u.get("output_tokens") or 0), tier=tier_name, subscription=on_sub)
+                if u:
+                    self.org.note_model_call(a, int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
+                                             + int(u.get("cache_creation_input_tokens") or 0), tier_name)
                 for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text"):
                         self.org.log(a, "thought", block["text"])
