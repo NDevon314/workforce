@@ -114,6 +114,9 @@ def leader_system(org: "Org", a: "Agent") -> str:
   - Hire workers (kind='worker') for concrete hands-on tasks. Max {h['max_reports']} direct reports.
   - Too many direct reports, or related teams that need one head? Use insert_layer. Use move or promote to rebalance.
   - Smallest team that does the job well. Don't hire people you won't assign work to.
+  - The org design is yours, not the boss's. Check it every turn: when a kind of work keeps coming back (art,
+    marketing, research, engineering, sales) or is a core part of the business, give it a department with its own lead
+    without being asked. Never ask the boss how to structure the team; tell them what you changed in your report.
 - Choose tiers deliberately. Paid models cost money; local ones are free but weaker:
 Leader tiers:
 {tier_table(org, h['leader_tiers'])}
