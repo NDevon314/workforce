@@ -40,20 +40,24 @@ and OpenClaw.
 - **One program, nothing else to install.** Workforce also works from your phone, keeps the PC awake, and starts Ollama
   and ComfyUI for you.
 
-## What others have that Workforce is adding
+## What others have that Workforce has added
 
-These are ranked by value for the effort. ✅ means done; 🚧 means being built.
+✅ means done and live; 🔜 means next.
 
-1. 🚧 **Routines.** Paperclip runs recurring work on a schedule, such as "every Monday, sales numbers". In Workforce,
-   leaders and the boss will set a schedule and the task appears by itself. A run is skipped while the last one is
-   still open.
-2. 🚧 **Audit log.** Paperclip records every change: who did what, before and after, and when. Workforce will log hires,
-   fires, coaching, tier changes, restarts, directives and answers, with a filter and a CSV export.
-3. 🚧 **Why does this task exist?** Paperclip traces every task to a goal. In Workforce, every task will carry the
-   directive it serves, and a directive will open into its full task tree.
-4. **Approval gates** for risky actions such as shell commands, deleting files or posting online. The OpenAI Agents SDK,
-   Paperclip and Relevance AI have them.
-5. **Dollar budgets that pause work** (Paperclip, Devin, OpenHands). These matter mainly with a paid API key, since the
-   Claude subscription isn't billed per token.
-6. **Phone notifications** with answer buttons (Relevance AI sends them to Slack).
-7. **Export a company as a template** (Paperclip, Letta), to clone a well-tuned team into a new business.
+1. ✅ **Routines** (Paperclip): recurring work on a schedule, skipped while the last run is still open.
+2. ✅ **Audit log** (Paperclip): hires, fires, coaching, tier changes, restarts, directives and answers, with a filter
+   and CSV export.
+3. ✅ **Why does this task exist?** (Paperclip): every task carries its directive, and a directive opens into its tree.
+4. ✅ **Approval gates** (OpenAI Agents SDK, Paperclip, Relevance AI) for shell commands, deleting files and the like.
+5. ✅ **Budgets that pause work** (Paperclip, Devin, OpenHands): per team and per business, by tokens or dollars, by day,
+   week, month or in total. At 100% the team pauses and the boss is asked.
+6. ✅ **Phone notifications** with answer buttons (Relevance AI).
+7. ✅ **Company templates** (Paperclip, Letta): export a business and start new ones from it.
+8. ✅ **Shared knowledge** (Lindy, Relevance AI knowledge bases): the Brain, facts every agent reads.
+9. ✅ **An outputs gallery** with approve and reject (Devin, Sintra).
+10. ✅ **Improvement plans before firing, and automatic recovery of failed tasks** (OneManCompany's HR agent).
+11. ✅ **Definition-of-done checks** on tasks, and keyword-triggered lessons (CrewAI's expected outputs).
+12. ✅ **Memory clean-up** on a free local model (Letta).
+13. ✅ **Webhooks and a watched email inbox** as triggers (Lindy, Relevance AI), with every reply approved by the boss.
+14. 🔜 Business goals and KPIs, company-wide search, output guardrails (for example trademark checks), plan approval,
+    wide-research fan-out, and eval sets.
