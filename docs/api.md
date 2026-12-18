@@ -9,7 +9,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 |---|---|---|
 | GET | `/api/state` | full snapshot |
 | WS | `/ws` | snapshot, then batched live events |
-| POST | `/api/directives` | `{text, to_id?}` |
+| POST | `/api/directives` | `{text, to_id?, plan?}`. `plan: true` is the **Plan first** box: the leader's plan needs your Go before work goes out (see [Plan approval](#plan-approval)). Returns the directive, with `plan_first`, `plan_state` and `plan` |
 | POST | `/api/hire` | `{kind, tier?, title, specialty, name?, parent_id?, first_task?}` |
 | POST | `/api/insert_layer` | `{over: [ids], title, specialty, tier?}` |
 | POST | `/api/agents/{id}/message` | `{text}` |
@@ -181,6 +181,8 @@ Each fact:
 - `tasks`: the top-level tasks, each `{id, title, status, assignee_id, assignee, assigned_by, assigned_by_name,
   directive_id, tokens, tokens_total, created_ts, updated_ts, children: [...]}`. `tokens_total` includes sub-tasks.
 - `totals`: `{tasks, done, open, failed, tokens}`.
+- `plan`: `null`, or the plan for it (its own, or the newest brief's): `{directive_id, state, steps, risks,
+  cost_estimate, note, version, question_id, by, by_name, ts, answered_ts}`.
 
 Every task has a `directive_id`. It's set when a leader assigns work for a directive and passed down when the work is
 delegated further. Tasks saved before this existed load with `directive_id: null`.
@@ -198,6 +200,20 @@ Tasks in `/api/state` and the `task` live event carry three fields for [wide res
 - `fanout_item`: on each row, the item it answers for.
 
 Temporary research assistants are agents with `role_tag: "temp"`.
+
+## Plan approval
+
+For a big directive the leader sends a plan before any work goes out ([how it works](how-it-works.md#plan-approval)).
+
+- Every directive has `plan_first` (the box was ticked), `plan_state` and `plan`. `plan_state` is `""` (no plan
+  needed), `needed`, `pending` (waiting for your answer), `changes` (you asked for changes), `approved`, `stopped`, or
+  `brief` (a directive to the Chief of Staff: its briefs carry the requirement). `plan` is `{steps, risks,
+  cost_estimate, by, ts, version, qid, note, answered_ts}`.
+- The plan arrives as a question to you with `plan_for` set to the directive id. Answer it with
+  `POST /api/questions/{id}/answer` `{answer}`: `A` (Go), `C` (Stop), or your change note (`B) Change it: ...`, or any
+  other words).
+- Tasks have `research_only`: read-only research a leader gave out while the plan waited.
+- Directive changes arrive on `/ws` as `directive` events.
 
 ## Outputs (Gallery)
 

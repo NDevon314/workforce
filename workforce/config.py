@@ -99,6 +99,8 @@ DEFAULTS: dict = {
         "self_direct_after_s": 1800,      # no directive but 2+ staff idle this long: wake the top leader to pick next steps (0 = off)
         "self_direct_every_s": 7200,      # ...at most this often    # whole company idle with a directive open this long: wake its owner (0 = off)
         "directive_stale_after_s": 259200,  # ...but leave directives older than this (3 days) alone
+        "plan_approval": "big",           # off | big | always: the leader's plan needs the boss's Go before work goes out
+        "plan_min_chars": 400,            # "big": a directive from the boss longer than this (or ticked "Plan first")
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
         "budget_counts_local": False,     # team/company budgets count only paid (Claude) tokens; true counts local too
         "spill_to_claude_queue": 2,       # Auto mode: when this many local model requests are waiting, new local work
@@ -310,6 +312,9 @@ def validate(cfg: dict) -> None:
     if unknown:
         raise ValueError(f"tools.require_approval: unknown tool or category {', '.join(unknown)}. Categories: "
                          "shell, delete, web_post, hire, fire, spend; or a tool name such as write_file.")
+    from .plans import norm_mode
+    if norm_mode(cfg.get("limits", {}).get("plan_approval", "big")) is None:
+        raise ValueError("limits.plan_approval must be off, big or always")
     tiers = cfg["tiers"]
     h = cfg["hiring"]
     for name in [h["top_tier"], *h["leader_tiers"], *h["worker_tiers"]]:

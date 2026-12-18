@@ -11,6 +11,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Agent drawer](#agent-drawer)
 - [Right panel](#right-panel)
 - [Questions panel](#questions-panel)
+- [Plan approval](#plan-approval)
 - [Tasks](#tasks)
 - [Routines](#routines)
 - [Webhooks](#webhooks)
@@ -255,6 +256,8 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 - Type what you want: a project, a process to run, an idea to explore. The box grows as you type.
 - The target menu picks who gets it (see [which way to use](#talking-to-agents-which-way-to-use)).
 - The button names them: "Send to Zoe". Ctrl+Enter (⌘+Enter on a Mac) sends.
+- **Plan first**: the leader sends you a short plan, and no work goes out until you say Go. Long directives ask for one
+  anyway. See [Plan approval](#plan-approval).
 
 **Questions for you** (shown when any are open), newest first. Each card has:
 - who asked, how long ago, and the question id
@@ -286,7 +289,8 @@ compaction and restarts, so nobody asks you the same thing twice.
 | · | System notes |
 
 - Click a line to expand it.
-- Badges show whether a directive is still **open** or done (**✓**), **withdrawn** questions, and **🖼 N** pictures.
+- Badges show whether a directive is still **open** or done (**✓**), its [plan](#plan-approval) (**plan waiting for
+  you**, **plan being revised**, **plan approved**, **stopped at plan**), **withdrawn** questions, and **🖼 N** pictures.
 - Lines about a directive (yours, a brief, a report) have a **tasks** button: it opens the
   [directive's task tree](#directive-task-tree).
 - Filters: **All**, **Directives & reports**, **HR & alerts**.
@@ -301,6 +305,36 @@ has questions too, a link takes you there. Close it with **×**, Esc or Back.
 
 Requests to approve a risky action show up here too, with **Approve**, **Deny** and **Approve always** buttons. See
 [Approvals](#approvals).
+
+## Plan approval
+
+Like plan mode in a coding agent: for a big directive, the leader who owns it writes a short plan first, and you
+approve it before any work goes out. A team never spends a day on the wrong approach.
+
+- **Which directives**: set by `limits.plan_approval` in `config.yaml`. `big` (the default) means a directive from you
+  that's longer than `limits.plan_min_chars` (400 characters), or one with **Plan first** ticked. `always` means every
+  directive from you; `off` means none, except those you tick **Plan first** on. Briefs from leaders to each other
+  never need one.
+- **Through the Chief of Staff**: the Chief of Staff doesn't plan. The brief it writes from your directive carries the
+  requirement, and the leader who gets the brief (usually the CEO) sends the plan.
+- **The plan**: 3 to 8 short lines, each saying who does what and what gets built, plus an optional risk and a cost
+  estimate. Its card in **Questions for you** lists the steps with three buttons:
+  - **A · Go**: the work goes out. The plan stays on the directive and shows in its
+    [task tree](#directive-task-tree), and the leader's briefing keeps it as "Approved plan".
+  - **B · Change it…**: puts "B) Change it:" in the answer box. Type what to change and press **Answer**. The leader
+    gets your note, revises the plan and sends it again. Anything you type that isn't a plain Go or Stop counts as a
+    change note too.
+  - **C · Stop**: closes the directive as stopped and cancels anything already given out for it. If it was a brief
+    from the Chief of Staff, your original directive closes too, unless other briefs from it are still going.
+- **While you decide**, the leader can't hand out work for that directive: `assign_task` is refused with a message
+  saying to wait for your Go. Read-only research is the exception. A leader can give out up to 2 tasks marked
+  `research_only` at a time, to inform the plan. Those tasks are told to read, search and report back, and to build,
+  buy, send or publish nothing. You can still give tasks out yourself.
+- **Not a stall**: a directive waiting on your answer counts as moving, so the leader isn't woken to "report or
+  assign" while you think. If the plan question is withdrawn or lost, the directive needs a plan again, and the
+  wake-up asks for one.
+- Plans and your answers are saved with the business, so they survive a restart. Each one is in the [Audit](#audit)
+  log (`plan_submit`, `plan_answer`).
 
 ## Tasks
 
@@ -451,6 +485,8 @@ way to the workers, and so do tasks made from a Chief of Staff brief.
 Open the tree from the **tasks** button on a feed line, from **For directive:** on a task card, from a directive row in
 **Insights**, or from a directive in **Audit**. It shows:
 - the directive, who owns it, and (for a brief) the words you originally sent
+- its [plan](#plan-approval), when it has one: the steps, risk, cost, your last change note, and whether it's waiting
+  for you, being revised, approved or stopped
 - tasks done out of all its tasks, open and failed counts, and the tokens spent on it
 - every task as a tree, nested the way the work was handed down, with its status (colour-coded), who has it, who gave
   it, and the tokens it and its sub-tasks used. Click a row with sub-tasks to fold or unfold it.
@@ -471,6 +507,7 @@ Recorded:
 - cancelled and reassigned tasks
 - team token budgets, the daily Claude budget and brain mode changes
 - business goals added, edited, updated or deleted, by you or a leader
+- [plans](#plan-approval) a leader sent you, and your answer to each (Go, change with your note, or Stop)
 - guardrail changes: rules added, changed or deleted, the built-in rules on or off, words allowed or removed
 
 **Filters:** pick a person (shows what they did and what was done to them) and an action. **⬇ CSV** downloads what the

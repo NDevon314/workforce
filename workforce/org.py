@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, donechecks, guardrails, infra, pip, recovery
+from . import budgets, donechecks, guardrails, infra, pip, plans, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -548,7 +548,8 @@ class Org:
 
     # ------------------------------------------------------------------ tasks
     def assign(self, *, by: str, assignee_id: str, title: str, instructions: str,
-               parent_task_id: str | None = None, directive_id: str | None = None, done_checks=None) -> Task:
+               parent_task_id: str | None = None, directive_id: str | None = None, done_checks=None,
+               research_only: bool = False) -> Task:
         try:
             checks = donechecks.normalize(done_checks)
         except donechecks.CheckError as e:
@@ -556,8 +557,16 @@ class Org:
         assignee = self.live(assignee_id)
         self._authorize(by, assignee.id, direct=True)
         parent_task_id, directive_id = self.link_for(by, parent_task_id, directive_id)
+        parent = self.tasks.get(parent_task_id or "")
+        research_only = bool(research_only or (parent and parent.research_only))
+        for_d = self.directives.get(directive_id or "")
+        if by not in ("human", "system"):   # a big directive's plan waits for the boss's Go first (plans.py)
+            plans.gate(self, for_d, research_only)
+        if research_only and plans.waiting(self, for_d) and not instructions.startswith("Research only"):
+            instructions = ("Research only: read, search and report back what you find. Build, buy, send or publish "
+                            "nothing yet; the plan for this work is still waiting for the boss.\n\n" + instructions)
         t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
-                 directive_id=directive_id, done_checks=checks)
+                 directive_id=directive_id, done_checks=checks, research_only=research_only)
         self.tasks[t.id] = t
         if by not in ("human", "system"):
             self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
@@ -1325,7 +1334,8 @@ class Org:
         sender = "the boss (human owner)" if by == "human" else self.name_of(by)
         self.notify(a.id, {"kind": "message", "from": by, "text": f"Message from {sender}: {text}"})
 
-    def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None) -> Directive:
+    def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None,
+                  plan: bool = False) -> Directive:
         comms = self.comms_agent()
         if to_id:
             target = self.live(to_id)
@@ -1338,11 +1348,14 @@ class Org:
             target = tops[0]
         if target.kind != "leader":
             raise OrgError("Directives go to leaders. Use a message for a worker.")
-        d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id)
+        d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"))
+        d.plan_state = plans.initial_state(self, text, by, d.plan_first, self.directives.get(origin_id or ""),
+                                           to_comms=target.role_tag == "comms")
         self.directives[d.id] = d
         self.bus.emit("directive", d.to_dict())
         self.audit(by, "directive" if by == "human" else "brief", d.id,
-                   {"to_id": target.id, "origin_id": origin_id, "text": text[:2000]})
+                   {"to_id": target.id, "origin_id": origin_id, "text": text[:2000],
+                    **({"plan": d.plan_state} if d.plan_state else {})})
         if by == "human":
             self._feed("directive", text, from_id="human", directive_id=d.id)
         else:
@@ -1355,6 +1368,8 @@ class Org:
         else:
             prefix = "" if target.parent_id is None else "DIRECT ORDER from the boss (bypassing your chain of command). Report back with report_to_boss. "
             msg = f"{prefix}Directive {d.id} from the boss:\n{text}"
+        if d.plan_state == "needed":
+            msg += "\nPlan first: submit_plan, then wait for the boss's Go before assigning work."
         self.notify(target.id, {"kind": "directive", "ref": d.id, "text": msg})
         via_comms = by in self.agents and self.agents[by].role_tag == "comms"
         if target.parent_id and (by == "human" or via_comms):
@@ -1427,14 +1442,15 @@ class Org:
         return seen[:24], good_pairs
 
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
-            images=None, pairs=None, approval: bool = False, gated_tool: str = "") -> Question:
+            images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "") -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
         imgs, prs = self.check_images(text, images, pairs) if not gated_tool else ([], [])
         if approval and not imgs and not gated_tool:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
-        q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool)
+        q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
+                     plan_for=plan_for)
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q
@@ -1468,6 +1484,8 @@ class Org:
                 return q
             from .goals import on_answer as goal_answer
             if goal_answer(self, q):   # A) Add / B) Don't on a leader's proposed goal
+                return q
+            if plans.on_answer(self, q):   # A) Go / B) Change it / C) Stop on a leader's plan
                 return q
         if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
             return q
@@ -2088,6 +2106,8 @@ class Org:
     def directive_moving(self, d: Directive) -> bool:
         """Is anything still happening for this directive? Open tasks in the owner's team, briefs out with other
         leaders, a question waiting for an answer, or someone in the team busy."""
+        if plans.pending(self, d):
+            return True   # waiting on the boss's answer to its plan: that's the boss's move, not a stall
         owner = d.to_id
         below = {x.id for x in self.subtree(owner)}
         team = below | {owner}
@@ -2115,6 +2135,9 @@ class Org:
         return "the boss with report_to_boss"
 
     def stall_note(self, a: Agent, d: Directive) -> str:
+        plan = plans.stall_note(self, a, d)
+        if plan:
+            return plan
         return (f"SYSTEM CHECK: your team's tasks are all done and your directive {d.id} is still open: review the "
                 f"results and report to {self._report_target(a, d)} (close_directive=true if it's delivered), or "
                 f"assign the next tasks. Don't end your turn without one of those.\nDirective {d.id}: {d.text[:600]}")
@@ -2126,7 +2149,8 @@ class Org:
         self.__dict__.get("_held_tries", {}).pop(a.id, None)   # a turn ran: a later outage starts its retries afresh
         if not a.alive:
             return
-        stalled = [] if "report_to_boss" in tools_used or "ask_boss" in tools_used else self.stalled_directives(a)
+        asked = {"report_to_boss", "ask_boss", "submit_plan"} & set(tools_used)
+        stalled = [] if asked else self.stalled_directives(a)
         if not stalled and not empty:
             a.stalls = 0
             if a.stuck and a.stuck_reason.startswith("Stalled"):
@@ -2163,7 +2187,8 @@ class Org:
             return
         now = now or time.time()
         live = [d for d in self.directives.values() if d.status == "open" and d.to_id in self.agents
-                and self.agents[d.to_id].alive and self.agents[d.to_id].status != PAUSED and not self._stale(d, now)]
+                and self.agents[d.to_id].alive and self.agents[d.to_id].status != PAUSED and not self._stale(d, now)
+                and not plans.pending(self, d)]   # a plan waiting for the boss's Go isn't idle
         busy = (any(t.open for t in self.tasks.values()) or any(q.status == "open" for q in self.questions.values())
                 or any(a.alive and (a.status in (*ACTIVE_STATES, BLOCKED) or a.inbox) for a in self.agents.values()))
         if not live or busy:

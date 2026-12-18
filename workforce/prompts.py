@@ -234,7 +234,10 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
         parts.append("## Your open assignments\n" + "\n".join(lines))
     dirs = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if dirs:
-        parts.append("## Open directives from the boss\n" + "\n".join(f"- {d.id}: {_clip(d.text, 2000)}" for d in dirs))
+        from .plans import directive_note
+        parts.append("## Open directives from the boss\n" + "\n".join(
+            f"- {d.id}: {_clip(d.text, 2000)}" + (f"\n{directive_note(org, d)}" if directive_note(org, d) else "")
+            for d in dirs))
     goals = _goals_block(org, a)
     if goals:
         parts.append(goals)
@@ -501,6 +504,14 @@ def context_watch(org: "Org") -> str:
             f"{org.cfg['limits'].get('ctx_restart_pct') or 'no'}% context.")
 
 
+def _plan_tag(org: "Org", d) -> str:
+    """", plan waiting for the boss" and the like on a brief in the Chief of Staff's briefing."""
+    from .plans import state
+    st = state(org, d) if d.status == "open" else ""
+    return {"needed": ", plan not sent yet", "pending": ", plan waiting for the boss", "changes": ", plan being revised",
+            "approved": ", plan approved"}.get(st, "")
+
+
 def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     n = _cap(org)
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", _notebook_block(org, a, "(empty)")]
@@ -510,7 +521,8 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
         for d in raw:
             briefs = [b for b in org.directives.values() if b.origin_id == d.id]
             lines.append(f"- {d.id}: \"{_clip(d.text, 600)}\"  → briefs: " +
-                         (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}]" for b in briefs) or "none yet"))
+                         (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}{_plan_tag(org, b)}]" for b in briefs)
+                          or "none yet"))
         parts.append("## The boss's open requests\n" + "\n".join(lines))
     goals = _goals_block(org, a)
     if goals:
