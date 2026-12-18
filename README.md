@@ -142,6 +142,9 @@ and the window closes; next time you start Workforce, agents pick up where they 
 does the same, and Workforce also saves every few seconds, so a crash or power cut loses at most a few seconds of work
 (a reply a model was halfway through writing is redone).
 
+While Workforce runs it keeps the computer from going to sleep, so agents keep working overnight; the screen can still
+turn off. Set `keep_awake: false` in `config.yaml` to let the computer sleep as usual.
+
 ## Running several businesses
 
 The business menu at the top left (next to the Workforce logo) switches between businesses and starts new ones:

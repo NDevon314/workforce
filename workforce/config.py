@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS: dict = {
     "server": {"host": "127.0.0.1", "port": 8765, "remote_access": False},
+    "keep_awake": True,   # stop the computer sleeping while Workforce runs (the screen may still turn off)
     "workspace_root": "./workspaces/company",
     "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384,
                "autostart": True},   # start Ollama when it's installed but not running

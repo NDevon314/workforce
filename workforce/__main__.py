@@ -41,6 +41,10 @@ def main() -> None:
     found = {k: v for k, v in cfg.get("detected_agents", {}).items() if v}
     if found and not args.mock:
         print("Local agents detected: " + ", ".join(found))
+    from .keepawake import start as keep_awake
+    note = keep_awake(cfg)
+    if note:
+        print(note)
     from .remote import bind_plan
     plan = bind_plan(cfg, cli_remote=args.remote, cli_host=args.host, cli_port=args.port, app_mode=args.app)
     host, port = plan["host"], plan["port"]
