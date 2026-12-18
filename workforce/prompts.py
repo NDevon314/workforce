@@ -210,6 +210,10 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append("## Your organization (everyone below you)\n" +
                  _cap_lines(org.render_subtree(a.id), 4 * n, "people (use team_status for the rest)"))
     parts.append(_capacity_line(org))
+    from .budgets import briefing_line
+    spend = briefing_line(org, a)
+    if spend:
+        parts.append(spend)
     delegated = sorted((t for t in org.tasks.values() if t.assigned_by == a.id and t.open), key=lambda t: t.created_ts)
     if delegated:
         older = len(delegated) - n

@@ -178,6 +178,7 @@ limits:
   question_timeout_s: 900         # how long a worker waits for its manager's answer
   auto_replace_stuck: false       # true = stuck agents are fired and replaced automatically
   claude_daily_token_budget: 0    # 0 = unlimited; when reached, the company switches to local-only
+  budget_counts_local: false      # team and company budgets count only Claude tokens; true counts local models too
   fallback_on_error: true         # if Claude errors out, run that step on the local fallback
   # Context watch: whichever comes first, the share of the window or the size in tokens. 0 turns a check off.
   ctx_warn_pct: 70                # the Chief of Staff is told at this share of an agent's context window...

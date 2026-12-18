@@ -100,7 +100,7 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 | **Tokens** | All tokens used by all staff, past and present. |
 | **Claude Code $** | Shown once there's a cost: the summed list-price cost of all staff. |
 | **Questions for you N** | Red. Opens the [Questions panel](#questions-panel). |
-| **Claude today** | Claude tokens used today across all your businesses, with the cost. With a daily budget set it shows "used / budget" and a bar, and turns red once over. Click to set the budget (0 = unlimited). When the budget is reached, every business switches to Local. |
+| **Claude today** | Claude tokens used today across all your businesses, with the cost. With a daily budget set it shows "used / budget" and a bar, and turns red once over. Click to set the budget (0 = unlimited). When the budget is reached, every business switches to Local. The same box sets this business's **company budget**: tokens (and an optional dollar cap) per day, week, month or in total. When the company budget runs out, everyone in the business is paused until you raise it. See [Budgets](how-it-works.md#budgets). |
 | **Plan 5h N%** | Shown when Claude runs on your subscription. Your plan's 5-hour use, when it resets, the weekly %, and Workforce's own tokens in this 5-hour window. It turns red at your switch-to-Local % (90% if none is set) or when Claude refuses calls. Click to set the switch-to-Local % (0 = off). See [Brains and tokens](brains-and-tokens.md#saving-claude-tokens). |
 | **Auto / Local / Cloud ⚡** | Brain mode for this business. Auto: leaders pick free local brains when they're good enough, Claude when it matters. Local: every paid tier runs on its local fallback. Cloud: local tiers are upgraded to Claude for speed. See [Brain modes](brains-and-tokens.md#brain-modes-local-cloud-or-let-the-company-decide). |
 | **+ New division** | Hire a new top-level leader: a new division, or a new layer above your CEO (hire here, then **⇄ Move** the CEO under it). Fields: Title, Tier, Mandate / charter, First directive (optional). |
@@ -168,7 +168,7 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 | **➜ Give directive** | Leaders | A directive straight to this leader. Below the top, it's a direct order and their top executive is told. |
 | **+ Hire report** | Leaders | Hire under this leader: Kind (worker or leader), Title, Tier, Specialty / charter, First task (optional). Tiers that aren't installed are greyed out. |
 | **⧉ Insert layer above team** | Leaders | Puts a new leader between this leader and the reports you tick. Their open work moves under the new leader. |
-| **Budget** | Leaders | A token budget for this leader's whole team. When the team goes over it, the leader is alerted, the feed gets an alert, and hiring under them freezes. Blank = no budget. |
+| **Budget** | Everyone | A budget for this person and everyone below them: tokens, how often it starts again (day, week, month, or total for never), and an optional dollar cap. At 80% you get one alert and they're told. At 100% the whole team is paused and you're asked whether to raise it. Blank = no budget. See [Budgets](how-it-works.md#budgets). |
 | **⇧ Promote** | Workers with no open tasks | Makes them a leader with a new title and a leader tier. Leaders can't use the Claude Code tier. |
 | **🎯 Coach** | Everyone | Edit their coaching notes. See [which way to use](#talking-to-agents-which-way-to-use). |
 | **⇅ Change tier** | Everyone | Same person, notes and work on a different brain from their next turn or task. Free tiers save Claude tokens. Leaders get the same through `set_tier`, but can't switch someone "to avoid the GPU", or back and forth more than twice in 30 minutes. |
@@ -184,7 +184,10 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 - **Activity**: what they're doing, and how long ago.
 - **Record**: tasks done and failed, times stuck, and turns or steps.
 - **Context**: the context bar, tokens used of the window, times compacted or restarted, and "runaway: why" when flagged.
-- **Tokens used**: in and out since they were hired (not context), cost, and the team budget.
+- **Tokens used**: in and out since they were hired (not context), and cost.
+- **Budget**: shown when they have one. A bar of what the team has spent this period against the budget (amber from
+  80%, red when reached), the period, and **Edit**.
+- Cards of people with a budget show the same bar under the context bar.
 - **Hired**: when, by whom, and whom they replaced.
 - **Performance**: tiles for Health, Busy (10 min) with lifetime busy, Success, and Avg task. Leaders also get Dept
   health, Dept busy, Dept success, and Open / per hr.
@@ -511,6 +514,8 @@ These work without a button.
   [Context watch and restarts](how-it-works.md#context-watch-and-restarts).
 - **Plan meter and budgets.**
   - The daily token budget and the plan's switch-to-Local % move every business to Local mode when reached.
+  - Team and company budgets pause the people they cover when they run out. Only Claude tokens count unless
+    `limits.budget_counts_local` is on.
   - They don't switch back on their own: press **Auto**.
   - A Claude call that keeps failing runs that step on the local fallback (`limits.fallback_on_error`).
 - **Questions from workers.** `ask_manager` waits up to 15 minutes (`limits.question_timeout_s`) for an answer, then the

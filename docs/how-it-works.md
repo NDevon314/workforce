@@ -116,8 +116,41 @@ Workforce recognizes these from the error text and handles them differently:
 
 ## Budgets
 
-You can set a token budget on any leader. When its whole subtree goes over budget, the leader gets an alert and hiring under it freezes. Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost. For Claude token
-limits across the whole company, see [Brains and tokens](brains-and-tokens.md).
+A budget stops spending when it runs out. You can give one to any person (it covers them and everyone below them)
+and one to the whole company. Set them in the agent drawer (**Budget**) or, for the company, by clicking **Claude today**
+in the header.
+
+Each budget has:
+
+- **Tokens**: how many tokens the team may use.
+- **Dollars** (optional): only an API key costs dollars, so this is only useful with one.
+- **Period**: day, week, month, or total. Day, week and month start again at zero at midnight, on Monday, and on the
+  1st. Total never starts again.
+
+What happens:
+
+1. **80%**: one alert in the feed, and the leader sees it in their next briefing. Their briefing always shows the
+   budgets over them and how much is used.
+2. **100%**: everyone the budget covers is paused, the same pause as the **⏸ Pause** button. Their open tasks wait;
+   nothing fails. Hiring into the team is frozen. You get an alert and a question with three buttons:
+   - **A) Raise the budget by 50% and resume**
+   - **B) Raise it by 100% and resume**
+   - **C) Keep paused**
+
+   Your answer is applied straight away. You can also change the budget in the drawer: raising it above what's been
+   spent resumes the team and removes the question.
+3. **New period**: the count starts again at zero and the people the budget paused resume. People you paused yourself
+   stay paused.
+
+Only paid brains (Claude) count. Local models are free, so they don't use up a budget. To count them too, set
+`limits.budget_counts_local: true` in `config.yaml`.
+
+Budgets saved by older versions of Workforce keep working: they become "total" budgets, counted from what the team has
+already used.
+
+Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost. The separate daily
+Claude budget moves every business to local brains instead of pausing anyone; see
+[Brains and tokens](brains-and-tokens.md).
 
 ## Talking to the company: the Chief of Staff
 

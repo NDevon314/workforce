@@ -209,6 +209,26 @@ function ctxBar(a, inline) {
   const tip = `Context ${Math.round(p)}% full: ${a.ctx_tokens.toLocaleString()} of ${a.ctx_window.toLocaleString()} tokens`;
   return `<div class="bar ctx${inline ? " inl" : ""}" title="${tip}"><i style="width:${p}%;background:${c}"></i></div>`;
 }
+// Spend against a budget (theirs covers them and everyone below). Amber from 80%; red at 100%, when the team is paused.
+const PERIOD_TXT = { day: "today", week: "this week", month: "this month", total: "in total" };
+function budgetOf(a) {
+  if (!a || !(a.token_budget || a.budget_cost_usd)) return null;
+  const st = a.budget_state || {}, period = a.budget_period || "total";
+  const parts = [];
+  if (a.token_budget) parts.push((st.tokens || 0) / a.token_budget);
+  if (a.budget_cost_usd) parts.push((st.cost || 0) / a.budget_cost_usd);
+  const pct = 100 * Math.max(0, ...parts);
+  const used = [a.token_budget ? `${fmtTok(st.tokens || 0)} of ${fmtTok(a.token_budget)} tokens` : "",
+    a.budget_cost_usd ? `$${(st.cost || 0).toFixed(2)} of $${a.budget_cost_usd.toFixed(2)}` : ""].filter(Boolean).join(" · ");
+  return { pct, period, used, tripped: !!st.tripped, text: `${used} ${PERIOD_TXT[period] || ""}` };
+}
+function budgetBar(a, inline) {
+  const b = budgetOf(a);
+  if (!b) return "";
+  const p = Math.min(100, b.pct), c = b.tripped || p >= 100 ? "var(--red)" : p >= 80 ? "var(--amber)" : "var(--anthropic)";
+  const tip = `Team budget: ${b.text} (${Math.round(b.pct)}%)${b.tripped ? ". Reached: the team is paused" : ". At 100% the team is paused"}`;
+  return `<div class="bar bud${inline ? " inl" : ""}" title="${esc(tip)}"><i style="width:${p}%;background:${c}"></i></div>`;
+}
 function renderStats() {
   const as = Object.values(S.agents), live = as.filter(alive);
   const c = (f) => live.filter(f).length;
@@ -430,6 +450,7 @@ function card(a) {
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
     ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
     ${ctxBar(a)}
+    ${budgetBar(a)}
     ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_reason)}</div>` : ""}
     ${kpiRow(m)}
     ${dep ? rollup(dep) : ""}
@@ -775,7 +796,8 @@ function renderDrawer() {
       ${a.status === "error" ? `<button class="btn small" data-act="resume">↻ Retry</button>` : ""}
       <button class="btn small" data-act="message">✉ Message</button>
       ${a.kind === "leader" ? `<button class="btn small" data-act="directive">➜ Give directive</button><button class="btn small" data-act="hire">+ Hire report</button>
-        <button class="btn small" data-act="layer">⧉ Insert layer above team</button><button class="btn small" data-act="budget">Budget</button>` : ""}
+        <button class="btn small" data-act="layer">⧉ Insert layer above team</button>` : ""}
+      <button class="btn small" data-act="budget">Budget</button>
       ${a.kind === "worker" && !myTasks.length ? `<button class="btn small" data-act="promote">⇧ Promote</button>` : ""}
       <button class="btn small" data-act="coach">🎯 Coach</button>
       <button class="btn small" data-act="retier">⇅ Change tier</button>
@@ -795,7 +817,8 @@ function renderDrawer() {
       <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
       <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>
       ${a.ctx_window ? `<span class="k">Context</span><span>${ctxBar(a, true)}${fmtTok(a.ctx_tokens)} of ${fmtTok(a.ctx_window)} (${Math.round(a.ctx_pct)}%)${a.restarts ? ` · compacted or restarted ${a.restarts}×` : ""}${a.runaway ? ` · <b style="color:var(--amber)">runaway: ${esc(a.runaway)}</b>` : ""}</span>` : ""}
-      <span class="k" title="Total tokens used since hired, not context. Never a reason to restart or fire.">Tokens used</span><span title="Total tokens used since hired, not context. Never a reason to restart or fire.">${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out since hired${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}${a.token_budget ? " · team budget " + fmtTok(a.token_budget) : ""}</span>
+      <span class="k" title="Total tokens used since hired, not context. Never a reason to restart or fire.">Tokens used</span><span title="Total tokens used since hired, not context. Never a reason to restart or fire.">${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out since hired${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}</span>
+      ${budgetOf(a) ? `<span class="k" title="Covers them and everyone below them. Only Claude counts unless budget_counts_local is on.">Budget</span><span>${budgetBar(a, true)}${esc(budgetOf(a).text)} (${Math.round(budgetOf(a).pct)}%)${budgetOf(a).tripped ? ` · <b style="color:var(--red)">reached: team paused</b>` : ""} <button class="linkbtn" data-act="budget">Edit</button></span>` : ""}
       <span class="k">Hired</span><span>${clock(a.hired_ts)} by ${esc(nameOf(a.hired_by))}${a.replaces ? " · replaced " + esc(nameOf(a.replaces)) : ""}</span>
     </div>
     ${perfBlock(a)}
@@ -909,10 +932,8 @@ function act(kind) {
     promote: () => form({ title: `Promote ${a.name} to leader`, submit: "Promote", fields: [
       { name: "title", label: "New title", value: "Lead " + a.title }, { name: "tier", type: "select", label: "Leader tier", options: tierOptions("leader") }],
       onSubmit: (v) => post(`/api/agents/${id}/promote`, v) }),
-    budget: () => form({ title: `Token budget for ${a.name}'s organization`, submit: "Set", fields: [
-      { type: "info", text: "When their whole subtree passes this many tokens, they're alerted and hiring under them freezes. Blank = no budget." },
-      { name: "tokens", type: "number", label: "Tokens", value: a.token_budget || "" }],
-      onSubmit: (v) => post(`/api/agents/${id}/budget`, { tokens: v.tokens ? parseInt(v.tokens) : null }) }),
+    budget: () => form({ title: `Budget for ${a.name}'s team`, submit: "Set", fields: budgetFields(a.token_budget, a.budget_period, a.budget_cost_usd),
+      onSubmit: (v) => post(`/api/agents/${id}/budget`, budgetBody(v)) }),
     coach: () => form({ title: `Coach ${a.name}`, submit: "Save coaching notes", fields: [
       { type: "info", text: "Standing instructions they'll see in every task (replaces their current notes). Replacements inherit them." },
       { name: "text", type: "textarea", label: "Coaching notes", value: a.guidance || "", placeholder: "- Re-read the brief before starting\n- Name output files explicitly" }],
@@ -1033,10 +1054,24 @@ $("#brainMode").onclick = async (e) => {
   const b = e.target.closest("[data-mode]"); if (!b || b.dataset.mode === brainMode()) return;
   try { const st = await post("/api/settings", { brain_mode: b.dataset.mode }); if (st && typeof st === "object" && "local_only" in st) { S.settings = { ...S.settings, ...st }; renderSettings(); } } catch {}
 };
-$("#claudeMeter").onclick = () => form({ title: "Daily Claude token budget", submit: "Save", fields: [
-  { type: "info", text: "When today's Claude usage (API + Claude Code) reaches this, the company switches to local-only mode automatically. 0 = unlimited." },
-  { name: "tokens", type: "number", label: "Tokens per day", value: S.settings.claude_daily_token_budget || 0 }],
-  onSubmit: (v) => post("/api/settings", { claude_daily_token_budget: parseInt(v.tokens || "0") || 0 }) });
+function budgetFields(tokens, period, cost) {
+  return [
+    { type: "info", text: "Covers everyone it applies to. At 80% you get an alert; at 100% they're all paused (open tasks wait) and you're asked whether to raise it. It starts again at zero each period. Only Claude counts; local brains are free. Blank = no budget." },
+    { name: "tokens", type: "number", label: "Tokens", value: tokens || "" },
+    { name: "period", type: "select", label: "Per", value: period || "total", options: [
+      { value: "day", label: "Day" }, { value: "week", label: "Week" }, { value: "month", label: "Month" }, { value: "total", label: "Total (never resets)" }] },
+    { name: "cost_usd", type: "text", label: "Dollar cap (optional; only an API key costs dollars)", value: cost || "", placeholder: "e.g. 25.00" }];
+}
+const budgetBody = (v) => ({ tokens: v.tokens ? parseInt(v.tokens) : null, period: v.period || "total", cost_usd: v.cost_usd ? parseFloat(v.cost_usd) : null });
+$("#claudeMeter").onclick = () => { const cb = S.settings.company_budget || {}; form({ title: "Claude budgets", submit: "Save", fields: [
+  { type: "info", text: "Daily Claude budget: when today's Claude usage (API + Claude Code, every business) reaches this, the company switches to local-only mode automatically. 0 = unlimited." },
+  { name: "tokens", type: "number", label: "Tokens per day", value: S.settings.claude_daily_token_budget || 0 },
+  { type: "info", text: `Company budget${cb.tokens || cb.cost_usd ? ` (${fmtTok(cb.used_tokens || 0)} used, ${Math.round(cb.pct || 0)}%)` : ""}: at 100% everyone in this business is paused until you raise it.` },
+  ...budgetFields(cb.tokens, cb.period, cb.cost_usd).slice(1).map((f) => ({ ...f, name: "co_" + f.name, label: "Company: " + f.label }))],
+  onSubmit: async (v) => {
+    await post("/api/settings", { claude_daily_token_budget: parseInt(v.tokens || "0") || 0 });
+    return post("/api/budget", budgetBody({ tokens: v.co_tokens, period: v.co_period, cost_usd: v.co_cost_usd }));
+  } }); };
 $("#planMeter").onclick = () => form({ title: "Claude plan limit", submit: "Save", fields: [
   { type: "info", text: "When your Claude subscription's 5-hour use reaches this %, Workforce switches to Local mode (switch back with the Auto button). The % includes everything on your account, not just Workforce. 0 = off." },
   { name: "pct", type: "number", label: "Switch to Local at (% of the 5-hour limit)", value: S.settings.claude_plan_local_pct || 0 }],
@@ -1371,7 +1406,7 @@ async function openDirectiveTree(id) {
 const AUDIT_ACTIONS = { hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
-  reassign_task: "Task reassigned", budget: "Team budget", claude_budget: "Claude budget", brain_mode: "Brain mode" };
+  reassign_task: "Task reassigned", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
