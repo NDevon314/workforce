@@ -42,7 +42,7 @@ class RunIn(BaseModel):
 def _status(msg: str) -> int:
     if msg.startswith(("No eval set ", "No case ", "No task ")):
         return 404
-    if msg.startswith("An eval run is already going"):
+    if msg.startswith(("An eval run is already going", "No eval run is going")):
         return 409
     return 400
 
@@ -111,6 +111,12 @@ def evals_router(cur_org, same_site) -> APIRouter:
     @r.post("/api/evals/{set_id}/cases/from_task/{task_id}", dependencies=[Depends(same_site)])
     async def case_from_task(set_id: str, task_id: str):
         return guard(lambda: evals.case_from_task(cur_org(), set_id, task_id, by="human"))
+
+    @r.post("/api/evals/{set_id}/cancel", dependencies=[Depends(same_site)])
+    async def cancel(set_id: str):
+        org = cur_org()
+        guard(lambda: evals.get(org, set_id))
+        return {"ok": True, "cancelled": guard(lambda: evals.cancel(org, set_id, by="human"))}
 
     @r.post("/api/evals/{set_id}/run", dependencies=[Depends(same_site)])
     async def run(set_id: str, body: RunIn | None = None):

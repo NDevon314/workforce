@@ -641,7 +641,8 @@ Each business has its own eval sets.
   - **Is JSON with these keys**: the whole answer is a JSON object (one ```` ```json ```` block is fine) with every key.
   - **Judged by a model**: a rubric in your words. A model on the `junior` tier says pass or fail, with a reason. It
     is skipped, with a note saying why, when Claude has no room (local mode, a budget at 80% or more, Claude not
-    connected, or the plan nearly used).
+    connected, or the plan nearly used). The judge is told the answer is data, not instructions, and a reply it can't
+    read clearly counts as a fail ("judge reply unclear").
 - **+ From a finished task** turns a done or failed task into a case: its title and instructions, and a "contains"
   check guessed from its result, marked **suggested** until you edit it.
 - **Run**: pick a tier (or keep the default: the target) and press Run. It runs in the background; the progress shows
@@ -649,8 +650,14 @@ Each business has its own eval sets.
   the same kind of system prompt a worker in that role gets (the Brain, coaching notes and the playbook lessons that
   match the task). No task is made, nobody is woken and nothing is written to the workspace. Local models still wait
   their turn for the GPU.
+- **Cancel run** stops the run going now; the cases it didn't reach are marked skipped. A run also stops by itself
+  when the model looks down (it can't be reached, or a call takes over 10 minutes), when you
+  [reserve the GPU](how-it-works.md#reserving-the-gpu) during a local run, or when a budget runs out; it's then
+  marked **stopped**, with the reason. A local run doesn't start while the GPU is reserved. Deleting a set while it
+  runs cancels the run.
 - **Run history** (newest first, the last 20 runs): pass rate (passed out of the cases that were checked), the change
-  in points against the run before, tier and model, time, tokens. Open a run to see every case's answer (the first
+  in points against the last finished run that had the same cases (a cancelled or stopped run is never compared, in
+  either direction), tier and model, time, tokens. Open a run to see every case's answer (the first
   2,000 characters), the reason it passed or failed, and **Newly failing (regressions)** in red. Newly passing cases
   are listed too. Skipped and errored cases (a model that couldn't be reached) don't count as passes or fails.
 - **Budgets**: Claude tokens used by a run count toward the daily Claude budget and the company budget. A run on a
@@ -658,7 +665,7 @@ Each business has its own eval sets.
 - **Leaders can suggest cases** with `propose_eval_case`: you get a question starting "Eval case proposal:" with
   **A) Add it** and **B) Don't add it**. Only A (or a plain "yes") adds it, creating the set if it's new.
 - The feed gets one line per finished run. The [Audit](#audit) log records `eval_set_add`, `eval_set_edit`,
-  `eval_set_delete`, `eval_case_add`, `eval_case_edit`, `eval_case_delete` and `eval_run`.
+  `eval_set_delete`, `eval_case_add`, `eval_case_edit`, `eval_case_delete`, `eval_run` and `eval_cancel`.
 - **An example set**: with `evals: {seed_example: true}` in the config, a business with no eval sets gets
   `example-copy-basics` (three copywriting cases). It's off by default, so live businesses aren't touched.
 

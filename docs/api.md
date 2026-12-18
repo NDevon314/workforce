@@ -69,7 +69,8 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/evals/{id}/cases` | `{title, instructions?, grader}` adds a case (see below) |
 | PATCH | `/api/evals/{id}/cases/{case_id}` · DELETE | `{title?, instructions?, grader?}` edits a case; DELETE removes it |
 | POST | `/api/evals/{id}/cases/from_task/{task_id}` | a finished task becomes a case, with a suggested `contains` grader |
-| POST | `/api/evals/{id}/run` | `{tier?}` starts a run in the background and returns at once with `{ok, running}`. 409 while another eval run is going |
+| POST | `/api/evals/{id}/run` | `{tier?}` starts a run in the background and returns at once with `{ok, running}`. 409 while another eval run is going; 400 for a local tier while the GPU is reserved |
+| POST | `/api/evals/{id}/cancel` | cancels this set's run in progress (`{ok, cancelled}`); 409 when it has none |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
@@ -241,12 +242,15 @@ You can also send `{"type": ..., "value": "..."}` (one value per line, or comma-
 like `"contains: HOLIDAY20, 20%"`.
 
 A run is `{id, set_id, ts, tier, model, provider, as, by, status, results, passed, failed, skipped, errors, total,
-pass_rate, duration_s, tokens}`. `status` is `done`, `error` or `cancelled`; `pass_rate` is passed / (passed + failed),
+pass_rate, duration_s, tokens, note?}`. `status` is `done` (every case was tried), `stopped` (the brain looked down,
+the GPU was reserved or a budget ran out: `note` says which), `cancelled` or `error`; `pass_rate` is passed / (passed + failed),
 `null` when nothing was graded. Each result is `{case_id, title, grader, status, reason, output, duration_s, tokens}`
 with `status` `pass`, `fail`, `skipped` or `error`, and `output` cut to 2,000 characters.
 
 A comparison (`comparison`, and `vs_prev` on each run) is `{prev_run_id, prev_tier, prev_model, prev_ts,
-prev_pass_rate, pass_rate, change, newly_failing, newly_passing}`; the last two list `{case_id, title, reason}`.
+prev_pass_rate, pass_rate, change, newly_failing, newly_passing}`; the last two list `{case_id, title, reason}`. The
+earlier run is the latest one with status `done` that covered at least the same cases; a run that isn't `done` has no
+comparison (`null`).
 
 `running` is `null` or `{set_id, name, run_id, tier, done, total, case, activity, started}`. Changes arrive on `/ws`
 as `evals` events (`{set_id, running}`); fetch the set again to see them.
