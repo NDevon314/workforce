@@ -29,6 +29,14 @@ class ConvIn(BaseModel):
     uuid: str
 
 
+class StartBusinessIn(BaseModel):
+    session_id: str | None = None   # a Claude Code session
+    uuid: str | None = None         # or a claude.ai conversation
+    name: str = ""
+    approve_first: bool = True
+    note: str = ""
+
+
 class LessonItem(BaseModel):
     topic: str = "imported"
     text: str
@@ -38,7 +46,8 @@ class LessonsIn(BaseModel):
     lessons: list[LessonItem]
 
 
-def import_router(get_org, same_site) -> APIRouter:
+def import_router(get_org, same_site, companies=None) -> APIRouter:
+    """companies: the business registry, so a session can start a new business (None in single-company setups)."""
     r = APIRouter()
     guard = [Depends(same_site)]
 
@@ -48,8 +57,8 @@ def import_router(get_org, same_site) -> APIRouter:
             raise HTTPException(404, "No Claude Code session with that id on this computer.")
         return imp.read_session(path)
 
-    def write_import(folder: str, name: str, text: str) -> str:
-        org = get_org()
+    def write_import(folder: str, name: str, text: str, org=None) -> str:
+        org = org or get_org()
         dest = org.root / "imports" / folder
         dest.mkdir(parents=True, exist_ok=True)
         target = free_name(dest, name)
@@ -146,5 +155,48 @@ def import_router(get_org, same_site) -> APIRouter:
         day = str(c.get("created_at") or time.strftime("%Y-%m-%d"))[:10]
         path = write_import("claude-ai", f"{day}-{imp.slug(c['name'])}.md", imp.conversation_markdown(c))
         return {"ok": True, "path": path}
+
+    # ------------------------------------------------------------------ start a business from a session
+    def free_business_name(name: str) -> str:
+        from .companies import NAME_MAX
+        base = " ".join(name.split())[:NAME_MAX - 3].strip() or "New business"
+        taken = {m["name"].lower() for m in companies.meta.values()}
+        cand, n = base, 2
+        while cand.lower() in taken:
+            cand, n = f"{base} {n}", n + 1
+        return cand
+
+    @r.post("/api/import/start_business", dependencies=guard)
+    async def start_business(body: StartBusinessIn):
+        from .companies import CompanyError
+        if companies is None:
+            raise HTTPException(400, "Starting a business needs the business menu, which isn't available here.")
+        if bool(body.session_id) == bool(body.uuid):
+            raise HTTPException(400, "Choose one Claude Code session or one claude.ai conversation.")
+        if body.session_id:
+            s = session(body.session_id)
+            title, events, project, sid = s["title"], s["events"], s["project"], s["id"]
+            source, folder = "Claude Code session", "claude-code"
+            day = (s["started"] or time.strftime("%Y-%m-%d"))[:10]
+            md = imp.session_markdown(s)
+        else:
+            c = conv(body.uuid)   # from the export imported into the business you're looking at
+            title, events, project, sid = c["name"], c["messages"], None, None
+            source, folder = "claude.ai conversation", "claude-ai"
+            day = str(c.get("created_at") or time.strftime("%Y-%m-%d"))[:10]
+            md = imp.conversation_markdown(c)
+        try:
+            summary = await companies.create(free_business_name(body.name or title))
+        except CompanyError as e:
+            raise HTTPException(400, str(e))
+        org = companies.orgs[summary["id"]]
+        path = write_import(folder, f"{day}-{imp.slug(title)}.md", md, org=org)
+        try:
+            org.directive(imp.business_plan_directive(
+                source=source, title=title, transcript=path, events=events, cfg=org.cfg,
+                approve_first=body.approve_first, note=body.note, project=project, session_id=sid))
+        except OrgError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True, "company": companies.summary(summary["id"]), "transcript": path}
 
     return r

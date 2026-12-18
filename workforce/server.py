@@ -179,7 +179,7 @@ def create_app(cfg: dict) -> FastAPI:
     from .setup_api import same_site, setup_router
     app.include_router(setup_router(cur_org, companies.active_orgs))
     from .files_api import files_router; app.include_router(files_router(cur_org, same_site))  # noqa: E702
-    from .import_api import import_router; app.include_router(import_router(cur_org, same_site))  # noqa: E702
+    from .import_api import import_router; app.include_router(import_router(cur_org, same_site, companies))  # noqa: E702
 
     def guard(fn):
         try:

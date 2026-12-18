@@ -310,6 +310,21 @@ The **Import** tab brings earlier work into the company.
 Everything shown or saved passes through secret redaction, session ids are checked before any file is read, and only
 files inside the Claude projects folder are opened.
 
+
+**Start a business from a session.** Every Claude Code session and claude.ai conversation on the Import tab has a
+**Start a business** button. Workforce creates a new business, copies the full (redacted) transcript into its
+`imports/` folder, and briefs its Chief of Staff to turn it into a plan that fits Workforce:
+
+- `BUSINESS_PLAN.md`: the goal and offer, 30- and 90-day targets, risks and a cheap first test, and what it needs from
+  you (money, accounts, decisions)
+- an org design: departments, leaders, teams and each role's tier, checked against what's installed
+  (`recommend_brains`) and within your hiring limits and Claude budget
+- a phased roadmap with first tasks per department
+
+By default the business reports the plan and waits for your approval before hiring beyond its CEO and Chief of
+Staff; choose *Start working right away* to skip that. For a Claude Code session, the brief also carries the resume
+line, so the original coding work can continue as part of the plan.
+
 ## OpenClaw and Hermes Agent
 
 Install either one from Setup (above) or normally. If its binary is on your `PATH`, Workforce detects it and adds its tier (`openclaw` or `hermes`) to the hireable worker tiers.

@@ -65,6 +65,7 @@ function impSessionsHtml() {
   return [...groups.entries()].map(([proj, list]) => `<div class="impproj" title="${esc(proj)}">${esc(proj)}</div>` + list.map((s) => `
     <div class="improw"><span class="t" title="${esc(s.title)}">${esc(s.title)}</span>
       <span class="b">
+        <button class="btn small" data-imp="business" data-id="${s.id}" data-title="${esc(s.title)}" title="Create a new business from this session and have it write a business plan">Start a business</button>
         <button class="btn small primary" data-imp="continue" data-id="${s.id}" title="Send it to the company as a directive; a Claude Code worker can resume the session">Continue as a task</button>
         <button class="btn small" data-imp="lessons" data-id="${s.id}">Lessons…</button>
         <button class="btn small" data-imp="markdown" data-id="${s.id}" title="Save a readable copy under imports/claude-code">Copy transcript</button></span>
@@ -76,7 +77,8 @@ function impConvsHtml() {
   if (!IMP.convs || !IMP.convs.length) return `<div class="hint">No export imported yet.</div>`;
   return IMP.convs.slice(0, 300).map((c) => `
     <div class="improw"><span class="t" title="${esc(c.name)}">${esc(c.name)}</span>
-      <span class="b"><button class="btn small" data-imp="clessons" data-id="${esc(c.uuid)}">Lessons…</button>
+      <span class="b"><button class="btn small" data-imp="cbusiness" data-id="${esc(c.uuid)}" data-title="${esc(c.name)}" title="Create a new business from this conversation and have it write a business plan">Start a business</button>
+        <button class="btn small" data-imp="clessons" data-id="${esc(c.uuid)}">Lessons…</button>
         <button class="btn small" data-imp="cmarkdown" data-id="${esc(c.uuid)}" title="Save a readable copy under imports/claude-ai">Copy to workspace</button></span>
       <span class="m">${esc(impWhen(c.updated_at || c.created_at))} · ${c.messages} messages</span>
       ${impLessonsBlock("ai:" + c.uuid)}</div>`).join("") + (IMP.convs.length > 300 ? `<div class="hint">Showing the newest 300 of ${IMP.convs.length}.</div>` : "");
@@ -110,6 +112,22 @@ function impPicked(key) {
   }).filter(Boolean);
 }
 
+function impStartBusiness(source, title) {
+  form({ title: "Start a business from this", submit: "Start business", fields: [
+    { type: "info", text: "Workforce creates a new business, copies the full transcript into its files, and asks its Chief of Staff to turn it into a business plan (BUSINESS_PLAN.md) with departments, teams, brains and first tasks, fitted to what's installed and your limits." },
+    { name: "name", label: "Business name", value: String(title || "").slice(0, 57) },
+    { name: "approve", type: "select", label: "When the plan is ready", value: "yes", options: [
+      { value: "yes", label: "Show me the plan and wait for my approval" }, { value: "no", label: "Start working right away" }] },
+    { name: "note", type: "textarea", label: "Anything to add? (optional)", placeholder: "e.g. keep costs low, focus on online sales first" }],
+    onSubmit: async (v) => {
+      const r = await impCall("POST", "/api/import/start_business", { ...source, name: v.name, approve_first: v.approve !== "no", note: v.note });
+      await refreshCompanies();
+      switchCompany(r.company.id);
+      const tab = document.querySelector('[data-view="org"]'); if (tab) tab.click();
+      toast(`Started ${r.company.name}. Its Chief of Staff is writing the business plan.`, "report");
+    } });
+}
+
 $("#view-import").addEventListener("click", async (e) => {
   const t = e.target.closest("[data-imp]"); if (!t || IMP.busy) return;
   const act = t.dataset.imp, id = t.dataset.id;
@@ -117,6 +135,7 @@ $("#view-import").addEventListener("click", async (e) => {
   try {
     if (act === "refresh") await renderImport();
     else if (act === "upload") $("#impFile").click();
+    else if (act === "business" || act === "cbusiness") impStartBusiness(act === "business" ? { session_id: id } : { uuid: id }, t.dataset.title || "");
     else if (act === "continue") {
       const note = prompt("Anything to add for the company? (optional)\nFor example: finish the tests, then open a pull request.", "");
       if (note !== null) { await impCall("POST", "/api/import/claude-code/continue", { session_id: id, note }); toast("Sent to the company. The Chief of Staff will brief it.", "report"); }

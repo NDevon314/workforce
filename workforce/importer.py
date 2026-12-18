@@ -250,6 +250,50 @@ def continue_directive(sess: dict, note: str = "") -> str:
     return redact("\n".join(lines))
 
 
+def business_plan_directive(*, source: str, title: str, transcript: str, events: list[dict], cfg: dict,
+                            approve_first: bool = True, note: str = "", project: str | None = None,
+                            session_id: str | None = None) -> str:
+    """The first directive for a business started from an imported session or conversation."""
+    users = [e for e in events if e["role"] == "user"]
+    goal = users[0]["text"] if users else title
+    talk = [e for e in events if e["role"] in ("user", "assistant")][-6:]
+    h = cfg.get("hiring", {})
+    lines = [
+        f'Start this business from an imported {source}: "{title}".',
+        f"The full transcript is in the workspace at {transcript}. Read it first: it holds the idea and the work so far.",
+        f"What it started with: {' '.join(goal.split())[:1500]}",
+        "Where it ended (last exchanges):",
+        *[f"- {'Boss' if e['role'] == 'user' else 'Claude'}: {' '.join(e['text'].split())[:400]}" for e in talk],
+    ]
+    if project:
+        lines.append(f"Project folder of the original session: {project}")
+    if note.strip():
+        lines.append(f"Extra instructions from the boss: {note.strip()[:1500]}")
+    lines += [
+        "",
+        "Turn it into a business that Workforce can run:",
+        "1. Write BUSINESS_PLAN.md at the workspace root:",
+        "   - the goal and the offer: what this business makes or sells, for whom, and why it can win",
+        "   - what success looks like at 30 and 90 days, with measurable targets",
+        "   - the main risks, and a cheap way to test the riskiest assumption first",
+        "   - what it needs from the boss: money, accounts, logins and decisions (agents can't sign up for or pay for things)",
+        "2. Design the organization: departments, their leaders and teams, and each role's tier. Prefer free local tiers "
+        "where they're good enough and Claude tiers where quality or judgment matters. Check what's actually installed "
+        "and running with recommend_brains before choosing, and stay within the limits: "
+        f"{h.get('max_depth', 5)} levels of management, {h.get('max_reports', 6)} direct reports per leader, and the daily Claude budget.",
+        "3. A phased roadmap: milestones for each phase, and the first tasks for each department. Put it in BUSINESS_PLAN.md.",
+    ]
+    if approve_first:
+        lines.append("4. Then report the plan to the boss in a short summary and ask for approval. Don't hire beyond the "
+                     "CEO and Chief of Staff or start phase 1 until the boss says yes; adjust the plan if asked.")
+    else:
+        lines.append("4. Then hire the first teams and start phase 1 right away. Report the plan to the boss as you go.")
+    if session_id and project:
+        lines += ["If continuing the original coding work is part of the plan, a Claude Code (coder) worker can resume the "
+                  "exact session. Copy this line unchanged into that task's instructions:", resume_line(session_id, project)]
+    return redact("\n".join(lines))
+
+
 def resume_line(session_id: str, cwd: str) -> str:
     return f"[resume-claude-session: {session_id} cwd: {cwd}]"
 

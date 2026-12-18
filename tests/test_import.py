@@ -271,3 +271,43 @@ def test_imports_refused_from_other_websites(tmp_path, home):
         assert c.post("/api/import/claude-code/markdown", json={"session_id": SID}, headers=evil).status_code == 403
         assert c.post("/api/import/lessons", json={"lessons": [{"text": "x"}]}, headers=evil).status_code == 403
         assert c.post("/api/import/claude-ai/upload", content=b"[]", headers=evil).status_code == 403
+
+
+def test_start_a_business_from_a_session(tmp_path, home):
+    proj = tmp_path / "bikeshop"
+    proj.mkdir()
+    _write_session(home, proj)
+    with _client(tmp_path) as c:
+        companies = c.app.state.companies
+        first = companies.default_id
+        r = c.post("/api/import/start_business", json={"session_id": SID, "name": "Bike Shop", "note": "keep costs low"}).json()
+        assert r["ok"] and r["company"]["name"] == "Bike Shop"
+        org = companies.orgs[r["company"]["id"]]
+        md = org.root / r["transcript"]
+        assert md.exists() and "landing page" in md.read_text(encoding="utf-8")
+        assert FAKE_KEY not in md.read_text(encoding="utf-8"), "secrets are blanked out of the copy"
+        d = next(iter(org.directives.values()))
+        assert "BUSINESS_PLAN.md" in d.text and r["transcript"] in d.text and "keep costs low" in d.text
+        assert "ask for approval" in d.text and "recommend_brains" in d.text
+        assert imp.resume_line(SID, str(proj)) in d.text
+        assert FAKE_KEY not in d.text
+        assert not companies.orgs[first].directives, "the business you were looking at is untouched"
+        # The same name again gets a number; "start right away" skips the approval step.
+        r2 = c.post("/api/import/start_business", json={"session_id": SID, "name": "Bike Shop", "approve_first": False}).json()
+        assert r2["company"]["name"] == "Bike Shop 2"
+        d2 = next(iter(companies.orgs[r2["company"]["id"]].directives.values()))
+        assert "start phase 1 right away" in d2.text and "ask for approval" not in d2.text
+        assert c.post("/api/import/start_business", json={}).status_code == 400
+        assert c.post("/api/import/start_business", json={"session_id": "nope"}).status_code == 404
+
+
+def test_start_a_business_from_a_claude_ai_conversation(tmp_path, home):
+    with _client(tmp_path) as c:
+        c.post("/api/import/claude-ai/upload", content=json.dumps(_export()).encode())
+        r = c.post("/api/import/start_business", json={"uuid": "c-1"}).json()
+        assert r["company"]["name"] == "Pricing ideas"
+        org = c.app.state.companies.orgs[r["company"]["id"]]
+        assert r["transcript"].startswith("imports/claude-ai/") and (org.root / r["transcript"]).exists()
+        d = next(iter(org.directives.values()))
+        assert "claude.ai conversation" in d.text and "price bike repairs" in d.text
+        assert "resume-claude-session" not in d.text
