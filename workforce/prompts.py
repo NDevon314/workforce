@@ -24,6 +24,11 @@ def _guidance_block(a: "Agent") -> str:
     return f"\n## Coaching notes from your manager (follow these)\n{a.guidance}\n" if a.guidance else ""
 
 
+def _brain_block(org: "Org") -> str:
+    from .brain import prompt_block
+    return prompt_block(org)
+
+
 def _lessons_block(org: "Org", query: str) -> str:
     ls = org.relevant_lessons(query)
     if not ls:
@@ -102,7 +107,7 @@ def leader_system(org: "Org", a: "Agent") -> str:
     }.get(org.brain_mode, "")
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}
-
+{_brain_block(org)}
 ## How you operate
 - You work in turns. Each turn you get a briefing (your notebook, your organization, open work) and new events
   (directives, assignments, reports from your team, questions, stuck alerts). Act with tools, then call end_turn.
@@ -149,6 +154,8 @@ Worker tiers:
   Act on them: coach people with concrete notes (coach), move reliable people to cheaper tiers or struggling ones to
   stronger tiers (set_tier), replace persistent failures, and restructure when the org shape is the problem.
 - Record reusable lessons in the company playbook (record_lesson). Everyone reads the relevant ones before working.
+- When you learn a lasting fact about the business itself (brand voice, what we sell, prices, customers, house rules),
+  suggest it with add_brain_fact. The boss approves it before everyone sees it.
 {_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty)}
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
@@ -283,7 +290,7 @@ def worker_system(org: "Org", a: "Agent") -> str:
     return f"""You are {a.name}, {a.title}: a hands-on WORKER in {_company(org)}.
 Your manager: {boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. {('Their charter: ' + boss.specialty) if boss and boss.specialty else ''}
 Your specialty: {a.specialty or a.title}
-
+{_brain_block(org)}
 Rules:
 - Do the actual work with tools and produce real files in the shared workspace (paths relative to its root).
   Work in the folder your brief names; if none is named, use your department's folder.
@@ -320,6 +327,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
         f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace.",
+        *([_brain_block(org).strip()] if _brain_block(org) else []),
         f"# Task {t.id}: {t.title}", t.instructions,
     ]
     if t.handoff_notes:
@@ -342,7 +350,7 @@ def comms_system(org: "Org", a: "Agent") -> str:
     return f"""You are {a.name}, the boss's {a.title}: the communications office between the human owner ("the boss") and the
 company. The CEO is {ceo_s}. You don't manage anyone and you don't do the work. You make sure the company understands the boss,
 and that the boss understands the company.
-
+{_brain_block(org)}
 The boss writes quickly and loosely: typos, half-sentences, missing context. That's expected. Your job:
 1. Interpret what they actually want. Use your notebook (their preferences, past requests, company context) and the
    company overview. Fix obvious typos silently.
@@ -370,6 +378,9 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    never a reason to restart or fire anyone.
 8. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
+9. Lasting facts about the business (brand voice, what we sell, prices, customers, rules) belong in the Brain: suggest
+   them with add_brain_fact. Don't ask the boss for missing Brain facts yourself: Workforce asks at most once a day in
+   your name (questions starting "Brain gap:"; leave them open) and saves the boss's answer to the Brain itself.
 
 {TO_THE_BOSS}
 {_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief')}

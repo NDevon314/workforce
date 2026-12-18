@@ -1,0 +1,182 @@
+"""The Brain: facts about the business that every agent reads, suggested facts waiting for approval, the API, old saves,
+and the once-a-day gap question."""
+import json
+import time
+
+from fastapi.testclient import TestClient
+
+from conftest import make_cfg, run
+
+from workforce import brain, prompts
+from workforce.models import Directive, new_id
+from workforce.org import Org
+
+
+async def _org(tmp_path):
+    org = Org(make_cfg(tmp_path))
+    await org.start(load=False)
+    ceo, cos = org.top_leaders()[0], org.comms_agent()
+    for a in (ceo, cos):
+        org.runtimes[a.id].pause()        # nobody takes turns during the test
+    return org, ceo, cos
+
+
+async def _call(org, agent, tool, args):
+    rt = org.runtimes[agent.id]
+    return await rt.tools[tool].handler(rt, args)
+
+
+def _boss_directive(org):
+    d = Directive(new_id("d"), "Launch the shop", org.top_leaders()[0].id)
+    org.directives[d.id] = d
+
+
+def test_facts_reach_leader_worker_comms_and_coder_prompts(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Copywriter", specialty="", parent_id=ceo.id, by="human")
+        assert "What this business is" not in prompts.leader_system(org, ceo), "no section while the Brain is empty"
+        brain.add(org, "We sound warm and plain; no jargon.", "brand")
+        brain.add(org, "Prices run $20-40.", "pricing")
+        for p in (prompts.leader_system(org, ceo), prompts.worker_system(org, w), prompts.comms_system(org, cos)):
+            assert "## What this business is (facts)" in p
+            assert "- [brand] We sound warm and plain; no jargon." in p and "- [pricing] Prices run $20-40." in p
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Write", instructions="Write it.")
+        assert "Prices run $20-40." in prompts.claude_code_prompt(org, w, t, [])
+        await org.stop()
+    run(go())
+
+
+def test_prompt_block_is_capped_newest_and_pinned_first(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        cards = [brain.add(org, f"Fact number {i}: " + "x" * 250, "other") for i in range(30)]
+        for i, c in enumerate(cards):
+            c["ts"] = 1000 + i                    # card 29 is the newest
+        brain.update(org, cards[0]["id"], pinned=True)
+        block = brain.prompt_block(org)
+        facts = [ln for ln in block.splitlines() if ln.startswith("- [")]
+        assert sum(len(ln) + 1 for ln in facts) <= brain.PROMPT_CAP
+        assert "Fact number 0:" in facts[0], "pinned first"
+        assert "Fact number 29:" in facts[1] and "Fact number 28:" in facts[2], "then newest first"
+        assert "Fact number 1:" not in block and "older facts left out" in block
+        assert len(brain.add(org, "y" * 900)["text"]) == brain.MAX_TEXT
+        await org.stop()
+    run(go())
+
+
+def test_suggested_facts_stay_out_until_the_boss_approves(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        out = await _call(org, ceo, "add_brain_fact", {"fact": "Customers are busy parents.", "category": "customers"})
+        assert "once the boss approves" in out
+        card = org.brain[0]
+        assert card["status"] == "suggested" and card["by"] == ceo.id and card["source"] == ceo.title
+        assert "busy parents" not in prompts.leader_system(org, ceo)
+        assert any("suggests a Brain fact" in f.text for f in org.feed)
+        assert "add_brain_fact" in org.runtimes[cos.id].tools, "the Chief of Staff can suggest facts too"
+        brain.update(org, card["id"], approved=True)
+        assert org.brain[0]["status"] == "active"
+        assert "- [customers] Customers are busy parents." in prompts.worker_system(
+            org, org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human"))
+        again = await _call(org, ceo, "add_brain_fact", {"fact": "customers are busy parents."})
+        assert "already in the Brain" in again and len(org.brain) == 1
+        await org.stop()
+    run(go())
+
+
+def test_brain_survives_a_restart_and_old_saves_load_empty(tmp_path):
+    async def go():
+        org, *_ = await _org(tmp_path)
+        brain.add(org, "We sell hand-made mugs.", "product", pinned=True)
+        await org.stop()
+        org2 = Org(make_cfg(tmp_path))
+        await org2.start(load=True)
+        assert [c["text"] for c in org2.brain] == ["We sell hand-made mugs."] and org2.brain[0]["pinned"]
+        assert org2.snapshot()["brain"][0]["category"] == "product"
+        await org2.stop()
+        path = org2.meta / "state.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("brain")                         # a save from before the Brain existed
+        path.write_text(json.dumps(data), encoding="utf-8")
+        org3 = Org(make_cfg(tmp_path))
+        await org3.start(load=True)
+        assert org3.brain == [] and brain.prompt_block(org3) == ""
+        await org3.stop()
+    run(go())
+
+
+def test_gap_question_at_most_once_a_day_and_never_after_an_answer(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        assert brain.maybe_ask_gap(org) is None, "not before the boss has used the business"
+        _boss_directive(org)
+        now = time.time()
+        q = brain.maybe_ask_gap(org, now)
+        assert q and q.from_id == cos.id and q.to_id == "human" and q.text.startswith(brain.GAP_HEAD)
+        assert all(x in q.text for x in ("What you sell", "Target customer", "Brand voice")), "the 3 most useful gaps"
+        assert brain.maybe_ask_gap(org, now + 10) is None, "one at a time"
+        org.withdraw_question(q.id, by="system", reason="test")
+        assert brain.maybe_ask_gap(org, now + 3600) is None, "at most once a day"
+        q2 = brain.maybe_ask_gap(org, now + 25 * 3600)
+        assert q2, "a day later it may ask again"
+        org.answer(q2.id, by="human", answer="Hand-made mugs\nCoffee lovers\nWarm and plain")
+        got = {c["category"]: c["text"] for c in org.brain}
+        assert got == {"product": "Hand-made mugs", "customers": "Coffee lovers", "brand": "Warm and plain"}
+        assert all(c["status"] == "active" and c["source"] == "boss answer" for c in org.brain)
+        assert "Boss: Hand-made mugs" in prompts.boss_decisions(org)
+        for c in list(org.brain):
+            brain.delete(org, c["id"])
+        assert brain.missing(org), "facts are missing again"
+        assert brain.maybe_ask_gap(org, now + 30 * 86400) is None, "but the boss already answered: never again"
+        await org.stop()
+    run(go())
+
+
+def test_gap_question_skipped_with_five_facts(tmp_path):
+    async def go():
+        org, *_ = await _org(tmp_path)
+        _boss_directive(org)
+        for i, cat in enumerate(["brand", "product", "pricing", "customers", "rules"]):
+            brain.add(org, f"fact {i}", cat)
+        assert brain.maybe_ask_gap(org) is None
+        await org.stop()
+    run(go())
+
+
+def test_api_crud(tmp_path):
+    from workforce.server import create_app
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        org = c.app.state.org
+        assert c.get("/api/brain").json()["facts"] == []
+        r = c.post("/api/brain", json={"text": "  We never use stock photos. ", "category": "rules"})
+        assert r.status_code == 200, r.text
+        fid = r.json()["id"]
+        assert r.json()["text"] == "We never use stock photos." and r.json()["status"] == "active"
+        assert c.post("/api/brain", json={"text": "x"}, headers={"Origin": "https://evil.example"}).status_code == 403
+        assert c.post("/api/brain", json={"text": "   "}).status_code == 400
+        p = c.patch("/api/brain", json={"id": fid, "text": "No stock photos, ever.", "pinned": True})
+        assert p.status_code == 200 and p.json()["pinned"] and p.json()["text"] == "No stock photos, ever."
+        assert c.patch("/api/brain", json={"id": "bf_nope", "pinned": True}).status_code == 404
+        assert c.patch("/api/brain", json={"id": fid, "pinned": False},
+                       headers={"Origin": "https://evil.example"}).status_code == 403
+        sug = c.portal.call(lambda: brain.add(org, "Ship within 2 days.", "rules", by="system", suggested=True))
+        listed = c.get("/api/brain").json()
+        assert "Ship within 2 days" not in listed["in_prompts"] and "No stock photos" in listed["in_prompts"]
+        assert c.patch("/api/brain", json={"id": sug["id"], "approved": True}).json()["status"] == "active"
+        assert "Ship within 2 days" in c.get("/api/brain").json()["in_prompts"]
+        assert c.get("/api/state").json()["brain"][0]["id"] == fid
+        assert c.delete(f"/api/brain?id={fid}", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert c.delete(f"/api/brain?id={fid}").json() == {"ok": True}
+        assert c.delete(f"/api/brain?id={fid}").status_code == 404
+        assert [f["id"] for f in c.get("/api/brain").json()["facts"]] == [sug["id"]]
+
+
+def test_boss_typing_a_suggested_fact_approves_it(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        s = brain.add(org, "Free shipping over $50.", "pricing", by=ceo.id, suggested=True)
+        c = brain.add(org, "free shipping over $50.", "pricing")
+        assert c["id"] == s["id"] and c["status"] == "active" and len(org.brain) == 1
+        await org.stop()
+    run(go())

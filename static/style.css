@@ -676,3 +676,16 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 /* notifications toggle (notify.js): in the header on wide screens, under "More" on phones */
 [data-notify].on { border-color: var(--blue); }
 @media (max-width: 760px) { #notifyBtn { display: none; } }
+
+/* Brain tab: facts every agent reads */
+.brain { display: grid; gap: 14px; max-width: 900px; }
+.brain section { display: grid; gap: 8px; margin-top: 6px; }
+.bfact { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--teal); border-radius: 8px; padding: 9px 12px; display: grid; gap: 5px; }
+.bfact.pinned { border-left-color: var(--blue); }
+.bfact.sug { border-left-color: var(--anthropic); border-style: dashed; }
+.bfact .bt { white-space: pre-wrap; line-height: 1.45; word-break: break-word; }
+.bfact .bm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
+.bfact .bacts { margin-left: auto; display: inline-flex; gap: 6px; }
+.fi .brainadd { flex: none; margin-left: auto; font-size: 11px; padding: 0 7px; }
+@media (hover: hover) { .fi .brainadd { opacity: 0; } .fi:hover .brainadd, .fi .brainadd:focus { opacity: 1; } }
+.fi .fans { font-size: 13px; color: var(--muted); padding-left: 26px; }

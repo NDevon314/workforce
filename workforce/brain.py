@@ -1,0 +1,211 @@
+"""The Brain: a short set of facts about one business (brand voice, products, rules, prices, customers) that every
+agent reads in its system prompt. The boss types a fact once and the whole company follows it.
+
+A card is {id, text, category, source, ts, pinned, status, by}. status is "active" (in every prompt) or "suggested"
+(a leader proposed it with add_brain_fact; it stays out of prompts until the boss approves it in the Brain tab).
+
+Gap filling: when the Brain has fewer than GAP_MIN_CARDS facts, the Chief of Staff asks the boss one short question
+naming the three most useful missing facts, at most once a day, and never again once the boss has answered one.
+"""
+from __future__ import annotations
+
+import time
+
+from .models import new_id
+from .secrets import redact
+
+CATEGORIES = ["brand", "product", "rules", "pricing", "customers", "other"]
+MAX_TEXT = 300               # characters per card
+PROMPT_CAP = 2500            # characters of facts in a prompt
+MAX_CARDS = 200
+MAX_SUGGESTED = 20           # waiting for the boss; more than this and leaders are told to wait
+GAP_MIN_CARDS = 5
+GAP_EVERY_S = 24 * 3600
+GAP_HEAD = "Brain gap:"
+# The most useful facts first, with how the question names them.
+GAP_ASKS = [("product", "What you sell", "the product or service, in a line"),
+            ("customers", "Target customer", "who buys it"),
+            ("brand", "Brand voice", "how we should sound, e.g. warm and plain, or bold and playful"),
+            ("pricing", "Price range", "what things cost"),
+            ("rules", "Rules", "anything we must always or never do")]
+
+
+def _err(msg: str) -> Exception:
+    from .org import OrgError
+    return OrgError(msg)
+
+
+def _cards(org) -> list[dict]:
+    return getattr(org, "brain", None) or []
+
+
+def _changed(org) -> None:
+    org._dirty = True
+    org.bus.emit("brain", {"list": list(org.brain)})
+
+
+def _clean_text(text: str) -> str:
+    text = " ".join(str(text or "").split())
+    if not text:
+        raise _err("A Brain fact needs some text.")
+    return redact(text[:MAX_TEXT])
+
+
+def _clean_cat(category: str | None) -> str:
+    c = str(category or "other").strip().lower()
+    return c if c in CATEGORIES else "other"
+
+
+def get(org, card_id: str) -> dict:
+    for c in _cards(org):
+        if c["id"] == card_id:
+            return c
+    raise _err(f"No Brain fact {card_id}")
+
+
+def add(org, text: str, category: str = "other", source: str = "boss", by: str = "human",
+        suggested: bool = False, pinned: bool = False) -> dict:
+    text = _clean_text(text)
+    for c in org.brain:   # the same fact twice is one card
+        if c["text"].lower() == text.lower():
+            if c["status"] == "suggested" and not suggested:   # the boss typed what a leader suggested: approve it
+                return update(org, c["id"], by=by, approved=True, category=category)
+            return c
+    if suggested and sum(1 for c in org.brain if c["status"] == "suggested") >= MAX_SUGGESTED:
+        raise _err(f"{MAX_SUGGESTED} Brain facts are already waiting for the boss's approval. Suggest more later.")
+    if len(org.brain) >= MAX_CARDS:
+        raise _err(f"The Brain is full ({MAX_CARDS} facts). Delete old ones first.")
+    card = {"id": new_id("bf"), "text": text, "category": _clean_cat(category), "source": str(source or "")[:80],
+            "ts": time.time(), "pinned": bool(pinned) and not suggested,
+            "status": "suggested" if suggested else "active", "by": by}
+    org.brain.append(card)
+    org.audit(by, "brain_add", card["id"], {"text": text, "category": card["category"], "status": card["status"]})
+    if suggested:
+        org._feed("system", f"{org.name_of(by)} suggests a Brain fact: \"{text}\". Approve it in the Brain tab "
+                            "to share it with everyone.", from_id=by)
+    _changed(org)
+    return card
+
+
+def update(org, card_id: str, *, by: str = "human", text: str | None = None, category: str | None = None,
+           pinned: bool | None = None, approved: bool | None = None) -> dict:
+    c = get(org, card_id)
+    before = dict(c)
+    if text is not None:
+        c["text"] = _clean_text(text)
+    if category is not None:
+        c["category"] = _clean_cat(category)
+    if approved:
+        c["status"] = "active"
+    if pinned is not None:
+        c["pinned"] = bool(pinned)
+    if c["status"] != "active":
+        c["pinned"] = False
+    if approved or text is not None:
+        c["ts"] = time.time()   # an approved or rewritten fact counts as new
+    org.audit(by, "brain_approve" if approved and before["status"] != "active" else "brain_edit", c["id"],
+              {"before": before["text"], "after": c["text"], "category": c["category"], "pinned": c["pinned"]})
+    _changed(org)
+    return c
+
+
+def delete(org, card_id: str, by: str = "human") -> None:
+    c = get(org, card_id)
+    org.brain.remove(c)
+    org.audit(by, "brain_delete", card_id, {"text": c["text"], "status": c["status"]})
+    _changed(org)
+
+
+def active(org) -> list[dict]:
+    """Facts that reach prompts: pinned first, then newest first."""
+    live = [c for c in _cards(org) if c.get("status", "active") == "active"]
+    return sorted(live, key=lambda c: (not c.get("pinned"), -float(c.get("ts") or 0)))
+
+
+def prompt_block(org, cap: int = PROMPT_CAP) -> str:
+    """The "What this business is" section for every agent's system prompt, at most `cap` characters of facts."""
+    facts = active(org)
+    if not facts:
+        return ""
+    lines, used = [], 0
+    for c in facts:
+        line = f"- [{c.get('category', 'other')}] {c['text']}"
+        if used + len(line) + 1 > cap:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    left = len(facts) - len(lines)
+    more = f"\n({left} older facts left out for space.)" if left else ""
+    return ("\n## What this business is (facts)\nThe boss set these. Follow them in everything you write and decide; "
+            "they override your own guesses.\n" + "\n".join(lines) + more + "\n")
+
+
+# ------------------------------------------------------------------ gap filling
+def missing(org) -> list[tuple[str, str, str]]:
+    have = {c.get("category") for c in active(org)}
+    return [g for g in GAP_ASKS if g[0] not in have][:3]
+
+
+def _gap_questions(org) -> list:
+    comms = org.comms_agent()
+    return [q for q in org.questions.values()
+            if q.to_id == "human" and q.text.startswith(GAP_HEAD) and (not comms or q.from_id == comms.id)]
+
+
+def gap_due(org, now: float | None = None) -> bool:
+    now = now or time.time()
+    comms = org.comms_agent()
+    if not comms or not comms.alive or not org.cfg.get("brain", {}).get("gap_questions", True):
+        return False
+    if len(active(org)) >= GAP_MIN_CARDS or not missing(org):
+        return False
+    if not any(d.from_id == "human" for d in org.directives.values()):
+        return False   # the boss hasn't started using this business yet
+    asked = _gap_questions(org)
+    if any(q.status in ("open", "answered") for q in asked):
+        return False   # waiting on one, or the boss already answered: never ask again
+    if asked and now - max(q.ts for q in asked) < GAP_EVERY_S:
+        return False
+    if sum(1 for q in org.questions.values() if q.status == "open" and q.to_id == "human") >= 3:
+        return False   # the boss has enough to answer already
+    return True
+
+
+def gap_text(org) -> str:
+    lines = [f"{GAP_HEAD} 3 quick facts every agent here would use",
+             "Saved to the Brain, so nobody asks again. One line each; skip any you like:"]
+    lines += [f"- {label}: {hint}" for _cat, label, hint in missing(org)]
+    return "\n".join(lines)
+
+
+def maybe_ask_gap(org, now: float | None = None):
+    """Ask the boss for the missing facts, if it's due. Returns the question, or None."""
+    if not gap_due(org, now):
+        return None
+    return org.ask(org.comms_agent().id, gap_text(org), to_id="human")
+
+
+def on_answer(org, q) -> list[dict]:
+    """The boss answered: if it was a gap question, the answer becomes Brain facts (one per line, in the order asked)."""
+    if not q.text.startswith(GAP_HEAD) or q.to_id != "human" or not (q.answer or "").strip():
+        return []
+    labels = {label.lower(): cat for cat, label, _ in GAP_ASKS}
+    asked = [labels[ln[2:].split(":", 1)[0].strip().lower()] for ln in q.text.splitlines()
+             if ln.startswith("- ") and ln[2:].split(":", 1)[0].strip().lower() in labels]
+    parts = [p.strip(" -•\t") for p in q.answer.replace(";", "\n").splitlines() if p.strip(" -•\t")]
+    out = []
+    for i, p in enumerate(parts[:len(asked) or 1]):
+        cat = asked[i] if len(parts) <= len(asked) and i < len(asked) else "other"
+        head = p.split(":", 1)[0].strip().lower()   # "Price range: $20-40" names its own category
+        if ":" in p and head in labels:
+            cat = labels[head]
+        try:
+            out.append(add(org, p, cat, source="boss answer", by="human"))
+        except Exception:
+            pass
+    if len(parts) > len(asked) and asked:   # more lines than asked: keep the rest together
+        try:
+            out.append(add(org, " ".join(parts[len(asked):]), "other", source="boss answer", by="human"))
+        except Exception:
+            pass
+    return out
