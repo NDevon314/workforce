@@ -234,7 +234,11 @@ async def team_status(rt, args):
       "Keep it under ~800 words. A replacement would inherit it.",
       {"content": S("Full new notebook content.")}, ["content"])
 async def update_notebook(rt, args):
-    rt.agent.notebook = args["content"][:8000]
+    cap = int(rt.cfg["limits"].get("notebook_max_chars") or 8000)
+    if len(args["content"]) > cap:
+        raise ToolError(f"That notebook is {len(args['content']):,} characters; the limit is {cap:,}. Summarise the older "
+                        f"parts (keep commitments, decisions and open threads) and save it again.")
+    rt.agent.notebook = args["content"]
     rt.org.emit_agent(rt.agent)
     return "Notebook saved."
 

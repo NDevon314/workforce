@@ -148,19 +148,47 @@ Worker tiers:
 """
 
 
-def render_events(events: list[dict]) -> str:
+def render_events(events: list[dict], keep: int = 25) -> str:
+    """New events: the latest `keep` in full (each clipped), older ones as one line each, so a backlog can't flood
+    the context."""
     if not events:
         return "(none)"
-    return "\n".join(f"{i}. [{e.get('kind', 'event')}] {e.get('text', '')}" for i, e in enumerate(events, 1))
+    old, new = (events[:-keep], events[-keep:]) if keep and len(events) > keep else ([], events)
+    lines = [f"{i}. [{e.get('kind', 'event')}] {_clip(e.get('text', ''), 150).splitlines()[0] if e.get('text') else ''}"
+             for i, e in enumerate(old, 1)]
+    if old:
+        lines.insert(0, f"({len(old)} older events, shortened to one line each:)")
+        lines.append("(Latest events in full:)")
+    lines += [f"{i}. [{e.get('kind', 'event')}] {_clip(e.get('text', ''), 3000)}" for i, e in enumerate(new, len(old) + 1)]
+    return "\n".join(lines)
+
+
+def _cap(org: "Org") -> int:
+    return int(org.cfg["limits"].get("briefing_max_items") or 0) or 10_000
+
+
+def _cap_lines(text: str, n: int, more: str) -> str:
+    lines = text.splitlines()
+    return text if len(lines) <= n else "\n".join(lines[:n] + [f"... and {len(lines) - n} more {more}"])
+
+
+def _notebook_block(org: "Org", a: "Agent", empty: str) -> str:
+    cap = int(org.cfg["limits"].get("notebook_max_chars") or 0)
+    note = ""
+    if cap and len(a.notebook) > cap:
+        note = (f"\n\n(Your notebook is {len(a.notebook):,} characters, over the {cap:,} limit. This turn, summarise "
+                f"the older parts with update_notebook: keep commitments, decisions and open threads.)")
+    return "## Your notebook\n" + (a.notebook or empty) + note
 
 
 def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}",
              f"You: {a.name}, {a.title} (id {a.id}), tier {a.tier}."]
-    parts.append("## Your notebook\n" + (a.notebook or "(empty; start one with update_notebook)"))
+    parts.append(_notebook_block(org, a, "(empty; start one with update_notebook)"))
+    n = _cap(org)
     if a.last_turn_summary:
         parts.append("## Your last turn\n" + _clip(a.last_turn_summary, 1500))
-    mine = [t for t in org.tasks.values() if t.assignee_id == a.id and t.open]
+    mine = sorted((t for t in org.tasks.values() if t.assignee_id == a.id and t.open), key=lambda t: t.created_ts)[-n:]
     if mine:
         lines = []
         for t in mine:
@@ -172,22 +200,25 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     dirs = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if dirs:
         parts.append("## Open directives from the boss\n" + "\n".join(f"- {d.id}: {_clip(d.text, 2000)}" for d in dirs))
-    parts.append("## Your organization (everyone below you)\n" + org.render_subtree(a.id))
+    parts.append("## Your organization (everyone below you)\n" +
+                 _cap_lines(org.render_subtree(a.id), 4 * n, "people (use team_status for the rest)"))
     parts.append(_capacity_line(org))
-    delegated = [t for t in org.tasks.values() if t.assigned_by == a.id and t.open]
+    delegated = sorted((t for t in org.tasks.values() if t.assigned_by == a.id and t.open), key=lambda t: t.created_ts)
     if delegated:
-        parts.append("## Work you've delegated that's still open\n" + "\n".join(
+        older = len(delegated) - n
+        parts.append("## Work you've delegated that's still open\n" + (f"({older} older ones not listed)\n" if older > 0 else "")
+                     + "\n".join(
             f"- {t.id} \"{t.title}\" → {org.name_of(t.assignee_id) if t.assignee_id else 'UNASSIGNED'} [{t.status}]"
-            + (f" (for {t.parent_task_id})" if t.parent_task_id else "") for t in delegated))
+            + (f" (for {t.parent_task_id})" if t.parent_task_id else "") for t in delegated[-n:]))
     parts.append(f"Open delegated tasks: {len(delegated)}")
     qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
     if qs:
         parts.append("## Questions waiting for your answer\n" + "\n".join(
-            f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+            f"- {q.id} from {org.name_of(q.from_id)}: {_clip(q.text, 2000)}" for q in qs[-n:]))
     mine = my_open_questions(org, a)
     if mine:
         parts.append(mine)
-    parts.append(f"## New events ({len(events)})\n" + render_events(events))
+    parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
     return "\n\n".join(parts)
 
@@ -300,6 +331,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    that's nearly full or an agent going in circles, use restart_agent (fresh context, same task, same person). Stop a
    task that's clearly wasted effort with cancel_task, or ask the leader who owns it. Never restart, cancel or fire for
    outages or GPU waits (Ollama or ComfyUI down, waiting for the GPU, the rate limit): Workforce retries those itself.
+   Workforce compacts a big context by itself (a summary plus handoff notes). Prefer a fresh context over firing: fire
+   and replace only someone who keeps failing after a fresh start.
 8. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 
@@ -357,7 +390,8 @@ def context_watch(org: "Org") -> str:
 
 
 def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
-    parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", "## Your notebook\n" + (a.notebook or "(empty)")]
+    n = _cap(org)
+    parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", _notebook_block(org, a, "(empty)")]
     raw = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if raw:
         lines = []
@@ -366,8 +400,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
             lines.append(f"- {d.id}: \"{_clip(d.text, 600)}\"  → briefs: " +
                          (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}]" for b in briefs) or "none yet"))
         parts.append("## The boss's open requests\n" + "\n".join(lines))
-    parts.append("## Company overview\n" + ("\n".join(f"{t.name} ({t.id}) {t.title}\n{org.render_subtree(t.id, 1)}"
-                                                       for t in org.top_leaders()) or "(no one)"))
+    parts.append("## Company overview\n" + _cap_lines("\n".join(f"{t.name} ({t.id}) {t.title}\n{org.render_subtree(t.id, 1)}"
+                                                                 for t in org.top_leaders()) or "(no one)",
+                                                       4 * n, "people"))
     qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
     if qs:
         parts.append("## Questions waiting for you\n" + "\n".join(f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
@@ -377,6 +412,6 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     watch = context_watch(org)
     if watch:
         parts.append(watch)
-    parts.append(f"## New events ({len(events)})\n" + render_events(events))
+    parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
     return "\n\n".join(parts)

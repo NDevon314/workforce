@@ -147,7 +147,8 @@ that Ollama and ComfyUI share (local models or an image job) and what's waiting.
 6. KPI chips: **♥** health, **⚡** busy %, **✓** success %, **⏱** average task time.
 7. Leaders only: a department line, "N staff · busy % · ok % · N open · N stuck", with a dot in the department's health
    colour.
-8. Footer: turns (leaders) or steps (workers), tokens, ✓ tasks done and ✗ failed, and time since their last activity.
+8. Footer: turns (leaders) or steps (workers), **ctx** (context now, e.g. "ctx 61K"), **used** (every token since they
+   were hired, e.g. "2.8M used": not context), ✓ tasks done and ✗ failed, and time since their last activity.
 
 Click a card to open the [Agent drawer](#agent-drawer).
 
@@ -180,8 +181,8 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 - **Charter** (leaders) or **Specialty** (workers).
 - **Activity**: what they're doing, and how long ago.
 - **Record**: tasks done and failed, times stuck, and turns or steps.
-- **Context**: the context bar, tokens used of the window, times restarted, and "runaway: why" when flagged.
-- **Tokens**: in and out, cost, and the team budget.
+- **Context**: the context bar, tokens used of the window, times compacted or restarted, and "runaway: why" when flagged.
+- **Tokens used**: in and out since they were hired (not context), cost, and the team budget.
 - **Hired**: when, by whom, and whom they replaced.
 - **Performance**: tiles for Health, Busy (10 min) with lifetime busy, Success, and Avg task. Leaders also get Dept
   health, Dept busy, Dept success, and Open / per hr.
@@ -416,11 +417,14 @@ These work without a button.
   someone for it. See [Infrastructure isn't the worker's fault](how-it-works.md#infrastructure-isnt-the-workers-fault).
 - **GPU scheduler.** When Ollama and ComfyUI share a graphics card, local models and image jobs take turns. Image jobs
   run in batches of up to 3. See [GPUs and images](gpu-and-images.md#ollama-and-comfyui-on-one-graphics-card).
-- **Context watch.** The Chief of Staff is alerted at 70% context or when an agent looks like a runaway:
+- **Context watch.** The Chief of Staff is alerted at 70% context or 40K tokens of context, or when an agent looks like
+  a runaway:
   - 40 model calls without a progress report
   - 5 times the usual task's tokens
 
-  At 90%, Workforce restarts the worker with a fresh context itself, at most twice per task. See
+  At 60K tokens or 90%, Workforce compacts the worker's context itself: a short model-written summary plus handoff notes
+  replace the conversation, and the worker keeps its task. At most 3 times per task. Leaders' notebooks are capped at
+  6,000 characters and their briefings at the newest 25 items. See
   [Context watch and restarts](how-it-works.md#context-watch-and-restarts).
 - **Plan meter and budgets.**
   - The daily token budget and the plan's switch-to-Local % move every business to Local mode when reached.

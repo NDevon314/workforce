@@ -138,28 +138,46 @@ To turn the Chief of Staff off, set `comms.enabled: false`.
 
 ## Context watch and restarts
 
-A long task fills an agent's context window: each step re-sends the whole conversation. A nearly full context is slow,
-makes the model worse, and spends Claude usage. Workforce watches it:
+A long task fills an agent's context window: each step re-sends the whole conversation. A worker with 100K tokens of
+context spends 100K tokens on every step, long before a 200K window is full. A big context is also slow, makes the
+model worse, and spends Claude usage. Workforce watches it, by percentage and by size, whichever comes first:
 
 1. **Tracking.** After each model call, Workforce records the input tokens of that call (`ctx_tokens`) as a share of the
    brain's context window (`ctx_pct`, `ctx_window`). The window is the tier's `context_window` if set, else Ollama's
    `num_ctx` for local tiers (`ollama.num_ctx`, 16K by default), else 200K for Claude. Claude Code runs report it from
    their usage. OpenClaw and Hermes manage their own context, so they show none. The values are in `/api/state`, and
    cards and the drawer show a thin context bar: amber from 70%, red from 90%.
-2. **Restart with a fresh context.** `restart_agent` (a leader and Chief of Staff tool, `POST /api/agents/{id}/restart`,
-   or **⟳ Fresh context** in the drawer) stops the agent's current run. Workforce writes handoff notes (the task, the
-   progress they reported, their last actions and their questions) and gives the same task back to the same agent, who
-   starts again from those notes. It isn't a firing: same person, same tier, same record. Leaders already start every
-   turn from a fresh briefing, so for them it only resets the meter.
-3. **The Chief of Staff monitors.** It's alerted when an agent passes `limits.ctx_warn_pct` (70%), or looks like a
+2. **Compaction.** A worker on Workforce's own tool loop is compacted in place, without stopping the run. Before its next
+   step, a model writes a short summary of the work so far: the worker's own brain, or the free `local` model when the
+   worker runs on a paid tier. That summary plus handoff notes (the task, the progress they reported, their last actions
+   and their questions) replace the conversation, and the worker carries on with the same task.
+3. **Restart with a fresh context.** `restart_agent` (a leader and Chief of Staff tool, `POST /api/agents/{id}/restart`,
+   or **⟳ Fresh context** in the drawer) compacts a running tool-loop worker the same way. Claude Code, OpenClaw and
+   Hermes workers are stopped instead and given the same task again with handoff notes. A restarted Claude Code task
+   starts a fresh session, never `--resume`, even when its brief names a session to resume. It isn't a firing: same
+   person, same tier, same record.
+4. **Leaders and the Chief of Staff** start every turn from a fresh briefing, so `restart_agent` only resets their meter.
+   What could grow without end is capped instead:
+   - The notebook: `update_notebook` refuses more than `limits.notebook_max_chars` (6,000 characters) and asks for a
+     summary. An older, longer notebook gets a note in the briefing to summarise it that turn.
+   - The briefing lists at most `limits.briefing_max_items` (25) of their open assignments, delegated tasks and
+     questions (the newest), and the org chart up to 100 lines. With more new events than that, the older ones are
+     cut to one line each.
+5. **The Chief of Staff monitors.** It's alerted when an agent passes `limits.ctx_warn_pct` (70%) or
+   `limits.ctx_warn_tokens` (40,000 tokens), or looks like a
    runaway: `limits.runaway_steps` (40) model calls without reporting progress (Workforce's own tool loop only; Claude
    Code, OpenClaw and Hermes can't report progress), or more than `limits.runaway_token_factor` (5) times the median
    finished task's tokens. Its briefing has a **Context watch** list. It can `restart_agent`, stop wasted work with
    `cancel_task`, or ask the leader who owns the task. It never restarts, cancels or fires for outages or GPU waits:
-   those are retried by themselves (see above), and restarting someone held up by infrastructure is refused.
-4. **Safety net.** At `limits.ctx_restart_pct` (90%), Workforce restarts the worker itself and notes it in the feed, at
-   most `limits.max_ctx_restarts` (2) times per task. After that the Chief of Staff is told instead. Set
-   `ctx_restart_pct: 0` (or `ctx_warn_pct: 0`, `runaway_steps: 0`, `runaway_token_factor: 0`) to turn a check off.
+   those are retried by themselves (see above), and restarting someone held up by infrastructure is refused. It prefers a
+   fresh context to firing: fire and replace only someone who keeps failing after a fresh start.
+6. **Safety net.** At `limits.ctx_compact_tokens` (60,000 tokens) or `limits.ctx_restart_pct` (90%), Workforce compacts
+   the worker itself (or restarts a Claude Code, OpenClaw or Hermes worker) and notes it in the feed, at most
+   `limits.max_ctx_restarts` (3) times per task. After that the Chief of Staff is told instead. Set any of these to `0`
+   to turn that check off.
+
+On a card, **ctx 61K** is the context now; **2.8M used** is every token the agent has used since it was hired (hover
+for that). The second only grows, and isn't a sign of a big context.
 
 ## Running several businesses
 

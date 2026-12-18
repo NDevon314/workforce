@@ -374,9 +374,56 @@ class WorkerRuntime(BaseRuntime):
         super().__init__(org, agent)
         self._finish: tuple[str, bool] | None = None
         self.current_task: "Task | None" = None
+        self.compact_reason: str | None = None     # set by Org.compact: shrink the context at the next step
+        self._loop_task_id: str | None = None      # the task Workforce's own tool loop is running
 
     def finish_task(self, result: str, ok: bool) -> None:
         self._finish = (result, ok)
+
+    def can_compact(self, task_id: str) -> bool:
+        """Whether this task's context can be compacted in place (Workforce's own tool loop is running it)."""
+        return self._loop_task_id == task_id and self.job is not None and not self.job.done()
+
+    async def _compact(self, t: "Task", messages: list[dict]) -> list[dict]:
+        """Replace a long conversation with a model-written summary plus handoff notes; the task carries on."""
+        a = self.agent
+        reason, self.compact_reason = self.compact_reason or "context compacted", None
+        before = a.ctx_tokens
+        self.set_status(THINKING, "Compacting context: summarizing the work so far")
+        summary = await self._summarize(t, messages)
+        t.handoff_notes = self.org.restart_handoff(a, t, reason, summary=summary)
+        self.org.note_compacted(a, t, reason, before)
+        return [{"role": "user", "content": prompts.worker_task_message(self.org, a, t)}]
+
+    async def _summarize(self, t: "Task", messages: list[dict]) -> str:
+        """A short summary of the work so far, written by the worker's own brain, or by a free local model when the
+        worker runs on a paid tier. Empty when no model answers (the handoff notes still go in)."""
+        tier = self._pinned_tier or self.effective_tier()
+        local = "local" if ("local" in self.cfg["tiers"] and self.cfg["ollama"].get("enabled")
+                            and real_provider(self.cfg["tiers"]["local"]) == "ollama") else None
+        use = local if (self.is_paid(tier) and local) else tier
+        lines = []
+        for m in messages:
+            if m["role"] == "user":
+                lines.append(f"[brief/user] {str(m.get('content', ''))[:2000]}")
+            elif m["role"] == "assistant":
+                calls = "; ".join(f"{c.get('name')}({json.dumps(c.get('args'), default=str)[:300]})" for c in m.get("tool_calls") or [])
+                lines.append(f"[you] {m.get('text', '')[:800]}" + (f" CALLS: {calls}" if calls else ""))
+            elif m["role"] == "tool":
+                for r in m.get("results") or []:
+                    lines.append(f"[{r.get('name')} result] {str(r.get('content', ''))[:600]}")
+        transcript = "\n".join(lines)[-24000:]
+        system = ("You compress an AI worker's progress so it can carry on with a fresh, short context. Write a factual "
+                  "summary under 300 words: what is done (files written, with paths), key facts found, decisions made, "
+                  "what is left to do, and any blockers. No preamble.")
+        user = f"Task: {t.title}\n{t.instructions[:1500]}\n\nWork so far (most recent part):\n{transcript}"
+        try:
+            reply = await asyncio.wait_for(self.provider_for(use).chat(system, [{"role": "user", "content": user}], []), 180)
+        except Exception as e:     # a summary is a bonus: the handoff notes go in regardless
+            self.org.log(self.agent, "note", f"Couldn't write a context summary ({type(e).__name__}); using handoff notes only.")
+            return ""
+        self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use, subscription=reply.subscription)
+        return (reply.text or "").strip()[:3000]
 
     def abort_task(self, task_id: str) -> None:
         if self.current_task and self.current_task.id == task_id and self.job and not self.job.done():
@@ -448,7 +495,18 @@ class WorkerRuntime(BaseRuntime):
         messages: list[dict] = [{"role": "user", "content": prompts.worker_task_message(self.org, a, t)}]
         max_steps = int(self.cfg["limits"]["max_steps_per_task"])
         nudges = 0
+        self.compact_reason, self._loop_task_id = None, t.id
+        try:
+            await self._tool_loop_steps(t, system, messages, max_steps, nudges)
+        finally:
+            self._loop_task_id = None
+            self.compact_reason = None
+
+    async def _tool_loop_steps(self, t: "Task", system: str, messages: list[dict], max_steps: int, nudges: int) -> None:
+        a = self.agent
         for step in range(max_steps):
+            if self.compact_reason:
+                messages = await self._compact(t, messages)
             await self.checkpoint(messages)
             self.set_status(THINKING, f"Working on: {t.title}" if step == 0 else None)
             try:
@@ -498,6 +556,10 @@ class WorkerRuntime(BaseRuntime):
         run_cwd = str(self.org.root)
         from .importer import resume_marker
         resume = resume_marker(self.org, t)
+        if resume and t.restarts:   # restarted for its context: a fresh session in the same folder, not --resume
+            run_cwd = resume[1]
+            self.org.log(a, "system", f"Fresh Claude Code session in {resume[1]} (restarted with handoff notes; not resuming)")
+            resume = None
         if resume:  # continue an imported Claude Code session, with its history, in its own project folder
             cmd += ["--resume", resume[0]]
             run_cwd = resume[1]

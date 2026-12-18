@@ -98,8 +98,12 @@ DEFAULTS: dict = {
         "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback
         # Context watch (the Chief of Staff monitors it). 0 turns a check off.
         "ctx_warn_pct": 70,               # context this full: the Chief of Staff is told
-        "ctx_restart_pct": 90,            # this full: Workforce restarts the worker with a fresh context and handoff notes
-        "max_ctx_restarts": 2,            # per task, after which it's left to the Chief of Staff
+        "ctx_restart_pct": 90,            # this full: Workforce compacts the worker's context (summary + handoff notes)
+        "ctx_warn_tokens": 40000,         # ...or this many tokens of context, whichever comes first: the Chief of Staff is told
+        "ctx_compact_tokens": 60000,      # ...or this many: compacted (each step re-sends the whole context)
+        "max_ctx_restarts": 3,            # compactions per task, after which it's left to the Chief of Staff
+        "notebook_max_chars": 6000,       # leaders' notebooks: longer ones must be summarised
+        "briefing_max_items": 25,         # leaders' briefings list at most this many tasks, questions and events in full
         "runaway_steps": 40,              # model calls on a task without reporting progress: flagged as a runaway
         "runaway_token_factor": 5,        # a task using this many times the median task's tokens: flagged as a runaway
     },

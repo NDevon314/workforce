@@ -517,6 +517,7 @@ class Org:
         t.updated_ts = time.time()
         a.current_task_id = t.id
         a.progress = 0
+        self._restarting.discard(a.id)
         a.task_steps = a.progress_step = 0
         a.progress_seen, a.runaway = 0, ""
         a.ctx_tokens, a.ctx_pct, a.ctx_alerted = 0, 0.0, False
@@ -1450,25 +1451,30 @@ class Org:
         if a.stuck_infra or not a.alive:      # outages and GPU waits are never the agent's fault
             return
         warn, restart = float(lim.get("ctx_warn_pct") or 0), float(lim.get("ctx_restart_pct") or 0)
+        warn_tok, compact_tok = int(lim.get("ctx_warn_tokens") or 0), int(lim.get("ctx_compact_tokens") or 0)
+        # Whichever comes first: a share of the window, or a size in tokens (every step re-sends the whole context,
+        # so a worker at 100K spends 100K tokens a step long before its window is full).
+        over_restart = (restart and a.ctx_pct >= restart) or (compact_tok and a.ctx_tokens >= compact_tok)
+        over_warn = (warn and a.ctx_pct >= warn) or (warn_tok and a.ctx_tokens >= warn_tok)
         t = self.tasks.get(a.current_task_id or "")
-        if a.kind == "worker" and t and restart and a.ctx_pct >= restart:
-            if t.restarts < int(lim.get("max_ctx_restarts", 2)):
-                if a.id not in self._restarting:
-                    self._restarting.add(a.id)
-                    asyncio.get_running_loop().call_soon(self._auto_restart, a.id, t.id)
+        if a.kind == "worker" and t and over_restart:
+            if t.restarts < int(lim.get("max_ctx_restarts", 3)):
+                self.compact(a.id, t.id, f"context {self._ctx_text(a)}")
                 return
             if not a.ctx_alerted:
                 a.ctx_alerted = True
-                self._watch_alert(a, f"{a.name}'s context is {a.ctx_pct:.0f}% full on {t.id} \"{t.title}\", after "
-                                     f"{t.restarts} automatic restarts. Consider splitting the task, cancel_task, or asking "
-                                     f"{self.name_of(t.assigned_by)}.")
+                self._watch_alert(a, f"{a.name}'s context is {self._ctx_text(a)} on {t.id} \"{t.title}\", after "
+                                     f"{t.restarts} automatic compactions. Consider splitting the task, cancel_task, or "
+                                     f"asking {self.name_of(t.assigned_by)}.")
             return
-        if warn and a.ctx_pct >= warn:
+        if over_warn:
             if not a.ctx_alerted:
                 a.ctx_alerted = True
-                self._watch_alert(a, f"{a.name}'s context is {a.ctx_pct:.0f}% full ({a.ctx_tokens:,} of {a.ctx_window:,} "
-                                     f"tokens){' on ' + t.id + ' ' + repr(t.title) if t else ''}. restart_agent gives "
-                                     f"them a fresh context with handoff notes.")
+                when = " or ".join(([f"{compact_tok:,} tokens"] if compact_tok else []) + ([f"{restart:.0f}%"] if restart else []))
+                self._watch_alert(a, f"{a.name}'s context is {self._ctx_text(a)}"
+                                     f"{' on ' + t.id + ' ' + repr(t.title) if t else ''}. "
+                                     + (f"Workforce compacts a worker's context by itself at {when}; " if when else "")
+                                     + "restart_agent gives them a fresh context now.")
         elif a.ctx_alerted:
             a.ctx_alerted = False
         why = self.runaway_reason(a, t)
@@ -1476,6 +1482,38 @@ class Org:
             a.runaway = why
             self._watch_alert(a, f"{a.name} looks like a runaway on {t.id} \"{t.title}\": {why}. Options: restart_agent "
                                  f"(fresh context), cancel_task, or ask {self.name_of(t.assigned_by)}.")
+
+    @staticmethod
+    def _ctx_text(a: Agent) -> str:
+        return f"{a.ctx_tokens:,} tokens" + (f" ({a.ctx_pct:.0f}% of {a.ctx_window:,})" if a.ctx_window else "")
+
+    def compact(self, agent_id: str, task_id: str, reason: str) -> str:
+        """Shrink a worker's context and keep it on its task. Workforce's own tool loop is compacted in place at its
+        next step (a short summary written by a model, plus handoff notes, replace the conversation). Claude Code,
+        OpenClaw and Hermes are restarted with a fresh session and handoff notes."""
+        a = self.agents.get(agent_id)
+        if not a or not a.alive or a.current_task_id != task_id or a.id in self._restarting:
+            return ""
+        self._restarting.add(a.id)
+        rt = self.runtimes.get(a.id)
+        if rt is not None and getattr(rt, "can_compact", lambda _t: False)(task_id):
+            rt.compact_reason = reason
+            return (f"{a.name}'s context will be compacted at their next step: a summary of the work so far and "
+                    f"handoff notes replace the conversation. Same task, same run.")
+        asyncio.get_running_loop().call_soon(self._auto_restart, a.id, task_id, reason)
+        return f"{a.name} will be restarted with a fresh context and handoff notes."
+
+    def note_compacted(self, a: Agent, t: Task, reason: str, before: int) -> None:
+        self._restarting.discard(a.id)
+        t.restarts += 1
+        a.restarts += 1
+        a.ctx_tokens, a.ctx_pct, a.ctx_alerted, a.runaway = 0, 0.0, False, ""
+        a.progress_step = a.task_steps
+        self.log(a, "system", f"COMPACTED context ({before:,} tokens) into a summary and handoff notes: {reason}")
+        self.emit_agent(a)
+        self.emit_task(t)
+        self._feed("hr", f"Workforce compacted {a.name}'s context ({before // 1000}K tokens) on {t.id} \"{t.title}\": "
+                         f"{reason}. Same task, same run.", from_id="system")
 
     def median_task_tokens(self) -> int:
         used = sorted(t.tokens for t in self.tasks.values() if t.status == "done" and t.tokens > 0)
@@ -1505,19 +1543,21 @@ class Org:
         else:
             self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text": "CONTEXT WATCH: " + text}, wake=False)
 
-    def _auto_restart(self, agent_id: str, task_id: str) -> None:
+    def _auto_restart(self, agent_id: str, task_id: str, reason: str = "") -> None:
         self._restarting.discard(agent_id)
         a = self.agents.get(agent_id)
         if a and a.alive and a.current_task_id == task_id:
             try:
-                self.restart_agent(a.id, by="system", reason=f"context {a.ctx_pct:.0f}% full")
+                self.restart_agent(a.id, by="system", reason=reason or f"context {a.ctx_pct:.0f}% full", fresh=True)
             except OrgError:
                 pass
 
-    def restart_handoff(self, a: Agent, t: Task, reason: str) -> str:
+    def restart_handoff(self, a: Agent, t: Task, reason: str, summary: str = "") -> str:
         lines = [f"You were restarted with a fresh context ({reason}). Your earlier conversation is gone: these notes "
                  f"replace it. Check the workspace for what you already made, and don't redo finished parts.",
                  f"Task: {t.id} \"{t.title}\". Progress you reported: {a.progress or 0}%."]
+        if summary:
+            lines.append("Summary of your work so far (written when your context was compacted):\n" + summary)
         qs = [q for q in self.questions.values() if q.from_id == a.id and q.status in ("open", "answered")
               and q.ts >= t.created_ts]
         if qs:
@@ -1529,7 +1569,7 @@ class Org:
             lines.append("Earlier handoff notes:\n" + t.handoff_notes[-1500:])
         return "\n\n".join(lines)
 
-    def restart_agent(self, agent_id: str, *, by: str, reason: str = "") -> str:
+    def restart_agent(self, agent_id: str, *, by: str, reason: str = "", fresh: bool = False) -> str:
         """Give an agent a fresh context: stop its current run and give it the same task again, with handoff notes
         (task, progress, last actions, questions) instead of the long conversation. No firing, no replacement."""
         a = self.live(agent_id)
@@ -1541,9 +1581,17 @@ class Org:
             raise OrgError(f"{a.name} is held up by {a.stuck_infra}, which a restart won't fix. Their work resumes, and "
                            f"blocked tasks are retried, when it's back.")
         reason = reason or "fresh context"
+        t = self.tasks.get(a.current_task_id or "") if a.kind == "worker" else None
+        rt = self.runtimes.get(a.id)
+        if (not fresh and t is not None and t.open and rt is not None
+                and getattr(rt, "can_compact", lambda _t: False)(t.id)):
+            # Workforce's own tool loop: compact in place (summary + handoff notes), no need to stop the run.
+            msg = self.compact(a.id, t.id, f"{reason} (asked by {self.name_of(by)})")
+            if msg:
+                self._feed("hr", f"{self.name_of(by)} asked for a fresh context for {a.name}: {reason}", from_id=by)
+                return msg
         old_pct = a.ctx_pct
         a.ctx_tokens, a.ctx_pct, a.ctx_alerted, a.runaway = 0, 0.0, False, ""
-        t = self.tasks.get(a.current_task_id or "") if a.kind == "worker" else None
         if t is None or not t.open:
             self.log(a, "system", f"Context reset by {self.name_of(by)}: {reason}")
             self.emit_agent(a)
