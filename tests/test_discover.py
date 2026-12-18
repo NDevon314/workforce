@@ -89,6 +89,23 @@ def test_adapt_uses_installed_and_switches_back():
     assert discover.adapt(cfg, [ol, cu]) == []                          # nothing more to change
 
 
+def test_krea2_workflow_when_no_checkpoints():
+    cfg = {"tiers": {}, "comfyui": {"checkpoint": "sd_xl_base_1.0.safetensors", "default_workflow": "txt2img.json"}}
+    cu = Host("main", "http://127.0.0.1:8188", "comfyui", up=True, unets=["krea2_turbo_fp8_scaled.safetensors"])
+    notes = discover.adapt(cfg, [cu])
+    assert cfg["comfyui"]["default_workflow"] == "krea2_turbo.json" and notes
+    assert cfg["comfyui"]["checkpoint"] == "sd_xl_base_1.0.safetensors"     # untouched: the workflow doesn't use it
+    cu.checkpoints = ["dreamshaperXL.safetensors"]                          # a checkpoint appears: back to txt2img
+    discover.adapt(cfg, [cu])
+    assert cfg["comfyui"]["default_workflow"] == "txt2img.json" and "wanted_workflow" not in cfg["comfyui"]
+    from pathlib import Path
+    from workforce.tools.media import render_workflow
+    wf = render_workflow((Path(discover.__file__).parent / "workflows" / "krea2_turbo.json").read_text(encoding="utf-8"),
+                         {"prompt": 'a "cat" line art', "negative": "", "width": 832, "height": 1248, "steps": 25, "seed": 7, "checkpoint": "x"})
+    assert wf["8"]["inputs"]["seed"] == 7 and wf["8"]["inputs"]["steps"] == 8 and wf["7"]["inputs"]["width"] == 832
+    assert wf["5"]["inputs"]["text"] == 'a "cat" line art'
+
+
 def test_pool_finds_comfy_desktop_on_its_port(tmp_path, monkeypatch):
     cfg = make_cfg(tmp_path, mock=False)
     cfg["comfyui"]["checkpoint"] = "sd_xl_base_1.0.safetensors"
@@ -120,7 +137,7 @@ def home(tmp_path, monkeypatch):
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
-    for v in ("OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "HERMES_HOME"):
+    for v in ("OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "HERMES_HOME", "LOCALAPPDATA"):
         monkeypatch.delenv(v, raising=False)
     return h
 
@@ -135,6 +152,14 @@ def test_agent_readiness(home):
     assert not agent_setup.hermes_state()["ready"]
     _touch(home / ".hermes" / "config.yaml", "model:\n  provider: custom\n  default: llama3.1:8b\n  base_url: http://127.0.0.1:11434/v1\n")
     assert agent_setup.hermes_state()["ready"]
+    (home / ".hermes" / "config.yaml").unlink()
+    _touch(home / "AppData" / "Local" / "hermes" / "config.yaml", 'model:\n  default: "mimo-v2.6-ctx64k:9b"\n')
+    import os as _os
+    _os.environ["LOCALAPPDATA"] = str(home / "AppData" / "Local")     # where Hermes lives on Windows
+    try:
+        assert agent_setup.hermes_state()["ready"]
+    finally:
+        del _os.environ["LOCALAPPDATA"]
     cfg = {"tiers": {"openclaw": {"model": "ollama/qwen3.5:9b"}, "local": {"model": "qwen2.5-coder:14b"}}}
     assert agent_setup.agent_model(cfg, ["llama3.1:8b"]) == "llama3.1:8b"
     assert agent_setup.agent_model(cfg, []) == "qwen3.5:9b"

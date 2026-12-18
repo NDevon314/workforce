@@ -41,8 +41,17 @@ def openclaw_config() -> Path:
 
 
 def hermes_config() -> Path:
+    """Hermes keeps its settings in HERMES_HOME, else ~/.hermes, or %LOCALAPPDATA%\\hermes on Windows."""
     home = os.environ.get("HERMES_HOME")
-    return (Path(home) if home else Path.home() / ".hermes") / "config.yaml"
+    if home:
+        return Path(home) / "config.yaml"
+    places = [Path.home() / ".hermes"]
+    if os.environ.get("LOCALAPPDATA"):
+        places.insert(0 if os.name == "nt" else 1, Path(os.environ["LOCALAPPDATA"]) / "hermes")
+    for d in places:
+        if (d / "config.yaml").is_file():
+            return d / "config.yaml"
+    return places[0] / "config.yaml"
 
 
 def openclaw_state() -> dict:

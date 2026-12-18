@@ -347,7 +347,9 @@ Workforce uses the Ollama and ComfyUI you already have; you don't need to instal
   (portable, git, Stability Matrix and Pinokio installs). Setup's **Found on this computer** has a **Start ComfyUI** button.
 - **Models already downloaded are used.** If a tier's Ollama model isn't installed, the closest installed one stands in (same
   family first, then the largest that isn't bigger), and the configured model comes back as soon as it's downloaded. Likewise,
-  images use an installed checkpoint when the configured one isn't there. `config.yaml` is never changed; Setup lists what
+  images use an installed checkpoint when the configured one isn't there. With no checkpoints at all but Krea 2 Turbo
+  installed (`krea2_turbo_fp8_scaled`, `qwen3vl_4b_fp8_scaled`, `qwen_image_vae`), images use the built-in
+  `krea2_turbo.json` workflow. `config.yaml` is never changed; Setup lists what
   stands in for what.
 
 ## OpenClaw and Hermes Agent

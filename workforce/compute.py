@@ -29,6 +29,7 @@ class Host:
     served: int = 0
     last_check: float = 0.0
     checkpoints: list[str] = field(default_factory=list)   # ComfyUI image models installed there
+    unets: list[str] = field(default_factory=list)         # ComfyUI diffusion models (Krea 2, Flux 2, ...)
     found_at: str = ""        # set when Workforce found it on a different local port than configured
 
     def to_dict(self) -> dict:
@@ -92,6 +93,7 @@ class ComputePool:
                 old = h.url
                 h.url, h.up, h.error, h.models, h.gpu = url, True, "", probe.models, probe.gpu
                 h.vram_free_gb, h.checkpoints, h.found_at = probe.vram_free_gb, probe.checkpoints, url
+                h.unets = probe.unets
                 self.notes = (self.notes + [f"{h.kind}: found it running at {url} (configured {old})"])[-20:]
                 return
 
@@ -115,6 +117,9 @@ class ComputePool:
                     oi = await c.get(f"{h.url}/object_info/CheckpointLoaderSimple")
                     if oi.status_code == 200:
                         h.checkpoints = parse_checkpoint_list(oi.json())
+                    un = await c.get(f"{h.url}/object_info/UNETLoader")
+                    if un.status_code == 200:
+                        h.unets = parse_checkpoint_list(un.json(), "UNETLoader", "unet_name")
                 except (httpx.HTTPError, ValueError):
                     pass
             h.up, h.error = True, ""

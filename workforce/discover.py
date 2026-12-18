@@ -23,6 +23,8 @@ OLLAMA_PORTS = [11434]
 COMFY_PORTS = [8188, 8000, 8189]      # 8188: portable / manual install; 8000: ComfyUI Desktop
 SCAN_WORDS = ("comfy", "stabilitymatrix", "stability matrix", "pinokio")
 SCAN_LIMIT = 400                       # entries looked at per folder, so a huge drive stays quick
+KREA2_WORKFLOW = "krea2_turbo.json"   # built-in workflow for ComfyUI setups with Krea 2 Turbo and no checkpoints
+KREA2_UNET = "krea2_turbo_fp8_scaled.safetensors"
 
 
 def is_local_url(url: str) -> bool:
@@ -213,10 +215,10 @@ def checkpoints_on_disk(comfy_dir: str | None) -> list[str]:
 
 
 # --------------------------------------------------------------------------- picking what to use
-def parse_checkpoint_list(info: dict) -> list[str]:
-    """ComfyUI's /object_info/CheckpointLoaderSimple: older builds list names directly, newer ones as a COMBO."""
+def parse_checkpoint_list(info: dict, node: str = "CheckpointLoaderSimple", field: str = "ckpt_name") -> list[str]:
+    """A file list from ComfyUI's /object_info/<node>: older builds list names directly, newer ones as a COMBO."""
     try:
-        spec = info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"]
+        spec = info[node]["input"]["required"][field]
     except (KeyError, TypeError):
         return []
     if spec and isinstance(spec[0], list):
@@ -292,7 +294,21 @@ def adapt(cfg: dict, hosts: list) -> list[str]:
             else:
                 tc.pop("wanted_model", None)
     cc = cfg.get("comfyui", {})
-    ckpts = sorted({c for h in hosts if h.kind == "comfyui" and h.up for c in getattr(h, "checkpoints", [])})
+    up = [h for h in hosts if h.kind == "comfyui" and h.up]
+    ckpts = sorted({c for h in up for c in getattr(h, "checkpoints", [])})
+    unets = {u for h in up for u in getattr(h, "unets", [])}
+    if up and cc.get("default_workflow"):
+        # No all-in-one checkpoints, but Krea 2 Turbo's files are there: use the built-in Krea 2 workflow instead.
+        wanted_wf = cc.get("wanted_workflow") or cc.get("default_workflow", "")
+        use_wf = KREA2_WORKFLOW if (not ckpts and wanted_wf == "txt2img.json" and KREA2_UNET in unets) else None
+        now_wf = use_wf or wanted_wf
+        if now_wf != cc.get("default_workflow"):
+            cc["default_workflow"] = now_wf
+            notes.append(f"Images: using the {now_wf} workflow" + (" (no checkpoints installed; Krea 2 Turbo is)" if use_wf else ""))
+        if use_wf:
+            cc["wanted_workflow"] = wanted_wf
+        else:
+            cc.pop("wanted_workflow", None)
     if ckpts and cc:
         wanted = cc.get("wanted_checkpoint") or cc.get("checkpoint", "")
         use = pick_checkpoint(wanted, ckpts)
