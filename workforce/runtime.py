@@ -560,7 +560,11 @@ class WorkerRuntime(BaseRuntime):
                 self.set_status(IDLE, "Idle: waiting for work")
 
     async def run_task(self, t: "Task") -> None:
-        tier = self._pinned_tier = self.spill_tier(self.effective_tier())
+        if t.run_tier and t.run_tier in self.cfg["tiers"]:     # an automatic recovery moved this task to a stronger tier
+            tier = self._pinned_tier = self.org.effective_for(t.run_tier)
+            self.org.log(self.agent, "system", f"Running {t.id} on {tier} (automatic recovery).")
+        else:
+            tier = self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
             backend = self.cfg["tiers"][tier]["provider"]
             if backend == "claude_code":
@@ -618,8 +622,10 @@ class WorkerRuntime(BaseRuntime):
                 result, ok = self._finish
                 self.org.complete(t.id, by=a.id, result=result, ok=ok)
                 return
-        self.org.flag_stuck(a, f"Hit the {max_steps}-step cap on {t.id}")
-        self.org.complete(t.id, by=a.id, result=f"Ran out of steps ({max_steps}) before finishing.", ok=False)
+        # Recovery first (it may simply try again); only a final failure flags them as stuck and wakes the leader.
+        t = self.org.complete(t.id, by=a.id, result=f"Ran out of steps ({max_steps}) before finishing.", ok=False)
+        if t.status == "failed":
+            self.org.flag_stuck(a, f"Hit the {max_steps}-step cap on {t.id}")
 
 
 

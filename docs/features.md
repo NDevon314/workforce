@@ -51,7 +51,7 @@ Numbers refresh about every 4 seconds.
 |---|---|
 | Flagged stuck | 40 |
 | In error | 50 |
-| Failure rate (failed ÷ finished tasks) | rate × 50, so all failed = 50 |
+| Failure rate (failed ÷ finished tasks) | rate × 60, so all failed = 60 (red on its own) |
 | Times stuck so far | 8 each, at most 30 |
 | More than 3 tasks queued | 10 |
 
@@ -140,7 +140,8 @@ that Ollama and ComfyUI share (local models or an image job) and what's waiting.
 - **Former staff (N)** lists everyone fired: who fired them, why, and who replaced them. Click one to see their record.
 
 **A card**, top to bottom:
-1. Status dot, name, and the **tier chip** (hover for the tier's label and model). When brain mode changes what an agent
+1. Status dot, name, a **PIP** badge when they're on an improvement plan (amber; red when they failed it; hover for
+   the score), and the **tier chip** (hover for the tier's label and model). When brain mode changes what an agent
    runs on, the chip shows it struck through with an arrow, for example ~~senior~~ → local.
 2. Title, and for leaders the number of direct reports.
 3. What they're doing now ("⏸ Paused" when paused), and **▸** their current task.
@@ -188,6 +189,8 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 - **Hired**: when, by whom, and whom they replaced.
 - **Performance**: tiles for Health, Busy (10 min) with lifetime busy, Success, and Avg task. Leaders also get Dept
   health, Dept busy, Dept success, and Open / per hr.
+- **Improvement plan**, when they're on one: why it started, its goals, each test task with ✓ or ✗, and, if they
+  failed it, the suggested fire call. See [Improvement plans](how-it-works.md#improvement-plans).
 - **Role**, and **Coaching notes from management** when set.
 - **Assignments** (leaders) or **Current & queued** (workers): open tasks with their briefs.
 - **Delegated, still open** (leaders): work they handed out and who has it.
@@ -548,6 +551,14 @@ These work without a button.
   - coach anyone failing half their tasks or more
   - try a free tier for reliable people on a paid one
   - simplify the work, or move to a stronger tier, anyone stuck twice or more
+- **Improvement plans.** Someone who fails 3 of their own tasks in a row while their health is under 50 is put on a
+  plan by Workforce. Coaching notes about what went wrong are added to theirs, their leader is told, and the feed says
+  so. If 2 of their next 3 tasks succeed, the plan closes. If not, their leader is told to replace them, with a
+  ready-made fire call on a stronger tier. See [Improvement plans](how-it-works.md#improvement-plans).
+- **Automatic recovery.** When a worker's task fails for a reason of its own, Workforce tries one fix before telling
+  the leader: a second try for a bad tool call or running out of steps, or a second try on a stronger tier when the
+  task was too hard. Unclear briefs and missing files go straight to the leader, with the worker's question. See
+  [Automatic recovery](how-it-works.md#automatic-recovery).
 - **Retrospectives.** When a directive is delivered, its leader records 1–3 lessons, coaches or re-tiers people whose
   work fell short, and restructures if the org got in the way.
 - **Saving and resuming.** State is saved every few seconds and on Quit. After a restart, interrupted tasks are queued

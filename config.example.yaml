@@ -187,6 +187,14 @@ limits:
   max_ctx_restarts: 3             # compactions per task; after that the Chief of Staff is told
   notebook_max_chars: 6000        # leaders' notebooks; longer ones must be summarised
   briefing_max_items: 25          # leaders' briefings list at most this many tasks, questions and events in full
+  # Improvement plans: this many own failures in a row with health below pip_health_below put someone on a plan;
+  # their next pip_test_tasks tasks are the test (most must succeed).
+  pip_health_below: 50
+  pip_after_failures: 3
+  pip_test_tasks: 3
+  auto_replace_after_pip: false   # true = a failed plan fires and replaces them on a stronger tier automatically
+  auto_recover: true              # a worker's failed task gets one automatic fix (a retry, or a stronger tier) first
+  auto_recover_max: 1             # automatic retries per task
 
 tools:
   allow_shell: true               # workers may run shell commands inside the workspace

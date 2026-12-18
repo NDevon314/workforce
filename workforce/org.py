@@ -9,7 +9,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import infra
+from . import infra, pip, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -572,6 +572,10 @@ class Org:
         why = None if ok else infra.cause(result)
         if why and t.retries < int(self.cfg["limits"].get("infra_max_retries", 3)):
             return self._block(t, result, why)
+        recovered, recovery_note = (False, "") if ok or why else \
+            recovery.attempt(self, t, self.agents.get(t.assignee_id or ""), result, by)
+        if recovered:      # sent round again (a retry, or a stronger tier) before waking the leader
+            return t
         t.status = "done" if ok else "failed"
         t.result = result
         t.infra, t.infra_service = (why[1], why[0]) if why else ("", "")
@@ -596,10 +600,12 @@ class Org:
         if a and a.parent_id:
             self._count_for_review(a.parent_id)
         note = (f"\n(Not {who}'s fault: {why[1]}, still after {t.retries} automatic retries. Don't fire or re-tier "
-                f"them for it; check the service.)") if why else ""
+                f"them for it; check the service.)") if why else recovery_note
         self.notify(t.assigned_by, {
             "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
             "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
+        if a and by != "human":
+            pip.after_task(self, a, t, ok)
         return t
 
     # ------------------------------------------------------------------ infrastructure: blocked tasks and retries
@@ -745,7 +751,7 @@ class Org:
                 elif old.kind == "leader" and t.open:
                     self.notify(old.id, {"kind": "message", "text": f"Assignment {t.id} \"{t.title}\" was moved to {new.name}."}, wake=False)
                 self.emit_agent(old)
-        t.result = ""
+        t.result, t.run_tier = "", ""      # a stronger tier picked by automatic recovery was for the old assignee
         self._deliver(t, new)
         self.audit(by, "reassign_task", t.id, {"before": old.id if old else None, "after": new.id}, task_id=t.id)
         return t
@@ -803,7 +809,7 @@ class Org:
             repl = self.hire(kind=a.kind, tier=new_tier or a.tier, title=a.title, specialty=a.specialty,
                              parent_id=a.parent_id, by=by, replaces=a.id, enforce=False, role_tag=a.role_tag)
             repl.notebook = a.notebook
-            repl.guidance = a.guidance
+            repl.guidance = pip.strip_block(a.guidance)    # their own coaching notes, not their improvement plan
             repl.token_budget = a.token_budget
             a.replaced_by = repl.id
         heir = repl.id if repl else a.parent_id   # None means the top level
@@ -1400,7 +1406,7 @@ class Org:
             tok = (r.tokens_in + r.tokens_out) // max(1, n)
             lines.append(f"- {r.name} ({r.id}) {r.title}, tier {r.tier} ({'paid' if paid else 'free'}): {r.tasks_done} done, "
                          f"{r.tasks_failed} failed, success {rate}, stuck {r.times_stuck}x, ~{tok:,} tokens/task"
-                         + (", has coaching notes" if r.guidance else ""))
+                         + (", has coaching notes" if r.guidance else "") + pip.review_line(r))
             if n >= 2 and r.tasks_failed / n >= 0.5:
                 tips.append(f"{r.name} fails often: coach them, upgrade their tier, or replace them.")
             elif paid and n >= 3 and r.tasks_failed == 0 and r.kind == "worker":

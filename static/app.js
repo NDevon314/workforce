@@ -413,6 +413,27 @@ function renderFeed() {
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
 }
 
+// ---------------------------------------------------------------- improvement plans (pip.py)
+function pipBadge(a) {
+  const p = a && a.pip;
+  if (!p) return "";
+  const res = Array.isArray(p.results) ? p.results : [];
+  const won = res.filter((r) => r && r.ok).length;
+  const tip = p.status === "failed" ? `Failed their improvement plan (${won} of ${res.length} test tasks succeeded)` : `On an improvement plan: ${won} of ${res.length} test tasks passed so far, ${p.until_tasks || 3} in all`;
+  return `<span class="pipb ${p.status === "failed" ? "failed" : ""}" title="${esc(tip)}">PIP</span>`;
+}
+function pipBlock(a) {
+  const p = a && a.pip;
+  if (!p) return "";
+  const res = Array.isArray(p.results) ? p.results : [];
+  const goals = Array.isArray(p.goals) ? p.goals : [];
+  const won = res.filter((r) => r && r.ok).length;
+  const head = p.status === "failed" ? `<b style="color:var(--red)">Failed</b> · ${won} of ${res.length} test tasks succeeded` : `Active · test tasks ${res.length} of ${p.until_tasks || 3} done, ${won} succeeded`;
+  return `<div><div class="section-h">Improvement plan</div><div class="box" style="margin-top:6px">${head}
+Started ${p.started_ts ? clock(p.started_ts) : "—"}: ${esc(p.reason || "")}
+${goals.length ? "Goals:\n" + goals.map((g) => "• " + esc(g)).join("\n") : ""}${res.length ? "\nTest tasks: " + res.map((r) => `${r.ok ? "✓" : "✗"} ${esc((S.tasks[r.task_id] || {}).title || r.task_id || "")}`).join(" · ") : ""}${p.suggestion ? "\nSuggested: " + esc(p.suggestion) : ""}</div></div>`;
+}
+
 // ---------------------------------------------------------------- render: org chart
 function card(a) {
   const t = S.tasks[a.current_task_id] || (a.kind === "leader" ? Object.values(S.tasks).find((x) => x.assignee_id === a.id && ["in_progress", "queued", "blocked"].includes(x.status)) : null);
@@ -424,7 +445,7 @@ function card(a) {
   const comms = a.role_tag === "comms";
   return `<div class="card cb s-${a.status} ${a.kind} ${comms ? "comms" : ""} ${a.stuck ? "stuck" : ""} ${UI.sel === a.id ? "sel" : ""}" data-agent="${a.id}" style="--cc:${cc}">
     <div class="r1"><span class="dot" title="${a.status}"></span>${comms ? `<span class="cicon" title="Chief of Staff: your communications office">📣</span>` : ""}<span class="nm">${esc(a.name)}</span>
-      ${tierChip(a)}</div>
+      ${pipBadge(a)}${tierChip(a)}</div>
     <div class="ttl">${esc(a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
     <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : a.activity)}</div>
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
@@ -784,7 +805,7 @@ function renderDrawer() {
       <button class="btn small danger" data-act="replace">♻ Fire &amp; replace</button>
       <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
   const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
-      ${tierChip(a)}<button class="x" data-act="close">×</button></div>
+      ${pipBadge(a)}${tierChip(a)}<button class="x" data-act="close">×</button></div>
       <div style="color:var(--muted)">${esc(a.title)} · ${a.kind}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}</div>
       ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ Stuck: ${esc(a.stuck_reason)}</div>` : ""}
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
@@ -799,6 +820,7 @@ function renderDrawer() {
       <span class="k">Hired</span><span>${clock(a.hired_ts)} by ${esc(nameOf(a.hired_by))}${a.replaces ? " · replaced " + esc(nameOf(a.replaces)) : ""}</span>
     </div>
     ${perfBlock(a)}
+    ${pipBlock(a)}
     ${a.role_tag ? `<div><div class="section-h">Role</div><div class="box" style="margin-top:6px">${esc(a.role_tag)}</div></div>` : ""}
     ${a.guidance ? `<div><div class="section-h">Coaching notes from management</div><div class="box guidance" style="margin-top:6px">${esc(a.guidance)}</div></div>` : ""}
     ${myTasks.length ? `<div><div class="section-h">${a.kind === "leader" ? "Assignments" : "Current & queued"}</div>${myTasks.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${esc(t.instructions)}</div>`).join("")}</div>` : ""}
@@ -1371,7 +1393,7 @@ async function openDirectiveTree(id) {
 const AUDIT_ACTIONS = { hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
-  reassign_task: "Task reassigned", budget: "Team budget", claude_budget: "Claude budget", brain_mode: "Brain mode" };
+  reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Team budget", claude_budget: "Claude budget", brain_mode: "Brain mode" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
