@@ -190,24 +190,33 @@ Workforce reads those counters every `gpu.host_check_s` (60 s) on Windows, for a
 3. If it's still in shared memory after that reload, the feed says reloading doesn't fix it on this computer, and
    Workforce doesn't try again until it sees a good load. Turn the reload off with `gpu.reload_from_system_ram: false`.
 
-What we found on the RX 9070 XT (Ollama 0.40.23, Vulkan, 18 December 2026):
-- `llama-server` had 3.3 to 3.5 GB in VRAM and 6.4 to 7 GB in shared memory, with about 9 GB of the card's 16 GB in use
-  across all processes, and no ComfyUI job since the model loaded. So ComfyUI wasn't pushing it out at the time. The
-  Windows driver kept the Vulkan model buffer (7 GB) mostly in system memory.
-- Not the cause: the vision projector (mmproj, about 335 MB), the speculative-decoding draft model (about 430 MB on the
-  GPU and 270 MB on the CPU) and the Vulkan host buffers (about 100 MB). They're far too small.
-- Other host memory in the same process: the prompt cache (up to `LLAMA_ARG_CACHE_RAM`, 2 GB here), and the model file
-  memory-mapped by llama-server (`load_mode = mmap`). The mapped pages count in its working set but Windows can drop
-  them, unlike the shared GPU memory.
+What we found on the RX 9070 XT (Ollama 0.40.23, Vulkan, AMD driver 32.0.32029.2010, 18 December 2026). We
+tested on a separate `llama-server` on another port, with Ollama's own binary, model files and flags, while Workforce
+had the GPU reserved and Ollama's model unloaded:
 
-Things to try, one at a time, while Workforce is idle (none of them tested here yet):
-1. Lower the prompt cache: set `LLAMA_ARG_CACHE_RAM` to `1024` (or `0` to turn it off), then restart Ollama.
-2. Stop memory-mapping the model file: set the user environment variable `LLAMA_ARG_LOAD_MODE=none` (this Ollama's
-   `llama-server` supports `--load-mode`), then restart Ollama. Loads are slower; the working set should drop by up to
-   the model file's size.
-3. Update the AMD graphics driver. Where the driver places Vulkan memory (VRAM or shared system memory) is the driver's
-   and Windows' decision, not Ollama's.
-4. Don't set `GGML_VK_PREFER_HOST_MEMORY`: it asks for host memory on purpose.
+| Setup | VRAM / shared memory | Prompt tokens/s | Output tokens/s |
+|---|---|---|---|
+| Vulkan, as Ollama runs it, after ComfyUI has run a job | 3.4 / 6.5 GB | 480 to 620 | 19 |
+| Vulkan, without the draft model | 2.8 / 6.4 GB | 600 | 8 |
+| Vulkan with `--no-host` | 3.4 / 6.5 GB | 590 | 19 |
+| Vulkan with `LLAMA_ARG_CACHE_RAM` 2048 or the default 8192 | 3.4 / 6.5 GB | 480 to 620 | 19 |
+| **ROCm** (Ollama's `rocm_v7_1` runner) | **8.3 / 2.0 GB** | **990** | **35** |
+| ROCm, without the draft model | 8.1 / 1.4 GB | 720 | 31 |
 
-After each change, load the model and compare Task Manager's dedicated and shared GPU memory for `llama-server.exe`.
+- The trigger is ComfyUI having run a job. A fresh Ollama that loaded right after ComfyUI started (no job yet) was
+  fully in VRAM (9.8 / 0.6 GB) and gave 107 to 131 output tokens/s on real requests. Every Vulkan load after ComfyUI's
+  first image job split again, even with about 7 GB of VRAM free. After its `/free`, ComfyUI's process still holds
+  about 2.8 GB of VRAM in the AMD GPU runtime (outside PyTorch, so ComfyUI's `/system_stats` doesn't show it).
+- So unloading and reloading the model doesn't help while ComfyUI is running.
+- The prompt cache size, `--no-host` and the draft model don't change where the memory goes.
+- ROCm keeps the model in VRAM with ComfyUI running: about twice as fast as the split Vulkan load and about 5 GB less
+  system RAM. It's slower than Vulkan fully in VRAM, which only happens before ComfyUI's first job.
+- Why Ollama uses Vulkan here: with the user environment variable `HIP_VISIBLE_DEVICES=1`, Ollama's ROCm check looks
+  at the integrated GPU (gfx1036, unsupported) instead of the 9070 XT (gfx1201) and drops ROCm ("dropping ROCm
+  device — no rocblas support for gfx target"). Without that variable, ROCm lists the iGPU as device 0 and the 9070 XT
+  as device 1.
 
+The fix: run Ollama on ROCm (tested on the separate server above; not yet switched in Ollama itself). For Ollama only (ComfyUI may need `HIP_VISIBLE_DEVICES=1` to pick the 9070 XT), start
+Ollama without `HIP_VISIBLE_DEVICES` and with `OLLAMA_VULKAN=0`, then check `llama-server.exe` in Task Manager:
+dedicated GPU memory about 8 GB, shared under 2 GB. Don't set `GGML_VK_PREFER_HOST_MEMORY`: it asks for host memory
+on purpose.
