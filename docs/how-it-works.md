@@ -25,7 +25,7 @@ Leaders (CEO, VPs, managers) are event-driven:
   - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
   - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`,
     `withdraw_question`
-  - oversight: `team_status`, `read_file`, `list_files`, `update_notebook`, `end_turn`
+  - oversight: `team_status`, `read_file`, `list_files`, `search_company`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
 - **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
   - `insert_layer` puts a new head over existing teams.
@@ -52,7 +52,8 @@ Workers take tasks one at a time and run a tool loop until they call `finish`. T
 - local models: `ask_local_model`, `list_local_models` (Ollama)
 - images: `generate_image`, `list_image_models`, `list_workflows` (ComfyUI). Leaders can also call `list_image_models`
   and `list_workflows`, to plan art around what's installed. See [GPUs and images](gpu-and-images.md).
-- research: `web_search`, `fetch_url` (see [Internet research](#internet-research))
+- research: `web_search`, `fetch_url` (see [Internet research](#internet-research)), and `search_company` to find
+  what the business already has (tasks, answers, files, Brain facts, lessons) before redoing it
 - communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout), `withdraw_question`
 
 Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their output streams into the dashboard, and they're killed when fired. Pause sends SIGSTOP/SIGCONT.
