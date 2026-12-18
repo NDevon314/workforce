@@ -170,6 +170,19 @@ def note_usage(org: "Org", a: "Agent", tokens: int, cost: float, paid: bool) -> 
         org.bus.emit("settings", org.settings())
 
 
+def note_company_usage(org: "Org", tokens: int, cost: float, paid: bool) -> None:
+    """A model call made for nobody in particular (an eval run): only the company budget counts it."""
+    b = Budget(org, None)
+    if not counts(org, paid) or not b.active:
+        return
+    reset_if_due(b)
+    st = b.state
+    st["tokens"] = int(st.get("tokens", 0)) + int(tokens)
+    st["cost"] = float(st.get("cost", 0.0)) + float(cost or 0.0)
+    check(b)
+    org.bus.emit("settings", org.settings())
+
+
 def check(b: Budget) -> None:
     org, st = b.org, b.state
     if not b.active:

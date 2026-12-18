@@ -28,6 +28,11 @@ improvement:
   retrospectives: true
   max_lessons_in_prompt: 8
 
+# Eval sets: saved test cases per role, re-run on demand (dashboard: Evals). seed_example adds one example set
+# ("example-copy-basics") to a business that has no eval sets yet.
+evals:
+  seed_example: false
+
 # Internet research for workers (web_search, fetch_url).
 # search: duckduckgo (free, no key) | searxng (self-hosted: docker run -p 8080:8080 searxng/searxng) | brave (BRAVE_API_KEY)
 web:

@@ -34,6 +34,9 @@ class MockProvider(Provider):
 
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         await asyncio.sleep(random.uniform(float(self.m["think_min_s"]), float(self.m["think_max_s"])))
+        if getattr(self.rt, "one_shot", False):    # an eval run (evals.py): one reply, no tools
+            text = self.one_shot_answer(system, messages)
+            return Reply(text=text, tokens_in=(len(system) + len(str(messages))) // 4, tokens_out=len(text) // 4 + 1)
         if self.rt.agent.kind == "leader":
             text, calls = self._leader(messages)
         else:
@@ -41,6 +44,20 @@ class MockProvider(Provider):
         tin = (len(system) + sum(len(str(m)) for m in messages)) // 4
         return Reply(text=text, tool_calls=[ToolCall(f"mock_{uuid.uuid4().hex[:8]}", n, a) for n, a in calls],
                      tokens_in=tin, tokens_out=40 + random.randint(0, 200))
+
+    def one_shot_answer(self, system: str, messages: list[dict]) -> str:
+        """Demo answers for eval runs (tests replace this to script answers). A judge always says pass."""
+        if "rubric" in system.lower():
+            return '{"pass": true, "reason": "Demo judge (mock mode): no real grading."}'
+        ask = str(messages[-1].get("content") or "") if messages else ""
+        if "json" in ask.lower():
+            keys = re.findall(r"keys? ([a-z_]+(?:, [a-z_]+)*(?:,? and [a-z_]+)?)", ask)
+            names = re.findall(r"[a-z_]+", keys[0].replace(" and ", ", ")) if keys else ["answer"]
+            import json
+            return json.dumps({k: f"demo {k}" for k in names if k != "and"})
+        title = next((ln[len("# Task: "):] for ln in ask.splitlines() if ln.startswith("# Task: ")), "the task")
+        codes = re.findall(r"\b[A-Z][A-Z0-9]{3,}\b|\d+%", ask)      # discount codes and numbers the task names
+        return f"Demo answer (mock mode) for {title}." + (" " + " ".join(dict.fromkeys(codes)) if codes else "")
 
     # ---------------------------------------------------------------- leaders
     def _comms(self, messages):

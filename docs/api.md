@@ -62,6 +62,14 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | PATCH | `/api/goals` | `{id, text?, metric?, target?, current?, due?, status?, owner_id?, notes?}` edits a goal (`status`: `open`, `met`, `dropped`; `target: null` makes it yes/no; `""` clears `due` or `owner_id`) |
 | POST | `/api/goals/progress` | `{id, current?, status?, note?}` records progress. Reaching the target marks it met; the note is added to the goal's notes |
 | DELETE | `/api/goals?id=` | deletes a goal |
+| GET | `/api/evals` | `{sets, running, tiers, judge_tier, graders}`: each set's summary with its last run and the change against the run before (see [Eval sets](#eval-sets)) |
+| POST | `/api/evals` | `{name, role?, target?}` adds an eval set. `target` is a tier or a staff member's title |
+| GET | `/api/evals/{id}` | `{set, runs, comparison, running, summary}`: the set with its cases, its runs newest first (each with `vs_prev`) and the latest comparison |
+| PATCH | `/api/evals/{id}` · DELETE | `{name?, role?, target?}` edits a set; DELETE removes it and its runs |
+| POST | `/api/evals/{id}/cases` | `{title, instructions?, grader}` adds a case (see below) |
+| PATCH | `/api/evals/{id}/cases/{case_id}` · DELETE | `{title?, instructions?, grader?}` edits a case; DELETE removes it |
+| POST | `/api/evals/{id}/cases/from_task/{task_id}` | a finished task becomes a case, with a suggested `contains` grader |
+| POST | `/api/evals/{id}/run` | `{tier?}` starts a run in the background and returns at once with `{ok, running}`. 409 while another eval run is going |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
@@ -214,6 +222,34 @@ For a big directive the leader sends a plan before any work goes out ([how it wo
   other words).
 - Tasks have `research_only`: read-only research a leader gave out while the plan waited.
 - Directive changes arrive on `/ws` as `directive` events.
+
+## Eval sets
+
+A set is `{id, name, role, target, cases, created_ts, updated_ts, by}`. A case is `{id, input: {title, instructions},
+grader, source, suggested, created_ts, updated_ts}`; `suggested` is true for a grader guessed from a task until you
+edit it.
+
+A grader is one of:
+
+- `{"type": "contains", "values": ["HOLIDAY20", "20%"]}` (all of them, case-insensitive), or `not_contains` (none)
+- `{"type": "regex", "pattern": "code [A-Z]+\\d+"}` (case-insensitive; nested repeats and slow patterns are refused)
+- `{"type": "max_words", "max": 60}`
+- `{"type": "json_keys", "keys": ["title", "tags"]}`
+- `{"type": "judge", "rubric": "Friendly, names the discount, no made-up facts"}`
+
+You can also send `{"type": ..., "value": "..."}` (one value per line, or comma-separated on one line), or a string
+like `"contains: HOLIDAY20, 20%"`.
+
+A run is `{id, set_id, ts, tier, model, provider, as, by, status, results, passed, failed, skipped, errors, total,
+pass_rate, duration_s, tokens}`. `status` is `done`, `error` or `cancelled`; `pass_rate` is passed / (passed + failed),
+`null` when nothing was graded. Each result is `{case_id, title, grader, status, reason, output, duration_s, tokens}`
+with `status` `pass`, `fail`, `skipped` or `error`, and `output` cut to 2,000 characters.
+
+A comparison (`comparison`, and `vs_prev` on each run) is `{prev_run_id, prev_tier, prev_model, prev_ts,
+prev_pass_rate, pass_rate, change, newly_failing, newly_passing}`; the last two list `{case_id, title, reason}`.
+
+`running` is `null` or `{set_id, name, run_id, tier, done, total, case, activity, started}`. Changes arrive on `/ws`
+as `evals` events (`{set_id, running}`); fetch the set again to see them.
 
 ## Outputs (Gallery)
 

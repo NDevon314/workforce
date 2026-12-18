@@ -215,6 +215,7 @@ def create_app(cfg: dict) -> FastAPI:
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     from .brain_api import brain_router; app.include_router(brain_router(cur_org, same_site))  # noqa: E702
     from .goals_api import goals_router; app.include_router(goals_router(cur_org, same_site))  # noqa: E702
+    from .evals_api import evals_router; app.include_router(evals_router(cur_org, same_site))  # noqa: E702
     from .artifacts_api import artifacts_router; app.include_router(artifacts_router(cur_org, same_site))  # noqa: E702
     from .search_api import search_router; app.include_router(search_router(cur_org, companies))  # noqa: E702
     from .guardrails_api import guardrails_router; app.include_router(guardrails_router(cur_org, same_site))  # noqa: E702
