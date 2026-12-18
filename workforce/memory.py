@@ -417,6 +417,7 @@ async def _consolidate(org, auto: bool) -> str:
     _save_last_run(org, "running")
     t0 = time.time()
     lessons_before = list(org.lessons)
+    retired_at_start = set(getattr(org, "retired_lessons", set()))
     new_lessons, info = await consolidate_lessons(org, brain, auto)
 
     limit = s["notebook_cap"] * s["notebook_pct"] / 100
@@ -441,19 +442,11 @@ async def _consolidate(org, auto: bool) -> str:
         # Lessons recorded while the model was working are kept as they are.
         known = {l["id"] for l in lessons_before}
         new_lessons = new_lessons + [l for l in org.lessons if l["id"] not in known]
-        gone = getattr(org, "retired_lessons", set())     # retired by the boss while the model was working
-        if gone:
-            by_id = {l["id"]: l for l in lessons_before}
-            kept = []
-            for l in new_lessons:
-                src = {x.get("id") for x in (l.get("sources") or [])}
-                if l["id"] in gone:
-                    continue
-                if src & gone:     # merged from a lesson retired meanwhile: keep its other sources as they were
-                    kept += [by_id[i] for i in src - gone if i in by_id and i != l["id"]]
-                    continue
-                kept.append(l)
-            new_lessons = list({l["id"]: l for l in kept}.values())
+        # The boss retired a lesson while the model was working: its merge result is out of date. Keep the playbook as it
+        # is now (the retired lesson is already gone) and merge again next time, rather than risk losing one.
+        if set(getattr(org, "retired_lessons", set())) - retired_at_start:
+            new_lessons = None
+    if new_lessons is not None:
         bits = [f"merged {info['merged']} duplicate{'s' * (info['merged'] != 1)}"] if info["merged"] else []
         if info["dropped"]:
             bits.append(f"dropped {info['dropped']} contradicted by newer ones")

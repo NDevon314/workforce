@@ -339,3 +339,20 @@ def test_undo_never_brings_back_a_retired_lesson(tmp_path, monkeypatch):
         assert set(src) <= org.retired_lessons
         await org.stop()
     run(go())
+
+
+def test_a_retire_during_the_merge_skips_the_merge_and_loses_nothing(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path, FakeBrain(), monkeypatch)
+        ids = _seed(org, ceo)
+        real = memory.consolidate_lessons
+
+        async def retire_meanwhile(o, brain, auto):
+            out = await real(o, brain, auto)
+            o.retire_lesson(ids[-1], by="human")          # the boss retires one while the model works
+            return out
+        monkeypatch.setattr(memory, "consolidate_lessons", retire_meanwhile)
+        await memory.consolidate(org)
+        assert [l["id"] for l in org.lessons] == ids[:-1]   # nothing merged away, nothing lost, the retired one gone
+        await org.stop()
+    run(go())
