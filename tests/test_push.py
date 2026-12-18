@@ -204,6 +204,13 @@ def test_vapid_keys_live_outside_the_repo(tmp_path):
     assert not list(REPO.glob("**/push_vapid.pem")) and not list(REPO.glob("**/push_devices.json"))
 
 
+def test_multi_item_questions_get_no_one_tap_answers():
+    text = ("29 open site decisions. Reply with codes, e.g. '1A 2A 3B...'.\n1) Currency: A) USD (recommended: most buyers) B) CAD\n"
+            "2) Turnaround: A) 5 business days (recommended) B) 10 days\n29) Type in: legal name, contact email")
+    assert push.quick_answers(text) == [], "one tap would answer one item and close all 29"
+    assert len(push.quick_answers("Book ready?\nA) Approve\nB) Redo p27")) == 2
+
+
 def test_quick_answers_match_the_dashboard():
     assert push.quick_answers("Pick one:\nA) Ship it\nB) Wait") == [("A: Ship it", "A · Ship it"), ("B: Wait", "B · Wait")]
     assert push.quick_answers("Only one option:\nA) this") == []

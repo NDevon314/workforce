@@ -318,7 +318,11 @@ function md(text) {
 }
 const firstLine = (t) => String(t || "").trim().split("\n").find((l) => l.trim()) || "";
 // One-tap replies: "A) ...", "B: ...", "1. ..." option lines (two or more), and phrases like Reply "approve all".
+// A numbered question whose items have their own options ("1) Currency: A) USD B) CAD"): answer it in the Inbox form.
+// One-tap buttons would answer one item and close the whole question.
+const isMultiItem = (text) => String(text || "").split("\n").filter((l) => /^\s*(?:[-*•]\s*)?(?:\*\*)?\d{1,3}(?:\*\*)?\s*[).:]\s.*\b[A-H]\s*[).]\s/.test(l)).length >= 2;
 function quickReplies(text) {
+  if (isMultiItem(text)) return [];
   const opts = [];
   for (const l of String(text || "").split("\n")) {
     const m = l.match(/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([A-H]|[1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$/i);
@@ -426,6 +430,7 @@ function qCard(q) {
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
     ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
     ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
+    ${isMultiItem(q.text) ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
     ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
     <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
 }

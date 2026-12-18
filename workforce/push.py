@@ -101,7 +101,11 @@ def vapid_public_key() -> str:
 
 
 def quick_answers(text: str) -> list[tuple[str, str]]:
-    """(answer to send, button label) for each option line, as the dashboard's one-tap replies do."""
+    """(answer to send, button label) for each option line, as the dashboard's one-tap replies do. A numbered
+    multi-item question ("1) Currency: A) USD B) CAD") gets none: one tap would answer one item and close them all."""
+    from .decisions import parse
+    if parse(text)["items"]:
+        return []
     opts: list[tuple[str, str]] = []
     for line in str(text or "").splitlines():
         m = OPTION.match(line)
