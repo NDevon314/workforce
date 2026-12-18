@@ -79,9 +79,10 @@ class Metrics:
             if t and t.status == "done" and t.assignee_id == a.id:
                 durations.append(max(0.0, t.updated_ts - t.created_ts))
         health = 100.0
-        if a.stuck:
+        held_up = bool(a.stuck_infra)      # held up by Ollama/ComfyUI/the rate limit: not the agent's health
+        if a.stuck and not held_up:
             health -= 40
-        if a.status == "error":
+        if a.status == "error" and not held_up:
             health -= 50
         health -= fail_rate * 50
         health -= min(a.times_stuck * 8, 30)
@@ -99,7 +100,7 @@ class Metrics:
             "avg_task_s": round(sum(durations) / len(durations), 1) if durations else None,
             "tokens": tokens, "paid": paid, "cost_usd": round(a.cost_usd, 4),
             "health": None if health is None else round(health), "health_band": band(health) if a.alive else "none",
-            "stuck": a.stuck, "times_stuck": a.times_stuck, "queue": len(a.queue),
+            "stuck": a.stuck, "held_up_by": a.stuck_infra, "times_stuck": a.times_stuck, "tasks_blocked": a.tasks_blocked, "queue": len(a.queue),
         }
 
     def compute(self) -> dict:
@@ -120,7 +121,7 @@ class Metrics:
             open_ = [t for t in tasks if t.open]
             utils = [agents[m.id]["utilization_pct"] for m in members if agents[m.id]["utilization_pct"] is not None]
             healths = [agents[m.id]["health"] for m in members if agents[m.id]["health"] is not None]
-            stuck = sum(1 for m in members if m.stuck)
+            stuck = sum(1 for m in members if m.stuck and not m.stuck_infra)
             tok_paid = tok_local = 0
             for x in [lead] + org.all_descendants(lead.id):
                 t = x.tokens_in + x.tokens_out
@@ -195,7 +196,7 @@ class Metrics:
         tot_failed = sum(a.tasks_failed for a in org.agents.values())
         tok_all = sum(a.tokens_in + a.tokens_out for a in org.agents.values())
         tok_local = sum(a.tokens_in + a.tokens_out for a in org.agents.values() if not agents[a.id]["paid"])
-        stuck = sum(1 for a in live if a.stuck)
+        stuck = sum(1 for a in live if a.stuck and not a.stuck_infra)
         company = {
             "staff": len(live), "leaders": sum(1 for a in live if a.kind == "leader"),
             "workers": sum(1 for a in live if a.kind == "worker"),

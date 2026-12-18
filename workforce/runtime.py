@@ -620,6 +620,7 @@ class WorkerRuntime(BaseRuntime):
             await proc.stdin.drain()
             proc.stdin.close()
         out_lines: list[str] = []
+        err_lines: list[str] = []
 
         async def pump(stream, is_err: bool):
             async for raw in stream:
@@ -628,6 +629,7 @@ class WorkerRuntime(BaseRuntime):
                     continue
                 self.touch()
                 if is_err:
+                    err_lines.append(line[:400])
                     self.org.log(a, "note", line[:800])
                     a.activity = line[:200]
                 else:
@@ -647,6 +649,8 @@ class WorkerRuntime(BaseRuntime):
                 pass
             self.org.log(a, "thought", result[:2000])
         ok = rc == 0 and bool(result.strip())
+        if not ok and err_lines:    # keep the error (e.g. Ollama unreachable), so it isn't blamed on the agent
+            result = (result + "\n" if result else "") + "stderr:\n" + "\n".join(err_lines[-15:])
         self.org.complete(t.id, by=a.id, result=(result or f"{cmd[0]} exited with code {rc} and no output.")[-8000:], ok=ok)
 
 

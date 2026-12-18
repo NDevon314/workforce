@@ -146,6 +146,28 @@ The alert goes to its direct leader's inbox (or to you, for a top-level agent). 
 - A replacement inherits the fired agent's open work (with handoff notes from its last actions), its notebook and its team.
 - Firing without a replacement returns the work, unassigned, to the boss, and moves the team up a level.
 
+**Infrastructure isn't the worker's fault.** Some failures come from the setup, not the agent:
+- Ollama or ComfyUI being down, or ComfyUI needing a restart (it answers HTTP 500 after a GPU crash)
+- waiting for the shared GPU, or for a local model to load
+- the Claude plan's rate limit
+- an OpenClaw or Hermes run that ends because Ollama is unreachable
+
+Workforce recognizes these from the error text and handles them differently:
+1. The task is marked **blocked**, not failed. It counts as "blocked by infrastructure", not as a failure: fail rate, times stuck and health
+   are unchanged, and there's no auto-replace.
+2. The leader is told it isn't the worker's fault and is not woken for it, so no Claude usage is spent on it. The feed
+   gets a line too.
+3. The task is retried by itself when the service is back: Ollama or ComfyUI on the next health check that finds it up,
+   the rate limit after `limits.infra_retry_claude_s` (default 600 s), anything else after `limits.infra_retry_s` (60 s).
+   After `limits.infra_max_retries` (3) it fails, still not counted against the worker.
+4. Leaders can't fire or replace someone whose recent failures or stuck reason are only infrastructure, or when their
+   reason is infrastructure ("Ollama was unreachable"). They get, for example: "Ike's failures were Ollama being
+   unreachable, not Ike: retry when it's back". For a real problem with the agent's own work, they pass
+   `override_reason`, which is shown in the feed. You can always fire anyone from the dashboard.
+5. Leaders can't change someone's tier "to avoid the GPU" (the scheduler already makes Ollama and ComfyUI take turns), or
+   move the same person back and forth between tiers more than twice in 30 minutes. Each move to a Claude tier spends
+   Claude usage.
+
 **Budgets.** You can set a token budget on any leader. When its whole subtree goes over budget, the leader gets an alert and hiring under it freezes. Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost.
 
 ## Stopping Workforce

@@ -37,7 +37,11 @@ async def ask_local_model(rt, args):
         async with rt.org.compute.use("ollama", model, on_wait=rt.note_wait, who=_who(rt)) as host:
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
-                    r = await c.post(f"{host.url}/api/generate", json=payload)
+                    # A model load or long answer can take minutes: keep showing it, so it isn't taken for stuck.
+                    req, t0 = asyncio.ensure_future(c.post(f"{host.url}/api/generate", json=payload)), time.monotonic()
+                    while not (await asyncio.wait({req}, timeout=15))[0]:
+                        rt.note_wait(f"Waiting for the local model {model} on {host.name} ({int(time.monotonic() - t0)} s)")
+                    r = req.result()
                     r.raise_for_status()
                     data = r.json()
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:

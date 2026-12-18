@@ -79,6 +79,12 @@ def leader_system(org: "Org", a: "Agent") -> str:
                        "model yourself, and don't have workers do it: if one is needed, ask your boss once, naming the "
                        "exact file, where it comes from and its size. Suggest only one you will actually use; if you're "
                        "not sure it's needed, try without it first.\n")
+    if org.cfg["ollama"].get("enabled") and org.cfg["comfyui"].get("enabled"):
+        tools_note += ("- Ollama and ComfyUI share the GPU through Workforce's scheduler, which makes them take turns. "
+                       "Don't change anyone's tier to avoid GPU conflicts; waiting for the GPU is normal.\n")
+    tools_note += ("- Failures from Ollama or ComfyUI being down, waiting for the GPU, or the Claude rate limit aren't the "
+                   "worker's fault. Don't fire, replace or re-tier anyone for them: Workforce retries blocked tasks when "
+                   "the service is back.\n")
     if org.cfg["tools"].get("allow_shell"):
         tools_note += "- Workers can run shell commands in the workspace.\n"
     if org.cfg.get("web", {}).get("enabled", True):

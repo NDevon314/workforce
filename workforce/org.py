@@ -9,6 +9,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from . import infra
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -286,7 +287,9 @@ class Org:
             t = self.tasks.get(k.current_task_id or "") if k.kind == "worker" else None
             open_assign = [x for x in self.tasks.values() if x.assignee_id == k.id and x.open]
             bits = [f"{'  ' * indent}- {k.name} ({k.id}) {k.title} [{k.kind}, {k.tier}] status={k.status}"]
-            if k.stuck:
+            if k.stuck and k.stuck_infra:
+                bits.append(f"HELD UP by {k.stuck_infra} (not their fault; resumes when it's back)")
+            elif k.stuck:
                 bits.append(f"STUCK: {k.stuck_reason}")
             if t:
                 bits.append(f"on {t.id} \"{t.title}\" for {int(now - t.updated_ts)}s")
@@ -294,7 +297,8 @@ class Org:
                 bits.append("assignments: " + ", ".join(f"{x.id} \"{x.title}\"" for x in open_assign[:3]))
             if k.queue:
                 bits.append(f"queued: {len(k.queue)}")
-            bits.append(f"done {k.tasks_done}/failed {k.tasks_failed}, stuck {k.times_stuck}x, {(k.tokens_in + k.tokens_out) // 1000}k tok")
+            blocked = f", blocked by infrastructure {k.tasks_blocked}x (not their fault)" if k.tasks_blocked else ""
+            bits.append(f"done {k.tasks_done}/failed {k.tasks_failed}, stuck {k.times_stuck}x{blocked}, {(k.tokens_in + k.tokens_out) // 1000}k tok")
             lines.append(" | ".join(bits))
             if k.kind == "leader":
                 sub = self.render_subtree(k.id, indent + 1)
@@ -515,8 +519,12 @@ class Org:
             raise OrgError(f"Task {task_id} is already {t.status}.")
         if by not in ("human", "system") and t.assignee_id != by:
             raise OrgError(f"Task {task_id} isn't assigned to you.")
+        why = None if ok else infra.cause(result)
+        if why and t.retries < int(self.cfg["limits"].get("infra_max_retries", 3)):
+            return self._block(t, result, why)
         t.status = "done" if ok else "failed"
         t.result = result
+        t.infra, t.infra_service = (why[1], why[0]) if why else ("", "")
         t.updated_ts = time.time()
         a = self.agents.get(t.assignee_id or "")
         if a:
@@ -527,18 +535,106 @@ class Org:
             a.task_history.append(t.id)
             if ok:
                 a.tasks_done += 1
+            elif why:
+                a.tasks_blocked += 1       # infrastructure, not the worker: not counted as a failure
             else:
                 a.tasks_failed += 1
-            self.log(a, "system", f"{'Completed' if ok else 'FAILED'} {t.id} \"{t.title}\"")
+            self.log(a, "system", f"{'Completed' if ok else 'FAILED'} {t.id} \"{t.title}\"" + (f" ({why[1]})" if why else ""))
             self.emit_agent(a)
         self.emit_task(t)
         who = a.name if a else "Someone"
         if a and a.parent_id:
             self._count_for_review(a.parent_id)
+        note = (f"\n(Not {who}'s fault: {why[1]}, still after {t.retries} automatic retries. Don't fire or re-tier "
+                f"them for it; check the service.)") if why else ""
         self.notify(t.assigned_by, {
             "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
-            "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}"})
+            "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
         return t
+
+    # ------------------------------------------------------------------ infrastructure: blocked tasks and retries
+    def _block(self, t: Task, result: str, why: tuple[str, str]) -> Task:
+        """A task stopped by infrastructure (Ollama/ComfyUI down, the Claude rate limit): park it, don't count it against
+        the worker, and retry it when the service is back."""
+        t.status, t.result = "blocked", result
+        t.infra_service, t.infra = why
+        t.blocked_ts = t.updated_ts = time.time()
+        a = self.agents.get(t.assignee_id or "")
+        who = a.name if a else "Someone"
+        if a:
+            if a.current_task_id == t.id:
+                a.current_task_id = None
+            if t.id in a.queue:
+                a.queue.remove(t.id)
+            if t.id not in a.task_history:
+                a.task_history.append(t.id)
+            a.tasks_blocked += 1
+            self.log(a, "system", f"BLOCKED {t.id} \"{t.title}\" by {why[1]}. Not counted against {a.name}; "
+                                  f"Workforce retries it when it's back.")
+            self.emit_agent(a)
+        self.emit_task(t)
+        text = (f"{who}'s task {t.id} \"{t.title}\" is blocked by {why[1]}. That's not {who}'s fault: don't fire, replace "
+                f"or re-tier them for it. Workforce retries the task by itself when it's back.")
+        # No new turn for the leader (that would spend Claude usage on something it can't fix); it's in their briefing.
+        self.notify(t.assigned_by, {"kind": "task_blocked", "ref": t.id, "from": t.assignee_id or "system", "text": text},
+                    wake=False)
+        self._feed("alert", text, from_id=t.assignee_id or "system")
+        return t
+
+    def _service_back(self, t: Task, now: float) -> bool:
+        lim = self.cfg["limits"]
+        wait = float(lim.get("infra_retry_s", 60)) * (t.retries + 1)
+        if t.infra_service in ("ollama", "comfyui"):
+            hosts = [h for h in self.compute.hosts if h.kind == t.infra_service]
+            # Up again, as seen by a health check made after the task was blocked (or it's been a long while).
+            return any(h.up and h.last_check > t.blocked_ts for h in hosts) or now - t.blocked_ts > 10 * wait
+        if t.infra_service == "claude":
+            return now - t.blocked_ts >= float(lim.get("infra_retry_claude_s", 600)) * (t.retries + 1)
+        return now - t.blocked_ts >= wait
+
+    def retry_blocked(self, now: float | None = None) -> list[Task]:
+        """Retry tasks blocked by infrastructure that is back up."""
+        now = now or time.time()
+        done = []
+        for t in list(self.tasks.values()):
+            if t.status != "blocked" or not self._service_back(t, now):
+                continue
+            t.retries += 1
+            t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
+                f"Retry {t.retries}: the last attempt was stopped by {t.infra}, which is back now. Check the workspace for partial work."
+            a = self.agents.get(t.assignee_id or "")
+            if a and a.alive:
+                self.log(a, "system", f"Retrying {t.id}: {t.infra} is over.")
+                self._deliver(t, a)
+            else:
+                t.status, t.assignee_id, t.updated_ts = "pending", None, now
+                self.emit_task(t)
+                self.notify(t.assigned_by, {"kind": "task_failed", "ref": t.id, "text":
+                            f"{t.id} \"{t.title}\" can run again ({t.infra} is over), but nobody has it. Use reassign_task."})
+            done.append(t)
+        return done
+
+    def infra_excuse(self, a: Agent, reason: str = "") -> str:
+        """Why firing or replacing `a` would be blaming them for infrastructure, or '' when it wouldn't."""
+        said = infra.describe(reason)
+        if said:
+            return f"Your reason is {said}, which isn't {a.name}'s fault"
+        now, causes, own = time.time(), [], False
+        if a.stuck:
+            if a.stuck_infra:
+                causes.append(a.stuck_infra)
+            else:
+                own = True
+        for tid in a.task_history[-5:]:
+            t = self.tasks.get(tid)
+            if t and t.assignee_id == a.id and t.status in ("failed", "blocked") and now - t.updated_ts < 7200:
+                if t.infra:
+                    causes.append(t.infra)
+                else:
+                    own = True
+        if causes and not own:
+            return f"{a.name}'s failures were {causes[-1]}, not {a.name}"
+        return ""
 
     def cancel_task(self, task_id: str, *, by: str, reason: str) -> None:
         t = self.tasks.get(task_id)
@@ -612,11 +708,21 @@ class Org:
         return "\n".join(lines)
 
     def fire(self, agent_id: str, *, by: str, reason: str, replace: bool = False,
-             new_tier: str | None = None) -> tuple[Agent, Agent | None]:
+             new_tier: str | None = None, override_reason: str = "") -> tuple[Agent, Agent | None]:
         a = self.live(agent_id)
         if by == a.id:
             raise OrgError("You can't fire yourself.")
         self._authorize(by, a.id)
+        if by != "human":       # the boss decides for themself; leaders and auto-replace are held to the rule
+            excuse = self.infra_excuse(a, reason)
+            if excuse and not override_reason.strip():
+                raise OrgError(f"{excuse}: retry when it's back. Workforce retries blocked tasks by itself once the "
+                               f"service is up. Don't fire, replace or re-tier people for infrastructure problems. If "
+                               f"there's a real problem with {a.name}'s own work, call fire again with override_reason "
+                               f"saying what it is.")
+            if excuse:
+                self._feed("hr", f"{self.name_of(by)} fired {a.name} despite infrastructure trouble ({excuse}). "
+                                 f"Override reason: {override_reason.strip()}", from_id=by)
         rt = self.runtimes.pop(a.id, None)
         if rt:
             rt.stop()
@@ -1284,11 +1390,25 @@ class Org:
             raise OrgError("Leaders can't use a whole-agent tier.")
         if not tier_available(self.cfg, tier):
             raise OrgError(f"Tier '{tier}' isn't available on this machine.")
+        now = time.time()
+        a.tier_moves = [m for m in a.tier_moves if now - m[0] < 1800]
+        if by not in ("human", "system") and tier != a.tier:
+            scheduler = ("Ollama and ComfyUI already take turns on the GPU: Workforce's scheduler holds model work while "
+                         "an image job runs, and the other way round. Waiting for the GPU is normal and doesn't count "
+                         "against anyone. Don't change tiers to avoid GPU conflicts; every switch to a Claude tier "
+                         "spends Claude usage.")
+            if infra.GPU_DODGE.search(reason or ""):
+                raise OrgError(f"{scheduler} If you have a different reason to move {a.name}, give that one.")
+            if len(a.tier_moves) >= 2 and tier in {m[1] for m in a.tier_moves}:
+                raise OrgError(f"{a.name} has already been moved between tiers {len(a.tier_moves)} times in the last 30 "
+                               f"minutes. {scheduler} Leave them on {a.tier} for now.")
         old = a.tier
         a.tier, a.provider, a.model = tier, tc["provider"], str(tc.get("model", ""))
         rt = self.runtimes.get(a.id)
         if rt:
             rt.effective_tier()
+        if old != tier:
+            a.tier_moves.append([now, old, tier])
         self.log(a, "system", f"Moved from tier {old} to {tier} by {self.name_of(by)}: {reason}")
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} moved {a.name} from {old} to {tier}: {reason}", from_id=by)
@@ -1298,11 +1418,22 @@ class Org:
     def flag_stuck(self, a: Agent, reason: str) -> None:
         if not a.alive or a.stuck:
             return
+        why = infra.cause(reason) or (infra.cause(a.activity) if reason.startswith("No activity") else None)
         a.stuck, a.stuck_reason = True, reason
+        a.stuck_infra = why[1] if why else ""
+        t = self.tasks.get(a.current_task_id or "")
+        if why:
+            # Infrastructure, not the agent: not counted, no auto-replace, and no new leader turn to spend on it.
+            self.log(a, "error", f"BLOCKED: {reason} ({why[1]}; not counted against {a.name})")
+            self.emit_agent(a)
+            self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text":
+                        f"{a.name} ({a.id}) is held up by {why[1]}: {reason}. That's not {a.name}'s fault: don't fire, "
+                        f"replace or re-tier them for it. Work resumes, and blocked tasks are retried, when it's back."},
+                        wake=False)
+            return
         a.times_stuck += 1
         self.log(a, "error", f"STUCK: {reason}")
         self.emit_agent(a)
-        t = self.tasks.get(a.current_task_id or "")
         text = (f"ALERT: {a.name} ({a.id}, {a.title}, tier {a.tier}) looks stuck: {reason}."
                 + (f" Current task: {t.id} \"{t.title}\"." if t else "")
                 + " Options: send_message with guidance, reassign_task, or fire with replace=true (maybe a stronger tier).")
@@ -1320,7 +1451,7 @@ class Org:
 
     def unflag_stuck(self, a: Agent) -> None:
         if a.stuck:
-            a.stuck, a.stuck_reason = False, ""
+            a.stuck, a.stuck_reason, a.stuck_infra = False, "", ""
             self.log(a, "system", "No longer stuck.")
             self.emit_agent(a)
 
@@ -1335,6 +1466,7 @@ class Org:
                 if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
             self.check_idle_directives(now)
+            self.retry_blocked(now)
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
     def directive_moving(self, d: Directive) -> bool:
@@ -1514,7 +1646,7 @@ class Org:
         for a in self.agents.values():
             if not a.alive:
                 continue
-            a.stuck, a.stuck_reason = False, ""
+            a.stuck, a.stuck_reason, a.stuck_infra = False, "", ""
             if a.status != PAUSED:
                 a.status = IDLE
             if a.kind == "worker":

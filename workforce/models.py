@@ -22,7 +22,7 @@ ERROR = "error"          # its LLM/provider keeps failing
 FIRED = "fired"
 ACTIVE_STATES = {THINKING, ACTING}
 
-OPEN_TASK_STATES = {"pending", "queued", "in_progress"}
+OPEN_TASK_STATES = {"pending", "queued", "in_progress", "blocked"}   # blocked: waiting for Ollama/ComfyUI/Claude to be back
 
 
 @dataclass
@@ -52,6 +52,7 @@ class Agent:
     status: str = IDLE
     stuck: bool = False
     stuck_reason: str = ""
+    stuck_infra: str = ""     # set when the stuck reason is infrastructure (e.g. "Ollama being unreachable"), not the agent
     current_task_id: str | None = None
     queue: list[str] = field(default_factory=list)       # workers: queued task ids
     inbox: list[dict] = field(default_factory=list)      # leaders: unprocessed events
@@ -72,6 +73,8 @@ class Agent:
     tasks_done: int = 0
     tasks_failed: int = 0
     times_stuck: int = 0
+    tasks_blocked: int = 0               # tasks stopped by infrastructure (Ollama/ComfyUI down, rate limit): not their fault
+    tier_moves: list = field(default_factory=list)   # recent [ts, from_tier, to_tier] by leaders, to stop tier-hopping
     stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
     token_budget: int | None = None      # leaders: cap on tokens used by their whole subtree
     budget_alerted: bool = False
@@ -102,8 +105,12 @@ class Task:
     assignee_id: str | None = None
     parent_task_id: str | None = None   # the manager assignment this subtask serves
     directive_id: str | None = None     # the boss directive this ultimately serves
-    status: str = "pending"   # pending | queued | in_progress | done | failed | cancelled
+    status: str = "pending"   # pending | queued | in_progress | blocked | done | failed | cancelled
     result: str = ""
+    infra: str = ""           # why it failed or is blocked, when that's infrastructure: "Ollama being unreachable"
+    infra_service: str = ""   # ollama | comfyui | gpu | claude | service
+    blocked_ts: float = 0.0
+    retries: int = 0          # automatic retries after infrastructure came back
     handoff_notes: str = ""
     attempts: list[str] = field(default_factory=list)
     created_ts: float = field(default_factory=time.time)

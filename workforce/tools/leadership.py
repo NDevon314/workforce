@@ -94,12 +94,15 @@ async def complete_task(rt, args):
       "open work, notes and team, optionally on a different tier (e.g. upgrade a struggling local model to senior). "
       "With replace=false their work returns to you unassigned and their team reports to their boss.",
       {"agent_id": S("Who."), "reason": S("Why (recorded and shown to the replacement)."),
-       "replace": B("Hire a replacement. Default true."), "new_tier": S("Tier for the replacement. Default: same tier.")},
+       "replace": B("Hire a replacement. Default true."), "new_tier": S("Tier for the replacement. Default: same tier."),
+       "override_reason": S("Only when firing is refused because their failures were infrastructure (Ollama/ComfyUI "
+                            "down, the rate limit): the real problem with their own work. Logged to the boss's feed.")},
       ["agent_id", "reason"])
 @_org_err
 async def fire(rt, args):
     fired, repl = rt.org.fire(args["agent_id"], by=rt.agent.id, reason=args["reason"],
-                              replace=bool(args.get("replace", True)), new_tier=args.get("new_tier"))
+                              replace=bool(args.get("replace", True)), new_tier=args.get("new_tier"),
+                              override_reason=str(args.get("override_reason") or ""))
     if repl:
         return f"Fired {fired.name}. {repl.name} (id={repl.id}, tier {repl.tier}) replaces them and has their work."
     return f"Fired {fired.name}. Their open tasks are unassigned; their reports moved up. Check team_status."
