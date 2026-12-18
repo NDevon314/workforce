@@ -94,6 +94,8 @@ class OllamaProvider(Provider):
         raise httpx.ConnectError(f"no Ollama machine reachable: {last}")
 
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        # Follow the tier's model when Workforce switches it to one that is actually installed (discover.adapt).
+        self.model = self.tier_cfg.get("model") or self.model
         payload = {
             "model": self.model,
             "messages": to_ollama(system, messages),

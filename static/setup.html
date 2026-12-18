@@ -24,6 +24,13 @@
     .bad { color: var(--red); border-color: #5a2a2a; }
     .warn { color: var(--amber); border-color: #5b4521; }
     .hosts { display: grid; gap: 6px; }
+    .found { display: grid; gap: 6px; margin-bottom: 8px; }
+    .fline { display: grid; grid-template-columns: 14px 110px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px;
+             background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+    .fline .meta { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+    .fline .acts { display: flex; gap: 6px; }
+    .fnotes { margin: 2px 0 0 18px; padding: 0; color: var(--muted); font-size: 12px; }
+    @media (max-width: 760px) { .fline { grid-template-columns: 14px 1fr; } .fline .meta, .fline .acts { grid-column: 2; } }
     .host { display: grid; grid-template-columns: 14px 120px 80px 1fr; gap: 10px; align-items: center; padding: 8px 10px;
             background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; }
     .host .meta { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -92,6 +99,9 @@
     <h2>2 · GPU machines</h2>
     <p>Ollama (local language models) and ComfyUI (images) can run on this computer and on other machines on your network.
       Requests go to whichever machine has the model and a free slot; offline machines are skipped.</p>
+    <div class="section-h">Found on this computer <button class="btn small" id="scanAgain" style="margin-left:8px">Scan again</button></div>
+    <div id="found" class="found"><div class="hint">Looking…</div></div>
+    <div class="msg" id="foundMsg"></div>
     <div class="section-h">Ollama</div>
     <div class="hosts" id="ollamaHosts"></div>
     <div class="section-h">ComfyUI</div>

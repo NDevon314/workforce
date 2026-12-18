@@ -52,7 +52,7 @@ CATALOG: dict[str, dict] = {
         "what": "Free autonomous agent for multi-step coding and ops work, running on a local Ollama model.",
         "windows": "iwr -useb https://openclaw.ai/install.ps1 | iex",
         "unix": "curl -fsSL https://openclaw.ai/install.sh | bash",
-        "setup": "openclaw onboard", "setup_note": "Pick Ollama as the model provider when the wizard asks.",
+        "setup": "openclaw onboard", "setup_note": "Workforce sets it up on your local Ollama by itself; the wizard is only needed to change that.",
         "docs": "https://docs.openclaw.ai/start/getting-started",
     },
     "hermes": {
@@ -60,7 +60,7 @@ CATALOG: dict[str, dict] = {
         "what": "Free autonomous agent from Nous Research for research, writing and multi-step tasks.",
         "windows": "iex (irm https://hermes-agent.nousresearch.com/install.ps1)",
         "unix": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
-        "setup": "hermes setup; hermes model", "setup_note": "Choose an Ollama model when it asks.",
+        "setup": "hermes setup; hermes model", "setup_note": "Workforce sets it up on your local Ollama by itself; the wizard is only needed to change that.",
         "docs": "https://github.com/NousResearch/hermes-agent",
     },
 }
@@ -284,8 +284,14 @@ def tier_models(cfg: dict) -> list[dict]:
     """Ollama models your tiers are set to use."""
     seen: dict[str, list[str]] = {}
     for name, tc in cfg["tiers"].items():
-        if tc.get("real_provider", tc.get("provider")) == "ollama" and tc.get("model"):
-            seen.setdefault(tc["model"], []).append(name)
+        prov = tc.get("real_provider", tc.get("provider"))
+        model = str(tc.get("wanted_model") or tc.get("model") or "")   # what's configured, even while a stand-in runs
+        if prov == "cli_agent" and model.startswith("ollama/"):
+            model = model.split("/", 1)[1]                              # e.g. OpenClaw's ollama/qwen3.5:9b
+        elif prov != "ollama":
+            continue
+        if model:
+            seen.setdefault(model, []).append(name)
     return [{"model": m, "tiers": t} for m, t in seen.items()]
 
 

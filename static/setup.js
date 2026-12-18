@@ -82,16 +82,24 @@ function jobLine(j) {
 }
 function agentCard(a) {
   const busy = jobBusy(a.job);
-  const badge = busy ? `<span class="badge warn">installing</span>` : a.installed ? `<span class="badge ok">installed</span>` : `<span class="badge">not installed</span>`;
+  const settingUp = a.job && a.job.kind === "setup" && jobBusy(a.job);
+  const rd = a.ready;   // OpenClaw and Hermes: are they set up to use a model?
+  const badge = busy ? `<span class="badge warn">${settingUp ? "setting up" : "installing"}</span>`
+    : !a.installed ? `<span class="badge">not installed</span>`
+    : rd && !rd.ready ? `<span class="badge warn">installed · not set up</span>`
+    : rd ? `<span class="badge ok">installed · set up</span>` : `<span class="badge ok">installed</span>`;
   const acts = [];
   if (!a.installed && a.command) acts.push(`<button class="btn small primary" data-install="${a.key}" ${busy ? "disabled" : ""}>Install</button>`);
-  if (a.installed && a.setup) acts.push(`<button class="btn small" data-setup="${a.key}">Run first-time setup</button>`);
+  if (a.installed && rd && !rd.ready) acts.push(`<button class="btn small primary" data-autosetup="${a.key}" ${busy ? "disabled" : ""}>Set up automatically</button>`);
+  if (a.installed && rd && rd.ready) acts.push(`<button class="btn small" data-autosetup="${a.key}" data-force="1" ${busy ? "disabled" : ""} title="Point it at your local Ollama again">Set up again</button>`);
+  if (a.installed && a.setup) acts.push(`<button class="btn small" data-setup="${a.key}">${rd ? "Open its setup wizard" : "Run first-time setup"}</button>`);
   if (a.installed && a.command) acts.push(`<button class="btn small" data-install="${a.key}" ${busy ? "disabled" : ""}>Update</button>`);
   if (!a.command && !a.installed) acts.push(`<span class="hint">No one-click installer here${a.docs ? `: see <code>${esc(a.docs)}</code>` : "."}</span>`);
   if (a.custom) acts.push(`<button class="btn small danger" data-remove="${a.key}" style="margin-left:auto">Remove</button>`);
   return `<div class="agent"><div class="row"><b>${esc(a.name)}</b><span style="margin-left:auto">${badge}</span></div>
     <span class="hint">${esc(a.what)}${a.tier ? ` Tier: <code>${esc(a.tier)}</code>` : ""}</span>
-    ${a.installed && a.setup_note ? `<span class="hint">${esc(a.setup_note)}</span>` : ""}
+    ${a.installed && rd ? `<span class="hint">${esc(rd.detail)}${rd.ready ? "" : " Workforce sets it up on your local Ollama when it starts, or click Set up automatically."}</span>`
+      : a.installed && a.setup_note ? `<span class="hint">${esc(a.setup_note)}</span>` : ""}
     <div class="acts">${acts.join("")}</div>
     ${a.command ? `<details><summary>Show the install command</summary><pre class="cmd">${esc(a.command)}</pre></details>` : ""}
     ${jobLine(a.job)}</div>`;
@@ -142,6 +150,13 @@ document.addEventListener("click", async (e) => {
   const t = e.target.closest("button"); if (!t) return;
   try {
     if (t.dataset.install) { t.disabled = true; await call("POST", "/api/install/agent", { key: t.dataset.install }); loadCatalog(); }
+    else if (t.dataset.autosetup) { t.disabled = true; await call("POST", "/api/agents/setup", { key: t.dataset.autosetup, force: !!t.dataset.force }); setTimeout(loadCatalog, 400); }
+    else if (t.dataset.start) {
+      t.disabled = true;
+      const r = await call("POST", "/api/setup/start", { what: t.dataset.start, index: +(t.dataset.idx || 0) });
+      msg($("#foundMsg"), r.ok ? r.message : r.error, r.ok);
+      setTimeout(loadFound, 6000); setTimeout(loadStatus, 6000);
+    }
     else if (t.dataset.setup) { const r = await call("POST", "/api/install/setup", { key: t.dataset.setup }); alert(r.message); }
     else if (t.dataset.pull) { t.disabled = true; pull(t.dataset.pull); }
     else if (t.dataset.remove) {
@@ -151,6 +166,38 @@ document.addEventListener("click", async (e) => {
     }
   } catch (err) { alert(err.message); loadCatalog(); }
 });
+// ------------------------------------------------------------------ what's already on this computer
+function foundLine(ok, title, text, acts = "") {
+  return `<div class="fline"><span class="dot ${ok === true ? "up" : ok === false ? "down" : "unk"}"></span><b>${title}</b>
+    <span class="meta">${text}</span>${acts ? `<span class="acts">${acts}</span>` : ""}</div>`;
+}
+async function loadFound() {
+  let d;
+  try { d = await call("GET", "/api/setup/discover"); } catch (e) { return; }
+  const local = (h) => /localhost|127\.0\.0\.1|\[::1\]/.test(h.url);
+  const ol = d.hosts.filter((h) => h.kind === "ollama" && local(h)), cu = d.hosts.filter((h) => h.kind === "comfyui" && local(h));
+  const olUp = ol.find((h) => h.up), cuUp = cu.find((h) => h.up);
+  const lines = [];
+  if (olUp) lines.push(foundLine(true, "Ollama", `running at ${esc(olUp.url)} · ${olUp.models.length} model${olUp.models.length === 1 ? "" : "s"} installed${olUp.models.length ? ": " + esc(olUp.models.slice(0, 6).join(", ")) + (olUp.models.length > 6 ? "…" : "") : " (download one in section 3)"}`));
+  else if (d.ollama.bin || d.ollama.app) lines.push(foundLine(false, "Ollama", `installed (${esc(d.ollama.app || d.ollama.bin)}) but not running.`, `<button class="btn small primary" data-start="ollama">Start Ollama</button>`));
+  else lines.push(foundLine(null, "Ollama", "not found on this computer. Install it in section 3."));
+  if (cuUp) {
+    const ck = d.checkpoint ? ` · images use <code>${esc(d.checkpoint)}</code>` + (d.wanted_checkpoint ? ` (${esc(d.wanted_checkpoint)} isn't installed)` : "") : "";
+    lines.push(foundLine(true, "ComfyUI", `running at ${esc(cuUp.url)}${cuUp.found_at ? " (found it there)" : ""}${cuUp.gpu ? " · " + esc(cuUp.gpu) : ""} · ${cuUp.checkpoints.length} checkpoint${cuUp.checkpoints.length === 1 ? "" : "s"}${ck}`));
+  } else if (d.comfy_installs.length) {
+    d.comfy_installs.forEach((c, i) => lines.push(foundLine(false, esc(c.label), `found at <code>${esc(c.path)}</code>, not running.${c.note ? " " + esc(c.note) : ""}${c.checkpoints_on_disk && c.checkpoints_on_disk.length ? ` ${c.checkpoints_on_disk.length} checkpoint(s).` : ""}`,
+      c.can_start ? `<button class="btn small primary" data-start="comfyui" data-idx="${i}">Start ComfyUI</button>` : "")));
+  } else lines.push(foundLine(null, "ComfyUI", `not found (looked on ports 8188 and 8000, and for ComfyUI folders in your home folder, Desktop, Downloads and drives). Get ComfyUI Desktop from <code>comfy.org/download</code>, or add its address under <code>comfyui: hosts:</code> in the config.`));
+  const ag = d.agents || {};
+  ["openclaw", "hermes"].forEach((k) => {
+    const a = ag[k]; if (!a || !a.installed) return;
+    lines.push(foundLine(a.ready, k === "openclaw" ? "OpenClaw" : "Hermes", esc(a.detail) + (a.ready ? "" : " Workforce is setting it up (see section 3)."), a.ready ? "" : `<button class="btn small" data-autosetup="${k}">Set up now</button>`));
+  });
+  $("#found").innerHTML = lines.join("") + (d.notes.length ? `<ul class="fnotes">${d.notes.slice(-6).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "");
+}
+$("#scanAgain").onclick = async () => { $("#found").innerHTML = `<div class="hint">Looking…</div>`; await loadFound(); loadStatus(); loadCatalog(); };
+loadFound(); setInterval(loadFound, 15000);
+
 $("#modelGet").onclick = () => { const m = $("#modelName").value.trim(); if (m) { pull(m); $("#modelName").value = ""; } };
 $("#modelHost").onchange = loadCatalog;
 $("#caAdd").onclick = async () => {

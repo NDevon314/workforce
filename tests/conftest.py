@@ -15,6 +15,8 @@ def make_cfg(tmp_path, mock=True, **mock_over):
     cfg = load_config(path=str(tmp_path / "none.yaml"), mock=mock,
                       overrides={"workspace_root": str(tmp_path / "ws"), "mock": m})
     cfg["limits"]["stuck_after_s"] = m["stuck_after_s"]
+    cfg["auto_setup_agents"] = False          # tests never start Ollama or set up real agents
+    cfg["ollama"]["autostart"] = False
     return cfg
 
 

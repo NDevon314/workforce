@@ -46,6 +46,7 @@ anthropic:
 # ---------------------------------------------------------------- local models (Ollama)
 ollama:
   enabled: true
+  autostart: true                      # start Ollama when it's installed but not running
   url: http://localhost:11434          # used when `hosts` is empty
   default_model: qwen2.5-coder:14b     # model for the ask_local_model tool
   num_ctx: 16384
@@ -141,6 +142,8 @@ tiers:
   hermes:
     {provider: cli_agent, agent: hermes, model: "", label: "Hermes agent (local)", stuck_after_s: 900, cloud_upgrade: [senior],
      use_for: "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."}
+
+auto_setup_agents: true                    # set up OpenClaw/Hermes on local Ollama when installed but not set up
 
 hiring:
   top_tier: executive                      # tier for top-level leaders (CEO, divisions)

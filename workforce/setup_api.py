@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from . import agent_setup, discover
 from . import installer as inst
 from .config import DEFAULTS, ROOT, detect_agents, load_config, validate
 from .secrets import read_secrets, secrets_path, write_secret
@@ -44,6 +45,16 @@ class InstallIn(BaseModel):
 class ModelIn(BaseModel):
     model: str
     host: str | None = None
+
+
+class StartIn(BaseModel):
+    what: str                 # ollama | comfyui
+    index: int = 0            # which ComfyUI install, from /api/setup/discover
+
+
+class AgentSetupIn(BaseModel):
+    key: str | None = None    # openclaw | hermes; None = both
+    force: bool = False       # set up again even if it looks set up
 
 
 class AgentIn(BaseModel):
@@ -233,15 +244,20 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             tier = item.get("tier") or k
             for o in all_orgs():
                 o.agents_changed(f"{item.get('name', k)} is installed. Managers can now hire it (tier {tier}).")
+        auto = [k for k in new if k in agent_setup.AGENTS]
+        if auto and org.cfg.get("auto_setup_agents", True) and not org.cfg.get("mock_mode"):
+            jobs.spawn(agent_setup.ensure(org.cfg, org.compute, jobs, notify_all, only=auto))
         return new
 
-    def item_view(org, key: str, item: dict) -> dict:
+    def item_view(org, key: str, item: dict, ready: dict | None = None) -> dict:
         path = inst.installed_path(org.cfg, key)
+        ready = ready or {}
         return {"key": key, "name": item["name"], "what": item.get("what", ""), "tier": item.get("tier"),
                 "installed": bool(path), "path": path, "command": item.get(inst.OS_KEY),
                 "setup": item.get("setup"), "setup_note": item.get("setup_note", ""), "docs": item.get("docs", ""),
                 "custom": bool(item.get("custom")), "job": (jobs.running("agent", key) or jobs.running("setup", key) or
-                                                          _last(jobs, key))}
+                                                          _last(jobs, key)),
+                "ready": ready.get(key)}
 
     def ollama_hosts(org) -> list[dict]:
         return [h for h in org.compute.status() if h["kind"] == "ollama"]
@@ -252,8 +268,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         hosts = ollama_hosts(org)
         have = {m for h in hosts for m in (h.get("models") or [])}
         tier_models = [dict(t, present=_has_model(have, t["model"])) for t in inst.tier_models(org.cfg)]
+        readiness = agent_setup.states(org.cfg)
         return {"os": inst.OS_KEY, "mock": bool(org.cfg.get("mock_mode")),
-                "items": [item_view(org, k, v) for k, v in inst.catalog(org.cfg).items()],
+                "items": [item_view(org, k, v, readiness) for k, v in inst.catalog(org.cfg).items()],
                 "models": {"hosts": hosts, "recommended": [dict(m, present=_has_model(have, m["model"]))
                                                           for m in inst.RECOMMENDED_MODELS],
                            "tier_models": tier_models},
@@ -381,6 +398,100 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         for o in all_orgs():
             o.agents_changed(f"Agent type removed: {name}.")
         return {"ok": True}
+
+
+    # ------------------------------------------------------------------ what's already on this computer
+    def notify_all(note: str) -> None:
+        for o in all_orgs():
+            o.agents_changed(note)
+
+    @r.get("/api/setup/discover")
+    async def discover_here():
+        org = get_org()
+        hosts = org.compute.status()
+        if org.cfg.get("mock_mode"):
+            return {"mock": True, "ollama": {"bin": "(demo) ollama", "app": None},
+                    "comfy_installs": [{"kind": "portable", "label": "ComfyUI portable", "path": "(demo) C:\\ComfyUI_windows_portable",
+                                        "can_start": True}],
+                    "hosts": hosts, "notes": ["(demo) Tier local: using llama3.1:8b (qwen2.5-coder:14b isn't installed)"],
+                    "checkpoint": org.cfg["comfyui"].get("checkpoint"), "agents": agent_setup.states(org.cfg)}
+        installs = await asyncio.to_thread(discover.find_comfy_installs)
+        for i in installs:
+            i["can_start"] = bool(i.get("start") and all(i["start"]))
+            if not any(h["kind"] == "comfyui" and h.get("up") for h in hosts):
+                i["checkpoints_on_disk"] = discover.checkpoints_on_disk(i.get("comfy_dir"))[:20]
+        return {"mock": False, "ollama": discover.find_ollama(), "comfy_installs": installs, "hosts": hosts,
+                "notes": list(org.compute.notes), "checkpoint": org.cfg["comfyui"].get("checkpoint"),
+                "wanted_checkpoint": org.cfg["comfyui"].get("wanted_checkpoint"), "agents": agent_setup.states(org.cfg)}
+
+    @r.post("/api/setup/start", dependencies=guard)
+    async def start_local(body: StartIn):
+        org = get_org()
+        if org.cfg.get("mock_mode"):
+            return {"ok": True, "message": f"(demo) {body.what} would start here."}
+        try:
+            if body.what == "ollama":
+                started = discover.start_ollama()
+            elif body.what == "comfyui":
+                installs = await asyncio.to_thread(discover.find_comfy_installs)
+                if not 0 <= body.index < len(installs):
+                    raise HTTPException(404, "That ComfyUI install isn't there any more. Scan again.")
+                started = discover.start_comfy(installs[body.index])
+            else:
+                raise HTTPException(400, "Start what? (ollama or comfyui)")
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": str(e)}
+
+        async def recheck():
+            for wait in (5, 10, 20, 40):
+                await asyncio.sleep(wait)
+                await org.compute.refresh()
+                if any(h.kind == body.what and h.up for h in org.compute.hosts):
+                    return
+        jobs.spawn(recheck())
+        return {"ok": True, "message": f"Starting {started}. It shows as online here in a few seconds"
+                                       + (" (ComfyUI can take a minute)." if body.what == "comfyui" else ".")}
+
+    @r.get("/api/agents/readiness")
+    async def agents_readiness():
+        return agent_setup.states(get_org().cfg)
+
+    @r.post("/api/agents/setup", dependencies=guard)
+    async def agents_setup(body: AgentSetupIn):
+        org = get_org()
+        if body.key and body.key not in agent_setup.AGENTS:
+            raise HTTPException(400, "Workforce can set up openclaw and hermes.")
+        if org.cfg.get("mock_mode"):
+            return {"ok": True, "message": "(demo) Both agents are set up.", "agents": agent_setup.states(org.cfg)}
+        only = [body.key] if body.key else None
+        jobs.spawn(agent_setup.ensure(org.cfg, org.compute, jobs, notify_all, only=only, force=body.force))
+        return {"ok": True, "message": "Checking and setting up; progress shows below.", "agents": agent_setup.states(org.cfg)}
+
+    async def on_start() -> None:
+        """Once Workforce is up: start Ollama if it's installed but not running, then set up local agents."""
+        org = get_org()
+        cfg = org.cfg
+        if cfg.get("mock_mode"):
+            return
+        try:
+            await org.compute.refresh()
+            local = [h for h in org.compute.hosts if h.kind == "ollama" and discover.is_local_url(h.url)]
+            found = discover.find_ollama()
+            if (local and not any(h.up for h in local) and cfg["ollama"].get("autostart", True)
+                    and (found["bin"] or found["app"])):
+                discover.start_ollama(found)
+                org.compute.notes.append("Started Ollama (it was installed but not running).")
+                for _ in range(15):
+                    await asyncio.sleep(2)
+                    await org.compute.refresh()
+                    if any(h.up for h in local):
+                        break
+            if cfg.get("auto_setup_agents", True):
+                await agent_setup.ensure(cfg, org.compute, jobs, notify_all)
+        except Exception as e:  # noqa: BLE001 - never stop Workforce from starting
+            org.compute.notes.append(f"Startup check: {type(e).__name__}: {e}")
+
+    r.on_start = lambda: jobs.spawn(on_start())
 
     return r
 

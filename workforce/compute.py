@@ -28,6 +28,8 @@ class Host:
     error: str = ""
     served: int = 0
     last_check: float = 0.0
+    checkpoints: list[str] = field(default_factory=list)   # ComfyUI image models installed there
+    found_at: str = ""        # set when Workforce found it on a different local port than configured
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -45,6 +47,8 @@ class ComputePool:
         self.cfg = cfg
         self.on_change = on_change or (lambda: None)
         self.hosts: list[Host] = []
+        self.notes: list[str] = []     # what auto-detection changed (shown on Setup)
+        self._refreshing = asyncio.Lock()
         self._cond = asyncio.Condition()
         for kind in ("ollama", "comfyui"):
             sec = cfg.get(kind, {})
@@ -60,9 +64,36 @@ class ComputePool:
 
     # ------------------------------------------------------------------ health
     async def refresh(self) -> None:
+        async with self._refreshing:    # one check at a time, so a found machine is moved (and reported) once
+            await self._refresh()
+
+    async def _refresh(self) -> None:
         async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
             await asyncio.gather(*(self._check(c, h) for h in self.hosts), return_exceptions=True)
+            # Not where the config says? Look on the other usual local ports (ComfyUI Desktop uses 8000).
+            await asyncio.gather(*(self._relocate(c, h) for h in self.hosts if h.up is False), return_exceptions=True)
+        if not self.cfg.get("mock_mode"):
+            from .discover import adapt
+            for note in adapt(self.cfg, self.hosts):
+                self.notes = (self.notes + [note])[-20:]
         self.on_change()
+
+    async def _relocate(self, c: httpx.AsyncClient, h: Host) -> None:
+        from .discover import candidate_urls, is_local_url
+        if self.cfg.get("mock_mode") or not is_local_url(h.url):
+            return
+        taken = {o.url for o in self.hosts if o is not h}
+        for url in candidate_urls(h.kind, [h.url]):
+            if url == h.url or url in taken:
+                continue
+            probe = Host(name=h.name, url=url, kind=h.kind)
+            await self._check(c, probe)
+            if probe.up:
+                old = h.url
+                h.url, h.up, h.error, h.models, h.gpu = url, True, "", probe.models, probe.gpu
+                h.vram_free_gb, h.checkpoints, h.found_at = probe.vram_free_gb, probe.checkpoints, url
+                self.notes = (self.notes + [f"{h.kind}: found it running at {url} (configured {old})"])[-20:]
+                return
 
     async def _check(self, c: httpx.AsyncClient, h: Host) -> None:
         h.last_check = time.time()
@@ -79,6 +110,13 @@ class ComputePool:
                     h.gpu = devs[0].get("name", "")
                     free = devs[0].get("vram_free")
                     h.vram_free_gb = round(free / 1e9, 1) if free else None
+                try:
+                    from .discover import parse_checkpoint_list
+                    oi = await c.get(f"{h.url}/object_info/CheckpointLoaderSimple")
+                    if oi.status_code == 200:
+                        h.checkpoints = parse_checkpoint_list(oi.json())
+                except (httpx.HTTPError, ValueError):
+                    pass
             h.up, h.error = True, ""
         except (httpx.HTTPError, ValueError) as e:
             h.up, h.error = False, f"{type(e).__name__}: {e}"[:200]

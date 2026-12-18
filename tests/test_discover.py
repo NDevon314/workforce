@@ -1,0 +1,203 @@
+"""Finding Ollama/ComfyUI already on this computer, and setting up OpenClaw/Hermes on them."""
+import asyncio
+import json
+import os
+import stat
+import sys
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import make_cfg
+
+from workforce import agent_setup, discover
+from workforce import installer as inst
+from workforce.compute import ComputePool, Host
+from workforce.server import create_app
+
+
+def test_candidate_urls():
+    env = {"OLLAMA_HOST": "0.0.0.0:11434", "COMFYUI_URL": "localhost:8001"}
+    o = discover.candidate_urls("ollama", ["http://localhost:11434", "http://192.168.1.50:11434"], env)
+    assert o[0] == "http://localhost:11434" and "http://192.168.1.50:11434" not in o
+    assert o == ["http://localhost:11434"]          # OLLAMA_HOST=0.0.0.0 and the default are the same place
+    c = discover.candidate_urls("comfyui", ["http://127.0.0.1:8188"], env)
+    assert c[:2] == ["http://127.0.0.1:8188", "http://localhost:8001"] and "http://127.0.0.1:8000" in c
+    assert discover.is_local_url("http://127.0.0.1:8000") and not discover.is_local_url("http://10.0.0.2:8188")
+
+
+def _touch(p, text=""):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+def test_find_comfy_folders(tmp_path):
+    root = tmp_path / "Desktop"
+    port = root / "ComfyUI_windows_portable"
+    _touch(port / "run_nvidia_gpu.bat")
+    _touch(port / "ComfyUI" / "main.py")
+    _touch(port / "ComfyUI" / "models" / "checkpoints" / "sd_xl_turbo.safetensors")
+    man = root / "comfy-git"
+    _touch(man / "main.py")
+    (man / "comfy").mkdir()
+    _touch(man / "venv" / "bin" / "python")
+    sm = root / "StabilityMatrix"
+    _touch(sm / "Data" / "Packages" / "ComfyUI" / "main.py")
+    _touch(root / "comfy-notes" / "readme.txt")     # has "comfy" in its name but isn't ComfyUI
+    _touch(root / "Photos" / "main.py")             # not looked at
+    found = discover.find_comfy_installs(roots=[root, tmp_path / "missing"])
+    kinds = {f["kind"]: f for f in found}
+    assert set(kinds) == {"portable", "manual", "stabilitymatrix"}
+    assert kinds["portable"]["start"][0].endswith("run_nvidia_gpu.bat")
+    assert kinds["manual"]["start"][1] == "main.py" and "venv" in kinds["manual"]["start"][0]
+    assert discover.checkpoints_on_disk(kinds["portable"]["comfy_dir"]) == ["sd_xl_turbo.safetensors"]
+
+
+def test_picking_models_and_checkpoints():
+    have = ["llama3.1:8b", "qwen2.5-coder:7b", "nomic-embed-text:latest", "qwen2.5:32b"]
+    assert discover.pick_model("qwen2.5-coder:14b", have) == "qwen2.5-coder:7b"      # same family, smaller
+    assert discover.pick_model("mistral:7b", have) == "qwen2.5-coder:7b"                # largest that isn't bigger
+    assert discover.pick_model("llama3.1:8b", have) is None                           # installed: keep it
+    assert discover.pick_model("x:7b", ["nomic-embed-text:latest"]) is None           # embeddings only: keep
+    assert discover.pick_checkpoint("sd_xl_base_1.0.safetensors", ["v1-5.ckpt", "juggernautXL.safetensors"]) == "juggernautXL.safetensors"
+    assert discover.pick_checkpoint("a.safetensors", ["a.safetensors"]) is None
+    old = {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["a.safetensors", "b.ckpt"]]}}}}
+    new = {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": ["COMBO", {"options": ["c.safetensors"]}]}}}}
+    assert discover.parse_checkpoint_list(old) == ["a.safetensors", "b.ckpt"]
+    assert discover.parse_checkpoint_list(new) == ["c.safetensors"]
+    assert discover.parse_checkpoint_list({}) == []
+
+
+def test_adapt_uses_installed_and_switches_back():
+    cfg = {"tiers": {"local": {"provider": "ollama", "model": "qwen2.5-coder:14b"},
+                     "openclaw": {"provider": "cli_agent", "model": "ollama/qwen3.5:9b"},
+                     "senior": {"provider": "anthropic", "model": "claude"}},
+           "comfyui": {"checkpoint": "sd_xl_base_1.0.safetensors"}}
+    ol = Host("main", "http://127.0.0.1:11434", "ollama", up=True, models=["llama3.1:8b"])
+    cu = Host("main", "http://127.0.0.1:8000", "comfyui", up=True, checkpoints=["dreamshaperXL.safetensors"])
+    notes = discover.adapt(cfg, [ol, cu])
+    assert cfg["tiers"]["local"]["model"] == "llama3.1:8b" and cfg["tiers"]["local"]["wanted_model"] == "qwen2.5-coder:14b"
+    assert cfg["tiers"]["openclaw"]["model"] == "ollama/llama3.1:8b"
+    assert cfg["comfyui"]["checkpoint"] == "dreamshaperXL.safetensors" and len(notes) == 3
+    assert cfg["tiers"]["senior"]["model"] == "claude"
+    assert inst.tier_models(cfg)[0]["model"] == "qwen2.5-coder:14b"     # Setup still offers the configured one
+    ol.models.append("qwen2.5-coder:14b")
+    discover.adapt(cfg, [ol, cu])
+    assert cfg["tiers"]["local"]["model"] == "qwen2.5-coder:14b" and "wanted_model" not in cfg["tiers"]["local"]
+    assert cfg["tiers"]["openclaw"]["model"] == "ollama/llama3.1:8b"     # qwen3.5:9b still not installed
+    assert discover.adapt(cfg, [ol, cu]) == []                          # nothing more to change
+
+
+def test_pool_finds_comfy_desktop_on_its_port(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["comfyui"]["checkpoint"] = "sd_xl_base_1.0.safetensors"
+
+    def handler(req: httpx.Request):
+        port = req.url.port
+        if port == 8000 and req.url.path == "/system_stats":
+            return httpx.Response(200, json={"devices": [{"name": "RTX 3060", "vram_free": 8e9}]})
+        if port == 8000 and req.url.path == "/object_info/CheckpointLoaderSimple":
+            return httpx.Response(200, json={"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["realvisXL.safetensors"]]}}}})
+        if port == 11434 and req.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "llama3.1:8b"}]})
+        raise httpx.ConnectError("refused", request=req)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
+    pool = ComputePool(cfg)
+    asyncio.run(pool.refresh())
+    comfy = next(h for h in pool.hosts if h.kind == "comfyui")
+    assert comfy.up and comfy.url == "http://127.0.0.1:8000" and comfy.gpu == "RTX 3060"
+    assert cfg["comfyui"]["checkpoint"] == "realvisXL.safetensors"
+    assert any("8000" in n for n in pool.notes)
+    assert cfg["tiers"]["local"]["model"] == "llama3.1:8b"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
+    for v in ("OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "HERMES_HOME"):
+        monkeypatch.delenv(v, raising=False)
+    return h
+
+
+def test_agent_readiness(home):
+    assert not agent_setup.openclaw_state()["ready"] and not agent_setup.hermes_state()["ready"]
+    _touch(home / ".openclaw" / "openclaw.json", '{ models: { providers: { anthropic: {} } } }')
+    assert "not with Ollama" in agent_setup.openclaw_state()["detail"]
+    _touch(home / ".openclaw" / "openclaw.json", '{ agents: { defaults: { model: { primary: "ollama/qwen3.5:9b" } } } }')
+    assert agent_setup.openclaw_state()["ready"]
+    _touch(home / ".hermes" / "config.yaml", "model:\n  provider: auto\n")
+    assert not agent_setup.hermes_state()["ready"]
+    _touch(home / ".hermes" / "config.yaml", "model:\n  provider: custom\n  default: llama3.1:8b\n  base_url: http://127.0.0.1:11434/v1\n")
+    assert agent_setup.hermes_state()["ready"]
+    cfg = {"tiers": {"openclaw": {"model": "ollama/qwen3.5:9b"}, "local": {"model": "qwen2.5-coder:14b"}}}
+    assert agent_setup.agent_model(cfg, ["llama3.1:8b"]) == "llama3.1:8b"
+    assert agent_setup.agent_model(cfg, []) == "qwen3.5:9b"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake agents are shell scripts")
+def test_workforce_sets_up_both_agents(tmp_path, home, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.txt"
+    fake = {
+        "openclaw": f'echo "openclaw $*" >> {calls}\nmkdir -p "$HOME/.openclaw"\n'
+                    'echo "{ agents: { defaults: { model: { primary: \\"ollama/x\\" } } } }" > "$HOME/.openclaw/openclaw.json"\n',
+        "hermes": f'echo "hermes $*" >> {calls}\nmkdir -p "$HOME/.hermes"\n'
+                  'if [ "$3" = "model.default" ]; then printf "model:\\n  provider: custom\\n  default: %s\\n" "$4" > "$HOME/.hermes/config.yaml"; fi\n',
+    }
+    for name, body in fake.items():
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["cli_agents"]["openclaw"]["bin"] = "openclaw"
+    cfg["cli_agents"]["hermes"]["bin"] = "hermes"
+
+    async def fake_local(compute, jobs_for):
+        return "http://127.0.0.1:11434"
+
+    async def fake_models(url):
+        return ["qwen3.5:9b"]
+
+    async def fake_ctx(url, base, job, ctx=65536):
+        return "qwen3.5-ctx64k:9b"
+
+    monkeypatch.setattr(agent_setup, "local_ollama", fake_local)
+    monkeypatch.setattr(agent_setup, "ollama_models", fake_models)
+    monkeypatch.setattr(agent_setup, "make_ctx_model", fake_ctx)
+    notes, jobs = [], inst.Jobs()
+    st = asyncio.run(agent_setup.ensure(cfg, ComputePool(cfg), jobs, notes.append))
+    log = calls.read_text(encoding="utf-8")
+    assert "openclaw onboard --non-interactive --accept-risk --skip-health --mode local --auth-choice ollama" in log
+    assert "--custom-base-url http://127.0.0.1:11434 --custom-model-id qwen3.5:9b" in log
+    assert "hermes config set model.base_url http://127.0.0.1:11434/v1" in log
+    assert "hermes config set model.default qwen3.5-ctx64k:9b" in log
+    assert st["openclaw"]["ready"] and st["hermes"]["ready"]
+    assert all(j.status == "done" for j in jobs.items.values()) and len(notes) == 2
+    # Already set up: nothing runs again.
+    calls.write_text("", encoding="utf-8")
+    asyncio.run(agent_setup.ensure(cfg, ComputePool(cfg), jobs, notes.append))
+    assert calls.read_text(encoding="utf-8") == ""
+
+
+def test_setup_endpoints_demo(tmp_path):
+    cfg = make_cfg(tmp_path)
+    with TestClient(create_app(cfg)) as c:
+        d = c.get("/api/setup/discover").json()
+        assert d["mock"] and d["comfy_installs"] and "agents" in d
+        assert c.post("/api/agents/setup", json={}).json()["ok"]
+        assert c.post("/api/agents/setup", json={"key": "nope"}).status_code == 400
+        assert c.post("/api/setup/start", json={"what": "ollama"}).json()["ok"]
+        cat = c.get("/api/install/catalog").json()
+        oc = next(i for i in cat["items"] if i["key"] == "openclaw")
+        assert oc["ready"]["ready"] is True
+        assert any(t["model"] == "qwen3.5:9b" for t in cat["models"]["tier_models"])
+        assert c.post("/api/agents/setup", json={}, headers={"Origin": "https://evil.example"}).status_code == 403

@@ -143,6 +143,7 @@ def create_app(cfg: dict) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await companies.start(load=not cfg.get("fresh"))
+        app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
         yield
         await companies.stop()
 
@@ -177,7 +178,9 @@ def create_app(cfg: dict) -> FastAPI:
 
     app.add_middleware(SelectCompany)
     from .setup_api import same_site, setup_router
-    app.include_router(setup_router(cur_org, companies.active_orgs))
+    _setup = setup_router(cur_org, companies.active_orgs)
+    app.include_router(_setup)
+    app.state.on_start = _setup.on_start
     from .files_api import files_router; app.include_router(files_router(cur_org, same_site))  # noqa: E702
     from .import_api import import_router; app.include_router(import_router(cur_org, same_site, companies))  # noqa: E702
     # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).

@@ -279,8 +279,9 @@ Setup → **Agents and models** installs and manages everything without a termin
 - **Agent programs:** one-click **Install** for Ollama, Claude Code, OpenClaw and Hermes Agent, using each project's official
   installer. On a desktop the installer opens in its own window, so you can follow it and answer its questions; on a machine
   with no desktop it runs in the background with its output shown on the page. Workforce notices the program as soon as it's
-  installed (no restart), makes its tier hireable, and tells the company in the feed. **Run first-time setup** opens the agent's
-  own setup wizard (sign-in for Claude Code, `openclaw onboard`, `hermes setup` and `hermes model`).
+  installed (no restart), makes its tier hireable, and tells the company in the feed. OpenClaw and Hermes are then set up
+  on your local Ollama automatically (see below). **Run first-time setup** opens an agent's own setup wizard (sign-in for
+  Claude Code; `openclaw onboard` or `hermes setup` if you want to change how OpenClaw or Hermes is set up).
 - **Models:** download Ollama models with a progress bar: the models your tiers use, a recommended list sized by GPU
   memory, or any model from `ollama.com/library`. Downloads go to this computer by default, or to any Ollama machine you've added.
 - **Add another agent program:** any command-line agent that takes a task and prints an answer becomes a new worker tier.
@@ -335,18 +336,47 @@ By default the business reports the plan and waits for your approval before hiri
 Staff; choose *Start working right away* to skip that. For a Claude Code session, the brief also carries the resume
 line, so the original coding work can continue as part of the plan.
 
+## Finding what's already installed
+
+Workforce uses the Ollama and ComfyUI you already have; you don't need to install or configure them again.
+
+- **Ollama** is looked for on its usual port (and `OLLAMA_HOST`) and as a program on disk. If it's installed but not running,
+  Workforce starts it when it starts (turn off with `ollama: autostart: false`).
+- **ComfyUI** is looked for on port 8188 (portable and manual installs), 8000 (ComfyUI Desktop) and 8189, on `COMFYUI_URL`,
+  and as ComfyUI Desktop or a ComfyUI folder in your home folder, Desktop, Downloads, Documents and the top of each drive
+  (portable, git, Stability Matrix and Pinokio installs). Setup's **Found on this computer** has a **Start ComfyUI** button.
+- **Models already downloaded are used.** If a tier's Ollama model isn't installed, the closest installed one stands in (same
+  family first, then the largest that isn't bigger), and the configured model comes back as soon as it's downloaded. Likewise,
+  images use an installed checkpoint when the configured one isn't there. `config.yaml` is never changed; Setup lists what
+  stands in for what.
+
 ## OpenClaw and Hermes Agent
 
 Install either one from Setup (above) or normally. If its binary is on your `PATH`, Workforce detects it and adds its tier (`openclaw` or `hermes`) to the hireable worker tiers.
 
-- **OpenClaw:** run `openclaw onboard` once, then configure an Ollama model. Workforce runs it headless:
+**Workforce sets them up for you.** When Workforce starts, and right after either one is installed, it checks whether
+OpenClaw and Hermes have a model configured (`~/.openclaw/openclaw.json`, `~/.hermes/config.yaml`). One that isn't set up gets
+set up on your local Ollama, starting Ollama and downloading the model first if needed. One that is already set up is left
+alone. Progress shows on its card in Setup, which also has **Set up automatically** / **Set up again** buttons. Turn this off with
+`auto_setup_agents: false`. What it runs:
+
+- OpenClaw: `openclaw onboard --non-interactive --accept-risk --skip-health --mode local --auth-choice ollama --custom-base-url <ollama> --custom-model-id <model>`
+  (`--accept-risk` acknowledges that OpenClaw's agent can run commands; Workforce keeps it in the business's workspace).
+- Hermes: `hermes config set` for `model.provider custom`, `model.base_url <ollama>/v1`, `model.default` and
+  `model.context_length 65536`. Hermes needs a 64K context window and Ollama gives less by default, so Workforce first
+  makes a 64K copy of the model in Ollama (`<model>-ctx64k`, no extra download). A 64K window uses a lot of GPU memory; on
+  an 8 GB card Hermes runs, but slowly.
+
+Details of each:
+
+- **OpenClaw:** Workforce runs it headless:
 
   ```bash
   openclaw agent exec --message-file - --cwd <workspace> --model ollama/qwen3.5:9b --local-model-lean --json
   ```
 
   The prompt goes in on stdin, and the final answer is extracted from the JSON.
-- **Hermes Agent:** run `hermes setup` once, then use `hermes model` to choose an Ollama model. Workforce runs:
+- **Hermes Agent:** Workforce runs:
 
   ```bash
   hermes -z "<prompt>"

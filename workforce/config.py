@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS: dict = {
     "server": {"host": "127.0.0.1", "port": 8765, "remote_access": False},
     "workspace_root": "./workspaces/company",
-    "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384},
+    "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384,
+               "autostart": True},   # start Ollama when it's installed but not running
+    "auto_setup_agents": True,   # set up OpenClaw/Hermes on local Ollama when they're installed but not set up
     "comfyui": {
         "enabled": True,
         "url": "http://127.0.0.1:8188",

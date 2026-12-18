@@ -1,0 +1,347 @@
+"""Find Ollama and ComfyUI that are already on this computer, and use them as they are.
+
+- Ollama and ComfyUI are looked for on their usual local ports (ComfyUI Desktop uses 8000, the portable and
+  manual installs 8188), on OLLAMA_HOST / COMFYUI_URL, and as programs or folders on disk.
+- When a tier's Ollama model or the ComfyUI checkpoint isn't installed, an installed one is used instead
+  (for this run only: config.yaml is never changed, and the configured one comes back once it is installed).
+- Installed but not running: Workforce can start it (Ollama automatically, ComfyUI from a button on Setup).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+IS_WINDOWS = os.name == "nt"
+LOCAL_NAMES = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]"}
+OLLAMA_PORTS = [11434]
+COMFY_PORTS = [8188, 8000, 8189]      # 8188: portable / manual install; 8000: ComfyUI Desktop
+SCAN_WORDS = ("comfy", "stabilitymatrix", "stability matrix", "pinokio")
+SCAN_LIMIT = 400                       # entries looked at per folder, so a huge drive stays quick
+
+
+def is_local_url(url: str) -> bool:
+    try:
+        return (urlparse(url).hostname or "").lower() in LOCAL_NAMES
+    except ValueError:
+        return False
+
+
+def _norm(url: str, default_port: int) -> str | None:
+    """'0.0.0.0:11434', 'localhost', 'http://x:1/' -> a clean http URL (0.0.0.0 means "this computer")."""
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        return None
+    if "://" not in url:
+        url = "http://" + url
+    try:
+        p = urlparse(url)
+        host = p.hostname or "127.0.0.1"
+        port = p.port or default_port
+    except ValueError:
+        return None
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{p.scheme or 'http'}://{host}:{port}"
+
+
+def candidate_urls(kind: str, configured: list[str], env: dict | None = None) -> list[str]:
+    """Local addresses to try for Ollama or ComfyUI, the configured ones first."""
+    env = os.environ if env is None else env
+    port = OLLAMA_PORTS[0] if kind == "ollama" else COMFY_PORTS[0]
+    out = [u for u in (_norm(c, port) for c in configured if is_local_url(_norm(c, port) or "")) if u]
+    extra = env.get("OLLAMA_HOST" if kind == "ollama" else "COMFYUI_URL", "")
+    if extra and (u := _norm(extra, port)) and is_local_url(u):
+        out.append(u)
+    out += [f"http://127.0.0.1:{p}" for p in (OLLAMA_PORTS if kind == "ollama" else COMFY_PORTS)]
+    seen, res = set(), []
+    for u in out:
+        key = u.replace("localhost", "127.0.0.1")
+        if key not in seen:
+            seen.add(key)
+            res.append(u)
+    return res
+
+
+# --------------------------------------------------------------------------- programs and folders on disk
+def _env_dir(name: str) -> Path | None:
+    v = os.environ.get(name)
+    return Path(v) if v else None
+
+
+def find_ollama() -> dict:
+    """Where Ollama is installed: {'bin': path or None, 'app': the tray app on Windows/macOS or None}."""
+    found = shutil.which("ollama")
+    app = None
+    if IS_WINDOWS:
+        for base in (_env_dir("LOCALAPPDATA"), _env_dir("ProgramFiles")):
+            if not base:
+                continue
+            d = base / "Programs" / "Ollama" if base == _env_dir("LOCALAPPDATA") else base / "Ollama"
+            if not found and (d / "ollama.exe").is_file():
+                found = str(d / "ollama.exe")
+            if not app and (d / "ollama app.exe").is_file():
+                app = str(d / "ollama app.exe")
+    elif sys.platform == "darwin":
+        if Path("/Applications/Ollama.app").is_dir():
+            app = "/Applications/Ollama.app"
+    else:
+        for p in ("/usr/local/bin/ollama", "/usr/bin/ollama"):
+            if not found and Path(p).is_file():
+                found = p
+    return {"bin": found, "app": app}
+
+
+def _venv_python(d: Path) -> str | None:
+    for v in ("venv", ".venv"):
+        for rel in (("Scripts", "python.exe"), ("bin", "python")):
+            p = d.joinpath(v, *rel)
+            if p.is_file():
+                return str(p)
+    return None
+
+
+def _comfy_folder(d: Path) -> dict | None:
+    """Recognise a ComfyUI install in folder d (portable, git/manual, Stability Matrix or Pinokio)."""
+    try:
+        if not d.is_dir():
+            return None
+        for bat in ("run_nvidia_gpu.bat", "run_amd_gpu.bat", "run_cpu.bat"):
+            if (d / bat).is_file() and (d / "ComfyUI" / "main.py").is_file():
+                return {"kind": "portable", "label": "ComfyUI portable", "path": str(d), "comfy_dir": str(d / "ComfyUI"),
+                        "start": [str(d / bat)], "cwd": str(d)}
+        for c in (d, d / "ComfyUI"):
+            if (c / "main.py").is_file() and (c / "comfy").is_dir():
+                py = _venv_python(c) or _venv_python(d)
+                return {"kind": "manual", "label": "ComfyUI", "path": str(c), "comfy_dir": str(c),
+                        "start": [py, "main.py"] if py else None, "cwd": str(c),
+                        "note": "" if py else "No virtual environment found next to it: start it the way you normally do."}
+        for pk in ("Data/Packages", "Packages"):
+            base = d / pk
+            if base.is_dir():
+                for sub in sorted(base.iterdir())[:50]:
+                    if "comfy" in sub.name.lower() and (sub / "main.py").is_file():
+                        exe = next((str(d / n) for n in ("StabilityMatrix.exe", "StabilityMatrix.AppImage") if (d / n).is_file()), None)
+                        return {"kind": "stabilitymatrix", "label": "ComfyUI in Stability Matrix", "path": str(sub),
+                                "comfy_dir": str(sub), "start": [exe] if exe else None, "cwd": str(d),
+                                "note": "Opens Stability Matrix: launch ComfyUI from there."}
+        api = d / "api"
+        if api.is_dir():
+            for sub in sorted(api.iterdir())[:50]:
+                if "comfy" in sub.name.lower() and (sub / "app" / "main.py").is_file():
+                    return {"kind": "pinokio", "label": "ComfyUI in Pinokio", "path": str(sub / "app"),
+                            "comfy_dir": str(sub / "app"), "start": None, "cwd": str(sub),
+                            "note": "Start it from Pinokio."}
+    except OSError:
+        return None
+    return None
+
+
+def scan_roots(home: Path | None = None) -> list[Path]:
+    home = home or Path.home()
+    roots = [home, home / "Desktop", home / "Downloads", home / "Documents", home / "AI",
+             home / "OneDrive" / "Desktop", home / "OneDrive" / "Documents"]
+    if IS_WINDOWS:
+        roots += [Path(f"{letter}:\\") for letter in "CDEFG" if Path(f"{letter}:\\").exists()]
+        roots += [p for p in (_env_dir("APPDATA"), _env_dir("LOCALAPPDATA")) if p]
+    return roots
+
+
+def find_comfy_installs(home: Path | None = None, roots: list[Path] | None = None) -> list[dict]:
+    """ComfyUI Desktop and ComfyUI folders in the usual places (top level of home, Desktop, Downloads, drives...)."""
+    out: list[dict] = []
+    if IS_WINDOWS:
+        la = _env_dir("LOCALAPPDATA")
+        for sub in ("@comfyorgcomfyui-electron", "ComfyUI"):
+            exe = la / "Programs" / sub / "ComfyUI.exe" if la else None
+            if exe and exe.is_file():
+                out.append({"kind": "desktop", "label": "ComfyUI Desktop", "path": str(exe.parent), "start": [str(exe)],
+                            "cwd": str(exe.parent), "comfy_dir": _desktop_base()})
+                break
+    elif sys.platform == "darwin" and Path("/Applications/ComfyUI.app").is_dir():
+        out.append({"kind": "desktop", "label": "ComfyUI Desktop", "path": "/Applications/ComfyUI.app",
+                    "start": ["open", "-a", "ComfyUI"], "cwd": "/", "comfy_dir": _desktop_base()})
+    seen = {o["path"] for o in out}
+    for root in roots if roots is not None else scan_roots(home):
+        try:
+            entries = []
+            with os.scandir(root) as it:
+                for i, e in enumerate(it):
+                    if i >= SCAN_LIMIT:
+                        break
+                    if e.is_dir(follow_symlinks=False) and any(w in e.name.lower() for w in SCAN_WORDS):
+                        entries.append(Path(e.path))
+        except OSError:
+            continue
+        for d in sorted(entries):
+            hit = _comfy_folder(d)
+            if hit and hit["path"] not in seen:
+                seen.add(hit["path"])
+                out.append(hit)
+    return out
+
+
+def _desktop_base() -> str | None:
+    """ComfyUI Desktop keeps its models and settings in the folder chosen at install (basePath)."""
+    for base in ([_env_dir("APPDATA")] if IS_WINDOWS else [Path.home() / "Library" / "Application Support"]):
+        cfg = base / "ComfyUI" / "config.json" if base else None
+        try:
+            if cfg and cfg.is_file():
+                bp = json.loads(cfg.read_text(encoding="utf-8")).get("basePath")
+                return str(bp) if bp else None
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def checkpoints_on_disk(comfy_dir: str | None) -> list[str]:
+    if not comfy_dir:
+        return []
+    d = Path(comfy_dir) / "models" / "checkpoints"
+    try:
+        return sorted(str(p.relative_to(d)).replace("\\", "/") for p in d.rglob("*")
+                      if p.suffix.lower() in (".safetensors", ".ckpt", ".pt", ".gguf") and p.is_file())[:200]
+    except OSError:
+        return []
+
+
+# --------------------------------------------------------------------------- picking what to use
+def parse_checkpoint_list(info: dict) -> list[str]:
+    """ComfyUI's /object_info/CheckpointLoaderSimple: older builds list names directly, newer ones as a COMBO."""
+    try:
+        spec = info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"]
+    except (KeyError, TypeError):
+        return []
+    if spec and isinstance(spec[0], list):
+        return [str(x) for x in spec[0]]
+    if len(spec) > 1 and isinstance(spec[1], dict):
+        return [str(x) for x in spec[1].get("options", [])]
+    return []
+
+
+def pick_checkpoint(wanted: str, have: list[str]) -> str | None:
+    """The configured checkpoint if installed, else the closest installed one (an XL for an XL, and so on)."""
+    if not have or wanted in have:
+        return None
+    w = wanted.lower()
+    for key in ("xl", "flux", "sd3", "1.5", "15"):
+        if key in w:
+            same = [h for h in have if key in h.lower()]
+            if same:
+                return sorted(same)[0]
+    return sorted(have)[0]
+
+
+def _size_b(name: str) -> float | None:
+    m = re.search(r"[:\-_](\d+(?:\.\d+)?)b\b", name.lower())
+    return float(m.group(1)) if m else None
+
+
+def _have(model: str, have: list[str]) -> bool:
+    w = model if ":" in model else model + ":latest"
+    return model in have or w in have
+
+
+def pick_model(wanted: str, have: list[str]) -> str | None:
+    """An installed Ollama model to use when `wanted` isn't installed (None = keep wanted)."""
+    chat = [h for h in have if "embed" not in h.lower()]
+    if not wanted or not chat or _have(wanted, have):
+        return None
+    base = wanted.split(":")[0]
+    same = [h for h in chat if h.split(":")[0] == base]
+    pool = same or chat
+    ws = _size_b(wanted)
+    if ws is not None:
+        sized = [(s, h) for h in pool if (s := _size_b(h)) is not None]
+        under = sorted([x for x in sized if x[0] <= ws], reverse=True)
+        if under:
+            return under[0][1]
+        if sized:
+            return sorted(sized)[0][1]
+    return sorted(pool)[0]
+
+
+def adapt(cfg: dict, hosts: list) -> list[str]:
+    """Point tiers and the image checkpoint at what is actually installed. Returns notes on what changed."""
+    notes: list[str] = []
+    models = sorted({m for h in hosts if h.kind == "ollama" and h.up for m in h.models})
+    if models:
+        for name, tc in cfg.get("tiers", {}).items():
+            prov = tc.get("real_provider", tc.get("provider"))
+            wanted = tc.get("wanted_model") or tc.get("model", "")
+            prefix = ""
+            if prov == "cli_agent" and str(wanted).startswith("ollama/"):
+                prefix = "ollama/"          # OpenClaw is given "ollama/<model>"
+            elif prov != "ollama":
+                continue
+            use = pick_model(wanted[len(prefix):], models)
+            use = prefix + use if use else None
+            now = use or wanted
+            if now != tc.get("model"):
+                tc["model"] = now
+                notes.append(f"Tier {name}: using {now}" + (f" ({wanted} isn't installed)" if use else " (now installed)"))
+            if use:
+                tc["wanted_model"] = wanted
+            else:
+                tc.pop("wanted_model", None)
+    cc = cfg.get("comfyui", {})
+    ckpts = sorted({c for h in hosts if h.kind == "comfyui" and h.up for c in getattr(h, "checkpoints", [])})
+    if ckpts and cc:
+        wanted = cc.get("wanted_checkpoint") or cc.get("checkpoint", "")
+        use = pick_checkpoint(wanted, ckpts)
+        now = use or wanted
+        if now != cc.get("checkpoint"):
+            cc["checkpoint"] = now
+            notes.append(f"Images: using checkpoint {now}" + (f" ({wanted} isn't installed)" if use else ""))
+        if use:
+            cc["wanted_checkpoint"] = wanted
+        else:
+            cc.pop("wanted_checkpoint", None)
+    return notes
+
+
+# --------------------------------------------------------------------------- starting things
+def _log_file(name: str) -> Path:
+    d = Path.home() / ".workforce" / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{name}.log"
+
+
+def start_ollama(found: dict | None = None) -> str:
+    """Start Ollama in the background. Returns what was started."""
+    found = found or find_ollama()
+    if IS_WINDOWS and found.get("app"):
+        subprocess.Popen([found["app"]], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
+        return "Ollama app"
+    if sys.platform == "darwin" and found.get("app"):
+        subprocess.Popen(["open", "-a", "Ollama"])
+        return "Ollama app"
+    if not found.get("bin"):
+        raise FileNotFoundError("Ollama isn't installed.")
+    log = open(_log_file("ollama"), "ab")  # noqa: SIM115 - handed to the child process
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {"start_new_session": True}
+    subprocess.Popen([found["bin"], "serve"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, **kw)
+    return "ollama serve"
+
+
+def start_comfy(install: dict) -> str:
+    """Start a ComfyUI install found by find_comfy_installs, in its own window on Windows."""
+    argv = install.get("start")
+    if not argv or not all(argv):
+        raise ValueError(install.get("note") or "Workforce doesn't know how to start this one: start it yourself.")
+    if IS_WINDOWS:
+        if argv[0].lower().endswith(".bat"):
+            argv = ["cmd", "/c", argv[0]]
+        subprocess.Popen(argv, cwd=install.get("cwd"), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    else:
+        log = open(_log_file("comfyui"), "ab")  # noqa: SIM115
+        subprocess.Popen(argv, cwd=install.get("cwd"), stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    return install["label"]
