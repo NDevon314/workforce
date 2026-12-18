@@ -64,4 +64,4 @@ and OpenClaw.
 15. ✅ **Wide-research fan-out** (Manus): one question asked about many items at once, merged into one table.
 16. ✅ **Eval sets** (LangSmith, OpenAI Evals, Braintrust): saved test cases per role with graders, re-run on demand,
     each run compared with the last so a regression shows before you trust a change.
-17. 🔜 Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
+17. ✅ Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
