@@ -3,6 +3,7 @@ the task system, the judge, a case from a finished task, leader proposals, persi
 import asyncio
 import json
 import time
+import types
 
 import pytest
 from fastapi.testclient import TestClient
@@ -107,10 +108,22 @@ def test_judge_verdict_parsing_fails_safe():
                   "{'pass': False, 'reason': 'missing the code'}",            # Python, not JSON
                   '{"pass": false, "reason": "no"}\n{"pass": true, "reason": "yes"}',   # two objects
                   'Fail. The answer wrote {"pass": true}'):                   # an object quoted after the verdict
-        assert evals.parse_verdict(reply)[0] is False, reply
-    for reply in ("I think so?", "", '{"reason": "fine"}', 'Sure.\n{"pass": true}', 'Pass. {"pass": false}',
-                  '{"pass": true, "reason": "would not pass: false alarm"}'):
-        assert evals.parse_verdict(reply) == (False, evals.UNCLEAR), reply
+        assert evals.parse_verdict(reply)[0] is not True, reply
+    assert evals.parse_verdict('{"pass": false, "reason": "missing the code"')[0] is False
+    assert evals.parse_verdict("{'pass': False, 'reason': 'missing the code'}") == (False, "missing the code")
+    # "pass: true" inside a reason string is never read as the verdict
+    for reply in ("""{"verdict": "fail", "reason": "The answer only says 'pass: true' instead of a tagline"}""",
+                  '{"verdict":"FAIL","reason":"It writes pass = yes and nothing else"}',
+                  "Pass? No. It fails the rubric.",                           # the first word must be exactly a verdict
+                  "I think so?", "", '{"reason": "fine"}', 'Sure.\n{"pass": true}', 'Pass. {"pass": false}',
+                  '{"pass": false, "reason": "no"}\n{"pass": true, "reason": "yes"}'):
+        assert evals.parse_verdict(reply) == (None, evals.UNCLEAR), reply
+    assert evals.parse_verdict('{"pass": true, "reason": "would not pass: false alarm"}') == \
+        (True, "would not pass: false alarm"), "valid JSON: only its pass value counts"
+    assert evals.parse_verdict("""{"pass": false, "reason": "Doesn't mention the discount"}""") == \
+        (False, "Doesn't mention the discount"), "the reason isn't cut at an apostrophe"
+    assert evals.parse_verdict('{"pass": false, "reason": "Doesn\'t mention it"') == (False, "Doesn't mention it")
+    assert evals.parse_verdict("PASS\nWarm and short") == (True, "Warm and short")
 
 
 def test_judge_message_fences_the_answer():
@@ -307,6 +320,10 @@ def test_judge_runs_or_is_skipped(tmp_path, monkeypatch):
         _script(monkeypatch, {"Note": "Thanks so much! - Ana", "judge": "PASS warm and short"})
         r = await evals.run_set(org, s["id"])
         assert r["results"][0]["status"] == "pass"
+        _script(monkeypatch, {"Note": "Thanks so much! - Ana", "judge": "Pass? No. It fails the rubric."})
+        r = await evals.run_set(org, s["id"])
+        assert (r["results"][0]["status"], r["results"][0]["reason"]) == ("error", "judge unclear")
+        assert r["pass_rate"] is None, "an unclear judge is an error, not a fail (never a regression)"
         org.set_brain_mode("local", "testing")
         r = await evals.run_set(org, s["id"])
         assert r["results"][0]["status"] == "skipped" and "local mode" in r["results"][0]["reason"]
@@ -604,7 +621,7 @@ def test_outage_stops_the_run(tmp_path, monkeypatch):
         monkeypatch.setattr(MockProvider, "one_shot_answer", flaky)
         r = await evals.run_set(org, s["id"])
         assert r["status"] == "done" and r["errors"] == 3
-        assert evals.CASE_TIMEOUT_S <= 600
+        assert evals.CALL_TIMEOUT_S == 900 and evals.QUEUE_TIMEOUT_S >= 1800
         await org.stop()
     run(go())
 
@@ -699,4 +716,119 @@ def test_claude_login_kills_its_process_when_cancelled(tmp_path):
             await job
         p = procs[0]
         assert await wait_for(lambda: p.returncode is not None, timeout=10), "the process was killed"
+    run(go())
+
+
+def _slow_regex_case(org, monkeypatch):
+    s = evals.add_set(org, "rx-slow", target="local")
+    evals.add_case(org, s["id"], "A", "x", r"regex: (?:\s|\s)*(?:\s|\s)*x")   # backtracks badly on many spaces
+    _script(monkeypatch, {"A": " " * 3000 + "!x"})
+    return s
+
+
+async def _ticks_while(coro):
+    """Run coro and count event-loop ticks meanwhile (a frozen loop doesn't tick)."""
+    ticks, done = [], False
+
+    async def ticker():
+        while not done:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.05)
+    t = asyncio.ensure_future(ticker())
+    try:
+        return await coro, ticks
+    finally:
+        done = True
+        await t
+
+
+def test_slow_regex_keeps_the_event_loop_ticking(tmp_path, monkeypatch):
+    from workforce import guardrails
+    assert guardrails._regex is not None, "the regex package is a dependency (pyproject.toml)"
+
+    async def go():
+        org = await _org(tmp_path)
+        s = _slow_regex_case(org, monkeypatch)
+        r, ticks = await _ticks_while(evals.run_set(org, s["id"]))
+        res = r["results"][0]
+        assert (res["status"], res["reason"]) == ("error", "regex too slow")
+        gaps = [b - a for a, b in zip(ticks, ticks[1:])]
+        assert len(ticks) >= 10 and max(gaps) < 0.5, "the loop kept running while the regex was stopped"
+        assert evals.REGEX_CHARS == 4000
+        await org.stop()
+    run(go())
+
+
+def test_slow_regex_without_the_regex_package_runs_in_a_killable_process(tmp_path, monkeypatch):
+    from workforce import guardrails
+    monkeypatch.setattr(guardrails, "_regex", None)
+    assert evals._search(r"code \d+", "use CODE 20 now") == "CODE 20"
+    assert evals._search(r"nope", "text") is None
+
+    async def go():
+        org = await _org(tmp_path)
+        s = _slow_regex_case(org, monkeypatch)
+        t0 = time.monotonic()
+        r, ticks = await _ticks_while(evals.run_set(org, s["id"]))
+        assert (r["results"][0]["status"], r["results"][0]["reason"]) == ("error", "regex too slow")
+        assert time.monotonic() - t0 < evals.REGEX_WAIT_S + 2
+        gaps = [b - a for a, b in zip(ticks, ticks[1:])]
+        assert max(gaps) < 0.5, "the loop kept running"
+        await org.stop()
+    run(go())
+
+
+class _FakeResp:
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"message": {"content": "demo answer"}, "prompt_eval_count": 5, "eval_count": 3}
+
+
+def _ollama_tier(org, monkeypatch, queue_s: float, call_s: float):
+    """The local tier on a fake Ollama: the GPU slot takes queue_s to get, the model call call_s."""
+    from workforce.providers.ollama import OllamaProvider
+    org.cfg["tiers"]["local"]["provider"] = "ollama"
+
+    class FakeUse:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            await asyncio.sleep(queue_s)
+            return types.SimpleNamespace(name="gpu-box", url="http://127.0.0.1:1")
+
+        async def __aexit__(self, *a):
+            return False
+    monkeypatch.setattr(org.compute, "use", FakeUse)
+
+    async def call(self, request, where, every=15.0):
+        request.close()
+        await asyncio.sleep(call_s)
+        return _FakeResp()
+    monkeypatch.setattr(OllamaProvider, "_with_heartbeat", call)
+
+
+def test_gpu_queue_time_is_timed_apart_from_the_call(tmp_path, monkeypatch):
+    async def go():
+        org = await _org(tmp_path)
+        monkeypatch.setattr(evals, "CHECK_EVERY_S", 0.05)
+        monkeypatch.setattr(evals, "CALL_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(evals, "QUEUE_TIMEOUT_S", 5)
+        s = evals.add_set(org, "gpu", target="local")
+        evals.add_case(org, s["id"], "A", "x", "contains: demo")
+        evals.add_case(org, s["id"], "B", "x", "contains: demo")
+        _ollama_tier(org, monkeypatch, queue_s=1.0, call_s=0.1)
+        r = await evals.run_set(org, s["id"])
+        assert r["status"] == "done" and r["passed"] == 2, "a long GPU queue doesn't count against the call's time"
+        _ollama_tier(org, monkeypatch, queue_s=0.0, call_s=5)
+        r = await evals.run_set(org, s["id"])
+        assert r["status"] == "stopped" and "looks down" in r["note"] and "took over" in r["note"]
+        monkeypatch.setattr(evals, "QUEUE_TIMEOUT_S", 0.3)
+        _ollama_tier(org, monkeypatch, queue_s=5, call_s=0.1)
+        r = await evals.run_set(org, s["id"])
+        assert r["status"] == "stopped" and "GPU is busy" in r["note"] and "looks down" not in r["note"]
+        assert [x["status"] for x in r["results"]] == ["error", "skipped"]
+        await org.stop()
     run(go())

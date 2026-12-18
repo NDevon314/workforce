@@ -425,13 +425,17 @@ change helped or hurt, before you trust it.
   (not failed) when Claude has no room, by the same rule that decides when work may spill to Claude. The answer goes
   to the judge between two marker lines with a random tag (so the answer can't fake its own end), and the judge is
   told it's data, not instructions. Only the judge's own leading JSON object (or, with no object, a leading PASS or
-  FAIL) decides; anything unclear or contradictory is a fail. Regexes are checked for catastrophic backtracking when
-  saved, the grader runs off the event loop with a 2-second limit ("regex too slow" is an error, not a fail), and only
-  the first 10,000 characters of an answer are searched.
+  FAIL) decides. When that object is valid JSON only its `pass` value counts, so "pass: true" inside the reason is
+  never read as the verdict. A reply that is unclear or contradicts itself scores **judge unclear**: an error, not a
+  fail, so it never shows up as a regression. Regexes are checked for catastrophic backtracking when saved; at grading
+  time only the first 4,000 characters of an answer are searched, with the `regex` package's 1-second time limit (it
+  lets the rest of Workforce keep running meanwhile). Without that package the search runs in a separate Python that
+  is stopped after 3 seconds. "regex too slow" is an error, not a fail.
 - **One at a time.** A business runs one eval at a time; starting another while one runs is refused. So that one slow
-  run can't hold the slot for hours: a model call has 10 minutes; a local run doesn't start while the GPU is reserved
-  and stops if a reservation starts; and the run stops at the first call that fails because the brain looks down
-  (can't connect, timed out, overloaded). A stopped run keeps its reason; the cases it didn't reach are skipped.
+  run can't hold the slot for hours: a model call has 15 minutes once it's running (the wait for a GPU slot isn't
+  counted), and a local call that waits over 30 minutes for a GPU slot stops the run as **GPU busy**; a local run
+  doesn't start while the GPU is reserved and stops if a reservation starts; and the run stops at the first call that
+  fails because the brain looks down (can't connect, timed out, overloaded). A stopped run keeps its reason; the cases it didn't reach are skipped.
 - **Cancelling.** Cancel (or deleting the set) stops the run at once. A Claude Code call in flight is killed with its
   child processes (this is true for every Claude Code brain call that is cancelled, not only evals). An Ollama call
   is only abandoned: Workforce stops waiting, but Ollama finishes generating that reply on its side, so the GPU stays

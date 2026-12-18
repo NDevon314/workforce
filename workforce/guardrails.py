@@ -378,6 +378,8 @@ def compile_rule(r: dict):
     if rx is None:
         if len(_rx_cache) > 500:
             _rx_cache.clear()
+        if timed:   # the same rules with or without the regex package: it accepts some patterns re refuses
+            re.compile(joined, re.I)   # (a repeated group name), so re decides what compiles
         rx = _rx_cache[key] = (_regex.compile(joined, _regex.I | _regex.V0) if timed else re.compile(joined, re.I))
     return rx
 

@@ -243,7 +243,7 @@ like `"contains: HOLIDAY20, 20%"`.
 
 A run is `{id, set_id, ts, tier, model, provider, as, by, status, results, passed, failed, skipped, errors, total,
 pass_rate, duration_s, tokens, note?}`. `status` is `done` (every case was tried), `stopped` (the brain looked down,
-the GPU was reserved or a budget ran out: `note` says which), `cancelled` or `error`; `pass_rate` is passed / (passed + failed),
+the GPU was busy or reserved, or a budget ran out: `note` says which), `cancelled` or `error`; `pass_rate` is passed / (passed + failed),
 `null` when nothing was graded. Each result is `{case_id, title, grader, status, reason, output, duration_s, tokens}`
 with `status` `pass`, `fail`, `skipped` or `error`, and `output` cut to 2,000 characters.
 

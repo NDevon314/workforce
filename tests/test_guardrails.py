@@ -463,3 +463,19 @@ def test_a_tool_written_file_others_may_have_touched_is_reported_not_bounced(tmp
         await org.stop()
     run(go())
 
+
+
+@pytest.mark.parametrize("with_regex_package", [True, False])
+def test_rules_compile_the_same_with_or_without_the_regex_package(monkeypatch, with_regex_package):
+    """The `regex` package accepts patterns `re` refuses (a repeated group name): `re` decides, so a rule that is
+    broken without the package is broken with it too, and a good rule works both ways."""
+    import re as _re
+    if not with_regex_package:
+        monkeypatch.setattr(guardrails, "_regex", None)
+    elif guardrails._regex is None:
+        pytest.skip("the regex package isn't installed")
+    guardrails._rx_cache.clear()
+    with pytest.raises(_re.error):
+        guardrails.compile_rule({"words": [], "patterns": ["(?P<a>x)|(?P<a>y)"]})
+    rx = guardrails.compile_rule({"words": ["boom"], "patterns": [r"code \d+"]})
+    assert [m.group(0) for m in guardrails._finditer(rx, "Boom! use CODE 20")] == ["Boom", "CODE 20"]
