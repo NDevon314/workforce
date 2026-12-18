@@ -549,6 +549,9 @@ Nimbalyst is a desktop app for running and steering Claude Code and Codex sessio
 - **Right panel:**
   - the directive box, with a choice of target (the Chief of Staff by default, the CEO, or a direct order to any leader)
   - questions for you at the top, newest first: who asked and when, the question in bold, the details folded to three lines (Show more), one-tap buttons when it offers A/B/C options or a "reply approve all", and an answer box. The feed is one line per item (time, who, a coloured icon for the kind), click to expand. The directive box sends to the Chief of Staff by default ("Send to Zoe"). "⇔ Wide" widens the panel; it's remembered
+  - the red "Questions for you" bubble in the header (and the count on the phone's Talk button) opens a panel with only
+    the open questions, from any tab: one card each, with the answer box and one-tap buttons. Answered cards drop out as
+    you go. If other businesses have questions too, a link there switches to them. Close it with ×, Esc or Back
   - the feed of directives, reports, alerts and HR events, with filters
 
 ## API

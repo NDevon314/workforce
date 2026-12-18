@@ -93,7 +93,7 @@ function apply(ev) {
       break;
     case "settings": S.settings = d; break;
     case "config": S.config = d; break;
-    case "companies": UI.companies = d.list || []; renderCompanies(); break;
+    case "companies": UI.companies = d.list || []; renderCompanies(); renderQPanel(); break;
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
     case "lesson":
@@ -215,7 +215,7 @@ function renderStats() {
     `<span class="stat">Fired <b>${as.length - live.length}</b></span>`,
     `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
     cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
-    openQ ? `<span class="stat alert">Questions for you <b>${openQ}</b></span>` : "",
+    openQ ? `<button class="stat alert qbubble" data-openq title="Show only the questions waiting for you">Questions for you <b>${openQ}</b></button>` : "",
   ].join("");
 }
 function leaders() { return Object.values(S.agents).filter((a) => alive(a) && a.kind === "leader"); }
@@ -263,27 +263,65 @@ function quickReplies(text) {
     if (!out.some((o) => o.send.toLowerCase() === m[1].toLowerCase())) out.push({ send: m[1], text: m[1], rec: false });
   return out;
 }
+function qCard(q) {
+  const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
+  const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
+  const long = rest.split("\n").length > 3 || rest.length > 260;
+  const qr = quickReplies(q.text);
+  return `<div class="q" data-qid="${q.id}">
+    <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
+    <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
+    ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
+    ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
+    <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
+}
+const openQuestions = () => Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").sort((a, b) => b.ts - a.ts);
 function renderQuestions() {
-  const qs = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").sort((a, b) => b.ts - a.ts);
+  const qs = openQuestions();
   const el = $("#questions");
   $("#qsec").hidden = !qs.length;
   $("#qcount").innerHTML = `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
+  renderQPanel(qs);
   const key = qs.map((q) => q.id).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
-  el.innerHTML = qs.map((q) => {
-    const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
-    const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
-    const long = rest.split("\n").length > 3 || rest.length > 260;
-    const qr = quickReplies(q.text);
-    return `<div class="q" data-qid="${q.id}">
-      <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
-      <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
-      ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
-      ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
-      <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
-  }).join("");
+  el.innerHTML = qs.map(qCard).join("");
 }
+// The questions-only panel, opened from the red "questions for you" bubble on any tab (and the phone's Talk badge).
+function renderQPanel(qs = openQuestions()) {
+  const box = $("#qpanel");
+  if (box.hidden) return;
+  const others = (UI.companies || []).filter((c) => c.id !== UI.company && !c.archived && c.questions);
+  const more = others.reduce((n, c) => n + c.questions, 0);
+  $("#qpTitle").textContent = qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} for you` : "No questions for you";
+  $("#qpOther").innerHTML = more ? `<button class="linkbtn" data-qpco="${esc(others[0].id)}">${more} more in ${others.length > 1 ? "other businesses" : esc(others[0].name)} →</button>` : "";
+  const list = $("#qpList"), key = qs.map((q) => q.id).join(",") || "-";
+  if (list.dataset.k === key) return;
+  list.dataset.k = key;
+  list.innerHTML = qs.length ? qs.map(qCard).join("") : `<div class="empty">All answered. Nothing is waiting on you here.</div>`;
+}
+function openQPanel() {
+  const box = $("#qpanel");
+  if (!box.hidden) return;
+  box.hidden = false;
+  $("#qpList").dataset.k = "";
+  renderQPanel();
+  history.pushState({ qpanel: 1 }, "");   // the phone's back button closes it
+  const first = box.querySelector("[data-qin]"); if (first && matchMedia("(hover: hover)").matches) first.focus();
+}
+function closeQPanel(fromBack) {
+  const box = $("#qpanel");
+  if (box.hidden) return;
+  box.hidden = true;
+  if (!fromBack && history.state && history.state.qpanel) history.back();
+}
+window.addEventListener("popstate", () => closeQPanel(true));
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-openq], #mQ")) { e.preventDefault(); e.stopImmediatePropagation(); openQPanel(); return; }
+  if (e.target.closest("[data-qpclose]") || e.target.id === "qpanel") { closeQPanel(); return; }
+  const co = e.target.closest("[data-qpco]");
+  if (co) { switchCompany(co.dataset.qpco); $("#qpList").dataset.k = ""; }
+}, true);
 const KIND_ICON = { directive: "➤", brief: "✎", report: "✓", question: "?", withdrawn: "↶", alert: "!", hr: "👤", system: "·", lesson: "★" };
 function renderFeed() {
   const el = $("#feed");
@@ -720,7 +758,7 @@ document.addEventListener("click", (e) => {
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport(); else render();
     return;
   }
-  if (t.dataset.answer) { const inp = $(`[data-qin="${t.dataset.answer}"]`); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
+  if (t.dataset.answer) { const inp = t.closest(".q").querySelector("[data-qin]"); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
   if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
   if (t.dataset.task) { UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task; render(); return; }
   if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; if (UI.fileMode === "edit") UI.fileMode = null; renderFiles(); return; }
@@ -728,7 +766,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("alumni")) UI.alumniOpen = e.target.open; }, true);
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#qpanel").hidden) closeQPanel(); else if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
 async function sendDirective() {
   const text = $("#dirText").value.trim(); if (!text) return;
   await post("/api/directives", { text, to_id: $("#dirTarget").value || null });
@@ -737,11 +775,11 @@ async function sendDirective() {
 }
 $("#dirSend").onclick = sendDirective;
 $("#dirText").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendDirective(); });
-$("#questions").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && e.target.dataset.qin) { e.preventDefault(); $(`[data-answer="${e.target.dataset.qin}"]`).click(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && e.target.dataset && e.target.dataset.qin) { e.preventDefault(); e.target.closest(".q").querySelector("[data-answer]").click(); } });
 // The directive box grows as you type; the answer boxes too.
 const autogrow = (el, max) => { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + 2, max) + "px"; };
 $("#dirText").addEventListener("input", (e) => autogrow(e.target, 320));
-$("#questions").addEventListener("input", (e) => { if (e.target.dataset.qin) autogrow(e.target, 200); });
+document.addEventListener("input", (e) => { if (e.target.dataset && e.target.dataset.qin) autogrow(e.target, 200); });
 // Wider right panel, remembered on this device.
 const setWide = (on) => { document.body.classList.toggle("wide-right", on); $("#wideBtn").classList.toggle("on", on); localStorage.setItem("wf.wide", on ? "1" : ""); };
 $("#wideBtn").onclick = () => setWide(!document.body.classList.contains("wide-right"));
