@@ -186,3 +186,23 @@ def test_cli_agent_exit_from_ollama_down_is_blocked_not_failed(tmp_path):
             org.fire(ike.id, by=ceo.id, reason="Audit failed", replace=True)
         await org.stop()
     run(go())
+
+
+def test_claude_blocked_work_retries_right_after_the_plan_resets(tmp_path):
+    import time as _t
+    from conftest import make_cfg, run
+    from workforce.org import Org
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        now = _t.time()
+        t = type("T", (), {"infra_service": "claude", "blocked_ts": now, "retries": 5})()
+        org.ledger.plan = {"seen_at": now, "status": "rejected",
+                           "windows": {"five_hour": {"pct": 100, "resets_at": now + 3000, "status": "rejected"}}}
+        assert not org._service_back(t, now + 2000)
+        assert org._service_back(t, now + 3061)
+        org.ledger.plan = {}
+        assert org._service_back(t, now + 1801) and not org._service_back(t, now + 1700)   # capped at 30 min
+        await org.stop()
+    run(go())

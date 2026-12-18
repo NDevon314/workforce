@@ -717,7 +717,16 @@ class Org:
             # Up again, as seen by a health check made after the task was blocked (or it's been a long while).
             return any(h.up and h.last_check > t.blocked_ts for h in hosts) or now - t.blocked_ts > 10 * wait
         if t.infra_service == "claude":
-            return now - t.blocked_ts >= float(lim.get("infra_retry_claude_s", 600)) * (t.retries + 1)
+            # The plan says when its limit resets: retry a minute after that, not on a guess.
+            try:
+                resets = [float(w["resets_at"]) for w in self.ledger.plan_view(now)["windows"].values()
+                          if w.get("resets_at") and w.get("status") not in ("", "allowed") and float(w["resets_at"]) > t.blocked_ts]
+            except Exception:  # noqa: BLE001
+                resets = []
+            if resets:
+                return now >= min(resets) + 60
+            step = float(lim.get("infra_retry_claude_s", 600))
+            return now - t.blocked_ts >= min(step * (t.retries + 1), 3 * step)   # every 10, 20, then 30 min at most
         return now - t.blocked_ts >= wait
 
     def retry_blocked(self, now: float | None = None) -> list[Task]:
