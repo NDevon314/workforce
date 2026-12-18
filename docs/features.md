@@ -320,14 +320,21 @@ answer goes to the business that asked. You don't have to switch.
 - **Several decisions in one question** ("29 open site decisions, reply '1A 2A…'") become a short form: one row per
   item, with the recommended choice already picked, and a text box for items you type in, such as a legal name.
   **Send these answers** sends "1A 2B …" plus what you typed. It asks first if you left an item empty.
+  The team gets it spelled out ("1A Currency: USD"), and the question with your answers is saved in
+  `docs/decisions/` in the business's files. If the numbering is unclear (it restarts partway, say), there's no form
+  and no buttons: answer by number in the text box.
 - **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card, and at the top of each
-  business for all its questions at once. You see the list of answers and confirm before anything is sent. If a form
-  needs something typed, the card's button asks for just that item.
+  business for all its questions at once. First a dialog lists every answer in full, and exactly those are sent. If you
+  changed a form, your choices are sent, marked "your choice". If a form needs something typed, the card's button asks
+  for just that item. The business button leaves such a card out and says why, and also any card where you've started
+  typing your own answer.
 - **What it won't accept**: a question with no option marked recommended, or with two. The card says why. Workforce's
   own questions (plans, goal and eval proposals, guardrail exceptions, budgets, approvals, email drafts) don't mark an
   option, so you always choose those yourself.
 - **Stale** cards are dimmed and say why: waiting over 24 hours, the asker was fired, or the same person has asked
-  about it again. **Dismiss (withdraw)** takes the question back, and anyone waiting on it carries on. The business
+  about it again. **Dismiss (withdraw)** takes the question off your list and tells the asker to use their judgment. A plan goes
+  back to its leader to revise or drop, a proposal counts as declined, and an email draft isn't sent. A budget question
+  can't be dismissed, because the team stays paused until you choose. The business
   button still includes questions that are only old, but not ones asked again or from someone who was fired.
 
 Accepting and dismissing are in the [Audit](#audit) log (`inbox_accept`, `inbox_dismiss`), next to the usual `answer`.

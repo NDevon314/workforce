@@ -527,10 +527,13 @@ def boss_decisions(org: "Org", n: int = 15) -> str:
                   key=lambda q: q.ts, reverse=True)
     if not done:
         return ""
+    from .decisions import saved
     lines = []
     for q in done[:n]:
+        path = saved(org, q)      # several decisions in one answer: clipped here, whole in a file
         first = next((ln.strip() for ln in q.text.strip().splitlines() if ln.strip()), "")
-        lines.append(f"- {_ago(q.ts)}, {org.name_of(q.from_id)} asked: {_clip(first, 200)}\n  Boss: {_clip(q.answer, 400)}")
+        lines.append(f"- {_ago(q.ts)}, {org.name_of(q.from_id)} asked: {_clip(first, 200)}\n  Boss: {_clip(q.answer, 400)}"
+                     + (f"\n  (all of it, with the question: {path})" if path else ""))
     more = f"\n({len(done) - n} older answers not listed.)" if len(done) > n else ""
     return ("## What the boss has already decided (newest first)\n" + "\n".join(lines) + more + "\n"
             "These are settled. Build on them and pass them on to whoever needs them; never ask the boss about them again. "

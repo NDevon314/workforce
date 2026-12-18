@@ -318,16 +318,19 @@ function md(text) {
 }
 const firstLine = (t) => String(t || "").trim().split("\n").find((l) => l.trim()) || "";
 // One-tap replies: "A) ...", "B: ...", "1. ..." option lines (two or more), and phrases like Reply "approve all".
-// A numbered question whose items have their own options ("1) Currency: A) USD B) CAD"): answer it in the Inbox form.
-// One-tap buttons would answer one item and close the whole question.
-const isMultiItem = (text) => String(text || "").split("\n").filter((l) => /^\s*(?:[-*•]\s*)?(?:\*\*)?\d{1,3}(?:\*\*)?\s*[).:]\s.*\b[A-H]\s*[).]\s/.test(l)).length >= 2;
-function quickReplies(text) {
-  if (isMultiItem(text)) return [];
-  const opts = [];
+// A question with several decisions (q.multi, decided on the server) gets none: one tap would answer one item and
+// close them all. It's answered in the Inbox form, or by number when the form can't be built (q.ambiguous).
+const BY_NUMBER = "Several decisions in one question. Answer by number, for example: 1A, 2B, 3: your own words.";
+function quickReplies(q) {
+  if (q.multi) return [];
+  const text = q.text;
+  let opts = [];
   for (const l of String(text || "").split("\n")) {
     const m = l.match(/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([A-H]|[1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$/i);
     if (m && !opts.some((o) => o.key === m[1].toUpperCase())) opts.push({ key: m[1].toUpperCase(), label: m[2].replace(/\*\*/g, "").trim(), rec: /recommend/i.test(l) });
   }
+  const lettered = opts.filter((o) => /[A-H]/.test(o.key));
+  if (lettered.length >= 2) opts = lettered;   // numbered lines are context, not choices
   const out = opts.length >= 2 ? opts.slice(0, 6).map((o) => ({ send: `${o.key}: ${o.label}`, text: `${o.key} · ${o.label.length > 38 ? o.label.slice(0, 36) + "…" : o.label}`, rec: o.rec })) : [];
   for (const m of String(text || "").matchAll(/\breply(?:\s+with)?\s+["“'`]?((?:approve|yes|no|go|ok|skip|stop|continue)[\w ]{0,24}?)["”'`]?(?=[.,;:!)]|$|\s+(?:to|if|for|and|or)\b)/gim))
     if (!out.some((o) => o.send.toLowerCase() === m[1].toLowerCase())) out.push({ send: m[1], text: m[1], rec: false });
@@ -424,13 +427,13 @@ function qCard(q) {
   const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
   const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
   const long = rest.split("\n").length > 3 || rest.length > 260;
-  const qr = quickReplies(q.text);
+  const qr = quickReplies(q);
   return `<div class="q" data-qid="${q.id}">
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
     ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
     ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
-    ${isMultiItem(q.text) ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
+    ${q.multi && q.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : q.multi ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
     ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
     <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
 }
@@ -477,6 +480,10 @@ function closeQPanel(fromBack) {
 window.addEventListener("popstate", () => { if (!closeLightbox(true)) closeQPanel(true); });
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-openq], #mQ")) { e.preventDefault(); e.stopImmediatePropagation(); openQPanel(); return; }
+  if (e.target.closest("#qpanel [data-mview]")) {   // to another view: hide the panel; mobile.js switches the view
+    if (history.state && history.state.qpanel) history.replaceState(null, "");   // history.back() would land after the switch
+    closeQPanel(true); return;
+  }
   if (e.target.closest("[data-qpclose]") || e.target.id === "qpanel") { closeQPanel(); return; }
   const co = e.target.closest("[data-qpco]");
   if (co) { switchCompany(co.dataset.qpco); $("#qpList").dataset.k = ""; }
@@ -2017,7 +2024,7 @@ document.addEventListener("click", (e) => {
 // ---------------------------------------------------------------- Inbox tab: every business's questions in one list
 // GET /api/decisions lists the open questions to you in every business (decisions.py). Each card answers in place, in
 // its own business; "✓ Accept recommended" answers with the option the asker marked (recommended), per card or for a
-// whole business. Stale cards (over a day old, asker fired, asked again since) are dimmed and can be withdrawn.
+// whole business; a form you've changed is sent as it is on screen, and a dialog lists every answer in full first. Stale cards (over a day old, asker fired, asked again since) are dimmed and can be withdrawn.
 const IBX_KIND = { plan: "plan", goal: "goal proposal", eval: "eval case", exception: "guardrail exception", multi: "several decisions" };
 // Header chip: open questions across every business (this one live, the others from the business list).
 function inboxCount() {
@@ -2045,7 +2052,6 @@ function ibxCard(e) {
   const head = ibxHead(e), rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
   const kind = IBX_KIND[e.kind];
   const opts = e.items.length ? "" : e.options.map((o) => `<button class="btn ${o.recommended ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="Answer: ${esc(o.send)}">${esc(o.key)} · ${esc(ibxShort(o.label))}</button>`).join("");
-  const canAccept = !!e.recommended_answer || (e.items.length && e.missing.length && e.missing.every((m) => m.type === "text"));
   return `<div class="q ibq${e.stale ? " stale" : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
     ${e.stale ? `<div class="ibstale">Stale: ${esc(e.stale_reasons.join("; "))}</div>` : ""}
@@ -2053,9 +2059,10 @@ function ibxCard(e) {
     ${rest ? `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest)}</div></details>` : ""}
     ${e.images.length ? `<div class="ibpics">${e.images.map((x) => { const u = esc(`/api/file?path=${encodeURIComponent(x)}&company=${encodeURIComponent(e.business_id)}`); return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" loading="lazy" alt="${esc(baseName(x))}"></a>`; }).join("")}</div>` : ""}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
+    ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${e.items.length ? ibxForm(e) : `<div class="row"><textarea rows="1" placeholder="Or answer in your own words…" data-ibtext></textarea><button class="btn" data-ibfree>Answer</button></div>`}
-    <div class="ibacts">${canAccept ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
-      ${e.stale ? `<button class="btn" data-ibdismiss title="Withdraw it for the asker: anyone waiting carries on with their best judgment">Dismiss (withdraw)</button>` : ""}
+    <div class="ibacts">${ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
+      ${!e.stale ? "" : e.can_dismiss ? `<button class="btn" data-ibdismiss title="${esc(e.dismiss_effect)}">Dismiss (withdraw)</button>` : `<span class="muted">${esc(e.dismiss_effect)}</span>`}
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
 }
 function inboxHtml(d) {
@@ -2101,37 +2108,69 @@ function ibxKeep(body) {
 }
 const ibxEntry = (card) => ((UI.ibx || {}).questions || []).find((e) => e.id === card.dataset.ibq && e.business_id === card.dataset.ibco);
 const ibxCardEl = (e) => [...document.querySelectorAll("#view-inbox [data-ibq]")].find((c) => c.dataset.ibq === e.id && c.dataset.ibco === e.business_id);
-function ibxFill(e) {   // free-text items typed into the card's form
-  const card = ibxCardEl(e), fill = {};
-  if (card) card.querySelectorAll("[data-ibfill]").forEach((i) => { if (i.value.trim()) fill[i.dataset.ibfill] = i.value.trim(); });
-  return fill;
-}
-// What "accept recommended" sends for a card: the server's answer, or a multi-item one once its typed items are in.
-function ibxPlan(e, ask) {
-  if (e.recommended_answer) return { answer: e.recommended_answer, fill: {} };
-  if (!e.items.length || !e.missing.length || !e.missing.every((m) => m.type === "text")) return null;
-  const fill = ibxFill(e);
-  for (const m of e.missing) {
-    if (fill[m.n]) continue;
-    if (!ask) return null;
-    const v = prompt(`${e.business.name}: item ${m.n}, ${m.title}`);
-    if (v === null || !v.trim()) return null;
-    fill[m.n] = v.trim();
+// The asker marked an answer for everything that has options (typed items are asked for).
+const ibxCan = (e) => !!e.recommended_answer || (e.items.length > 0 && e.missing.length > 0 && e.missing.every((m) => m.type === "text"));
+// What a card would send, read from the screen: your picks and typed text, not the original recommendation.
+// {rows, picks, fill, need: [typed items still empty]}, or {why} when it can't be sent.
+function ibxPlan(e) {
+  const card = ibxCardEl(e);
+  if (!card) return { why: "it's no longer on screen" };
+  if (!ibxCan(e)) return { why: e.skip_reason };
+  const p = { rows: [], picks: {}, fill: {}, need: [] };
+  if (!e.items.length) {
+    if (card.querySelector("[data-ibtext]").value.trim()) return { why: "you typed your own answer: press Answer to send it, or clear it" };
+    const o = e.options.find((x) => x.send === e.recommended_answer);
+    if (!o) return { why: e.skip_reason || "no option is marked recommended" };
+    p.rows.push({ key: o.key, label: o.label });
+    return p;
   }
-  const picks = e.recommended.join(" "), typed = e.missing.map((m) => `${m.n}: ${fill[m.n]}`).join("\n");
-  return { answer: [picks, typed].filter(Boolean).join("\n"), fill };
+  for (const it of e.items) {
+    const at = (a) => `[${a}="${CSS.escape(String(it.n))}"]`;
+    if (it.options.length) {
+      const r = card.querySelector(at("data-ibitem") + ":checked"), o = r && it.options.find((x) => x.key === r.value);
+      if (!o) return { why: `item ${it.n} has nothing picked` };
+      p.picks[it.n] = o.key;
+      p.rows.push({ n: it.n, title: it.title, key: o.key, label: o.label, changed: !e.recommended.includes(it.n + o.key) });
+    } else {
+      const v = card.querySelector(at("data-ibfill")).value.trim();
+      if (v) p.fill[it.n] = v; else p.need.push(it.n);
+      p.rows.push({ n: it.n, title: it.title, text: v });
+    }
+  }
+  return p;
 }
+function ibxDialog(title, body, submit, onOk) {
+  const m = $("#modal");
+  m.innerHTML = `<form class="mbox wide ibdlg"><h3>${esc(title)}</h3><div class="iblist" tabindex="0">${body}</div>
+    <div class="foot"><button type="button" class="btn" data-close>Cancel</button>${submit ? `<button class="btn primary">${esc(submit)}</button>` : ""}</div></form>`;
+  m.classList.add("open");
+  const fm = $("form", m), first = fm.querySelector(".iblist input") || fm.querySelector(".foot .btn:last-child");
+  first.focus({ preventScroll: true });
+  fm.onsubmit = (ev) => { ev.preventDefault(); if (submit && onOk(fm) !== false) closeModal(); };
+}
+const ibxRow = (qid, r) => `<li>${r.n != null ? `<b>${esc(r.n)}${esc(r.key || "")}</b> <span class="ibt">${esc(r.title)}</span>` : ""}
+  ${r.key ? `<div>${r.n == null ? `<b>${esc(r.key)}</b> ` : ""}${esc(r.label)}${r.changed ? ` <span class="badge">your choice</span>` : ""}</div>`
+    : r.text ? `<div>${esc(r.text)}</div>` : `<input type="text" data-dlgfill="${esc(r.n)}" data-dlgq="${esc(qid)}" maxlength="2000" placeholder="Type it in" aria-label="${esc(r.title)}">`}</li>`;
 function ibxResult(r) {
   const n = r.answered.length, sk = r.skipped;
   toast(`Answered ${n}.${sk.length ? ` Skipped ${sk.length}: ${sk.map((s) => s.reason).slice(0, 3).join("; ")}` : ""}`, sk.length ? "alert" : "report");
 }
-async function ibxAccept(list) {
-  if (!list.length) return;
-  const lines = list.map(({ e, plan }) => `• ${e.business.name}, ${e.from_name}: ${ibxShort(ibxHead(e), 70)}\n   → ${ibxShort(plan.answer.replace(/\n/g, " · "), 90)}`);
-  if (!confirm(`Answer ${list.length === 1 ? "this question" : `these ${list.length} questions`} with the recommended option?\n\n${lines.join("\n")}`)) return;
-  const fill = Object.fromEntries(list.filter(({ plan }) => Object.keys(plan.fill).length).map(({ e, plan }) => [e.id, plan.fill]));
-  try { ibxResult(await post("/api/decisions/accept_recommended", { business: list[0].e.business_id, ids: list.map(({ e }) => e.id), fill })); } catch { /* api() said why */ }
-  renderInbox();
+// Show every answer in full, then send exactly those. `left`: cards that aren't included, and why.
+function ibxAccept(list, left = []) {
+  const body = list.map(({ e, plan }) => `<section><div><b>${esc(e.business.name)}, ${esc(e.from_name)}:</b> ${esc(ibxHead(e))}</div>
+    <ul>${plan.rows.map((r) => ibxRow(e.id, r)).join("")}</ul></section>`).join("")
+    + (left.length ? `<section><h4>Not included (${left.length})</h4><ul>${left.map(({ e, why }) => `<li>${esc(ibxHead(e))}<div class="muted">${esc(why)}</div></li>`).join("")}</ul></section>` : "");
+  const n = list.length;
+  ibxDialog(!n ? "Nothing to accept" : n === 1 ? "Send this answer?" : `Send these ${n} answers?`, body, !n ? "" : n === 1 ? "Send" : `Send all ${n}`, (fm) => {
+    const take = (k) => Object.fromEntries(list.map(({ e, plan }) => [e.id, { ...plan[k] }]));
+    const fill = take("fill"), picks = take("picks");
+    for (const i of fm.querySelectorAll("[data-dlgfill]")) {
+      if (!i.value.trim()) { toast(`Type item ${i.dataset.dlgfill} first.`, "error"); i.focus(); return false; }
+      fill[i.dataset.dlgq][i.dataset.dlgfill] = i.value.trim();
+    }
+    post("/api/decisions/accept_recommended", { business: list[0].e.business_id, ids: list.map(({ e }) => e.id), picks, fill })
+      .then(ibxResult).catch(() => {}).then(renderInbox);
+  });
 }
 async function ibxAnswer(e, answer) {
   try { await post("/api/decisions/answer", { id: e.id, business: e.business_id, answer }); toast(`Answered: ${ibxShort(answer.replace(/\n/g, " · "), 80)}`, "report"); } catch { /* api() said why */ }
@@ -2141,9 +2180,11 @@ document.addEventListener("click", (ev) => {
   const t = ev.target.closest("[data-ibopt],[data-ibfree],[data-ibsubmit],[data-ibaccept],[data-ibbulk],[data-ibdismiss],[data-ibopen]");
   if (!t || !t.closest("#view-inbox")) return;
   if (t.dataset.ibbulk) {
-    const list = ((UI.ibx || {}).questions || []).filter((e) => e.business_id === t.dataset.ibbulk && e.ready)
-      .map((e) => ({ e, plan: ibxPlan(e, false) })).filter((x) => x.plan);
-    ibxAccept(list); return;
+    const all = ((UI.ibx || {}).questions || []).filter((e) => e.business_id === t.dataset.ibbulk).map((e) => {
+      const plan = e.bulk_skip ? { why: e.bulk_skip } : ibxPlan(e);
+      return { e, plan, why: plan.why || (plan.need.length ? `item ${plan.need.join(", ")} needs typing in` : "") };
+    });
+    ibxAccept(all.filter((x) => !x.why), all.filter((x) => x.why)); return;
   }
   const card = t.closest("[data-ibq]"), e = card && ibxEntry(card);
   if (!e) return;
@@ -2173,9 +2214,9 @@ document.addEventListener("click", (ev) => {
     if (blank.length && !confirm(`Item ${blank.join(", ")} has no answer yet. Send the rest without it? The question closes.`)) return;
     ibxAnswer(e, [picks.join(" "), ...typed].filter(Boolean).join("\n")); return;
   }
-  if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e, true); if (plan) ibxAccept([{ e, plan }]); return; }
+  if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e); if (plan.why) toast(`Not sent: ${plan.why}.`, "error"); else ibxAccept([{ e, plan }]); return; }
   if (t.dataset.ibdismiss !== undefined) {
-    if (!confirm(`Withdraw this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\nAnyone waiting on it carries on with their best judgment.`)) return;
+    if (!confirm(`Withdraw this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\n${e.dismiss_effect}`)) return;
     post("/api/decisions/dismiss", { id: e.id, business: e.business_id }).catch(() => {}).then(renderInbox);
     return;
   }

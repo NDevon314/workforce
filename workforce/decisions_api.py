@@ -15,6 +15,7 @@ from .org import OrgError
 class AcceptIn(BaseModel):
     ids: list[str] = Field(default_factory=list)
     business: str = ""
+    picks: dict[str, dict[str, str]] = Field(default_factory=dict)  # {question id: {item number: key}}, as on screen
     fill: dict[str, dict[str, str]] = Field(default_factory=dict)   # {question id: {item number: text}}
 
 
@@ -54,7 +55,7 @@ def decisions_router(companies, same_site) -> APIRouter:
             raise HTTPException(400, "Give the ids of the questions to answer.")
         if len(body.ids) > decisions.MAX_ACCEPT:
             raise HTTPException(400, f"At most {decisions.MAX_ACCEPT} questions at a time.")
-        return decisions.accept_recommended(orgs(), body.ids, body.fill, body.business)
+        return decisions.accept_recommended(orgs(), body.ids, body.fill, body.business, body.picks)
 
     @r.post("/api/decisions/answer", dependencies=[Depends(same_site)])
     async def answer(body: AnswerIn):

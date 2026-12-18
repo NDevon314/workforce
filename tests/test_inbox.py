@@ -2,13 +2,14 @@
 detection, "accept recommended" through Org.answer and its hooks, skips with reasons, the audit trail and the API."""
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run
 
-from workforce import decisions, goals, guardrails, inbox as email_inbox, plans
+from workforce import decisions, evals, goals, guardrails, inbox as email_inbox, plans, prompts, push
 from workforce.decisions import options, parse
-from workforce.org import Org
+from workforce.org import Org, OrgError
 
 MULTI = ("29 open site decisions, reply '1A 2A…'\n"
          "1) Currency: A) USD (recommended, most buyers pay in USD) B) CAD\n"
@@ -16,6 +17,7 @@ MULTI = ("29 open site decisions, reply '1A 2A…'\n"
          "3) Checkout: A) Stripe (recommended) B) PayPal C) Both")
 MULTI_FREE = MULTI + "\n4) Legal name: type in: the registered business name"
 STEPS = ["Designer: 3 mockups", "Engineer: build the page", "Writer: the order email"]
+SPELLED = "1A Currency: USD\n2B Domain: shop.io\n3A Checkout: Stripe"
 LONG = "Build the shop: " + "a product page, a checkout and an order email for each of our colouring books. " * 6
 
 
@@ -67,6 +69,76 @@ def test_options_sharing_a_line_are_split_so_the_right_one_is_recommended():
     assert [o["recommended"] for o in options(t)] == [False, True], "a key inside brackets is part of the label"
 
 
+def _recs(text):
+    return [o["key"] for o in options(text) if o["recommended"]]
+
+
+def test_a_recommendation_that_names_a_letter_marks_that_letter():
+    assert _recs("Currency?\nA) USD / B) CAD - recommended: A") == ["A"]
+    assert _recs("Currency?\nA) USD\nB) CAD (recommended: A)") == ["A"]
+    assert _recs("Currency?\nA) USD B) CAD, recommended: A) because buyers pay in it") == ["A"]
+    assert _recs("Currency?\nA) USD\nB) CAD\nRecommended: B") == ["B"]
+    p = parse("Two\n1) Currency: A) USD B) CAD recommended: A\n2) Host (recommended: B): A) Netlify B) Vercel")
+    assert decisions.recommended(p) == ["1A", "2B"]
+    p = parse("Two\n1) Size: A) S B) M\n2) Ink: A) Red B) Blue\nRecommended: 1B 2A")
+    assert decisions.recommended(p) == ["1B", "2A"]
+    for unclear in ("A) USD B) CAD - recommended: A or B", "A) USD B) CAD - recommended: USD",
+                    "A) USD B) CAD. Recommended: the first one", "A) USD, recommended: B) CAD",
+                    "A) USD\nB) CAD (recommended: A good match)", "A) USD (recommended)\nB) CAD - recommended: B",
+                    "A) USD\nB) CAD (recommended: D)", "A) S C) L (recommended)\nB) M", "A) USD B) CAD recommended: 1A"):
+        assert _recs("Which?\n" + unclear) == [], unclear
+    assert _recs("Domain?\nA) mugs.com\nB) mugs.shop (recommended: .com is taken)") == ["B"]
+
+
+def test_one_rule_for_multi_item_questions():
+    def kind(text):
+        p = parse(text)
+        assert bool(p["items"]) == (p["multi"] and not p["ambiguous"]) and not (p["multi"] and p["options"]), text
+        return p["multi"], p["ambiguous"]
+    assert kind(MULTI_FREE) == (True, False)
+    assert kind("Set up\n1) Currency\nA) USD\nB) CAD\n2) Domain\nA) .com\nB) .io") == (True, False)
+    assert kind("Set up\n1) Currency: A) USD B) CAD\n2) Legal name") == (True, False), "one item with options"
+    assert kind("Shop\n1) Size: A) S B) M\nSite\n1) Font: A) Serif B) Sans") == (True, True)
+    assert kind("Set up\n1) Currency: A) USD B) CAD\n2) Legal name\nA) Accept all\nB) One by one") == (True, True)
+    assert kind("Set up\n1) Name\n2) Colour\n   A) Red\n   B) Blue") == (True, True)
+    assert kind("Pick\nA) All\nB) Some\n1) Size: A) S B) M") == (True, True)
+    # Numbered context, then the question's own options: one choice.
+    for text in ("We finished:\n1. Cover\n2. Interior\n- A) Ship (recommended)\n- B) Wait",
+                 "We finished: 1. Cover 2. Interior - A) Ship (recommended) - B) Wait"):
+        assert kind(text) == (False, False)
+        assert [(o["key"], o["recommended"]) for o in options(text)] == [("A", True), ("B", False)], text
+    assert [a for a, _ in push.quick_answers("We finished:\n1. Cover\n2. Interior\n- A) Ship\n- B) Wait")] == \
+        ["A: Ship", "B: Wait"]
+    for text in (MULTI, "Set up\n1) Currency\nA) USD\nB) CAD\n2) Domain\nA) .com\nB) .io",
+                 "Shop\n1) Size: A) S B) M\nSite\n1) Font: A) Serif B) Sans"):
+        assert push.quick_answers(text) == [], text
+
+
+def test_multi_is_on_the_question_everywhere_but_not_in_the_save(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        seen = []
+        org.bus.emit, emit = (lambda kind, data: (seen.append((kind, data)), emit(kind, data))[1]), org.bus.emit
+        q = org.ask(cos.id, MULTI, to_id="human")
+        assert next(d for k, d in seen if k == "question")["multi"] is True
+        d = org.directive(LONG, to_id=ceo.id)
+        plan = plans.submit(org, ceo.id, d.id, steps=["1) Size: A) S B) M", *STEPS])
+        view = {x["id"]: x for x in org.snapshot()["questions"]}
+        assert (view[q.id]["multi"], view[q.id]["ambiguous"], view[plan.id]["multi"]) == (True, False, False)
+        assert "multi" not in q.to_saved()
+        amb = org.ask(cos.id, "Shop\n1) Size: A) S (recommended) B) M\nSite\n1) Font: A) Serif B) Sans", to_id="human")
+        e = next(e for e in decisions.inbox([org])["questions"] if e["id"] == amb.id)
+        assert (e["multi"], e["ambiguous"], e["options"], e["items"], e["ready"]) == (True, True, [], [], False)
+        assert "isn't clear" in decisions.accept_recommended([org], [amb.id])["skipped"][0]["reason"]
+        org.save_state()
+        await org.stop()
+        again = Org(make_cfg(tmp_path / "one"), company_id="one", company_name="One")
+        await again.start(load=True)
+        assert again.questions[q.id].text == MULTI
+        await again.stop()
+    run(go())
+
+
 def test_multi_item_questions():
     p = parse(MULTI_FREE)
     assert p["options"] == []
@@ -87,9 +159,10 @@ def test_numbered_context_isnt_a_multi_item_question():
     t = "Which launch?\n1) We have 3 SKUs ready\n2) The budget is low\nA) Launch now (recommended)\nB) Wait a week"
     p = parse(t)
     assert p["items"] == [] and [o["key"] for o in p["options"]] == ["A", "B"]
-    assert parse("Please confirm:\n1. Legal name\n2. 2.5 kg per box?") == {"options": [], "items": []}
+    assert parse("Please confirm:\n1. Legal name\n2. 2.5 kg per box?") == \
+        {"options": [], "items": [], "multi": False, "ambiguous": False}
     restart = "Shop\n1) Size: A) S (recommended) B) M\nSite\n1) Font: A) Serif (recommended) B) Sans"
-    assert parse(restart) == {"options": [], "items": []}, "'1A' would be ambiguous"
+    assert parse(restart) == {"options": [], "items": [], "multi": True, "ambiguous": True}, "'1A' would be ambiguous"
 
 
 def test_generated_question_formats(tmp_path):
@@ -234,22 +307,127 @@ def test_accept_recommended_runs_the_hooks(tmp_path):
         r = decisions.accept_recommended([org], [goal.id, plan.id, multi.id, plain.id, exc.id])
         assert r["skipped"] == []
         assert {a["id"]: (a["answer"], a["kind"]) for a in r["answered"]} == {
-            goal.id: ("A", "goal"), plan.id: ("A", "plan"), multi.id: ("1A 2B 3A", "multi"),
+            goal.id: ("A", "goal"), plan.id: ("A", "plan"), multi.id: (SPELLED, "multi"),
             plain.id: ("A: Matte (recommended)", "plain"), exc.id: ("B", "exception")}
         assert [g["text"] for g in org.goals] == ["10 sales in January"], "the goal hook added it"
         assert d.plan_state == "approved", "the plan hook gave it Go"
         assert "Peppa Pig" not in guardrails.load(org)["allow"], "the exception hook kept it blocked"
         for q in (goal, plan, multi, plain, exc):
             assert (q.status, q.answered_by) == ("answered", "human")
-        assert multi.answer == "1A 2B 3A"
-        assert any("1A 2B 3A" in ev["text"] for ev in cos.inbox if ev.get("ref") == multi.id), "the asker heard back"
+        assert multi.answer == SPELLED
+        assert any(SPELLED in ev["text"] for ev in cos.inbox if ev.get("ref") == multi.id), "the asker heard back"
         log = _audit(org)
         accepted = {x["entity"]["id"]: x["detail"]["answer"] for x in log if x["action"] == "inbox_accept"}
-        assert accepted == {goal.id: "A", plan.id: "A", multi.id: "1A 2B 3A", plain.id: "A: Matte (recommended)",
+        assert accepted == {goal.id: "A", plan.id: "A", multi.id: SPELLED, plain.id: "A: Matte (recommended)",
                             exc.id: "B"}
         assert {x["entity"]["id"] for x in log if x["action"] == "answer"} >= set(accepted), "Org.answer audited too"
         assert any(x["action"] == "plan_answer" and x["detail"]["verdict"] == "go" for x in log)
         assert decisions.inbox([org])["count"] == 0
+        await org.stop()
+    run(go())
+
+
+def test_explain_spells_out_codes_and_leaves_other_words_alone():
+    ex = decisions.explain
+    assert ex(MULTI_FREE, "1B, 2a 3C\n4: Mug Shop Ltd") == \
+        "1B Currency: CAD\n2A Domain: shop.com\n3C Checkout: Both\n4 Legal name: Mug Shop Ltd"
+    assert ex(MULTI_FREE, "1A\n3: Klarna too") == "1A Currency: USD\n3 Checkout: Klarna too\nNot answered: 2, 4"
+    for same in ("1A 9B", "1A 1B", "1A 2Z", "All recommended, but 3B", SPELLED):
+        assert ex(MULTI_FREE, same) == same, same
+
+
+def test_the_asker_can_read_29_answers_later(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        text = "29 open site decisions, reply '1A 2A…'\n" + "\n".join(
+            f"{n}) Setting number {n} of the online shop: A) The first possible choice, number {n} (recommended) "
+            f"B) The second possible choice, number {n}" for n in range(1, 29)) + "\n29) Type in: legal name, contact email"
+        q = org.ask(cos.id, text, to_id="human")
+        org.answer(q.id, by="human", answer=" ".join(f"{n}B" for n in range(1, 29)) + "\n29: Mug Shop Ltd, hi@mugs.example")
+        path = f"docs/decisions/{q.id}.md"
+        doc = (org.root / path).read_text(encoding="utf-8")
+        assert "28B Setting number 28 of the online shop: The second possible choice, number 28" in doc
+        assert "- 29 legal name, contact email: Mug Shop Ltd, hi@mugs.example" in doc
+        assert text in doc, "the question is there too"
+        ev = next(e["text"] for e in cos.inbox if e.get("ref") == q.id and e["kind"] == "answer")
+        assert path in ev[:400] and "1B Setting number 1 of the online shop: The second" in ev and len(ev) < 3000
+        assert f"more in {path}" in ev and ev in prompts.render_events([{"kind": "answer", "text": ev}])
+        later = prompts.boss_decisions(org)
+        assert f"all of it, with the question: {path}" in later and len(later) < 1500
+        assert "28B Setting" in await _read(org, cos, path)
+        plain = org.ask(cos.id, "Ok?\nA) Yes\nB) No", to_id="human")
+        org.answer(plain.id, by="human", answer="A: Yes")
+        assert not (org.root / f"docs/decisions/{plain.id}.md").exists() and plain.answer == "A: Yes"
+        await org.stop()
+    run(go())
+
+
+async def _read(org, agent, path):
+    rt = org.runtimes[agent.id]
+    return str(await rt.tools["read_file"].handler(rt, {"path": path}))
+
+
+def test_accept_sends_what_is_on_the_bosss_screen(tmp_path):
+    async def go():
+        org, _, cos = await _org(tmp_path)
+        q = org.ask(cos.id, MULTI_FREE, to_id="human")
+        bad = decisions.accept_recommended([org], [q.id], fill={q.id: {"4": "X"}}, picks={q.id: {"1": "Z"}})
+        assert bad["answered"] == [] and q.status == "open", "an unknown pick isn't swapped for the recommendation"
+        r = decisions.accept_recommended([org], [q.id], fill={q.id: {"4": "X Ltd"}},
+                                         picks={q.id: {"1": "B", "2": "B", "3": "C"}})
+        assert r["answered"][0]["answer"] == q.answer == \
+            "1B Currency: CAD\n2B Domain: shop.io\n3C Checkout: Both\n4 Legal name: X Ltd"
+        await org.stop()
+    run(go())
+
+
+def test_dismiss_moves_the_work_on(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+
+        def told(agent, ref):
+            return [e["text"] for e in agent.inbox if e.get("ref") == ref]
+        plain = org.ask(cos.id, "Which cover?\nA) Matte\nB) Gloss", to_id="human")
+        decisions.dismiss(org, plain.id)
+        assert any(f"dismissed your question {plain.id}: \"Which cover?\". Use your judgment" in t for t in told(cos, plain.id))
+        # A plan: back to "needed", and its leader knows.
+        d = org.directive(LONG, to_id=ceo.id)
+        plan = plans.submit(org, ceo.id, d.id, steps=STEPS)
+        decisions.dismiss(org, plan.id)
+        assert plans.state(org, d) == "needed" and any("call submit_plan again" in t for t in told(ceo, d.id))
+        assert plans.submit(org, ceo.id, d.id, steps=STEPS).status == "open"
+        # Proposals and exceptions count as declined.
+        goal = goals.propose(org, ceo.id, "10 sales in January")
+        case = evals.propose(org, ceo.id, "Copy", "Short blurb", "Write\n1) Size: A) S B) M", {"type": "max_words", "value": 50})
+        exc = guardrails.ask_exception(org, ceo.id, "Peppa Pig", "the licensed range")
+        for q in (goal, case, exc):
+            assert not q.to_dict()["multi"]
+            decisions.dismiss(org, q.id)
+            assert q.status == "cancelled" and told(ceo, q.id), q.text
+        assert org.goals == [] and goal.id not in org.goal_proposals and case.id not in org.eval_proposals
+        assert "Don't propose it again" in told(ceo, goal.id)[-1] and "blocked" in told(ceo, exc.id)[-1]
+        assert exc.id not in guardrails.load(org)["pending"]
+        # An email draft is withdrawn, not left waiting.
+        draft = org.ask(cos.id, "Send this email reply?\n\nA) Send it now\nB) Edit\nC) Don't send", to_id="human")
+        data = email_inbox.load(org)
+        data["drafts"][draft.id] = {"status": "waiting", "to": "a@b.example", "subject": "Hi", "agent_id": cos.id}
+        email_inbox.save(org, data)
+        decisions.dismiss(org, draft.id)
+        assert email_inbox.load(org)["drafts"][draft.id]["status"] == "withdrawn"
+        # A budget stop can't be dismissed: the team would stay paused with nothing left to answer.
+        org.company_budget = {"tokens": 10, "cost_usd": None, "period": "day", "state": {}}
+        stop = org.ask(cos.id, "Budget reached\nA) Raise\nB) Double\nC) Keep paused", to_id="human")
+        stop.from_id = "system"
+        org.company_budget["state"]["qid"] = stop.id
+        e = next(e for e in decisions.inbox([org])["questions"] if e["id"] == stop.id)
+        assert e["can_dismiss"] is False and "stays paused" in e["dismiss_effect"]
+        with pytest.raises(OrgError, match="stays paused"):
+            decisions.dismiss(org, stop.id)
+        assert stop.status == "open"
+        # Someone blocked on the answer is woken by the withdrawal itself, and not told twice.
+        held = org.ask(cos.id, "Colour?\nA) Red\nB) Blue", to_id="human", blocking=True)
+        decisions.dismiss(org, held.id)
+        assert "best judgment" in held.future.result() and not any("dismissed" in t for t in told(cos, held.id))
         await org.stop()
     run(go())
 
@@ -283,8 +461,9 @@ def test_skips_with_reasons_and_free_text_fill(tmp_path):
         assert done.answer == "B"
         # The UI prompts for just the missing item and sends it back.
         r = decisions.accept_recommended([org], [free.id], fill={free.id: {"4": "  Mug   Shop Ltd\n"}})
-        assert r["answered"] == [{"id": free.id, "business_id": "one", "answer": "1A 2B 3A\n4: Mug Shop Ltd", "kind": "multi"}]
-        assert free.answer == "1A 2B 3A\n4: Mug Shop Ltd"
+        assert r["answered"] == [{"id": free.id, "business_id": "one", "answer": SPELLED + "\n4 Legal name: Mug Shop Ltd",
+                                  "kind": "multi"}]
+        assert free.answer == SPELLED + "\n4 Legal name: Mug Shop Ltd"
         assert not any(x["action"] == "inbox_accept" and x["entity"]["id"] == none.id for x in _audit(org))
         await org.stop()
     run(go())
@@ -329,7 +508,7 @@ def test_api_routes(tmp_path, monkeypatch):
         assert {s["id"] for s in r["skipped"]} == {q2.id, q3.id}
         assert next(s for s in r["skipped"] if s["id"] == q2.id)["missing"][0]["type"] == "text"
         r = c.post("/api/decisions/accept_recommended", json={"ids": [q2.id], "fill": {q2.id: {"4": "Spoke Ltd"}}}).json()
-        assert r["answered"][0]["answer"] == "1A 2B 3A\n4: Spoke Ltd" and q2.answer == r["answered"][0]["answer"]
+        assert r["answered"][0]["answer"] == SPELLED + "\n4 Legal name: Spoke Ltd" and q2.answer == r["answered"][0]["answer"]
 
         # Answer one directly (any business, no X-Company), and dismiss a stale one.
         assert c.post("/api/decisions/answer", json={"id": q3.id, "answer": "B: 56cm"}, headers=evil).status_code == 403

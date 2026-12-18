@@ -1520,6 +1520,10 @@ class Org:
             raise OrgError(f"Question {qid} is {q.status}.")
         if by != "human" and q.to_id != by:
             raise OrgError("That question wasn't asked to you.")
+        saved = ""
+        if by == "human":      # several decisions in one answer: codes spelled out, and saved where agents can read them
+            from . import decisions
+            answer, saved = decisions.settle(self, q, answer)
         q.status, q.answer, q.answered_by = "answered", answer, by
         self.bus.emit("question", q.to_dict())
         self._dirty = True
@@ -1548,7 +1552,10 @@ class Org:
         if any(hook(q) for hook in list(self.answer_hooks)):
             pass                         # handled (e.g. an email draft the boss approved, edited or stopped)
         elif q.future and not q.future.done():
-            q.future.set_result(answer)
+            q.future.set_result(answer + (f"\n(Saved with the question in {saved})" if saved else ""))
+        elif saved:
+            self.notify(q.from_id, {"kind": "answer", "ref": q.id,
+                                    "text": decisions.answer_event(q, self.name_of(by), saved)})
         else:
             self.notify(q.from_id, {"kind": "answer", "ref": q.id,
                                     "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}"})
@@ -1991,8 +1998,10 @@ class Org:
         qs = [q for q in self.questions.values() if q.from_id == a.id and q.status in ("open", "answered")
               and q.ts >= t.created_ts]
         if qs:
+            from .decisions import saved
             lines.append("Your questions on it:\n" + "\n".join(
                 f"- {q.text[:300]}" + (f" -> answer: {q.answer[:300]}" if q.answer else " (no answer yet)")
+                + (f" (all of it: {saved(self, q)})" if saved(self, q) else "")
                 for q in qs[-5:]))
         lines.append(self._handoff(a, reason="before the restart"))
         if t.handoff_notes:
@@ -2338,7 +2347,7 @@ class Org:
             "version": 1,
             "agents": [{**a.to_dict(), "log": [e.to_dict() for e in list(a.log)[-150:]]} for a in self.agents.values()],
             "tasks": [t.to_dict() for t in self.tasks.values()],
-            "questions": [q.to_dict() for q in self.questions.values()],
+            "questions": [q.to_saved() for q in self.questions.values()],
             "directives": [d.to_dict() for d in self.directives.values()],
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,

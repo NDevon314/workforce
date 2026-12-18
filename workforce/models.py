@@ -189,6 +189,11 @@ class Question:
     future: Any = None
 
     def to_dict(self) -> dict:
+        """As the dashboard sees it: with `multi` and `ambiguous` (several decisions in one question; decisions.py)."""
+        from .decisions import flags
+        return {**self.to_saved(), **flags(self)}
+
+    def to_saved(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k != "future"}
 
 

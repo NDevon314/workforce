@@ -747,6 +747,11 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .ibq .ibmore .qbody { padding-top: 4px; }
 .ibq .ibacts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ibq .ibacts .linkbtn { margin-left: auto; }
+.ibdlg .iblist { overflow: auto; max-height: 60vh; display: grid; gap: 14px; }
+.ibdlg ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.ibdlg li { line-height: 1.4; word-break: break-word; border-top: 1px solid #ffffff0d; padding-top: 6px; }
+.ibdlg li .ibt { color: var(--muted); }
+.ibdlg h4 { margin: 0; }
 .ibpics { display: flex; gap: 8px; overflow-x: auto; }
 .ibpics img { height: 130px; border-radius: 6px; display: block; }
 .ibform { display: grid; gap: 6px; }
@@ -768,6 +773,7 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
   .ibq .ibacts { display: grid; gap: 8px; }
   .ibq .ibacts .linkbtn { margin: 4px 0 0; justify-self: center; font-size: 15px; }
   .ibhead .btn { flex: 1 1 100%; }
+  .ibdlg .foot .btn { min-height: 48px; flex: 1; font-size: 16px; }
   .ibrow { grid-template-columns: 22px 1fr; }
   .ibradios, .ibrow input[type="text"] { grid-column: 1 / -1; }
   .ibr { min-height: 44px; padding: 8px 12px; font-size: 15px; flex: 1 1 auto; }

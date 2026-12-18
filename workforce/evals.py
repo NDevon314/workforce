@@ -1087,9 +1087,10 @@ def propose(org, by: str, set_name: str, title: str, instructions: str, grader):
     if len(waiting) >= MAX_PROPOSALS:
         raise _err(f"{MAX_PROPOSALS} eval case proposals are already waiting for the boss. Wait for answers first.")
     instr = inp["instructions"]
+    shown = " ".join(instr.split())      # on one line, so nothing in it can look like an answer option
     lines = [f"{PROPOSAL_HEAD} {inp['title']}",
              f"Eval set: {s['name'] if s else name}" + ("" if s else " (a new set)"),
-             f"Instructions: {instr[:300] + ('…' if len(instr) > 300 else '') if instr else '(none)'}",
+             f"Instructions: {shown[:300] + ('…' if len(shown) > 300 else '') if shown else '(none)'}",
              f"Grader: {describe(g)}",
              "A) Add it to the eval set", "B) Don't add it"]
     q = org.ask(by, "\n".join(lines), to_id="human")

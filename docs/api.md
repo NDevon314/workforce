@@ -237,14 +237,20 @@ These cover every running business and ignore `X-Company`. (`/api/inbox` is the 
   - `kind`: `plan`, `goal`, `eval`, `exception`, `multi` or `plain`
   - `options`: `[{key, label, recommended, send}]`, where `send` is the answer to post for that option
   - `items`: `[{n, title, options}]` for a `multi` question. No options means typed input
+  - `multi`: it holds several decisions. `ambiguous`: no reliable form can be built, so `items` and `options` are empty.
+    Questions in `/api/state` and `/ws` events have both fields too
   - `recommended`: the marked keys, such as `["A"]` or `["1A", "2B"]`
   - `recommended_answer`, or `""` with a `skip_reason` and `missing`
+  - `can_dismiss`, and `dismiss_effect` (what dismissing it does). `bulk_skip`: why a whole-business accept leaves it out
   - `ready`: accepting a whole business includes it. `stale` and `stale_reasons`
-- `POST /api/decisions/accept_recommended` `{ids, business?, fill?}` answers up to 200 questions. `fill` is `{question id:
-  {item number: text}}` for typed items. It returns `{answered: [{id, business_id, answer, kind}], skipped: [{id,
+- `POST /api/decisions/accept_recommended` `{ids, business?, picks?, fill?}` answers up to 200 questions. `fill` is `{question id:
+  {item number: text}}` for typed items, and `picks` is `{question id: {item number: key}}` for choices that replace the
+  recommendation. It returns `{answered: [{id, business_id, answer, kind}], skipped: [{id,
   business_id, reason, missing}]}`. `missing` lists `{n, title, type}`, with type `text` (type it in) or `choice` (no
   recommended option).
 - `POST /api/decisions/answer` `{id, answer, business?}` and `POST /api/decisions/dismiss` `{id, business?, reason?}`.
+- An answer of codes to a `multi` question, by any route, is stored spelled out ("1A Currency: USD") and saved in
+  `docs/decisions/<question id>.md`.
 - `business` is needed only when two businesses hold the same question id (a copy made by export and import).
 
 ## Plan approval
