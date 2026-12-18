@@ -83,3 +83,15 @@ def test_file_changes_refused_from_other_websites(tmp_path, monkeypatch):
         evil = {"Origin": "https://evil.example"}
         assert c.post("/api/files/upload?dir=.&name=a.txt", content=b"x", headers=evil).status_code == 403
         assert c.post("/api/files/delete", json={"path": "a.txt"}, headers=evil).status_code == 403
+
+
+def test_copy_path_gives_the_full_path_and_stays_inside_the_workspace(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        root = c.app.state.org.root
+        (root / "art").mkdir(exist_ok=True)
+        (root / "art" / "cover.png").write_bytes(b"x")
+        r = c.get("/api/files/abspath?path=art/cover.png")
+        assert r.status_code == 200 and r.json()["path"] == str((root / "art" / "cover.png").resolve())
+        assert c.get("/api/files/abspath?path=.").json()["path"] == str(root.resolve())
+        assert c.get("/api/files/abspath?path=../outside.txt").status_code == 400
+        assert c.get("/api/files/abspath?path=nope.txt").status_code == 404

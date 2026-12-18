@@ -259,6 +259,11 @@ def files_router(get_org, same_site) -> APIRouter:
             n += 1
         return {"ok": True, "removed": n}
 
+    @r.get("/api/files/abspath")
+    async def abspath(path: str = "."):
+        """The full path of a workspace file or folder on the computer running Workforce, for "Copy path"."""
+        return {"path": str(resolve(path))}
+
     @r.post("/api/files/reveal", dependencies=guard)
     async def reveal(body: PathIn, request: Request):
         """Show a file or folder in File Explorer (Finder, or your file manager) on the computer running Workforce."""
@@ -267,7 +272,9 @@ def files_router(get_org, same_site) -> APIRouter:
         p = resolve(body.path)
         try:
             if os.name == "nt":
-                subprocess.Popen(["explorer", f"/select,{p}"] if p.is_file() else ["explorer", str(p)])
+                # Explorer parses its own command line: `/select,"C:\path with spaces\f.png"` works, but Python's list
+                # quoting wraps the whole `"/select,C:\..."` and Explorer then opens Documents instead.
+                subprocess.Popen(f'explorer /select,"{p}"' if p.is_file() else f'explorer "{p}"')
             elif sys.platform == "darwin":
                 subprocess.Popen(["open", "-R", str(p)] if p.is_file() else ["open", str(p)])
             else:

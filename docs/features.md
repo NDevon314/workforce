@@ -298,6 +298,8 @@ The business's workspace folder.
   - **Edit** (text files), then **Save** or **Cancel**
   - **Rename**, **Move**, **Delete**
   - **Show in folder**: opens File Explorer at the file; only on the PC running Workforce.
+  - **Copy path**: copies the file's full path on the PC running Workforce (for example to open it in another app).
+    The folder toolbar has **Copy path** for the folder you're in, and **Open folder** (on the PC) to open it in File Explorer.
 - Each row has **⬇** download (a zip for folders), **✎** rename and **✕** delete.
 - Drag a file onto a folder to move it.
 

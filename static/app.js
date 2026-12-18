@@ -580,6 +580,7 @@ async function renderFiles() {
       <button class="btn small" data-fx="rename" data-path="${esc(f)}">Rename</button>
       <button class="btn small" data-fx="move" data-path="${esc(f)}">Move</button>
       ${onThisPC() ? `<button class="btn small" data-fx="reveal" data-path="${esc(f)}">Show in folder</button>` : ""}
+      <button class="btn small" data-fx="copypath" data-path="${esc(f)}" title="Copy this file's full path on the computer running Workforce">Copy path</button>
       <button class="btn small danger" data-fx="delete" data-path="${esc(f)}">Delete</button></span></div>`;
     if (isImage(f)) prev = head + `<img src="${url}&t=${Date.now()}">`;
     else if (!isText(f)) prev = head + `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
@@ -605,6 +606,8 @@ async function renderFiles() {
       <button class="btn small" data-fx="newfile">New file</button>
       <a class="btn small" href="${co("/api/files/zip?path=" + encodeURIComponent(UI.filesPath))}" title="Download this folder as a zip">Zip</a>
       <button class="btn small" data-fx="trash" title="Recently deleted">Deleted</button>
+      <button class="btn small" data-fx="copypath" data-path="${esc(UI.filesPath)}" title="Copy this folder's full path on the computer running Workforce">Copy path</button>
+      ${onThisPC() ? `<button class="btn small" data-fx="reveal" data-path="${esc(UI.filesPath)}" title="Open this folder in File Explorer">Open folder</button>` : ""}
       <button class="btn small" data-fx="refresh" title="Refresh">↻</button>
       <input type="file" id="fupload" multiple hidden></div>
     <div class="fup" id="fprog"></div>
@@ -663,7 +666,11 @@ async function fileAction(t) {
   }
   if (fx === "restore") { const r = await post("/api/files/restore", { id: t.dataset.id }); toast(`Restored ${r.path}.`, "report"); return renderFiles(); }
   if (fx === "empty") { if (confirm("Permanently delete everything in Deleted?")) { await post("/api/files/empty_trash"); renderFiles(); } return; }
-  if (fx === "reveal") return post("/api/files/reveal", { path });
+  if (fx === "reveal") { await post("/api/files/reveal", { path }); return toast("Opened in File Explorer on this PC.", "report"); }
+  if (fx === "copypath") {
+    const r = await fetch(co("/api/files/abspath?path=" + encodeURIComponent(path)), { headers: coHeaders() }).then((x) => x.json());
+    return toast(await copyText(r.path) ? `Copied: ${r.path}` : `Couldn't copy; the path is ${r.path}`, "report");
+  }
 }
 $("#view-files").addEventListener("click", (e) => {
   const t = e.target.closest("[data-fx]");
@@ -870,6 +877,16 @@ function act(kind) {
 }
 
 // ---------------------------------------------------------------- toasts
+// Copy to the clipboard. navigator.clipboard needs https or this PC; over plain http (a phone on Wi-Fi) fall back to the
+// older select-and-copy way.
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch {}
+  ta.remove(); return ok;
+}
 function toast(text, kind = "") {
   const t = document.createElement("div");
   t.className = "toast " + kind; t.textContent = text;

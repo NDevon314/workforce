@@ -27,7 +27,7 @@ Open it at http://127.0.0.1:8765, or in the desktop window. On a phone it switch
   - upload with the Upload button or by dropping files onto the list; download files, or any folder as a zip
   - new folder, new file, rename, move (or drag a file onto a folder), and edit text files in place
   - delete to *Deleted*, where items can be restored for 30 days
-  - *Show in folder* opens File Explorer at that file (on the PC running Workforce)
+  - *Show in folder* opens File Explorer at that file (on the PC running Workforce); *Copy path* copies the full path of a file or of the folder you're in
 - **Right panel:**
   - the directive box, with a choice of target (the Chief of Staff by default, the CEO, or a direct order to any leader)
   - questions for you at the top, newest first: who asked and when, the question in bold, the details folded to three lines (Show more), one-tap buttons when it offers A/B/C options or a "reply approve all", and an answer box. The feed is one line per item (time, who, a coloured icon for the kind), click to expand. The directive box sends to the Chief of Staff by default ("Send to Zoe"). "⇔ Wide" widens the panel; it's remembered
