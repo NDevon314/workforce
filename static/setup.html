@@ -24,7 +24,7 @@
             background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; }
     .host .meta { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dot.up { background: var(--green); } .dot.down { background: var(--red); } .dot.unk { background: var(--slate); }
-    .agents { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .agents { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
     .agent { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
     .agent b { font-size: 13.5px; }
     code, pre.cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--bg);
@@ -34,7 +34,18 @@
     .msg { font-size: 12.5px; }
     .msg.ok { color: var(--green); } .msg.bad { color: var(--red); }
     details summary { cursor: pointer; color: var(--muted); }
-    @media (max-width: 760px) { .agents { grid-template-columns: 1fr; } .host { grid-template-columns: 14px 1fr; } }
+    .agent .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+    .agent .job, .mrow .job { font-size: 11.5px; color: var(--muted); display: grid; gap: 4px; }
+    .agent .job .last, .mrow .job .last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar.big { height: 6px; }
+    .models { display: grid; gap: 6px; }
+    .mrow { display: grid; grid-template-columns: 1.3fr 2fr 110px 150px; gap: 10px; align-items: center; padding: 8px 10px;
+            background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; }
+    .mrow .sub { color: var(--muted); }
+    .form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+    .form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    .form label.wide { grid-column: 1 / -1; }
+    @media (max-width: 760px) { .agents, .form { grid-template-columns: 1fr; } .host, .mrow { grid-template-columns: 14px 1fr; } .mrow { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -92,9 +103,41 @@ comfyui:
   </section>
 
   <section class="sec">
-    <h2>3 · Local agents</h2>
-    <p>Whole agents that can be hired as workers. They're detected automatically when their command is on your PATH.</p>
+    <h2>3 · Agents and models</h2>
+    <p>Install agent programs and download AI models from here. Installers come from each project's official site and open in
+      their own window, so you can follow along and answer anything they ask. A new agent can be hired as soon as it's installed.</p>
+    <div class="section-h">Agent programs</div>
     <div class="agents" id="agents"></div>
+    <div class="section-h">Models for Ollama</div>
+    <div class="msg" id="ollamaWarn"></div>
+    <div class="models" id="models"></div>
+    <div class="row">
+      <input id="modelName" list="modelList" placeholder="Another model, e.g. mistral:7b (see ollama.com/library)">
+      <datalist id="modelList"></datalist>
+      <select id="modelHost" style="width:auto"></select>
+      <button class="btn primary" id="modelGet">Download</button>
+    </div>
+    <div class="msg" id="modelMsg"></div>
+    <details id="addAgentBox">
+      <summary>Add another agent program</summary>
+      <p style="margin-top:8px">Any command-line agent that takes a task and prints its answer can become a worker tier.
+        Write <code>{prompt}</code> where the task goes, <code>{workspace}</code> for the company folder and <code>{model}</code> for the model.</p>
+      <div class="form">
+        <label>Name (becomes its tier)<input id="caName" placeholder="aider"></label>
+        <label>Display name<input id="caLabel" placeholder="Aider (local)"></label>
+        <label>Command<input id="caBin" placeholder="aider"></label>
+        <label>Arguments<input id="caArgs" placeholder="--yes-always --message {prompt}"></label>
+        <label>Task is sent<select id="caVia"><option value="arg">in the arguments ({prompt})</option><option value="stdin">on standard input</option></select></label>
+        <label>Answer comes back as<select id="caOut"><option value="text">plain text</option><option value="json">JSON</option></select></label>
+        <label>Model (optional)<input id="caModel" placeholder="ollama/qwen2.5-coder:7b"></label>
+        <label>Model arguments (optional)<input id="caModelArgs" placeholder="--model {model}"></label>
+        <label class="wide">Good for (shown to managers when they hire)<input id="caUse" placeholder="Free local coding agent for small, well-defined changes"></label>
+        <label class="wide">Install command for Windows (optional, PowerShell)<input id="caWin" placeholder="python -m pip install aider-install; aider-install"></label>
+        <label class="wide">Install command for Mac/Linux (optional)<input id="caUnix" placeholder="python -m pip install aider-install && aider-install"></label>
+        <label class="wide">First-time setup command (optional)<input id="caSetup" placeholder=""></label>
+      </div>
+      <div class="row"><button class="btn primary" id="caAdd">Add agent</button><span class="msg" id="caMsg"></span></div>
+    </details>
   </section>
 
   <section class="sec">

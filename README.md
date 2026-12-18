@@ -254,9 +254,27 @@ How requests are routed:
 
 OpenClaw and Hermes use their own model settings. Point their Ollama provider at the box, `http://192.168.1.50:11434`, so they use its GPU too.
 
+## Installing agents and models from Workforce
+
+Setup → **Agents and models** installs and manages everything without a terminal:
+
+- **Agent programs:** one-click **Install** for Ollama, Claude Code, OpenClaw and Hermes Agent, using each project's official
+  installer. On a desktop the installer opens in its own window, so you can follow it and answer its questions; on a machine
+  with no desktop it runs in the background with its output shown on the page. Workforce notices the program as soon as it's
+  installed (no restart), makes its tier hireable, and tells the company in the feed. **Run first-time setup** opens the agent's
+  own setup wizard (sign-in for Claude Code, `openclaw onboard`, `hermes setup` and `hermes model`).
+- **Models:** download Ollama models with a progress bar: the models your tiers use, a recommended list sized by GPU
+  memory, or any model from `ollama.com/library`. Downloads go to this computer by default, or to any Ollama machine you've added.
+- **Add another agent program:** any command-line agent that takes a task and prints an answer becomes a new worker tier.
+  Give its command and arguments (`{prompt}`, `{workspace}`, `{model}` are filled in per task), optionally with install and
+  setup commands. These are saved in `custom_agents.yaml` next to `config.yaml`.
+
+Installs only ever run the fixed official commands, or commands you typed for your own agents. Install requests from other
+websites open in your browser are refused.
+
 ## OpenClaw and Hermes Agent
 
-Install either one normally. If its binary is on your `PATH`, Workforce detects it at startup and adds its tier (`openclaw` or `hermes`) to the hireable worker tiers.
+Install either one from Setup (above) or normally. If its binary is on your `PATH`, Workforce detects it and adds its tier (`openclaw` or `hermes`) to the hireable worker tiers.
 
 - **OpenClaw:** run `openclaw onboard` once, then configure an Ollama model. Workforce runs it headless:
 

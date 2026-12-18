@@ -1177,11 +1177,24 @@ class Org:
         return True
 
     # ------------------------------------------------------------------ snapshot
-    def snapshot(self) -> dict:
+    def config_view(self) -> dict:
         from .config import resolve_local, tier_available
         tiers = {k: {"label": v.get("label", k), "provider": v.get("real_provider", v["provider"]), "model": v.get("model", ""),
                      "use_for": v.get("use_for", ""), "local_fallback": resolve_local(self.cfg, k),
                      "available": tier_available(self.cfg, k)} for k, v in self.cfg["tiers"].items()}
+        return {"tiers": tiers, "hiring": self.cfg["hiring"], "mock": self.cfg.get("mock_mode", False),
+                "workspace": str(self.root), "stuck_after_s": self.cfg["limits"]["stuck_after_s"],
+                "ollama": self.cfg["ollama"].get("enabled"), "comfyui": self.cfg["comfyui"].get("enabled")}
+
+    def agents_changed(self, note: str | None = None) -> None:
+        """Tiers or installed agents changed (an install, or an agent you added): tell the dashboard and the company."""
+        if note:
+            self._feed("system", note, "system")
+        self.bus.emit("config", self.config_view())
+        self.bus.emit("settings", self.settings())
+        self._dirty = True
+
+    def snapshot(self) -> dict:
         return {
             "agents": [a.to_dict() for a in self.agents.values()],
             "tasks": [t.to_dict() for t in self.tasks.values()],
@@ -1192,7 +1205,5 @@ class Org:
             "settings": self.settings(),
             "compute": self.compute.status(),
             "lessons": self.lessons[-300:],
-            "config": {"tiers": tiers, "hiring": self.cfg["hiring"], "mock": self.cfg.get("mock_mode", False),
-                       "workspace": str(self.root), "stuck_after_s": self.cfg["limits"]["stuck_after_s"],
-                       "ollama": self.cfg["ollama"].get("enabled"), "comfyui": self.cfg["comfyui"].get("enabled")},
+            "config": self.config_view(),
         }

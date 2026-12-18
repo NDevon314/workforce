@@ -20,3 +20,4 @@ secrets.env
 id_rsa*
 credentials*.json
 .workforce/
+custom_agents.yaml

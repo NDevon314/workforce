@@ -1,19 +1,23 @@
 """First-run setup: API key, GPU machines, local agents and config editing, for the standalone app."""
 from __future__ import annotations
 
+import asyncio
+import copy
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import yaml
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from .config import ROOT, load_config
+from . import installer as inst
+from .config import DEFAULTS, ROOT, detect_agents, load_config, validate
 from .secrets import read_secrets, secrets_path, write_secret
 
 STATIC = ROOT / "static"
@@ -30,6 +34,43 @@ class ConfigIn(BaseModel):
 
 class UrlIn(BaseModel):
     url: str
+
+
+class InstallIn(BaseModel):
+    key: str
+    window: bool = True
+
+
+class ModelIn(BaseModel):
+    model: str
+    host: str | None = None
+
+
+class AgentIn(BaseModel):
+    name: str
+    bin: str
+    args: str | list[str] = ""
+    prompt_via: str = "arg"
+    output: str = "text"
+    model: str = ""
+    model_args: str | list[str] = ""
+    label: str = ""
+    use_for: str = ""
+    install_windows: str = ""
+    install_unix: str = ""
+    setup: str = ""
+    docs: str = ""
+
+
+def same_site(request: Request) -> None:
+    """Refuse changes requested by another website open in your browser (it could otherwise post to this local server)."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    o = urlparse(origin)
+    if o.hostname in ("127.0.0.1", "localhost", "::1") or o.netloc == request.headers.get("host"):
+        return
+    raise HTTPException(403, "Refused: this request came from another website.")
 
 
 def _config_path(org) -> Path:
@@ -106,7 +147,7 @@ def setup_router(get_org) -> APIRouter:
             "workspace": str(org.root),
         }
 
-    @r.post("/api/setup/api_key")
+    @r.post("/api/setup/api_key", dependencies=[Depends(same_site)])
     async def save_key(body: KeyIn):
         org = get_org()
         key = body.key.strip()
@@ -135,7 +176,7 @@ def setup_router(get_org) -> APIRouter:
         example = ROOT / "config.example.yaml"
         return {"path": str(p), "exists": False, "text": example.read_text(encoding="utf-8") if example.exists() else ""}
 
-    @r.post("/api/setup/config")
+    @r.post("/api/setup/config", dependencies=[Depends(same_site)])
     async def put_config(body: ConfigIn):
         org = get_org()
         try:
@@ -172,4 +213,189 @@ def setup_router(get_org) -> APIRouter:
     async def test_comfyui(body: UrlIn):
         return await _probe(body.url, "comfyui")
 
+    # ------------------------------------------------------------------ installs
+    jobs = inst.Jobs()
+    guard = [Depends(same_site)]
+
+    def redetect() -> list[str]:
+        """Look for newly installed agents; tell the company about any that appeared."""
+        org = get_org()
+        inst.refresh_path()
+        before = {k for k, v in org.cfg.get("detected_agents", {}).items() if v}
+        detect_agents(org.cfg)
+        new = sorted(k for k, v in org.cfg["detected_agents"].items() if v and k not in before)
+        cat = inst.catalog(org.cfg)
+        for k in new:
+            item = cat.get(k, {})
+            tier = item.get("tier") or k
+            org.agents_changed(f"{item.get('name', k)} is installed. Managers can now hire it (tier {tier}).")
+        return new
+
+    def item_view(org, key: str, item: dict) -> dict:
+        path = inst.installed_path(org.cfg, key)
+        return {"key": key, "name": item["name"], "what": item.get("what", ""), "tier": item.get("tier"),
+                "installed": bool(path), "path": path, "command": item.get(inst.OS_KEY),
+                "setup": item.get("setup"), "setup_note": item.get("setup_note", ""), "docs": item.get("docs", ""),
+                "custom": bool(item.get("custom")), "job": (jobs.running("agent", key) or jobs.running("setup", key) or
+                                                          _last(jobs, key))}
+
+    def ollama_hosts(org) -> list[dict]:
+        return [h for h in org.compute.status() if h["kind"] == "ollama"]
+
+    @r.get("/api/install/catalog")
+    async def install_catalog():
+        org = get_org()
+        hosts = ollama_hosts(org)
+        have = {m for h in hosts for m in (h.get("models") or [])}
+        tier_models = [dict(t, present=_has_model(have, t["model"])) for t in inst.tier_models(org.cfg)]
+        return {"os": inst.OS_KEY, "mock": bool(org.cfg.get("mock_mode")),
+                "items": [item_view(org, k, v) for k, v in inst.catalog(org.cfg).items()],
+                "models": {"hosts": hosts, "recommended": [dict(m, present=_has_model(have, m["model"]))
+                                                          for m in inst.RECOMMENDED_MODELS],
+                           "tier_models": tier_models},
+                "jobs": jobs.list()}
+
+    @r.get("/api/install/jobs")
+    async def install_jobs():
+        return {"jobs": jobs.list()}
+
+    @r.post("/api/install/agent", dependencies=guard)
+    async def install_agent(body: InstallIn):
+        org = get_org()
+        item = inst.catalog(org.cfg).get(body.key)
+        if not item:
+            raise HTTPException(404, f"Unknown agent '{body.key}'.")
+        command = item.get(inst.OS_KEY)
+        if not command:
+            raise HTTPException(400, f"{item['name']} has no installer for this kind of computer. See {item.get('docs') or 'its website'}.")
+        running = jobs.running("agent", body.key)
+        if running:
+            return {"ok": True, "job": running.to_dict()}
+        job = jobs.new("agent", body.key, f"Install {item['name']}")
+        job.note(f"> {command}")
+        if org.cfg.get("mock_mode"):
+            jobs.spawn(inst.simulate(job))
+        elif body.window and inst.open_terminal(command, f"Installing {item['name']}"):
+            job.status = "window"
+            job.note("The installer opened in a new window. Follow it there; this page updates when it's done.")
+            jobs.spawn(_watch(job, lambda: inst.installed_path(org.cfg, body.key), redetect))
+        else:
+            async def bg():
+                await inst.run_background(job, command)
+                redetect()
+                if job.status == "done" and not inst.installed_path(org.cfg, body.key):
+                    job.note("Installed, but Workforce can't find it yet. Restart Workforce to finish.")
+            jobs.spawn(bg())
+        return {"ok": True, "job": job.to_dict()}
+
+    @r.post("/api/install/setup", dependencies=guard)
+    async def run_setup(body: InstallIn):
+        org = get_org()
+        item = inst.catalog(org.cfg).get(body.key)
+        if not item or not item.get("setup"):
+            raise HTTPException(404, "Nothing to set up for that agent.")
+        if org.cfg.get("mock_mode"):
+            return {"ok": True, "opened": False, "message": "(demo) The setup window would open here.", "command": item["setup"]}
+        opened = inst.open_terminal(item["setup"], f"Setting up {item['name']}")
+        return {"ok": True, "opened": opened, "command": item["setup"],
+                "message": (f"Setup opened in a new window. {item.get('setup_note', '')}" if opened else
+                            "No window could be opened here. Run this in a terminal: " + item["setup"])}
+
+    @r.post("/api/install/redetect", dependencies=guard)
+    async def install_redetect():
+        new = redetect()
+        return {"ok": True, "new": new, "detected": get_org().cfg.get("detected_agents", {})}
+
+    @r.post("/api/install/model", dependencies=guard)
+    async def install_model(body: ModelIn):
+        org = get_org()
+        model = body.model.strip()
+        if not inst.MODEL_NAME.match(model):
+            raise HTTPException(400, "That isn't a valid model name. Example: qwen2.5-coder:7b")
+        hosts = ollama_hosts(org)
+        if not hosts:
+            raise HTTPException(400, "Ollama is turned off in the configuration.")
+        host = next((h for h in hosts if h["name"] == body.host), None) if body.host else hosts[0]
+        if not host:
+            raise HTTPException(404, f"No Ollama machine named '{body.host}'.")
+        running = jobs.running("model", model)
+        if running and running.host == host["name"]:
+            return {"ok": True, "job": running.to_dict()}
+        job = jobs.new("model", model, f"Download {model} on {host['name']}", host=host["name"])
+        if org.cfg.get("mock_mode"):
+            jobs.spawn(inst.simulate(job))
+        else:
+            async def go():
+                await inst.pull_model(job, host["url"], model)
+                await org.compute.refresh()
+                if job.status == "done":
+                    org.agents_changed(f"Model {model} downloaded on {host['name']}. Local tiers that use it can run there now.")
+            jobs.spawn(go())
+        return {"ok": True, "job": job.to_dict()}
+
+    @r.post("/api/install/custom_agent", dependencies=guard)
+    async def add_agent(body: AgentIn):
+        org = get_org()
+        builtin = set(DEFAULTS["tiers"]) | set(DEFAULTS["cli_agents"]) | set(inst.CATALOG)
+        try:
+            spec = inst.normalize_agent(body.name.strip(), body.model_dump() if hasattr(body, "model_dump") else body.dict(), builtin)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        name = body.name.strip()
+        trial = copy.deepcopy(org.cfg)
+        inst.merge_custom_agents(trial, {**trial.get("custom_agents", {}), name: spec})
+        try:
+            validate(trial)
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        path = inst.custom_agents_path(org.cfg)
+        agents = inst.read_custom_agents(path)
+        agents[name] = spec
+        inst.write_custom_agents(path, agents)
+        inst.merge_custom_agents(org.cfg, {**org.cfg.get("custom_agents", {}), name: spec})
+        found = bool(detect_agents(org.cfg).get(name))
+        org.agents_changed(f"New agent type added: {spec['label']} (tier {name})."
+                           + (" Managers can hire it now." if found else " It isn't installed yet."))
+        return {"ok": True, "name": name, "installed": found, "saved_to": str(path)}
+
+    @r.delete("/api/install/custom_agent/{name}", dependencies=guard)
+    async def remove_agent(name: str):
+        org = get_org()
+        if name not in (org.cfg.get("custom_agents") or {}):
+            raise HTTPException(404, f"'{name}' isn't an agent you added.")
+        staff = [a.name for a in org.agents.values() if a.alive and a.tier == name]
+        if staff:
+            return {"ok": False, "error": f"{len(staff)} staff use this tier ({', '.join(staff[:5])}). "
+                                          "Change their tier or fire them first."}
+        path = inst.custom_agents_path(org.cfg)
+        agents = inst.read_custom_agents(path)
+        agents.pop(name, None)
+        inst.write_custom_agents(path, agents)
+        inst.remove_custom_agent(org.cfg, name)
+        org.agents_changed(f"Agent type removed: {name}.")
+        return {"ok": True}
+
     return r
+
+
+def _has_model(have: set[str], model: str) -> bool:
+    return model in have or (":" not in model and f"{model}:latest" in have)
+
+
+def _last(jobs: "inst.Jobs", key: str) -> dict | None:
+    done = [j for j in jobs.items.values() if j.kind in ("agent", "setup") and j.target == key]
+    return max(done, key=lambda j: j.started).to_dict() if done else None
+
+
+async def _watch(job: "inst.Job", found, on_found, every: float = 3.0, limit_s: float = 1800) -> None:
+    """An installer running in its own window: wait until the program appears, then finish the job."""
+    waited = 0.0
+    while waited < limit_s:
+        await asyncio.sleep(every)
+        waited += every
+        inst.refresh_path()
+        if found():
+            on_found()
+            job.end(True, "Installed.")
+            return
+    job.end(False, "Didn't see it installed after 30 minutes. If the installer finished, restart Workforce.")

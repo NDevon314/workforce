@@ -73,6 +73,7 @@ function apply(ev) {
       }
       break;
     case "settings": S.settings = d; break;
+    case "config": S.config = d; break;
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
     case "lesson":

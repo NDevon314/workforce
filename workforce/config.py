@@ -113,6 +113,9 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
             cfg = _merge(cfg, yaml.safe_load(f) or {})
     if overrides:
         cfg = _merge(cfg, overrides)
+    # Agents added from the Setup page live in custom_agents.yaml next to the config.
+    from .installer import merge_custom_agents, read_custom_agents
+    merge_custom_agents(cfg, read_custom_agents(candidate.parent / "custom_agents.yaml"))
     cfg["mock_mode"] = bool(mock)
     if mock:
         # Demo mode: every employee runs on the scripted mock brain; no keys, GPU or network needed.
@@ -123,21 +126,26 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
             cfg["workspace_root"] = "./workspaces/demo"
         cfg["limits"]["stuck_after_s"] = cfg["mock"]["stuck_after_s"]
         cfg["limits"]["auto_replace_stuck"] = cfg["limits"].get("auto_replace_stuck", False)
-    # Detect installed local agent CLIs and offer them as worker tiers.
-    detected = {}
-    for name, spec in cfg.get("cli_agents", {}).items():
-        detected[name] = shutil.which(spec.get("bin", name)) if not mock else f"(demo) {spec.get('bin', name)}"
-        tiers_for = [t for t, tc in cfg["tiers"].items() if tc.get("agent") == name]
-        if spec.get("auto_enable") and detected[name]:
-            for t in tiers_for:
-                if t not in cfg["hiring"]["worker_tiers"]:
-                    cfg["hiring"]["worker_tiers"].append(t)
-    detected["claude_code"] = shutil.which(cfg["claude_code"].get("bin", "claude")) if not mock else "(demo) claude"
-    cfg["detected_agents"] = detected
+    detect_agents(cfg)
     cfg["workspace_root"] = _abs(cfg["workspace_root"])
     cfg["comfyui"]["workflows_dir"] = _abs(cfg["comfyui"]["workflows_dir"])
     validate(cfg)
     return cfg
+
+
+def detect_agents(cfg: dict) -> dict:
+    """Find installed local agent CLIs and offer them as worker tiers. Safe to call again after an install."""
+    mock = cfg.get("mock_mode")
+    detected = {}
+    for name, spec in cfg.get("cli_agents", {}).items():
+        detected[name] = shutil.which(spec.get("bin", name)) if not mock else f"(demo) {spec.get('bin', name)}"
+        if spec.get("auto_enable") and detected[name]:
+            for t, tc in cfg["tiers"].items():
+                if tc.get("agent") == name and t not in cfg["hiring"]["worker_tiers"]:
+                    cfg["hiring"]["worker_tiers"].append(t)
+    detected["claude_code"] = shutil.which(cfg["claude_code"].get("bin", "claude")) if not mock else "(demo) claude"
+    cfg["detected_agents"] = detected
+    return detected
 
 
 PAID = {"anthropic", "claude_code"}
