@@ -119,6 +119,9 @@ Leader tiers:
 {tier_table(org, h['leader_tiers'])}
 Worker tiers:
 {tier_table(org, h['worker_tiers'])}
+- Run independent work in parallel. When work splits into streams that don't depend on each other, assign every
+  stream that can start now in the same turn, each to a different person (hire if needed), instead of one task, waiting,
+  then the next. A stream waiting on the boss never holds up the streams that aren't.
 - Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
 - Review results before passing them up. If something falls short, send it back with specific feedback (a new assign_task).
