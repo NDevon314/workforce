@@ -1,0 +1,440 @@
+# Every feature, what it does
+
+A reference for everything you can see or use in Workforce, grouped by where it is on screen. Button names are
+written the way the dashboard shows them. For the mechanics behind them, see [How it works](how-it-works.md).
+
+- [Talking to agents: which way to use](#talking-to-agents-which-way-to-use)
+- [The numbers: health, busy, success, context, cost](#the-numbers-health-busy-success-context-cost)
+- [Header](#header)
+- [Org chart and cards](#org-chart-and-cards)
+- [Agent drawer](#agent-drawer)
+- [Right panel](#right-panel)
+- [Questions panel](#questions-panel)
+- [Tasks](#tasks)
+- [Insights](#insights)
+- [Files](#files)
+- [Playbook](#playbook)
+- [Import](#import)
+- [Setup](#setup)
+- [Business menu](#business-menu)
+- [Phone layout](#phone-layout)
+- [Tiers](#tiers)
+- [Behind the scenes](#behind-the-scenes)
+
+## Talking to agents: which way to use
+
+There are five ways to tell the company something. They differ in who gets it, how long it lasts, and whether it
+starts new work.
+
+| Way | Where | Who gets it | What happens | Use it for |
+|---|---|---|---|---|
+| **Directive** (to the Chief of Staff) | Directive box, default target | The Chief of Staff | It writes a clear brief (objective, deliverables, constraints, success criteria) and sends it to the CEO or the department that owns the work. Reports come back to you as plain summaries. | Any new piece of work. You don't need to write a good prompt. |
+| **Straight to** a top-level leader | Directive box target "Straight to → …" | A top-level leader, usually the CEO | Skips the Chief of Staff. The leader plans and delegates it. | When you've already written a clear brief. |
+| **Direct order** | Directive box target "Direct order → …", or **➜ Give directive** in a leader's drawer | Any leader below the top | Skips the chain of command. That leader's top executive gets an FYI so it isn't surprised. | Urgent work for one department. |
+| **Message** | **✉ Message** in the drawer | One agent | A one-off note. A leader reads it on its next turn (it's woken for it). A worker reads it at its next step; an idle worker reads it when its next task starts. Claude Code, OpenClaw and Hermes workers only see it when their next run starts. No task is created. | A correction or extra detail for work already under way. |
+| **Coaching notes** | **🎯 Coach** in the drawer | One agent, permanently | Standing instructions shown in every task or turn from now on. Saving replaces the previous notes (up to 2,500 characters). A replacement inherits them. The feed logs "coached". | Habits: "re-read the brief before starting", "name output files explicitly". |
+
+"Guidance" is the API's name for coaching notes (`POST /api/agents/{id}/guidance`). Leaders can coach their own
+reports with the `coach` tool, and do so after reviews and retrospectives.
+
+To add something every agent should know, add a lesson to the [Playbook](#playbook) instead.
+
+## The numbers: health, busy, success, context, cost
+
+Numbers refresh about every 4 seconds.
+
+**Health (0–100).** Each agent starts at 100 and loses points:
+
+| Cause | Points lost |
+|---|---|
+| Flagged stuck | 40 |
+| In error | 50 |
+| Failure rate (failed ÷ finished tasks) | rate × 50, so all failed = 50 |
+| Times stuck so far | 8 each, at most 30 |
+| More than 3 tasks queued | 10 |
+
+The score is kept between 0 and 100. Being held up by infrastructure (Ollama or ComfyUI down, the Claude rate limit)
+doesn't count as stuck or in error here. Bands: **75 and up** green (healthy), **50–74** amber (watch), **under 50** red
+(at risk).
+
+- **Department health** is the average health of the leader and everyone below them, minus 10 for each stuck member
+  (infrastructure waits excluded).
+- **Company health** is the average of all staff, minus 5 for each stuck agent.
+
+**Busy, or utilization (⚡).** Workforce checks every agent every 2 seconds. An agent counts as busy when it's thinking,
+acting, or blocked waiting for an answer or a resource. Busy % is the busy share of the last 10 minutes. "Lifetime"
+in the drawer is the same since Workforce started. A department's busy % is the average of its members.
+
+**Success (✓).** For an agent: tasks done ÷ (done + failed). For a department: the same over every task assigned to or
+by its members, including people since fired. Bands: **90% and up** green, **70–89%** amber, **under 70%** red, grey
+when nothing has finished yet. Tasks blocked by infrastructure don't count as failures.
+
+**Avg task (⏱).** Average time from a task being created to being done, over the agent's last 30 tasks.
+
+**Done/hr.** Tasks a department finished in the last 60 minutes.
+
+**Context bar.** A thin bar on the card: how full the agent's context window was on its latest model call, as input
+tokens ÷ the brain's window. Grey below 70%, amber from 70%, red from 90%. Hover for the exact numbers. OpenClaw and
+Hermes manage their own context, so they show none. See [Context watch](how-it-works.md#context-watch-and-restarts).
+
+**Tokens and cost.**
+- Tokens are input plus output tokens, counted for every brain, local or Claude.
+- "Claude today" counts only Claude tokens (API and subscription) since midnight.
+- The dollar figure is the Claude list price: what the API billed, or Claude Code's own estimate (`total_cost_usd`).
+  A Claude subscription isn't billed per token, so there it's only an estimate.
+- **Local share** (Insights) is the share of all tokens that ran on free tiers.
+
+## Header
+
+| Item | What it does |
+|---|---|
+| **demo mode** badge | Shown when Workforce runs with `--mock`: scripted brains, no keys or GPU needed. |
+| Business name **▾** | Opens the [Business menu](#business-menu). A red dot means another business has stuck agents or questions. |
+| **Staff** | Agents on the payroll now. |
+| **Working** | Agents thinking or acting right now. |
+| **Waiting** | Agents waiting for work, an answer or a resource (including GPU waits). |
+| **Stuck** | Agents flagged stuck. Red when above 0. |
+| **Fired** | Agents fired so far, listed under *Former staff* on the org chart. |
+| **Tokens** | All tokens used by all staff, past and present. |
+| **Claude Code $** | Shown once there's a cost: the summed list-price cost of all staff. |
+| **Questions for you N** | Red. Opens the [Questions panel](#questions-panel). |
+| **Claude today** | Claude tokens used today across all your businesses, with the cost. With a daily budget set it shows "used / budget" and a bar, and turns red once over. Click to set the budget (0 = unlimited). When the budget is reached, every business switches to Local. |
+| **Plan 5h N%** | Shown when Claude runs on your subscription. Your plan's 5-hour use, when it resets, the weekly %, and Workforce's own tokens in this 5-hour window. It turns red at your switch-to-Local % (90% if none is set) or when Claude refuses calls. Click to set the switch-to-Local % (0 = off). See [Brains and tokens](brains-and-tokens.md#saving-claude-tokens). |
+| **Auto / Local / Cloud ⚡** | Brain mode for this business. Auto: leaders pick free local brains when they're good enough, Claude when it matters. Local: every paid tier runs on its local fallback. Cloud: local tiers are upgraded to Claude for speed. See [Brain modes](brains-and-tokens.md#brain-modes-local-cloud-or-let-the-company-decide). |
+| **+ New division** | Hire a new top-level leader: a new division, or a new layer above your CEO (hire here, then **⇄ Move** the CEO under it). Fields: Title, Tier, Mandate / charter, First directive (optional). |
+| **⚙ Setup** | Opens [Setup](#setup). |
+| **⏻ Quit** | Saves everything, stops every business and closes Workforce. Agents carry on where they left off next time. |
+| **● live** | The connection to Workforce. "reconnecting…" means it's trying again every 1.5 seconds. |
+
+**Compute strip** (under the tabs, when GPU machines are configured): one chip per Ollama or ComfyUI machine. It shows
+the machine's name, kind, and "running/maximum busy" with the number queued. The dot is green when up and red when
+down. Hover for the address, GPU, free VRAM, models, and the last error. A **GPU** chip shows who holds a graphics card
+that Ollama and ComfyUI share (local models or an image job) and what's waiting. See
+[GPUs and images](gpu-and-images.md#ollama-and-comfyui-on-one-graphics-card).
+
+## Org chart and cards
+
+**Toolbar** (Org chart tab):
+- **Colour by**: what the card's colour stripe shows. Each mode has a legend above the chart:
+  - **Status** (default): blue thinking, green acting, amber waiting, purple blocked, grey idle, red error or stuck.
+  - **Health**: green 75+, amber 50–74, red under 50.
+  - **Utilization**: dark to bright blue for 0–100% busy in the last 10 minutes.
+  - **Success rate**: green 90%+, amber 70–89%, red under 70%, grey when nothing has finished.
+  - **Token cost**: dim to bright orange, relative to the agent who has used the most tokens.
+- **Actual size / Fit to width**: by default a wide chart shrinks (down to 50%) to fit beside the right panel, so
+  nobody is cut off; past that it scrolls sideways. **Actual size** shows it full size; **Fit to width** turns
+  shrinking back on. The choice is remembered on this device.
+- **Expand all**: opens every collapsed team and shows workers again.
+- **Hide workers / Show workers**: shows only leaders, to see the structure of a big company.
+
+**The chart.**
+- The Chief of Staff sits to the left with 📣 and "→ briefs the CEO".
+- Everyone else hangs under their boss, to any depth.
+- **▾** on a leader's card collapses their team; **▸ N hidden** opens it again.
+- A banner lists tasks that are unassigned and waiting for a manager.
+- **Former staff (N)** lists everyone fired: who fired them, why, and who replaced them. Click one to see their record.
+
+**A card**, top to bottom:
+1. Status dot, name, and the **tier chip** (hover for the tier's label and model). When brain mode changes what an agent
+   runs on, the chip shows it struck through with an arrow, for example ~~senior~~ → local.
+2. Title, and for leaders the number of direct reports.
+3. What they're doing now ("⏸ Paused" when paused), and **▸** their current task.
+4. A progress bar (workers, from their last progress report) and the context bar.
+5. **⚠** and the stuck reason, when stuck. Stuck cards pulse red.
+6. KPI chips: **♥** health, **⚡** busy %, **✓** success %, **⏱** average task time.
+7. Leaders only: a department line, "N staff · busy % · ok % · N open · N stuck", with a dot in the department's health
+   colour.
+8. Footer: turns (leaders) or steps (workers), tokens, ✓ tasks done and ✗ failed, and time since their last activity.
+
+Click a card to open the [Agent drawer](#agent-drawer).
+
+## Agent drawer
+
+Opens on the right when you click a card. Close it with **×** or Esc.
+
+**Buttons:**
+
+| Button | Who | What it does |
+|---|---|---|
+| **⏸ Pause / ▶ Resume** | Everyone | Pause holds the agent at its next step; on macOS and Linux a running Claude Code, OpenClaw or Hermes process is suspended too. Resume carries on. Their card shows "⏸ Paused". |
+| **↻ Retry** | Agents in error | Clears the error and the stuck flag, and tries again. |
+| **✉ Message** | Everyone | A one-off note. See [which way to use](#talking-to-agents-which-way-to-use). |
+| **➜ Give directive** | Leaders | A directive straight to this leader. Below the top, it's a direct order and their top executive is told. |
+| **+ Hire report** | Leaders | Hire under this leader: Kind (worker or leader), Title, Tier, Specialty / charter, First task (optional). Tiers that aren't installed are greyed out. |
+| **⧉ Insert layer above team** | Leaders | Puts a new leader between this leader and the reports you tick. Their open work moves under the new leader. |
+| **Budget** | Leaders | A token budget for this leader's whole team. When the team goes over it, the leader is alerted, the feed gets an alert, and hiring under them freezes. Blank = no budget. |
+| **⇧ Promote** | Workers with no open tasks | Makes them a leader with a new title and a leader tier. Leaders can't use the Claude Code tier. |
+| **🎯 Coach** | Everyone | Edit their coaching notes. See [which way to use](#talking-to-agents-which-way-to-use). |
+| **⇅ Change tier** | Everyone | Same person, notes and work on a different brain from their next turn or task. Free tiers save Claude tokens. Leaders get the same through `set_tier`, but can't switch someone "to avoid the GPU", or back and forth more than twice in 30 minutes. |
+| **⟳ Fresh context** | Workers | Stops their current run and gives them the same task again, starting from handoff notes instead of the long conversation. Not a firing: same person, tier and record. Leaders and the Chief of Staff can do the same with `restart_agent`. Refused while the agent is held up by infrastructure. |
+| **⇄ Move** | Everyone | Moves them, with their whole team, under another leader, or to the top level. Can't move someone under their own team. |
+| **♻ Fire & replace** | Everyone | Fires them and hires a replacement on the tier you pick. The replacement inherits their open work (with handoff notes), coaching notes, budget, and for leaders their notebook and team. |
+| **✕ Fire** | Everyone | Fires with no replacement. A leader's team moves up to their boss and their open work becomes unassigned. A worker's open tasks become unassigned for their manager. |
+
+**What's shown:**
+- **Brain**: the tier and model they actually run on, and the hired tier when a fallback or upgrade is in effect.
+  "Claude subscription via Claude Code" when there's no API key.
+- **Charter** (leaders) or **Specialty** (workers).
+- **Activity**: what they're doing, and how long ago.
+- **Record**: tasks done and failed, times stuck, and turns or steps.
+- **Context**: the context bar, tokens used of the window, times restarted, and "runaway: why" when flagged.
+- **Tokens**: in and out, cost, and the team budget.
+- **Hired**: when, by whom, and whom they replaced.
+- **Performance**: tiles for Health, Busy (10 min) with lifetime busy, Success, and Avg task. Leaders also get Dept
+  health, Dept busy, Dept success, and Open / per hr.
+- **Role**, and **Coaching notes from management** when set.
+- **Assignments** (leaders) or **Current & queued** (workers): open tasks with their briefs.
+- **Delegated, still open** (leaders): work they handed out and who has it.
+- **Notebook** (leaders): their memory between turns, written by themselves.
+- **Last turn** (leaders): their own summary of their last turn.
+- **Activity log**: every thought, tool call and system note, live.
+- **Task history**: their last 10 tasks with results.
+
+## Right panel
+
+**⇔ Wide** makes the panel wider. It's remembered on this device.
+
+**Directive box.**
+- Type what you want: a project, a process to run, an idea to explore. The box grows as you type.
+- The target menu picks who gets it (see [which way to use](#talking-to-agents-which-way-to-use)).
+- The button names them: "Send to Zoe". Ctrl+Enter (⌘+Enter on a Mac) sends.
+
+**Questions for you** (shown when any are open), newest first. Each card has:
+- who asked, how long ago, and the question id
+- the question in bold, then the details, folded to 3 lines (**Show more**)
+- pictures, when it's about images: thumbnails, and before/after pairs side by side. Approvals add "Look at these before
+  you answer". Click a picture for full size; page with ←/→ or a swipe; close with ×, Esc, a click outside, or Back.
+- **one-tap buttons** when the question lists options (A) … B) … or 1. … 2. …) or says Reply "approve all". The option
+  marked as recommended is highlighted.
+- an answer box. Enter sends, Shift+Enter adds a line.
+
+An answered or withdrawn question leaves the list.
+
+**Feed.** Everything that happens, newest first, one line each: time, who, and an icon for the kind.
+
+| Icon | Kind |
+|---|---|
+| ➤ | Your directive |
+| ✎ | A brief the Chief of Staff wrote |
+| ✓ | A report |
+| ? | A question |
+| ↶ | A withdrawn question, with the reason |
+| ! | An alert (stuck, budget, plan limit, infrastructure) |
+| 👤 | HR: hired, fired, moved, promoted, coached, tier changed |
+| ★ | A new lesson |
+| · | System notes |
+
+- Click a line to expand it.
+- Badges show whether a directive is still **open** or done (**✓**), **withdrawn** questions, and **🖼 N** pictures.
+- Filters: **All**, **Directives & reports**, **HR & alerts**.
+- The latest 250 items are shown.
+- Reports, alerts, questions and new lessons also pop up briefly in the corner.
+
+## Questions panel
+
+Click the red **Questions for you** in the header, or the number on the phone's **Talk** button. It shows only the
+open questions, on any tab, with the same cards and buttons. Answered cards drop out as you go. If another business
+has questions too, a link takes you there. Close it with **×**, Esc or Back.
+
+## Tasks
+
+A board with columns **Unassigned**, **Queued**, **In progress**, **Blocked (not their fault)**, **Done**, and
+**Failed / cancelled**.
+
+- Each card shows who assigned it to whom, how long ago, and "attempt N" when it has been handed on.
+- Blocked cards say what they're waiting on (Ollama, ComfyUI or the Claude limit). They're retried automatically and
+  don't count against the worker.
+- Click a card to see its brief, result and handoff notes.
+- **Cancel task** asks why, then stops the work.
+- Each column shows its 80 most recent tasks.
+
+## Insights
+
+**Tiles:**
+
+| Tile | Meaning |
+|---|---|
+| Company health | See [health](#the-numbers-health-busy-success-context-cost). |
+| Staff | Live staff, split into leaders and workers, plus the number fired. |
+| Busy (10 min) | Average busy % of all staff. |
+| Task success | Done ÷ finished, across the company. |
+| Open tasks | With the number of open directives. |
+| Stuck | Green at 0, red otherwise. |
+| Claude today | Tokens today and the share of the daily budget. Amber from 80%, red at 100%. |
+| Local share | Share of all tokens that ran on free tiers. Green at 50% or more. |
+
+**Below the tiles:**
+- **Departments**: one row per leader and everyone below them, in org chart order. Columns: Health, Staff (leaders /
+  workers), Busy, Success, Open, Done, Failed, Done/hr, Tokens (paid | local, as a split bar) and Stuck. Click a column
+  to sort, click again to reverse. Click a row to open that leader.
+- **Directives**: each directive with a progress bar. Progress is the tasks done out of all its tasks, including those
+  from briefs written for it; a closed directive is 100%. Each one shows the owner, its age, and "refined from your
+  request" when it's a Chief of Staff brief.
+- **Top performers**: the 8 agents with the most tasks done.
+- **Needs attention**: the 8 lowest health scores.
+- **Tiers**: staff, tokens, done, failed and success for each tier in use, marked paid or free.
+- **Brain advisor**: type what you want done and press **Ask**. It lists your capacity: GPU machines, installed agents,
+  and Claude by API key or subscription. Then it gives a local pick and a cloud pick for each kind of work, with
+  advice. **Tier readiness** lists which tiers can run now, and why not.
+
+## Files
+
+The business's workspace folder.
+
+- Click a folder to open it; the path at the top goes back.
+- Click a file to preview it: text, or images (ComfyUI output, for example).
+- Toolbar:
+  - **Upload** (or drop files onto the list)
+  - **New folder**, **New file**
+  - **Zip** (this folder as a zip)
+  - **Deleted**: items deleted in the last 30 days, with **Restore** and **Empty**
+  - **↻** to refresh
+- On a file:
+  - **Download**
+  - **Edit** (text files), then **Save** or **Cancel**
+  - **Rename**, **Move**, **Delete**
+  - **Show in folder**: opens File Explorer at the file; only on the PC running Workforce.
+- Each row has **⬇** download (a zip for folders), **✎** rename and **✕** delete.
+- Drag a file onto a folder to move it.
+
+## Playbook
+
+What the company has learned.
+
+- **Add a lesson**: a topic and the lesson, for everyone.
+- Lessons are grouped by topic, newest first, with who wrote them.
+- Workers add lessons when they finish a task, and leaders add them in reviews and retrospectives.
+- Before each task or turn, an agent gets the 8 lessons most related to its work.
+- The playbook is also saved as `PLAYBOOK.md` in the workspace.
+
+## Import
+
+Brings earlier work into the company.
+- Claude Code sessions (also those started in Nimbalyst): **Continue as a task**, **Lessons…**, **Copy transcript**,
+  **Start a business**.
+- Nimbalyst share links: **Preview**, then the same actions.
+- claude.ai exports: **Upload export**, then **Copy to workspace**, **Lessons…** or **Start a business**.
+
+**Lessons…** suggests lessons from your corrections in that session; tick them, then **Save to playbook**. Details in
+[Importing earlier work](importing.md).
+
+## Setup
+
+Open **⚙ Setup** in the header.
+
+1. **Claude API key.** Optional. Paste a key and **Save key**; it's stored in `~/.workforce/secrets.env`. Without one,
+   the Claude tiers use a signed-in Claude Code (your subscription), or run locally.
+2. **GPU machines.**
+   - **Found on this computer** lists the Ollama and ComfyUI already installed, with **Start Ollama**,
+     **Start ComfyUI** and **Scan again**.
+   - **Test as Ollama** and **Test as ComfyUI** check that another machine's address answers. To use it, add it under
+     `ollama.hosts` or `comfyui.hosts` in section 5 (see [GPUs and images](gpu-and-images.md)).
+3. **Agents and models.**
+   - **Install** or **Update** Ollama, Claude Code, OpenClaw and Hermes Agent with their official installers.
+   - **Run first-time setup** opens an agent's own setup.
+   - **Set up automatically**, **Set up now** or **Set up again** puts OpenClaw or Hermes on your local Ollama.
+   - **Download** Ollama models.
+   - **Add another agent program** turns any command-line agent into a worker tier; **Remove** deletes one you added.
+4. **Phone and remote access.**
+   - **Save password**, then **Turn on remote access**.
+   - **Allow through Windows Firewall**.
+   - **Sign out all devices**.
+   - See [Using Workforce from your phone](phone.md).
+5. **Advanced: configuration.** Edit `config.yaml`: **Validate** checks it; **Validate & save** saves it. Changes apply
+   after a restart.
+
+## Business menu
+
+Click the business name at the top left.
+
+- Every business is listed with "N working", "N stuck", "N ?" (questions) and its staff count. Click one to switch.
+- **+ New business**: a separate company with its own CEO, Chief of Staff, staff and folder. The optional "What should
+  it do?" goes to its Chief of Staff as its first directive.
+- **Rename**.
+- **Archive** stops its staff and keeps its files; **Restore** brings it back from the *Archived* list.
+
+All businesses keep running while you look at another, and share your GPUs, the Claude daily budget, installed agents
+and settings. See [Running several businesses](how-it-works.md#running-several-businesses).
+
+## Phone layout
+
+On a narrow screen the dashboard switches to a phone layout with a bottom bar:
+
+- **Org**, **Tasks**, **Files**.
+- **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
+  [Questions panel](#questions-panel).
+- **More**: Insights, Playbook, Import, Setup, **Sign out of this device** (other devices only) and **Quit Workforce**.
+  Brain mode, the Claude budget and **+ New division** are in the header while More is open.
+
+Over https (for example Tailscale's https address) it can be added to the home screen as an app. See
+[Using Workforce from your phone](phone.md).
+
+## Tiers
+
+A tier is a job grade: it decides which brain an agent uses. You pick it when hiring, and can change it with
+**⇅ Change tier**.
+
+| Tier | Brain (default) | Cost | In Local mode | In Cloud mode |
+|---|---|---|---|---|
+| `executive` | Claude Opus | paid | `local_lead` | — |
+| `manager` | Claude Sonnet | paid | `local_lead` | — |
+| `local_lead` | Ollama `qwen2.5:32b` | free | — | `manager` |
+| `senior` | Claude Sonnet | paid | `hermes`, then `local` | — |
+| `junior` | Claude Haiku | paid | `local` | — |
+| `local` | Ollama `qwen2.5-coder:14b` | free | — | `junior` |
+| `coder` | Claude Code (Sonnet) | paid | `openclaw`, then `hermes`, then `local` | — |
+| `openclaw` | OpenClaw on Ollama | free | — | `coder`, then `senior` |
+| `hermes` | Hermes Agent on Ollama | free | — | `senior` |
+
+In Local mode a paid tier uses the first fallback that's installed. Leader tiers are `executive` (top level only),
+`manager` and `local_lead`; the rest are worker tiers. You can change all of this in `config.yaml`. See
+[Brains and tokens](brains-and-tokens.md).
+
+## Behind the scenes
+
+These work without a button.
+
+- **Chief of Staff.** Turns your requests into briefs, and the CEO's reports into plain summaries. It asks you one short
+  question only when the answer would change the outcome, and withdraws questions that events have settled. It also
+  watches context use (below). Turn it off with `comms.enabled: false`.
+- **Stuck detection.** An agent is flagged stuck when it does any of these:
+  - shows no activity for `limits.stuck_after_s` (180 seconds; 900 for OpenClaw and Hermes)
+  - repeats the same tool call `limits.repeat_call_limit` (3) times in a row
+  - keeps getting provider errors
+  - hits its step cap: 60 steps per task, 25 per leader turn
+
+  Its leader is alerted and decides what to do. With `auto_replace_stuck: true`, Workforce replaces stuck agents
+  itself. See [Supervision](how-it-works.md#supervision).
+- **Stall detection.** A leader that ends its turn with an open directive while nothing is moving is woken again, up to
+  2 times, then flagged stuck. A company-wide check wakes the owner of an idle directive after 5 minutes. See
+  [Stalls](how-it-works.md#stalls).
+- **Infrastructure blocking.** When the failure is Ollama, ComfyUI, the GPU or the Claude rate limit, the task is marked
+  blocked, not failed. It's retried when the service is back, and it isn't held against the worker. Leaders can't fire
+  someone for it. See [Infrastructure isn't the worker's fault](how-it-works.md#infrastructure-isnt-the-workers-fault).
+- **GPU scheduler.** When Ollama and ComfyUI share a graphics card, local models and image jobs take turns. Image jobs
+  run in batches of up to 3. See [GPUs and images](gpu-and-images.md#ollama-and-comfyui-on-one-graphics-card).
+- **Context watch.** The Chief of Staff is alerted at 70% context or when an agent looks like a runaway:
+  - 40 model calls without a progress report
+  - 5 times the usual task's tokens
+
+  At 90%, Workforce restarts the worker with a fresh context itself, at most twice per task. See
+  [Context watch and restarts](how-it-works.md#context-watch-and-restarts).
+- **Plan meter and budgets.**
+  - The daily token budget and the plan's switch-to-Local % move every business to Local mode when reached.
+  - They don't switch back on their own: press **Auto**.
+  - A Claude call that keeps failing runs that step on the local fallback (`limits.fallback_on_error`).
+- **Questions from workers.** `ask_manager` waits up to 15 minutes (`limits.question_timeout_s`) for an answer, then the
+  worker carries on with its best judgment.
+- **Performance reviews.** After every 8 finished tasks (done or failed) by a leader's direct reports, the leader gets a
+  scorecard: each person's tasks, success rate, times stuck and tokens per task. It comes with suggestions:
+  - coach anyone failing half their tasks or more
+  - try a free tier for reliable people on a paid one
+  - simplify the work, or move to a stronger tier, anyone stuck twice or more
+- **Retrospectives.** When a directive is delivered, its leader records 1–3 lessons, coaches or re-tiers people whose
+  work fell short, and restructures if the org got in the way.
+- **Saving and resuming.** State is saved every few seconds and on Quit. After a restart, interrupted tasks are queued
+  again with handoff notes.
+- **Keep awake.** While Workforce runs, the computer doesn't go to sleep (the screen still can). Set
+  `keep_awake: false` to turn this off.
+- **Secret redaction.** Anything that looks like a key is replaced with `[REDACTED]` in logs, the feed, the playbook,
+  saved state and files agents write. See [Security](security.md).

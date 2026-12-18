@@ -4,6 +4,7 @@ The [main README](../README.md) gets you started. These pages have the detail.
 
 | Page | What's in it |
 |---|---|
+| [Every feature, what it does](features.md) | Every button, panel and number in the dashboard: health, busy, success, context, cost; messages vs directives vs coaching; the drawer's HR actions; tiers; what runs behind the scenes |
 | [How it works](how-it-works.md) | Leaders and workers, questions and pictures, supervision, stalls, firing, infrastructure failures, budgets, the Chief of Staff, several businesses, internet research, self-improvement |
 | [Brains and tokens](brains-and-tokens.md) | Brain modes (Auto, Local, Cloud), Claude through your subscription instead of an API key, the brain advisor, saving Claude tokens, the plan meter |
 | [GPUs and images](gpu-and-images.md) | Adding a second GPU machine, Ollama and ComfyUI sharing one card, image models, LoRAs and samplers |

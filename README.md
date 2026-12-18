@@ -99,6 +99,8 @@ Or edit it in **⚙ Setup**, which checks it before saving. The settings people 
 
 ## Features and docs
 
+**[Every feature explained →](docs/features.md)**: every button, number and setting in the dashboard, and what it does.
+
 | Topic | Page |
 |---|---|
 | Leaders, workers, supervision, stalls, firing, infrastructure failures, budgets, the Chief of Staff, several businesses, self-improvement | [How it works](docs/how-it-works.md) |
