@@ -211,6 +211,27 @@ def _model_match(want: str, have: list[str]) -> bool:
     return any(h == want or h == w for h in have)
 
 
+def _reload_note() -> str:     # looked up each time, so a test's private home is used
+    return os.path.join(os.path.expanduser("~"), ".workforce", "gpu_reload_failed.json")
+
+
+def _reload_failed_recently(now: float, within_s: float = 86400) -> bool:
+    try:
+        with open(_reload_note(), encoding="utf-8") as f:
+            return now - float(__import__("json").load(f).get("ts", 0)) < within_s
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _remember_reload_failed(now: float) -> None:
+    try:
+        os.makedirs(os.path.dirname(_reload_note()), exist_ok=True)
+        with open(_reload_note(), "w", encoding="utf-8") as f:
+            __import__("json").dump({"ts": now}, f)
+    except OSError:
+        pass
+
+
 class ComputePool:
     def __init__(self, cfg: dict, on_change=None):
         self.cfg = cfg
@@ -697,9 +718,15 @@ class ComputePool:
             return
         if not was:
             self.on_change()
+        if not g.host_reload_tried and _reload_failed_recently(now):
+            # A reload already failed to fix this on this computer in the last day (before a restart): don't reload
+            # again, and don't post the same alerts after every restart.
+            g.host_reload_tried, g.host_reported, g.host_reload_ts = True, 2, now
+            return
         if g.host_reload_tried:
             if g.host_reported < 2 and now - g.host_reload_ts > 120:
                 g.host_reported = 2
+                _remember_reload_failed(now)
                 self._alert(f"Ollama's model on GPU {g.key} is still mostly in shared system RAM after a reload "
                             f"({ded:.1f} GB in VRAM, {shared:.1f} GB in system RAM), so reloading doesn't fix it on this "
                             f"computer. It runs slower and fills RAM. See docs/gpu-and-images.md, \"Model in system RAM\".")

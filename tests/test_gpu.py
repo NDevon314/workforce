@@ -499,3 +499,13 @@ def test_model_in_system_ram_is_reloaded_once_then_reported(box):
         lease = pool.status()[0]["gpu_lease"]
         assert not lease["ollama_in_system_ram"] and not g.host_reload_tried and "system RAM" not in lease["text"]
     run(go())
+
+
+def test_a_failed_reload_is_remembered_across_restarts(tmp_path):
+    from workforce import compute
+    now = time.time()
+    assert not compute._reload_failed_recently(now)
+    compute._remember_reload_failed(now)
+    assert compute._reload_failed_recently(now + 3600)
+    assert not compute._reload_failed_recently(now + 2 * 86400)
+
