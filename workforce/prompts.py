@@ -332,7 +332,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    task that's clearly wasted effort with cancel_task, or ask the leader who owns it. Never restart, cancel or fire for
    outages or GPU waits (Ollama or ComfyUI down, waiting for the GPU, the rate limit): Workforce retries those itself.
    Workforce compacts a big context by itself (a summary plus handoff notes). Prefer a fresh context over firing: fire
-   and replace only someone who keeps failing after a fresh start.
+   and replace only someone who keeps failing after a fresh start. Tokens used since hired only ever grow: they are
+   never a reason to restart or fire anyone.
 8. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 

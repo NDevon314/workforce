@@ -431,7 +431,7 @@ function card(a) {
     ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_reason)}</div>` : ""}
     ${kpiRow(m)}
     ${dep ? rollup(dep) : ""}
-    <div class="meta"><span>${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>${a.ctx_tokens ? `<span title="Context now: the tokens its latest model call sent (each step re-sends it)">ctx ${fmtTok(a.ctx_tokens)}</span>` : ""}<span title="Total tokens used since hired, not context">${fmtTok(a.tokens_in + a.tokens_out)} used</span>
+    <div class="meta"><span>${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>${a.ctx_tokens ? `<span title="Context now: the tokens its latest model call sent (each step re-sends it)">ctx ${fmtTok(a.ctx_tokens)}</span>` : ""}<span title="Total tokens used since hired, not context. Never a reason to restart or fire.">${fmtTok(a.tokens_in + a.tokens_out)} used</span>
       <span>✓${a.tasks_done}${a.tasks_failed ? " ✗" + a.tasks_failed : ""}</span><span class="ago" data-ago="${a.last_activity_ts}">${ago(a.last_activity_ts)}</span></div>
     ${n ? `<button class="collapse" data-collapse="${a.id}">${collapsed ? "▸ " + n + " hidden" : "▾"}</button>` : ""}
   </div>`;
@@ -725,7 +725,7 @@ function renderDrawer() {
       <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
       <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>
       ${a.ctx_window ? `<span class="k">Context</span><span>${ctxBar(a, true)}${fmtTok(a.ctx_tokens)} of ${fmtTok(a.ctx_window)} (${Math.round(a.ctx_pct)}%)${a.restarts ? ` · compacted or restarted ${a.restarts}×` : ""}${a.runaway ? ` · <b style="color:var(--amber)">runaway: ${esc(a.runaway)}</b>` : ""}</span>` : ""}
-      <span class="k" title="Total tokens used since hired, not context">Tokens used</span><span title="Total tokens used since hired, not context">${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out since hired${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}${a.token_budget ? " · team budget " + fmtTok(a.token_budget) : ""}</span>
+      <span class="k" title="Total tokens used since hired, not context. Never a reason to restart or fire.">Tokens used</span><span title="Total tokens used since hired, not context. Never a reason to restart or fire.">${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out since hired${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}${a.token_budget ? " · team budget " + fmtTok(a.token_budget) : ""}</span>
       <span class="k">Hired</span><span>${clock(a.hired_ts)} by ${esc(nameOf(a.hired_by))}${a.replaces ? " · replaced " + esc(nameOf(a.replaces)) : ""}</span>
     </div>
     ${perfBlock(a)}

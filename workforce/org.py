@@ -305,7 +305,7 @@ class Org:
             if k.queue:
                 bits.append(f"queued: {len(k.queue)}")
             blocked = f", blocked by infrastructure {k.tasks_blocked}x (not their fault)" if k.tasks_blocked else ""
-            bits.append(f"done {k.tasks_done}/failed {k.tasks_failed}, stuck {k.times_stuck}x{blocked}, {(k.tokens_in + k.tokens_out) // 1000}k tok")
+            bits.append(f"done {k.tasks_done}/failed {k.tasks_failed}, stuck {k.times_stuck}x{blocked}, {(k.tokens_in + k.tokens_out) // 1000}k tok used since hired (not context)")
             lines.append(" | ".join(bits))
             if k.kind == "leader":
                 sub = self.render_subtree(k.id, indent + 1)

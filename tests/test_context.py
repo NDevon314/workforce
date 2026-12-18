@@ -276,3 +276,16 @@ def test_leader_notebook_and_briefing_stay_bounded(tmp_path):
         assert "4 older events, shortened" in text and "report 8" in text and "z" * 3100 not in text
         await org.stop()
     run(go())
+
+
+def test_lifetime_tokens_never_trigger_anything(tmp_path):
+    async def go():
+        org, ceo, w, t = await _org(tmp_path)
+        _alerts(org)
+        w.tokens_in, w.tokens_out = 4_200_000, 300_000       # a long career, small live context
+        org.note_model_call(w, 3_000, "local")
+        await asyncio.sleep(0.05)
+        assert not _alerts(org) and t.restarts == 0 and not w.runaway
+        assert "used since hired (not context)" in org.render_subtree(ceo.id)
+        await org.stop()
+    run(go())

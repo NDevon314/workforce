@@ -177,7 +177,8 @@ model worse, and spends Claude usage. Workforce watches it, by percentage and by
    to turn that check off.
 
 On a card, **ctx 61K** is the context now; **2.8M used** is every token the agent has used since it was hired (hover
-for that). The second only grows, and isn't a sign of a big context.
+for that). The second only grows, and isn't a sign of a big context. There's no cap on it: lifetime totals are never a
+reason to restart, compact or fire anyone. Only the live context (`ctx`) is capped.
 
 ## Running several businesses
 
