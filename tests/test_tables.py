@@ -491,7 +491,8 @@ def test_private_values_are_kept_outside_the_workspace(tmp_path):
         assert SECRET_EMAIL not in _files_text(org.root), "no file in the workspace has the private value"
         pf = tables.private_dir(org) / "orders.json"
         assert pf.exists() and not pf.is_relative_to(org.root.resolve())
-        assert json.loads(pf.read_text(encoding="utf-8"))[ann["id"]] == {"email": SECRET_EMAIL}
+        email_id = tables.get_column(t, "email")["id"]
+        assert json.loads(pf.read_text(encoding="utf-8"))[ann["id"]] == {email_id: SECRET_EMAIL}, "keyed by column id"
         assert tables.Store(org.meta, tables.private_dir(org)).tables["orders"]["rows"][0]["values"]["email"] == SECRET_EMAIL
         # Not private any more: the value moves into the table file; private again: back out.
         tables.edit_column(org, "orders", "email", private=False)
@@ -731,5 +732,152 @@ def test_delete_and_save_take_locks_in_one_order(tmp_path):
         tables.delete(org, "a")
         th.join(5)
         assert not th.is_alive() and done == ["add"], "no deadlock"
+        await org.stop()
+    run(go())
+
+
+# ------------------------------------------------------------------ second review
+HUGE = ["1e1000000", "1e5000", "-1e5000", "NaN", "nan", "inf", "-Infinity", "1e-5000"]
+
+
+def test_huge_exponents_and_nan_are_refused_quickly(tmp_path):
+    import time as _time
+
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Clerk", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[w.id].pause()
+        tables.create(org, "m", "x:number, label")
+        t0 = _time.monotonic()
+        for bad in HUGE:
+            with pytest.raises(OrgError, match="isn't a number we can store"):
+                tables.coerce({"name": "x", "type": "number"}, bad)
+            with pytest.raises(ToolError, match="isn't a number we can store"):
+                await _call(org, w, "table_add_row", {"table": "m", "fields": {"x": bad}})
+            with pytest.raises(OrgError, match="isn't a number we can store"):
+                tables.query(org, "m", f"x>{bad}")
+        for bad in (float("inf"), float("nan"), 1e300, 10 ** 200):
+            with pytest.raises(OrgError, match="isn't a number we can store"):
+                tables.coerce({"name": "x", "type": "number"}, bad)
+        p = tables.import_preview(org, "fromcsv", "x,y\n1e1000000,1\n1e5000,2\nNaN,3\n")
+        assert {c["name"]: c["type"] for c in p["columns"]} == {"x": "text", "y": "number"}
+        p = tables.import_preview(org, "m", "x\n1e1000000\n5\n")
+        assert p["count"] == 1 and p["error_count"] == 1 and "number we can store" in p["errors"][0]["error"]
+        assert _time.monotonic() - t0 < 5, "no multi-second stall"
+        assert tables.get(org, "m")["rows"] == []
+        await org.stop()
+    run(go())
+
+
+def test_api_refuses_huge_numbers_with_400(tmp_path):
+    from workforce.server import create_app
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        assert c.post("/api/tables", json={"name": "m", "columns": "x:number"}).status_code == 200
+        for body in ['{"fields": {"x": "1e1000000"}}', '{"fields": {"x": "1e5000"}}', '{"fields": {"x": "NaN"}}',
+                     '{"fields": {"x": 1e400}}', '{"fields": {"x": Infinity}}', '{"fields": {"x": ' + "9" * 200 + "}}"]:
+            r = c.post("/api/tables/m/rows", content=body, headers={"Content-Type": "application/json"})
+            assert r.status_code in (400, 422), (body[:40], r.status_code, r.text[:200])
+        assert c.post("/api/tables/import/preview", json={"table": "new", "csv": "x\n1e1000000\n"}).status_code == 200
+        assert c.get("/api/tables/m").json()["rows"] == 0
+
+
+def _fail_table_writes(monkeypatch, slug, also_private_after=None):
+    """_write_atomic that fails for the table file (and, optionally, for the private file after N good writes)."""
+    real = tables._write_atomic
+    seen = {"private": 0}
+
+    def fake(path, text, what):
+        if path.name == f"{slug}.json" and path.parent.name == "tables":
+            raise tables.SaveError("Couldn't save table: disk full")
+        if also_private_after is not None and path.parent.name != "tables":
+            seen["private"] += 1
+            if seen["private"] > also_private_after:
+                raise tables.SaveError("Couldn't save the private file: disk full")
+        return real(path, text, what)
+    monkeypatch.setattr(tables, "_write_atomic", fake)
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_failed_table_writes_never_lose_private_values(tmp_path, monkeypatch, rollback_fails):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        t, (ann, bob, _) = _orders(org)
+        tables.update_row(org, "orders", bob["id"], {"email": "bob.private@example.com"})
+
+        def reload():
+            return tables.Store(org.meta, tables.private_dir(org)).tables["orders"]
+
+        def emails(tt):
+            return {r["id"]: r["values"].get("email") for r in tt["rows"]}
+        want = emails(t)
+        changes = [lambda: tables.delete_row(org, "orders", ann["id"]),
+                   lambda: tables.edit_column(org, "orders", "email", private=False),
+                   lambda: tables.edit_column(org, "orders", "email", name="contact"),
+                   lambda: tables.update_row(org, "orders", bob["id"], {"email": "bob.newer@example.com"})]
+        for change in changes:
+            with monkeypatch.context() as m:
+                _fail_table_writes(m, "orders", also_private_after=1 if rollback_fails else None)
+                with pytest.raises(tables.SaveError):
+                    change()
+            assert emails(t) == want, "memory is rolled back"
+            got = emails(reload())
+            assert all(got[k] in (v, "bob.newer@example.com") for k, v in want.items()), got
+            assert got[ann["id"]] == SECRET_EMAIL, "no value is lost"
+        # Renaming works and keeps the values: they're keyed by the column's id.
+        tables.edit_column(org, "orders", "email", name="contact")
+        assert {r["id"]: r["values"].get("contact") for r in reload()["rows"]}[ann["id"]] == SECRET_EMAIL
+        assert SECRET_EMAIL not in (org.meta / "tables" / "orders.json").read_text(encoding="utf-8")
+        await org.stop()
+    run(go())
+
+
+def test_old_files_with_plain_private_values_are_migrated(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        d = org.meta / "tables"
+        (d / "deleted").mkdir(parents=True)
+        old = {"name": "crm", "columns": [{"name": "who", "type": "text"}, {"name": "email", "type": "text", "private": True},
+                                          {"name": "phone", "type": "text", "private": True}],
+               "rows": [{"id": "rw_a1", "values": {"who": "Ann", "email": "ann.plain@example.com", "phone": "(private)"}},
+                        {"id": "rw_b2", "values": {"who": "Bob", "email": "(private)", "phone": "(private)"}}]}
+        (d / "crm.json").write_text(json.dumps(old), encoding="utf-8")
+        priv = tables.private_dir(org)
+        priv.mkdir(parents=True)
+        # An older private file keyed by column name.
+        (priv / "crm.json").write_text(json.dumps({"rw_b2": {"email": "bob.byname@example.com", "phone": "555"}}),
+                                       encoding="utf-8")
+        (d / "deleted" / "gone-1.json").write_text(json.dumps({**old, "name": "gone"}), encoding="utf-8")
+        t = tables.Store(org.meta, priv).tables["crm"]
+        vals = {r["id"]: r["values"] for r in t["rows"]}
+        assert vals["rw_a1"]["email"] == "ann.plain@example.com" and vals["rw_b2"]["email"] == "bob.byname@example.com"
+        assert vals["rw_b2"]["phone"] == "555" and "phone" not in vals["rw_a1"], "the placeholder isn't a value"
+        workspace = _files_text(org.root)
+        assert "ann.plain" not in workspace and "bob.byname" not in workspace, "plain values left the workspace"
+        saved = json.loads((priv / "crm.json").read_text(encoding="utf-8"))
+        ids = {c["name"]: c["id"] for c in t["columns"]}
+        assert saved["rw_b2"] == {ids["email"]: "bob.byname@example.com", ids["phone"]: "555"}, "now keyed by id"
+        assert "ann.plain" in (priv / "deleted" / "gone-1.json").read_text(encoding="utf-8")
+        again = tables.Store(org.meta, priv).tables["crm"]
+        assert {r["id"]: r["values"] for r in again["rows"]} == vals and again["columns"] == t["columns"]
+        await org.stop()
+    run(go())
+
+
+def test_private_values_never_echoed_and_logs_fail_closed(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        tables.create(org, "staff", "name, salary:number:private, level:choice(a|b):private")
+        for fields in ({"salary": "lots-secret-99"}, {"level": "zz-secret"}):
+            with pytest.raises(OrgError) as e:
+                tables.add_row(org, "staff", fields)
+            assert "secret" not in str(e.value) and "Invalid value for" in str(e.value)
+        assert "a, b" in str(pytest.raises(OrgError, tables.add_row, org, "staff", {"level": "zz-secret"}).value)
+        masked = tables.log_args(org, "table_add_row", {"table": "nope", "fields": {"salary": "123", "x": "y"}})
+        assert masked["fields"] == {"salary": tables.MASK, "x": tables.MASK}, "unknown table: every field masked"
+        masked = tables.log_args(org, "table_add_row", {"table": "staff", "fields": {"name": "Ann", "salary": 5,
+                                                                                    "typo": "z"}})
+        assert masked["fields"] == {"name": "Ann", "salary": tables.MASK, "typo": tables.MASK}
+        with pytest.raises(OrgError, match="quote a value"):
+            tables.query(org, "staff", "name=Smith and Jones")
         await org.stop()
     run(go())

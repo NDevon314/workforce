@@ -277,8 +277,10 @@ cells that are set, numbers as numbers, dates as `YYYY-MM-DD` and yes/no as bool
 Errors: 404 for an unknown table, row or column; 400 for a bad value, a duplicate name or a cap (50 tables, 5,000 rows
 per table, 30 columns, 2,000 characters per cell); 503 when the change couldn't be saved to disk (it was undone).
 Column names can't contain `/` (it would split the URL path) or `= < > ! ~ , ; : | ( ) "`. A number cell is a JSON
-number, or a string of digits when a float would lose some (`"12345678901234567890"`). Private columns' values are
-stored in `~/.workforce/private/<business>/<slug>.json`, not in the workspace. Changes arrive on `/ws` as `tables` events (`{table, rows,
+number, or a string of digits when a float would lose some (`"12345678901234567890"`); at most 50 digits either side
+of the point, and not NaN or infinity (400). A column also has an `id` (`cl_...`) that stays the same when it's
+renamed. Private columns' values are stored in `~/.workforce/private/<business>/<slug>.json`, keyed by row id and
+column id, not in the workspace; an error about a private column's value never repeats the value. Changes arrive on `/ws` as `tables` events (`{table, rows,
 count}`: the slug and row count only, never a value). Every change is in the audit log as `table_*` actions, with
 private values written as `(private)`.
 

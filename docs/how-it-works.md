@@ -494,13 +494,25 @@ Business records (orders, leads, a page manifest) live in tables instead of mark
 ([dashboard](features.md#tables)).
 
 - **Storage.** Each table is one JSON file, `.workforce/tables/<slug>.json`, kept out of `state.json` (which is
-  rewritten often). Private columns' values go to `~/.workforce/private/<business>/<slug>.json` instead (the table
-  file keeps `(private)` in their place). Every change rewrites those files through a temporary file and
-  `os.replace`, under a lock per table, so a crash never leaves half a file; if the write fails the change is undone
-  in memory too, and the API answers 503. Tables are read from disk once, when the business first needs them.
+  rewritten often). Private columns' values go to `~/.workforce/private/<business>/<slug>.json` instead, keyed by row
+  id and the column's id (so renaming a column can't orphan them); the table file keeps `(private)` in their place.
+  Every file is written through a temporary file and `os.replace`, under a lock per table. A save writes three times
+  so no private value is lost however it fails: the private file with the old and new values together, then the
+  table file, then the private file with only the new values. If the table file can't be written, the private file
+  is put back, the change is undone in memory too, and the API answers 503. Tables are read from disk once, when the
+  business first needs them.
+- **Older files.** A table file whose private column still holds a real value (from an older build, or edited by
+  hand) is fixed on load: the value moves to the private file and the table file is saved again with the
+  placeholder. Private files keyed by column name are re-keyed by column id. Deleted tables in
+  `.workforce/tables/deleted/` are scrubbed the same way when the business starts; their private values move to
+  `~/.workforce/private/<business>/deleted/`.
 - **Numbers** are stored without losing digits: an integer, a decimal that a float holds exactly, or else the digits
   themselves (a 19-digit order number, `0.12345678901234567891`), still compared and sorted as numbers. A comma is
   read only as a thousands separator between groups of three digits; `1,5` is refused with "use a dot for decimals".
+  A number may have at most 50 digits either side of the point (`1e1000000` would take seconds to expand); that,
+  NaN and infinity are refused as "not a number we can store", before any work is done on them.
+- **Errors on private columns** never repeat the value ("Invalid value for salary (a private column, so the value
+  isn't shown). Expected a number…"): errors reach agents, their logs and the dashboard.
 - **Rows.** A row is `{id, values, created_ts, updated_ts, created_by, updated_by}`. Every value is checked against
   its column's type when it's written; a bad one is refused with a message that says what's wrong and how to write it
   (`price is a number column: 'cheap' isn't a number.`). Caps: 50 tables, 5,000 rows each, 30 columns, 2,000
@@ -511,12 +523,14 @@ Business records (orders, leads, a page manifest) live in tables instead of mark
   for nothing. Once tables exist, every leader's briefing gets one line with their names and row counts.
 - **Queries.** `table_query` takes filters (`col=value`, `!=`, `>`, `>=`, `<`, `<=`, `~` for "contains"; numbers
   and dates compare as numbers and dates, text ignores case; `col=` finds empty cells; separated by `,`, `;` or
-  ` and `, except inside a quoted value such as `customer="Smith, Jones"` or a number such as `price>1,000`), a sort (`-col` for descending;
+  ` and `, except inside a quoted value such as `customer="Smith, Jones"` or a number such as `price>1,000`; an
+  unquoted `name=Smith and Jones` is split, and the error says to quote it), a sort (`-col` for descending;
   empty cells always last) and a limit of at most 50 rows. The answer is a compact text table, each cell cut to 60
   characters and the whole thing to about 4,000, so it fits beside a 16k-context local model's briefing.
 - **Private columns.** A column marked private is masked as `(private)` for workers, who also can't filter or sort by
   it; leaders see it. Private values are never written to the feed, the audit log (`(private)` stands in), the agents'
-  activity logs (a `table_add_row` or `table_update_row` call is logged with private fields masked, and a leader's
+  activity logs (a `table_add_row` or `table_update_row` call is logged with private fields masked, and with every
+  field masked when the table or a column can't be found, and a leader's
   table results are logged masked too, so they don't reach `state.json` or handoff notes), `events.jsonl` (dashboard
   events name the table and its row count, nothing else) or company search, which reads only the other columns. A
   row's name in the audit log comes from its first non-private value. Claude Code workers started in the workspace get

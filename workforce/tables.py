@@ -127,6 +127,11 @@ def _write_atomic(path: Path, text: str, what: str) -> None:
 class Store:
     """The tables of one business, loaded from disk once and kept in memory. Changes are saved file by file.
 
+    Private values: {row id: {column id: value}} in their own file outside the workspace (keyed by the column's id,
+    so renaming a column can't orphan them). Saving writes three times so a crash or a failed write never loses one:
+    the private file as the union of what's on disk and the new values, then the table file, then the private file
+    pruned to the new values. If the table file can't be written, the private file is put back as it was.
+
     Locks, always taken in this order: `lock` (creating or deleting a table), then a table's own lock (any change to
     it, and its save). `_guard` only protects the dict of table locks and is never held while taking another."""
 
@@ -134,6 +139,7 @@ class Store:
         self.dir = Path(meta) / DIR
         self.private = Path(private) if private else None   # None: private values stay in memory only (tests)
         self.tables: dict[str, dict] = {}            # slug -> table
+        self.on_disk: dict[str, dict] = {}           # slug -> the private file's content as last read or written
         self.lock = threading.RLock()
         self._guard = threading.Lock()
         self._locks: dict[str, threading.RLock] = {}
@@ -143,8 +149,18 @@ class Store:
     def _private_file(self, slug: str) -> Path | None:
         return self.private / f"{slug}.json" if self.private else None
 
+    @staticmethod
+    def _read_json(path: Path | None) -> dict:
+        if not path or not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
     def load(self) -> None:
-        self.tables = {}
+        self.tables, self.on_disk = {}, {}
         if not self.dir.is_dir():
             return
         for p in sorted(self.dir.glob("*.json")):
@@ -157,43 +173,103 @@ class Store:
             t = normalize(raw, p.stem) if isinstance(raw, dict) else None
             if not t or t["slug"] in self.tables:
                 continue
-            secret = {}
-            pf = self._private_file(t["slug"])
-            if pf and pf.exists():
-                try:
-                    secret = json.loads(pf.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    secret = {}
-            hidden = {c["name"] for c in t["columns"] if c.get("private")}
+            secret = self._read_json(self._private_file(t["slug"]))
+            self.on_disk[t["slug"]] = secret
+            migrate = any(isinstance(c, dict) and not c.get("id") for c in raw.get("columns") or [])   # give ids
+            hidden = [c for c in t["columns"] if c.get("private")]
             for r in t["rows"]:
-                vals = secret.get(r["id"]) if isinstance(secret, dict) else None
-                for k in hidden:
-                    r["values"].pop(k, None)              # the placeholder (or a value saved before it was private)
-                    if isinstance(vals, dict) and vals.get(k) is not None:
-                        r["values"][k] = vals[k]
+                vals = secret.get(r["id"]) or {}
+                for c in hidden:
+                    cell = r["values"].pop(c["name"], None)
+                    v = vals.get(c["id"])
+                    if v is None and vals.get(c["name"]) is not None:     # saved by name (an older build)
+                        v, migrate = vals[c["name"]], True
+                    if v is None and cell is not None and cell != MASK:   # a real value left in the table file
+                        v, migrate = cell, True
+                    if v is not None:
+                        r["values"][c["name"]] = v
             self.tables[t["slug"]] = t
+            if migrate and self.private:
+                try:
+                    self.save(t)            # once, so the plain value leaves the workspace
+                except SaveError:
+                    pass
+        self._scrub_deleted()
+
+    def _scrub_deleted(self) -> None:
+        """Deleted tables (tables/deleted/) keep their files for undoing by hand; private values found in them move to
+        the private store's deleted/ folder, under the same file name."""
+        trash = self.dir / "deleted"
+        if not self.private or not trash.is_dir():
+            return
+        for p in trash.glob("*.json"):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            cols = [c for c in raw.get("columns") or [] if isinstance(c, dict) and c.get("private")]
+            moved: dict = {}
+            for r in raw.get("rows") or []:
+                vals = r.get("values") if isinstance(r, dict) else None
+                if not isinstance(vals, dict):
+                    continue
+                for c in cols:
+                    v = vals.get(c.get("name"))
+                    if v is not None and v != MASK:
+                        moved.setdefault(str(r.get("id")), {})[str(c.get("id") or c.get("name"))] = v
+                        vals[c.get("name")] = MASK
+            if not moved:
+                continue
+            dest = self.private / "deleted" / p.name
+            old = self._read_json(dest)
+            try:
+                _write_atomic(dest, json.dumps({k: {**old.get(k, {}), **v} for k, v in {**old, **moved}.items()},
+                                               ensure_ascii=False, default=str), "a deleted table")
+                _write_atomic(p, json.dumps(raw, ensure_ascii=False, default=str), "a deleted table")
+            except SaveError:
+                pass
 
     def lock_for(self, slug: str) -> threading.RLock:
         with self._guard:
             return self._locks.setdefault(slug, threading.RLock())
 
     def save(self, t: dict) -> None:
-        """Private column values go to their own file outside the workspace (written first); the table file keeps
-        MASK in their place. Both are written atomically."""
-        hidden = {c["name"] for c in t["columns"] if c.get("private")}
+        hidden = {c["name"]: c["id"] for c in t["columns"] if c.get("private")}
         secret, rows = {}, []
         for r in t["rows"]:
             vals = r["values"]
-            mine = {k: v for k, v in vals.items() if k in hidden}
+            mine = {hidden[k]: v for k, v in vals.items() if k in hidden}
             if mine:
                 secret[r["id"]] = mine
             rows.append({**r, "values": {k: (MASK if k in hidden else v) for k, v in vals.items()}})
+        what = f"table {t['name']}"
         with self.lock_for(t["slug"]):
             pf = self._private_file(t["slug"])
-            if pf and (secret or pf.exists()):
-                _write_atomic(pf, json.dumps(secret, ensure_ascii=False, default=str), f"table {t['name']}")
-            _write_atomic(self.dir / f"{t['slug']}.json", json.dumps({**t, "rows": rows}, ensure_ascii=False,
-                                                                     default=str), f"table {t['name']}")
+            old = self.on_disk.get(t["slug"], {})
+            if pf:
+                union = {rid: {**old.get(rid, {}), **secret.get(rid, {})} for rid in {*old, *secret}}
+                if union != old:                                         # 1. old and new values together
+                    _write_atomic(pf, json.dumps(union, ensure_ascii=False, default=str), what)
+                    self.on_disk[t["slug"]] = union
+            try:                                                         # 2. the table, private cells masked
+                _write_atomic(self.dir / f"{t['slug']}.json",
+                              json.dumps({**t, "rows": rows}, ensure_ascii=False, default=str), what)
+            except SaveError:
+                if pf and self.on_disk.get(t["slug"]) != old:            # put the private file back as it was
+                    try:
+                        _write_atomic(pf, json.dumps(old, ensure_ascii=False, default=str), what)
+                        self.on_disk[t["slug"]] = old
+                    except SaveError:
+                        pass                                             # the union stays: nothing is lost
+                raise
+            if pf and self.on_disk.get(t["slug"], {}) != secret:         # 3. only the values still in the table
+                try:
+                    _write_atomic(pf, json.dumps(secret, ensure_ascii=False, default=str), what)
+                    self.on_disk[t["slug"]] = secret
+                except SaveError:
+                    pass                                                 # the union stays: a superset, nothing lost
 
     def remove_file(self, t: dict) -> None:
         """A deleted table's files move to a deleted/ folder (not loaded), so a mistake can be undone by hand."""
@@ -207,6 +283,7 @@ class Store:
                 os.replace(path, trash / f"{t['slug']}-{stamp}.json")
             except OSError:
                 path.unlink(missing_ok=True)
+        self.on_disk.pop(t["slug"], None)
 
 
 def store(org) -> Store:
@@ -321,7 +398,9 @@ def parse_column(c) -> dict:
         c = {"name": name, "type": typ, "options": opts, "private": private}
     if not isinstance(c, dict):
         raise _err("A column is 'name:type' or {\"name\": ..., \"type\": ...}.")
-    col = {"name": _clean_col_name(c.get("name")), "type": _clean_type(c.get("type")), "options": [],
+    cid = str(c.get("id") or "")
+    col = {"id": cid if re.fullmatch(r"cl_[0-9a-z]{1,32}", cid) else new_id("cl"),   # stable across renames
+           "name": _clean_col_name(c.get("name")), "type": _clean_type(c.get("type")), "options": [],
            "private": bool(c.get("private"))}
     if col["type"] == "choice":
         col["options"] = _options(c.get("options") or [])
@@ -343,6 +422,11 @@ def parse_columns(raw) -> list[dict]:
     if not isinstance(raw, (list, tuple)) or not raw:
         raise _err("Give the columns, e.g. 'customer, price:number, status:choice(open|done), due:date'.")
     cols = [parse_column(c) for c in raw]
+    seen: set[str] = set()
+    for c in cols:              # ids sent twice (a copied column) get a new one
+        if c["id"] in seen:
+            c["id"] = new_id("cl")
+        seen.add(c["id"])
     _no_dupes(cols)
     if len(cols) > MAX_COLUMNS:
         raise _err(f"A table has at most {MAX_COLUMNS} columns.")
@@ -383,16 +467,36 @@ def _not_number(v, col: str, why: str = "") -> OrgError:
     return _err(f"{col} is a number column: '{_one(v, 60)}' isn't a number.{why}")
 
 
+MAX_EXPONENT = 50            # |powers of ten| a number may have: 1e1000000 would take seconds to turn into digits
+
+
+def _too_big(v, col: str) -> OrgError:
+    return _err(f"{col}: '{_one(v, 40)}' isn't a number we can store (at most {MAX_EXPONENT} digits either side "
+                "of the point, and not NaN or infinity).")
+
+
 def _number(v, col: str):
     """A number, stored without losing digits: an int, a float that holds the value exactly, or else the digits as
-    text ("12345678901234567890", "0.12345678901234567891"). Commas only as thousands separators (1,234.5)."""
+    text ("12345678901234567890", "0.12345678901234567891"). Commas only as thousands separators (1,234.5). Anything
+    that goes wrong is an OrgError, never a crash or a long stall."""
+    try:
+        return _number_of(v, col)
+    except OrgError:
+        raise
+    except (ValueError, OverflowError, ArithmeticError):
+        raise _too_big(v, col)
+
+
+def _number_of(v, col: str):
     if isinstance(v, bool):
         raise _err(f"{col} is a number column, not yes/no.")
     if isinstance(v, int):
+        if v.bit_length() > 3.33 * MAX_EXPONENT:
+            raise _too_big("a very long number", col)
         return v if abs(v) < SAFE_INT else str(v)
     if isinstance(v, float):
-        if not math.isfinite(v):
-            raise _not_number(v, col)
+        if not math.isfinite(v) or (v and abs(math.log10(abs(v))) > MAX_EXPONENT):
+            raise _too_big(v, col)
         return int(v) if v.is_integer() and abs(v) < SAFE_INT else v
     s = str(v).strip().replace(" ", "").replace("\u00a0", "")
     s = s[1:] if s[:1] in ("$", "£", "€") else s
@@ -408,8 +512,8 @@ def _number(v, col: str):
         d = decimal.Decimal(s)
     except decimal.InvalidOperation:
         raise _not_number(v, col)
-    if not d.is_finite():
-        raise _not_number(v, col)
+    if not d.is_finite() or (d and abs(d.adjusted()) > MAX_EXPONENT):   # before any int(): 1e1000000 would hang
+        raise _too_big(v, col)
     if d == d.to_integral_value():
         i = int(d)
         return i if abs(i) < SAFE_INT else str(i)
@@ -443,8 +547,24 @@ def _bool(v, col: str) -> bool:
     raise _err(f"{col} is a yes/no column: use yes or no, not '{_one(v, 60)}'.")
 
 
+_EXPECTED = {"text": f"text of at most {MAX_CELL:,} characters", "number": "a number, with a dot for decimals",
+             "date": "a date, YYYY-MM-DD", "bool": "yes or no", "link": "a file path inside the workspace"}
+
+
 def coerce(col: dict, v, root=None):
-    """A cell value checked against its column's type. None (or empty text) clears the cell."""
+    """A cell value checked against its column's type. None (or empty text) clears the cell. The error for a private
+    column never repeats the value (it reaches agents, logs and the dashboard)."""
+    if not col.get("private"):
+        return _coerce(col, v, root)
+    try:
+        return _coerce(col, v, root)
+    except OrgError:
+        want = f"one of: {', '.join(col['options'])}" if col["type"] == "choice" else _EXPECTED.get(col["type"], "")
+        raise _err(f"Invalid value for {col['name']} (a private column, so the value isn't shown). "
+                   f"Expected {want}.")
+
+
+def _coerce(col: dict, v, root=None):
     if v is None or (isinstance(v, str) and not v.strip()):
         return None
     if isinstance(v, (list, dict)):
@@ -688,7 +808,8 @@ def edit_column(org, ref, column: str, *, by: str = "human", name=None, type=Non
     type; if any can't be, nothing changes and the error names one."""
     t = get(org, ref)
     old = get_column(t, column)
-    new = parse_column({"name": old["name"] if name is None else name, "type": old["type"] if type is None else type,
+    new = parse_column({"id": old["id"], "name": old["name"] if name is None else name,
+                        "type": old["type"] if type is None else type,
                         "options": old["options"] if options is None else options,
                         "private": old["private"] if private is None else private})
     with _change(org, t):
@@ -883,7 +1004,9 @@ def parse_where(t: dict, where, reveal: bool = True) -> list[tuple]:
         m = _COND.match(p)
         if not m:
             raise _err(f"Can't read the filter '{_one(p, 60)}'. Write it like status=open, price>100, "
-                       "due<2026-12-31 or name~smith (contains). Operators: = != > >= < <= ~")
+                       "due<2026-12-31 or name~smith (contains). Operators: = != > >= < <= ~. Filters are "
+                       "separated by commas or ' and ': quote a value that has either, e.g. "
+                       "customer=\"Smith and Jones\".")
         name, op, raw = m.group(1), m.group(2), _unquote_value(m.group(3))
         op = "=" if op == "==" else op
         if name.strip().lower() == "id":
@@ -1053,17 +1176,16 @@ def log_args(org, name: str, args: dict) -> dict:
     handoff notes): the values of private columns are replaced by (private)."""
     if name not in ("table_add_row", "table_update_row") or not isinstance(args, dict):
         return args
-    t = find(org, args.get("table"))
-    if not t:
-        return args
     try:
         fields = parse_fields(args.get("fields"))
     except OrgError:
         return {**args, "fields": "(not shown)"}
+    t = find(org, args.get("table"))
     out = {}
-    for k, v in fields.items():
-        col = next((c for c in t["columns"] if c["name"].lower() == _one(k, MAX_COL_NAME + 10).lower()), None)
-        out[k] = MASK if col and col.get("private") and v not in (None, "") else v
+    for k, v in fields.items():      # fail closed: a field is shown only when its column is known and not private
+        col = next((c for c in t["columns"] if c["name"].lower() == _one(k, MAX_COL_NAME + 10).lower()), None) \
+            if t else None
+        out[k] = v if (col and not col.get("private")) or v in (None, "") else MASK
     return {**args, "fields": out}
 
 

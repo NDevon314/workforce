@@ -681,7 +681,8 @@ so they stop keeping lists in markdown files. Each business has its own tables.
 
 - **+ New table**: a name, what it's for, and the columns, one per line as `name:type`. Types:
   - `text`, `number` (`$1,200` and `45.5` both work; a comma only between groups of three digits, so `1,5` is
-    refused: use `1.5`), `date` (`YYYY-MM-DD`), `bool` (yes / no). Long numbers keep every digit.
+    refused: use `1.5`), `date` (`YYYY-MM-DD`), `bool` (yes / no). Long numbers keep every digit (up to 50 either
+    side of the point).
   - `choice(open|in progress|done)`: one of a list
   - `link`: a workspace file path (checked: inside the workspace, never `.workforce`). Click it to open the file.
   - Add `:private` to a column (`email:text:private`) to keep it from workers. See **Private columns** below.
@@ -715,6 +716,7 @@ so they stop keeping lists in markdown files. Each business has its own tables.
   feed, the [Audit](#audit) log, the agents' activity logs, dashboard events or [Search](#search), whoever wrote them.
   You see them in this tab and in the CSV export. They're stored outside the workspace, in
   `~/.workforce/private/<business>/<table>.json`, and Claude Code workers' file tools are refused in `.workforce`.
+  An error about a bad private value doesn't repeat the value.
   **What this is and isn't**: it keeps private values out of what agents are shown and out of the files they
   normally read. It isn't a security boundary: an agent with a shell (`run_command`, or Claude Code's Bash) runs as
   your Windows user and can read anything you can, including that folder. Don't put passwords or card numbers in a
