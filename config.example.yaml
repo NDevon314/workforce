@@ -61,6 +61,7 @@ ollama:
 # ---------------------------------------------------------------- image generation (ComfyUI)
 comfyui:
   enabled: true
+  autostart: true                      # start ComfyUI when it isn't running (the way it last ran, else one found on disk)
   url: http://127.0.0.1:8188           # used when `hosts` is empty
   workflows_dir: ./workforce/workflows # API-format workflow JSON with {{prompt}} {{negative}} {{seed}} {{width}} {{height}} {{steps}} {{checkpoint}}
   default_workflow: txt2img.json

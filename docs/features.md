@@ -332,7 +332,8 @@ Open **⚙ Setup** in the header.
    the Claude tiers use a signed-in Claude Code (your subscription), or run locally.
 2. **GPU machines.**
    - **Found on this computer** lists the Ollama and ComfyUI already installed, with **Start Ollama**,
-     **Start ComfyUI** and **Scan again**.
+     **Start ComfyUI** and **Scan again**. You rarely need the buttons: Workforce starts Ollama and ComfyUI by itself
+     when it starts and they aren't running ([details](installing.md#finding-whats-already-installed)).
    - **Test as Ollama** and **Test as ComfyUI** check that another machine's address answers. To use it, add it under
      `ollama.hosts` or `comfyui.hosts` in section 5 (see [GPUs and images](gpu-and-images.md)).
 3. **Agents and models.**

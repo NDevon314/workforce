@@ -22,6 +22,7 @@ DEFAULTS: dict = {
         "default_workflow": "txt2img.json",
         "checkpoint": "sd_xl_base_1.0.safetensors",
         "timeout_s": 300,
+        "autostart": True,   # start ComfyUI when it isn't running (the way it last ran, else an install found on disk)
     },
     # An Ollama and a ComfyUI on the same graphics card take turns (see compute.py). share: auto | off.
     # Hosts are on the same card when they're on the same machine, or when they have the same `gpu_group`.

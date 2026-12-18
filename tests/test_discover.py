@@ -265,3 +265,42 @@ def test_manual_comfy_start_turns_off_pinned_memory_when_supported(tmp_path):
     (man / "comfy" / "cli_args.py").write_text('parser.add_argument("--disable-pinned-memory")\n', encoding="utf-8")
     new = discover.find_comfy_installs(roots=[tmp_path])[0]
     assert new["start"][1:] == ["main.py", "--disable-pinned-memory"]
+
+
+def _fake_comfy(tmp_path):
+    c = tmp_path / "Comfy Install" / "ComfyUI"
+    (c / "comfy").mkdir(parents=True)
+    (c / "comfy" / "cli_args.py").write_text("parser.add_argument('--disable-pinned-memory')")
+    (c / "main.py").write_text("")
+    py = c / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    return c, py
+
+
+def test_comfy_is_started_the_way_it_last_ran(tmp_path, monkeypatch):
+    c, py = _fake_comfy(tmp_path)
+    q = '"' if os.name == "nt" else "'"
+    lines = [f"{q}{py}{q} other.py --port 8188",
+             f"{q}{py}{q} -s main.py --port 8189",
+             f"{q}{py}{q} -s main.py --port 8188 --output-directory {q}D:/Shared Out{q}"]
+    hit = discover.comfy_command_from(lines, 8188)
+    assert hit["cwd"] == str(c) and hit["argv"][-1] == "D:/Shared Out" and "main.py" in hit["argv"]
+    assert discover.comfy_command_from(lines, 8000) is None
+
+    saved = tmp_path / "comfyui_start.json"
+    monkeypatch.setattr(discover, "_python_cmdlines", lambda: lines)
+    discover.remember_comfy(8188, saved)
+    plan = discover.comfy_autostart_plan(8188, saved)
+    assert plan["kind"] == "remembered" and plan["cwd"] == str(c)
+    assert plan["start"][-1] == "--disable-pinned-memory"      # added: this ComfyUI has the flag
+
+    monkeypatch.setattr(discover, "find_comfy_installs", lambda: [])
+    assert discover.comfy_autostart_plan(8189, saved) is None   # remembered for another port only
+    py.unlink()
+    assert discover.comfy_autostart_plan(8188, saved) is None   # that install is gone
+
+
+def test_comfy_autostart_defaults_on():
+    from workforce.config import DEFAULTS
+    assert DEFAULTS["comfyui"]["autostart"] is True

@@ -112,6 +112,10 @@ Workforce uses the Ollama and ComfyUI you already have; you don't need to instal
 - **ComfyUI** is looked for on port 8188 (portable and manual installs), 8000 (ComfyUI Desktop) and 8189, on `COMFYUI_URL`,
   and as ComfyUI Desktop or a ComfyUI folder in your home folder, Desktop, Downloads, Documents and the top of each drive
   (portable, git, Stability Matrix and Pinokio installs). Setup's **Found on this computer** has a **Start ComfyUI** button.
+- **ComfyUI starts by itself too.** Whenever Workforce starts and finds ComfyUI running, it saves exactly how it was started
+  (`~/.workforce/comfyui_start.json`: same Python, flags, model folders and output folder). If ComfyUI isn't running the next
+  time Workforce starts, it starts it that way, in the background (log: `~/.workforce/logs/comfyui.log`). If it has never seen
+  ComfyUI running, it uses the first install it found on disk. Turn off with `comfyui: autostart: false`.
 - **Models already downloaded are used.** If a tier's Ollama model isn't installed, the closest installed one stands in (same
   family first, then the largest that isn't bigger), and the configured model comes back as soon as it's downloaded. Likewise,
   images use an installed checkpoint when the configured one isn't there. With no checkpoints at all but Krea 2 Turbo

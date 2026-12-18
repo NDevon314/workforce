@@ -4,7 +4,7 @@
   manual installs 8188), on OLLAMA_HOST / COMFYUI_URL, and as programs or folders on disk.
 - When a tier's Ollama model or the ComfyUI checkpoint isn't installed, an installed one is used instead
   (for this run only: config.yaml is never changed, and the configured one comes back once it is installed).
-- Installed but not running: Workforce can start it (Ollama automatically, ComfyUI from a button on Setup).
+- Installed but not running: Workforce starts it when it starts (ComfyUI the way it last ran), or from Setup.
 """
 from __future__ import annotations
 
@@ -363,12 +363,101 @@ def start_ollama(found: dict | None = None) -> str:
     return "ollama serve"
 
 
-def start_comfy(install: dict) -> str:
-    """Start a ComfyUI install found by find_comfy_installs, in its own window on Windows."""
+COMFY_LAST = Path.home() / ".workforce" / "comfyui_start.json"
+
+
+def _split_cmdline(line: str) -> list[str]:
+    if IS_WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+        f = ctypes.windll.shell32.CommandLineToArgvW
+        f.argtypes, f.restype = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)], ctypes.POINTER(wintypes.LPWSTR)
+        n = ctypes.c_int()
+        p = f(line, ctypes.byref(n))
+        try:
+            return [p[i] for i in range(n.value)] if p else []
+        finally:
+            ctypes.windll.kernel32.LocalFree(p)
+    import shlex
+    return shlex.split(line)
+
+
+def _python_cmdlines() -> list[str]:
+    """Command lines of the Python processes running now."""
+    try:
+        if IS_WINDOWS:
+            ps = "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { $_.CommandLine }"
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                 timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        else:
+            out = subprocess.run(["ps", "-ax", "-o", "command="], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [ln.strip() for ln in out.splitlines() if "python" in ln.lower() and ln.strip()]
+
+
+def comfy_command_from(cmdlines: list[str], port: int) -> dict | None:
+    """The ComfyUI command line (python main.py ...) that serves this port, with the folder to run it in."""
+    for line in cmdlines:
+        argv = _split_cmdline(line)
+        i = next((k for k, a in enumerate(argv) if a.replace("\\", "/").split("/")[-1] == "main.py"), None)
+        if i is None or i == 0:
+            continue
+        if "--port" in argv:
+            k = argv.index("--port")
+            if k + 1 >= len(argv) or argv[k + 1] != str(port):
+                continue
+        elif port != 8188:
+            continue
+        main = Path(argv[i])
+        if main.is_absolute():
+            cwd = main.parent
+        else:
+            cwd = next((d for d in list(Path(argv[0]).parents)[:4] if (d / "main.py").is_file() and (d / "comfy").is_dir()),
+                       None)
+            if cwd is None:
+                continue
+        return {"argv": argv, "cwd": str(cwd)}
+    return None
+
+
+def remember_comfy(port: int, path: Path | None = None) -> dict | None:
+    """Save how the ComfyUI running on this port was started, so Workforce can start it the same way later."""
+    hit = comfy_command_from(_python_cmdlines(), port)
+    if hit:
+        path = path or COMFY_LAST
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**hit, "port": port}, indent=1), encoding="utf-8")
+    return hit
+
+
+def comfy_autostart_plan(port: int, path: Path | None = None) -> dict | None:
+    """What to run to start ComfyUI: the way it was last running (same flags, model folders, outputs), else the
+    first install found on disk that Workforce knows how to start."""
+    try:
+        last = json.loads((path or COMFY_LAST).read_text(encoding="utf-8"))
+        argv = [str(a) for a in last["argv"]]
+        if last.get("port", port) == port and Path(argv[0]).is_file() and Path(last["cwd"]).is_dir():
+            if "--disable-pinned-memory" not in argv:
+                argv += _comfy_memory_args(Path(last["cwd"]))
+            return {"label": "ComfyUI (the way it last ran)", "start": argv, "cwd": last["cwd"], "kind": "remembered"}
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+    return next((i for i in find_comfy_installs() if i.get("start") and all(i["start"])), None)
+
+
+def start_comfy(install: dict, hidden: bool = False) -> str:
+    """Start a ComfyUI install found by find_comfy_installs, in its own window on Windows (or hidden, logging to
+    ~/.workforce/logs/comfyui.log, when Workforce starts it by itself)."""
     argv = install.get("start")
     if not argv or not all(argv):
         raise ValueError(install.get("note") or "Workforce doesn't know how to start this one: start it yourself.")
-    if IS_WINDOWS:
+    if IS_WINDOWS and hidden and not argv[0].lower().endswith(".bat") and install.get("kind") != "desktop":
+        log = open(_log_file("comfyui"), "ab")  # noqa: SIM115 - handed to the child process
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(argv, cwd=install.get("cwd"), stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                         creationflags=flags, close_fds=True)
+    elif IS_WINDOWS:
         if argv[0].lower().endswith(".bat"):
             argv = ["cmd", "/c", argv[0]]
         subprocess.Popen(argv, cwd=install.get("cwd"), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))

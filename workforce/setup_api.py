@@ -504,10 +504,42 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                     await org.compute.refresh()
                     if any(h.up for h in local):
                         break
+            jobs.spawn(comfy_on_start())
             if cfg.get("auto_setup_agents", True):
                 await agent_setup.ensure(cfg, org.compute, jobs, notify_all)
         except Exception as e:  # noqa: BLE001 - never stop Workforce from starting
             org.compute.notes.append(f"Startup check: {type(e).__name__}: {e}")
+
+    async def comfy_on_start() -> None:
+        """ComfyUI running: remember how it was started. Not running: start it that way (or as found on disk)."""
+        org = get_org()
+        cc = org.cfg.get("comfyui", {})
+        local = [h for h in org.compute.hosts if h.kind == "comfyui" and discover.is_local_url(h.url)]
+        if not cc.get("enabled", True) or not local:
+            return
+        try:
+            up = [h for h in local if h.up]
+            if up:
+                for h in up:
+                    await asyncio.to_thread(discover.remember_comfy, urlparse(h.url).port or 8188)
+                return
+            if not cc.get("autostart", True):
+                return
+            port = urlparse(local[0].url).port or 8188
+            plan = await asyncio.to_thread(discover.comfy_autostart_plan, port)
+            if not plan:
+                org.compute.notes.append("ComfyUI isn't running and Workforce didn't find one it can start: start it "
+                                         "yourself once, and Workforce will start it the same way next time.")
+                return
+            started = discover.start_comfy(plan, hidden=True)
+            org.compute.notes.append(f"Started {started} (it wasn't running).")
+            for _ in range(45):
+                await asyncio.sleep(4)
+                await org.compute.refresh()
+                if any(h.up for h in local):
+                    break
+        except Exception as e:  # noqa: BLE001
+            org.compute.notes.append(f"Starting ComfyUI: {type(e).__name__}: {e}")
 
     r.on_start = lambda: jobs.spawn(on_start())
 
