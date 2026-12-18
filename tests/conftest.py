@@ -63,6 +63,7 @@ def make_cfg(tmp_path, mock=True, **mock_over):
     cfg["ollama"]["autostart"] = False
     cfg["comfyui"]["autostart"] = False
     cfg["gpu"]["watch_s"] = 0                 # never poll a real ComfyUI queue or Ollama from tests
+    cfg["gpu"]["host_check_s"] = 0            # ...or read this computer's GPU memory counters
     return cfg
 
 

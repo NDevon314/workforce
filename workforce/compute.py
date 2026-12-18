@@ -16,6 +16,10 @@ Two more things keep a shared card calm:
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
+import os
+import re
 import time
 import uuid
 from collections import Counter, deque
@@ -75,6 +79,12 @@ class GpuLease:
     ps_seen: set = field(default_factory=set)                # models Ollama had loaded at the last look
     loads: deque = field(default_factory=lambda: deque(maxlen=500))   # (time, model) each time Ollama loaded one
     reload_alerted: float = 0.0
+    ollama_mem: tuple | None = None   # (dedicated, shared) GB of Ollama's runner on this card, from Windows' counters
+    host_backed: bool = False         # most of Ollama's model sits in shared system RAM, not VRAM
+    host_checked: float = 0.0
+    host_reload_ts: float = 0.0
+    host_reload_tried: bool = False   # unloaded once so it reloads into VRAM; not again until a good load is seen
+    host_reported: int = 0            # 1: told it's in system RAM, 2: told a reload didn't help
 
     @property
     def mode(self) -> str:
@@ -94,6 +104,9 @@ class GpuLease:
             text = self.switching
         elif self.outside and not self.images:
             text = self.outside_text() + (f"; still finishing: {who}" if who else "")
+        elif self.host_backed and self.ollama_mem and not self.images:
+            text = (f"local models: {who or 'idle'}; Ollama's model is mostly in system RAM "
+                    f"({self.ollama_mem[0]:.1f} GB VRAM, {self.ollama_mem[1]:.1f} GB shared)")
         elif self.images:
             text = f"image job: {who}"
         elif self.llm:
@@ -108,7 +121,66 @@ class GpuLease:
         return {"group": self.key, "mode": self.mode, "holders": list(self.holders), "llm_waiting": self.llm_waiting,
                 "image_waiting": self.image_waiting, "switching": self.switching, "text": text,
                 "outside": {"running": self.outside[0], "waiting": self.outside[1]} if self.outside else None,
-                "loaded_model": _key_text(self.loaded) if self.loaded else "", "reloads_last_hour": len(self.reloads())}
+                "loaded_model": _key_text(self.loaded) if self.loaded else "", "reloads_last_hour": len(self.reloads()),
+                "ollama_gpu_memory_gb": ({"dedicated": self.ollama_mem[0], "shared": self.ollama_mem[1]}
+                                         if self.ollama_mem else None),
+                "ollama_in_system_ram": self.host_backed}
+
+
+RUNNER_EXES = ("llama-server.exe", "ollama_llama_server.exe")   # Ollama's model processes, new and old
+_COUNTER = re.compile(r"pid_(\d+)_luid_(\w+?)_phys_\d+\)\\(Dedicated|Shared) Usage$", re.I)
+
+
+def parse_gpu_counters(text: str, pids: set[int]) -> tuple[float, float] | None:
+    """(dedicated, shared) GB for these processes from `typeperf` CSV of Windows' GPU Process Memory counters, on the
+    adapter where they use the most."""
+    rows = [r for r in csv.reader(io.StringIO(text.strip())) if r]
+    rows = [r for r in rows if r[0].startswith("(PDH") or r[0][:1].isdigit()]
+    if len(rows) < 2:
+        return None
+    header, values = rows[0], rows[-1]
+    per_adapter: dict[str, list[float]] = {}
+    for name, val in zip(header[1:], values[1:]):
+        m = _COUNTER.search(name)
+        if not m or int(m.group(1)) not in pids:
+            continue
+        try:
+            v = float(val) / 1e9
+        except ValueError:
+            continue
+        slot = per_adapter.setdefault(m.group(2).lower(), [0.0, 0.0])
+        slot[0 if m.group(3).lower() == "dedicated" else 1] += v
+    if not per_adapter:
+        return None
+    ded, shared = max(per_adapter.values(), key=lambda x: x[0] + x[1])
+    return round(ded, 2), round(shared, 2)
+
+
+async def _run_quiet(*argv: str, timeout: float = 15) -> str:
+    proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return ""
+    return out.decode(errors="replace")
+
+
+async def windows_gpu_memory() -> tuple[float, float] | None:
+    """How much of Ollama's runners is in VRAM (dedicated) and in shared system RAM, from Windows' counters."""
+    if os.name != "nt":
+        return None
+    pids: set[int] = set()
+    for exe in RUNNER_EXES:
+        out = await _run_quiet("tasklist", "/FI", f"IMAGENAME eq {exe}", "/FO", "CSV", "/NH")
+        for row in csv.reader(io.StringIO(out)):
+            if len(row) > 1 and row[1].isdigit():
+                pids.add(int(row[1]))
+    if not pids:
+        return None
+    out = await _run_quiet("typeperf", r"\GPU Process Memory(*)\Dedicated Usage", r"\GPU Process Memory(*)\Shared Usage",
+                           "-sc", "1")
+    return parse_gpu_counters(out, pids)
 
 
 def model_key(model: str | None, ctx: int | None = None) -> tuple | None:
@@ -160,6 +232,7 @@ class ComputePool:
         self.client_id = "workforce-" + uuid.uuid4().hex[:12]   # ComfyUI jobs Workforce submits carry this
         self.our_prompts: deque = deque(maxlen=500)              # ...and their prompt ids
         self.on_alert = None      # set by the owner: a one-line note for the feed (e.g. too many model reloads)
+        self.gpu_memory_probe = windows_gpu_memory   # async () -> (dedicated, shared) GB of Ollama's runners, or None
         self._watcher: asyncio.Task | None = None
 
     def status(self) -> list[dict]:
@@ -179,7 +252,8 @@ class ComputePool:
                 "image_batch_s": float(g.get("image_batch_s", 300)), "unload_ollama": g.get("unload_ollama", True),
                 "free_comfyui": g.get("free_comfyui", True), "yield_to_outside_jobs": g.get("yield_to_outside_jobs", True),
                 "model_switch_after_s": float(g.get("model_switch_after_s", 120)), "watch_s": float(g.get("watch_s", 5)),
-                "reload_alert_per_hour": int(g.get("reload_alert_per_hour", 10))}
+                "reload_alert_per_hour": int(g.get("reload_alert_per_hour", 10)),
+                "host_check_s": float(g.get("host_check_s", 60)), "reload_from_system_ram": g.get("reload_from_system_ram", True)}
 
     def group_of(self, h: Host) -> str:
         """Which graphics card a host runs on: its `gpu_group` from config, else its machine (this computer = local)."""
@@ -486,7 +560,63 @@ class ComputePool:
                                 await self._unload_ollama(c, h)
                 for h in (h for h in same if h.kind == "ollama"):
                     await self._count_loads(c, g, h)
+                await self._check_host_memory(c, g, same)
         self._reload_alert()
+
+    async def _check_host_memory(self, c: httpx.AsyncClient, g: GpuLease, same: list[Host]) -> None:
+        """Is Ollama's model really in VRAM? On Windows a Vulkan model can end up mostly in shared system RAM (slow,
+        and it fills RAM) even when Ollama says every layer is on the GPU; Ollama's own size_vram doesn't show it.
+        Windows' per-process GPU memory counters do. Then, once the card is idle, unload it once so it loads again
+        into VRAM, and say so in the feed (and again if the reload didn't help)."""
+        from .discover import is_local_url
+        gc = self._gpu_cfg()
+        ollamas = [h for h in same if h.kind == "ollama" and is_local_url(h.url)]
+        now = time.time()
+        if not ollamas or gc["host_check_s"] <= 0 or now - g.host_checked < gc["host_check_s"]:
+            return
+        g.host_checked = now
+        try:
+            mem = await self.gpu_memory_probe()
+        except Exception:
+            mem = None
+        g.ollama_mem = mem
+        if not mem or not g.ps_seen:          # nothing loaded (or can't tell)
+            if g.host_backed:
+                g.host_backed = False
+                self.on_change()
+            return
+        ded, shared = mem
+        was, g.host_backed = g.host_backed, shared >= 1.5 and shared > ded
+        if not g.host_backed:
+            if ded >= 1.0:
+                g.host_reload_tried, g.host_reported = False, 0     # a good load: a reload may be tried again later
+            if was:
+                self.on_change()
+            return
+        if not was:
+            self.on_change()
+        if g.host_reload_tried:
+            if g.host_reported < 2 and now - g.host_reload_ts > 120:
+                g.host_reported = 2
+                self._alert(f"Ollama's model on GPU {g.key} is still mostly in shared system RAM after a reload "
+                            f"({ded:.1f} GB in VRAM, {shared:.1f} GB in system RAM), so reloading doesn't fix it on this "
+                            f"computer. It runs slower and fills RAM. See docs/gpu-and-images.md, \"Model in system RAM\".")
+            return
+        if g.host_reported < 1:
+            g.host_reported = 1
+            self._alert(f"Ollama's model on GPU {g.key} is mostly in shared system RAM, not VRAM ({ded:.1f} GB in VRAM, "
+                        f"{shared:.1f} GB in system RAM). Workforce unloads it once while the GPU is idle, so it loads "
+                        f"again into VRAM.")
+        idle = not (g.llm or g.images or g.outside or g.switching)
+        if idle and gc["reload_from_system_ram"]:
+            g.host_reload_tried, g.host_reload_ts = True, now
+            g.loaded = None
+            for h in ollamas:
+                await self._unload_ollama(c, h)
+
+    def _alert(self, text: str) -> None:
+        if self.on_alert:
+            self.on_alert(text)
 
     async def _set_outside(self, g: GpuLease, outside: tuple | None) -> None:
         if outside == g.outside:

@@ -100,6 +100,8 @@ gpu:
   model_switch_after_s: 120     # longest a request waits for Ollama to switch to its model
   reload_alert_per_hour: 10     # more model loads than this in an hour: one line in the feed
   watch_s: 5                    # how often the shared card is looked at (0 = never)
+  host_check_s: 60              # Windows: how often to check Ollama's model is really in VRAM (0 = never)
+  reload_from_system_ram: true  # unload it once while the GPU is idle when it's mostly in system RAM
 ```
 
 Hosts are on the same card when they're on the same machine (`localhost`, `127.0.0.1` and `0.0.0.0` all count as this
@@ -170,3 +172,42 @@ LoRA they'll actually use, so your disk doesn't fill with unused ones, and when 
 Workflow templates can give placeholders a default: `"{{sampler|er_sde}}"` uses `er_sde` when no sampler is given, and
 `"{{cfg|1.0}}"` becomes the number 1.0. The built-in `txt2img.json` and `krea2_turbo.json` use this, and templates
 without defaults work as before.
+
+### Model in system RAM
+
+On Windows with Vulkan (an AMD card), Ollama's model can sit mostly in **shared system RAM** instead of VRAM, even
+though Ollama's log says every layer is on the GPU ("offloaded 49/49 layers to GPU"). It still runs, but slower (over
+PCIe), and it fills RAM. Ollama's own `size_vram` (in `ollama ps` and `/api/ps`) doesn't show this. Windows' per-process
+GPU memory counters do: Task Manager's Details tab, columns "Dedicated GPU memory" and "Shared GPU memory", for
+`llama-server.exe`.
+
+Workforce reads those counters every `gpu.host_check_s` (60 s) on Windows, for an Ollama on this computer:
+1. When Ollama's model is loaded and more than half of it (at least 1.5 GB) is in shared memory, the GPU chip says so,
+   for example "Ollama's model is mostly in system RAM (3.3 GB VRAM, 6.4 GB shared)". `/api/state` has
+   `ollama_gpu_memory_gb` and `ollama_in_system_ram` under `compute[].gpu_lease`. The feed gets one line.
+2. Once the GPU is idle (no model requests, image jobs or outside ComfyUI jobs), Workforce unloads the model once, so the
+   next request loads it again, into VRAM if the driver places it there.
+3. If it's still in shared memory after that reload, the feed says reloading doesn't fix it on this computer, and
+   Workforce doesn't try again until it sees a good load. Turn the reload off with `gpu.reload_from_system_ram: false`.
+
+What we found on the RX 9070 XT (Ollama 0.40.23, Vulkan, 18 December 2026):
+- `llama-server` had 3.3 to 3.5 GB in VRAM and 6.4 to 7 GB in shared memory, with about 9 GB of the card's 16 GB in use
+  across all processes, and no ComfyUI job since the model loaded. So ComfyUI wasn't pushing it out at the time. The
+  Windows driver kept the Vulkan model buffer (7 GB) mostly in system memory.
+- Not the cause: the vision projector (mmproj, about 335 MB), the speculative-decoding draft model (about 430 MB on the
+  GPU and 270 MB on the CPU) and the Vulkan host buffers (about 100 MB). They're far too small.
+- Other host memory in the same process: the prompt cache (up to `LLAMA_ARG_CACHE_RAM`, 2 GB here), and the model file
+  memory-mapped by llama-server (`load_mode = mmap`). The mapped pages count in its working set but Windows can drop
+  them, unlike the shared GPU memory.
+
+Things to try, one at a time, while Workforce is idle (none of them tested here yet):
+1. Lower the prompt cache: set `LLAMA_ARG_CACHE_RAM` to `1024` (or `0` to turn it off), then restart Ollama.
+2. Stop memory-mapping the model file: set the user environment variable `LLAMA_ARG_LOAD_MODE=none` (this Ollama's
+   `llama-server` supports `--load-mode`), then restart Ollama. Loads are slower; the working set should drop by up to
+   the model file's size.
+3. Update the AMD graphics driver. Where the driver places Vulkan memory (VRAM or shared system memory) is the driver's
+   and Windows' decision, not Ollama's.
+4. Don't set `GGML_VK_PREFER_HOST_MEMORY`: it asks for host memory on purpose.
+
+After each change, load the model and compare Task Manager's dedicated and shared GPU memory for `llama-server.exe`.
+

@@ -71,7 +71,7 @@ def box(monkeypatch):
 def _shared_pool(**gpu):
     return ComputePool({"ollama": {"hosts": [{"name": "main", "url": "http://localhost:11434"}]},
                         "comfyui": {"hosts": [{"name": "main", "url": "http://127.0.0.1:8188"}]},
-                        "gpu": {"watch_s": 0, **gpu}})
+                        "gpu": {"watch_s": 0, "host_check_s": 0, **gpu}})
 
 
 async def _enter(pool, kind, who, waits=None):
@@ -441,3 +441,61 @@ def test_model_keys():
     assert model_key("") is None
     assert same_model(("a:1", None), ("a:1", 65536)) and not same_model(("a:1", 16384), ("a:1", 65536))
     assert not same_model(("a:1", None), ("b:1", None)) and same_model(None, ("b:1", None))
+
+
+# ------------------------------------------------------------------ Ollama's model sitting in system RAM, not VRAM
+TYPEPERF = '''
+"(PDH-CSV 4.0)","\\\\DEVON\\GPU Process Memory(pid_7212_luid_0x00000000_0x0001A772_phys_0)\\Dedicated Usage","\\\\DEVON\\GPU Process Memory(pid_7212_luid_0x00000000_0x0001CF4A_phys_0)\\Dedicated Usage","\\\\DEVON\\GPU Process Memory(pid_42124_luid_0x00000000_0x0001A772_phys_0)\\Dedicated Usage","\\\\DEVON\\GPU Process Memory(pid_7212_luid_0x00000000_0x0001A772_phys_0)\\Shared Usage","\\\\DEVON\\GPU Process Memory(pid_7212_luid_0x00000000_0x0001CF4A_phys_0)\\Shared Usage"
+"12/18/2026 03:07:04.211","3260000000.000000","0.000000","2520000000.000000","6350000000.000000","4378624.000000"
+'''
+
+
+def test_reads_windows_gpu_memory_counters():
+    from workforce.compute import parse_gpu_counters
+    assert parse_gpu_counters(TYPEPERF, {7212}) == (3.26, 6.35), "the adapter it uses most; other processes ignored"
+    assert parse_gpu_counters(TYPEPERF, {999}) is None
+    assert parse_gpu_counters("", {7212}) is None
+
+
+def test_model_in_system_ram_is_reloaded_once_then_reported(box):
+    async def go():
+        notes: list[str] = []
+        mem = {"now": (3.3, 6.4)}
+        pool = _shared_pool(host_check_s=0.001)
+        pool.on_alert = notes.append
+
+        async def probe():
+            return mem["now"]
+        pool.gpu_memory_probe = probe
+
+        # Busy: noticed and reported, but not unloaded under a running request.
+        llm, rl, gl = await _enter(pool, "ollama", "Ada")
+        await asyncio.wait_for(gl.wait(), 5)
+        await pool.watch_once()
+        lease = pool.status()[0]["gpu_lease"]
+        assert lease["ollama_in_system_ram"] and lease["ollama_gpu_memory_gb"] == {"dedicated": 3.3, "shared": 6.4}
+        assert "mostly in system RAM (3.3 GB VRAM, 6.4 GB shared)" in lease["text"]
+        assert len(notes) == 1 and "6.4 GB in system RAM" in notes[0]
+        assert box.loaded == ["gemma4:12b"]
+        rl.set()
+        await llm
+
+        await asyncio.sleep(0.01)
+        await pool.watch_once()                 # idle now: unloaded once, so it loads again into VRAM
+        assert box.loaded == [] and box.count("POST 11434 /api/generate") == 1
+        assert len(notes) == 1, "not reported twice"
+
+        box.loaded = ["gemma4:12b"]             # it loaded again, still in system RAM
+        g = pool.leases["local"]
+        g.host_reload_ts -= 200
+        await asyncio.sleep(0.01)
+        await pool.watch_once()
+        assert box.count("POST 11434 /api/generate") == 1, "no second unload: reloading didn't help"
+        assert len(notes) == 2 and "still mostly in shared system RAM after a reload" in notes[1]
+
+        mem["now"] = (7.6, 0.3)                 # a good load later: back to normal, a reload may be tried again
+        await asyncio.sleep(0.01)
+        await pool.watch_once()
+        lease = pool.status()[0]["gpu_lease"]
+        assert not lease["ollama_in_system_ram"] and not g.host_reload_tried and "system RAM" not in lease["text"]
+    run(go())
