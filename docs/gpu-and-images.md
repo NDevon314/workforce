@@ -78,6 +78,12 @@ Waiting agents show it on their card, for example "Waiting for the GPU: an image
 stuck. The dashboard header shows who holds each shared card and what's waiting, for example
 "GPU local · image job: Iris (2 image jobs waiting)". The same is in `/api/state` under `compute[].gpu_lease`.
 
+**System RAM.** Recent ComfyUI versions pin a model's weights in RAM after use, so a model like Krea 2 holds about
+16 GB that Windows can't page out, and Ollama and everything else get pushed into the page file. Start ComfyUI with
+`--disable-pinned-memory`. The weights then sit in Windows' file cache instead, which is given up when RAM is needed
+and still makes the next load fast. Setup's **Start ComfyUI** button adds this flag when your ComfyUI version has it.
+ComfyUI Desktop starts ComfyUI with its own settings; add the flag there under *Server config* if it offers one.
+
 If ComfyUI is down, or answers with HTTP 500 (it does after a GPU driver crash, until restarted), image jobs fail in
 seconds with "ComfyUI needs a restart" instead of waiting for the timeout. Models aren't unloaded for a job that can't run.
 

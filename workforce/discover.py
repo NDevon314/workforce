@@ -111,6 +111,19 @@ def _venv_python(d: Path) -> str | None:
     return None
 
 
+def _comfy_memory_args(c: Path) -> list[str]:
+    """Extra ComfyUI flags that keep it from crowding out Ollama and Windows, when this ComfyUI version has them.
+
+    Pinned memory locks a model's weights in RAM (17 GB for Krea 2), so they can't be paged out and push everything
+    else into the page file. Without it the weights stay in Windows' file cache, which is dropped when RAM is needed
+    and is still fast to reload from."""
+    try:
+        cli = (c / "comfy" / "cli_args.py").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    return ["--disable-pinned-memory"] if "disable-pinned-memory" in cli else []
+
+
 def _comfy_folder(d: Path) -> dict | None:
     """Recognise a ComfyUI install in folder d (portable, git/manual, Stability Matrix or Pinokio)."""
     try:
@@ -124,7 +137,7 @@ def _comfy_folder(d: Path) -> dict | None:
             if (c / "main.py").is_file() and (c / "comfy").is_dir():
                 py = _venv_python(c) or _venv_python(d)
                 return {"kind": "manual", "label": "ComfyUI", "path": str(c), "comfy_dir": str(c),
-                        "start": [py, "main.py"] if py else None, "cwd": str(c),
+                        "start": [py, "main.py", *_comfy_memory_args(c)] if py else None, "cwd": str(c),
                         "note": "" if py else "No virtual environment found next to it: start it the way you normally do."}
         for pk in ("Data/Packages", "Packages"):
             base = d / pk

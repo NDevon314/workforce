@@ -252,3 +252,16 @@ def test_tier_models_show_stand_ins_and_port_fallback():
         s.bind(("127.0.0.1", p))
         s.listen()
         assert not port_free(p)
+
+
+def test_manual_comfy_start_turns_off_pinned_memory_when_supported(tmp_path):
+    man = tmp_path / "ComfyUI"
+    _touch(man / "main.py")
+    _touch(man / "venv" / "bin" / "python")
+    (man / "comfy").mkdir()
+    (man / "comfy" / "cli_args.py").write_text('parser.add_argument("--fast")\n', encoding="utf-8")
+    old = discover.find_comfy_installs(roots=[tmp_path])[0]
+    assert old["start"][1:] == ["main.py"]          # an older ComfyUI would refuse an unknown flag
+    (man / "comfy" / "cli_args.py").write_text('parser.add_argument("--disable-pinned-memory")\n', encoding="utf-8")
+    new = discover.find_comfy_installs(roots=[tmp_path])[0]
+    assert new["start"][1:] == ["main.py", "--disable-pinned-memory"]
