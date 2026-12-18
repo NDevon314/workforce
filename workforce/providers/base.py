@@ -31,6 +31,8 @@ class Reply:
     tokens_in: int = 0
     tokens_out: int = 0
     cost_usd: float = 0.0
+    subscription: bool = False          # ran on the Claude subscription (Claude Code sign-in), not the API
+    plan: dict | None = None            # Claude Code's last rate_limit_info: the subscription's 5-hour / weekly use
 
 
 class Provider:

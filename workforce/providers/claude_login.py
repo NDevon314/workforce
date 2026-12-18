@@ -241,7 +241,7 @@ class ClaudeLoginProvider(Provider):
         return out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"), proc.returncode or 0
 
     def _parse(self, out: str, err: str, rc: int, tools: list[dict]) -> Reply:
-        result = None
+        result, plan = None, None
         for line in out.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -252,15 +252,21 @@ class ClaudeLoginProvider(Provider):
                 continue
             if ev.get("type") == "result":
                 result = ev
+            elif ev.get("type") == "rate_limit_event" and isinstance(ev.get("rate_limit_info"), dict):
+                plan = ev["rate_limit_info"]
         if result is None:
+            if plan and self.rt:   # e.g. the plan's limit is reached: still worth showing
+                self.rt.org.note_plan(plan)
             raise ProviderError(f"Claude Code exited with code {rc} without a result. {err.strip()[-600:]}")
-        reply = Reply()
+        reply = Reply(subscription=True, plan=plan)
         u = result.get("usage") or {}
         reply.tokens_in = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + \
             int(u.get("cache_creation_input_tokens") or 0)
         reply.tokens_out = int(u.get("output_tokens") or 0)
         reply.cost_usd = float(result.get("total_cost_usd") or 0.0)
         if result.get("is_error") or result.get("subtype") not in (None, "success"):
+            if plan and self.rt:
+                self.rt.org.note_plan(plan)
             why = result.get("result") or result.get("subtype") or "error"
             raise ProviderError(f"Claude Code (subscription) failed: {str(why)[:600]}")
         data = result.get("structured_output")

@@ -251,6 +251,8 @@ main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
 .mbar { display: inline-block; width: 54px; height: 4px; border-radius: 4px; background: var(--line2); overflow: hidden; vertical-align: middle; }
 .mbar i { display: block; height: 100%; background: var(--anthropic); }
 .stat.meter.alert .mbar i { background: var(--red); }
+.stat.meter[hidden] { display: none; }
+.stat.meter.plan .pm-x { color: var(--muted); }
 .compute { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 7px 14px; border-bottom: 1px solid var(--line); }
 .compute[hidden] { display: none; }
 .compute .section-h { margin-right: 4px; }
@@ -424,6 +426,9 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
   .stats::-webkit-scrollbar { display: none; }
   .stat { flex: none; }
   #claudeMeter, #brainMode, #newDivision, header a.btn[href="/setup"] { display: none; }
+  /* the plan meter stays visible on phones, as one line of text */
+  #planMeter:not([hidden]) { order: 4; display: block; flex: 1 1 100%; font-size: 12px; text-align: left; border-radius: 10px; }
+  #planMeter .mbar { display: none; }
   body[data-mpane="more"] #claudeMeter, body[data-mpane="more"] #brainMode,
   body[data-mpane="more"] #newDivision, body[data-mpane="more"] header a.btn[href="/setup"] { display: inline-flex; order: 6; }
 

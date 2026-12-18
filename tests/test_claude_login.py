@@ -33,6 +33,12 @@ calls = ([{"name": "end_turn", "args": {"summary": "Fake brain done."}}] if done
          [{"name": "update_notebook", "args": {"content": "Notes from the fake brain."}},
           {"name": "no_such_tool", "args": {}}])
 print(json.dumps({"type": "system", "subtype": "init", "tools": ["StructuredOutput"]}))
+import time
+now = int(time.time())
+print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour",
+      "unifiedWindows": {"five_hour": {"utilization": float(os.environ.get("FAKE_5H", "0.31")), "resetsAt": now + 3600,
+                                       "status": "allowed"},
+                         "seven_day": {"utilization": 0.04, "resetsAt": now + 86400, "status": "allowed"}}}}))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "{}",
                   "structured_output": {"text": "Thinking (fake).", "tool_calls": calls},
                   "usage": {"input_tokens": 3, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 50,
@@ -81,6 +87,11 @@ def test_paid_tiers_run_on_claude_login_without_key(tmp_path, monkeypatch, claud
         assert ceo.tokens_in > 0 and ceo.tokens_in % 153 == 0 and ceo.tokens_out % 20 == 0
         assert org.claude_usage["tokens"] == 173 * len(_calls(tmp_path))
         assert org.claude_usage["cost_usd"] == pytest.approx(0.002 * len(_calls(tmp_path)))
+        # the plan's own limits, from Claude Code's rate_limit_event, with Workforce's share of the window
+        plan = org.settings()["claude_plan"]
+        five, week = plan["windows"]["five_hour"], plan["windows"]["seven_day"]
+        assert five["pct"] == 31.0 and week["pct"] == 4.0 and five["resets_at"] > plan["seen_at"]
+        assert five["workforce_tokens"] == week["workforce_tokens"] == 173 * len(_calls(tmp_path))
         org.set_claude_budget(1)
         org.notify(ceo.id, {"kind": "system", "text": "One more turn."})
         assert await wait_for(lambda: org.local_only)
@@ -144,6 +155,8 @@ def test_setup_status_reports_the_login(tmp_path, monkeypatch, claude_login_on):
         s = c.get("/api/setup/status").json()
         assert s["claude_code_logged_in"] is True and s["claude_via"] == "login" and s["claude_plan"] == "pro"
         assert s["local_only"] is False
+        st = c.post("/api/settings", json={"claude_plan_local_pct": 85}).json()
+        assert st["claude_plan_local_pct"] == 85 and "windows" in st["claude_plan"]
 
 
 def test_reply_parsing_and_errors():
@@ -170,3 +183,47 @@ def test_reply_parsing_and_errors():
                         {"role": "tool", "results": [{"id": "1", "name": "finish", "content": "bad", "is_error": True}]}])
     assert [b["text"].split("\n")[0] for b in blocks] == ["[Message]", "[Your earlier reply]", "[Tool results]"]
     assert '- finish {"a": 1}' in blocks[1]["text"] and "### finish (ERROR)" in blocks[2]["text"]
+
+
+def test_plan_limit_switches_to_local_and_survives_restart(tmp_path, monkeypatch, claude_login_on):
+    async def go():
+        monkeypatch.setenv("FAKE_5H", "0.92")
+        org = Org(_cfg(tmp_path, monkeypatch))
+        await org.start(load=False)
+        org.set_plan_local_pct(90)
+        ceo = org.top_leaders()[0]
+        org.notify(ceo.id, {"kind": "system", "text": "Go."})
+        assert await wait_for(lambda: org.local_only)
+        assert org.local_reason.startswith("Claude plan's 5-hour use reached 92%")
+        assert org.settings()["claude_plan_local_pct"] == 90
+        await org.stop()
+        org2 = Org(_cfg(tmp_path, monkeypatch))   # a fresh ledger: the reading and the setting come back from disk
+        await org2.start()
+        st = org2.settings()
+        assert st["claude_plan"]["windows"]["five_hour"]["pct"] == 92.0 and st["claude_plan_local_pct"] == 90
+        assert st["claude_plan"]["windows"]["five_hour"]["workforce_tokens"] > 0
+        assert org2.local_only, "the plan limit's local mode is not lifted by the login check"
+        await org2.stop()
+    run(go())
+
+
+def test_plan_ledger_windows():
+    from workforce.org import ClaudeLedger
+    led = ClaudeLedger()
+    t0 = 1_800_000_000
+    assert led.plan_view(t0)["windows"]["five_hour"] == {"pct": None, "resets_at": None, "status": "", "workforce_tokens": 0}
+    led.log_sub(100, now=t0 - 6 * 3600)   # before this 5-hour window
+    led.log_sub(50, now=t0 - 60)
+    led.log_sub(25, now=t0 - 30)          # same minute: merged
+    assert len(led.sub_log) == 2
+    assert not led.note_plan({}, now=t0)
+    assert led.note_plan({"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.5, "resetsAt": t0 + 3600},
+                         now=t0)          # older single-window form
+    v = led.plan_view(t0)["windows"]
+    assert v["five_hour"]["pct"] == 50.0 and v["five_hour"]["workforce_tokens"] == 75
+    assert v["seven_day"]["pct"] is None and v["seven_day"]["workforce_tokens"] == 175
+    later = led.plan_view(t0 + 7200)["windows"]["five_hour"]   # that window has reset: no stale %
+    assert later["pct"] is None and later["workforce_tokens"] == 0
+    other = ClaudeLedger()
+    other.merge_saved_plan(led.plan, [[t0 - 60, 10]])
+    assert other.plan == led.plan and other.sub_log  # old entries are dropped on load

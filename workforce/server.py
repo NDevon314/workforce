@@ -69,6 +69,7 @@ class SettingsIn(BaseModel):
     local_only: bool | None = None
     brain_mode: str | None = None
     claude_daily_token_budget: int | None = None
+    claude_plan_local_pct: float | None = None
 
 
 class TierIn(BaseModel):
@@ -340,6 +341,8 @@ def create_app(cfg: dict) -> FastAPI:
     async def settings(body: SettingsIn):
         if body.claude_daily_token_budget is not None:
             org.set_claude_budget(body.claude_daily_token_budget)
+        if body.claude_plan_local_pct is not None:
+            org.set_plan_local_pct(body.claude_plan_local_pct)
         if body.local_only is not None:
             guard(lambda: org.set_local_only(body.local_only, reason="Set by the boss"))
         if body.brain_mode is not None:

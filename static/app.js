@@ -142,6 +142,33 @@ function effNote(a) {
   const up = isPaidTier(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
   return `<br><span class="fbnote ${up ? "up" : ""}">Running on ${up ? "cloud upgrade" : "local fallback"} ${lbl} (${up ? "cloud" : "local-only"} mode)</span>`;
 }
+// The Claude subscription's own 5-hour and weekly limits, as Claude Code last reported them, and Workforce's share.
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const dayHhmm = (t) => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+function renderPlan(st) {
+  const el = $("#planMeter"), p = st.claude_plan || {}, w = p.windows || {};
+  const five = w.five_hour || {}, week = w.seven_day || {}, thr = st.claude_plan_local_pct || 0;
+  const wf5 = five.workforce_tokens || 0, wf7 = week.workforce_tokens || 0;
+  const reading = five.pct != null || week.pct != null;
+  el.hidden = !reading && !wf7 && st.claude_via !== "login";
+  if (el.hidden) return;
+  const hot = (five.pct != null && five.pct >= (thr || 90)) || p.status === "rejected";
+  el.className = "stat meter plan" + (hot ? " alert" : "");
+  el.innerHTML = (five.pct != null ? `Plan 5h <b>${Math.round(five.pct)}%</b> <span class="pm-x">(resets ${hhmm(five.resets_at)})</span>`
+    : `Plan 5h <b>?</b>`) +
+    (week.pct != null ? ` <span class="pm-x">· week ${Math.round(week.pct)}%</span>` : "") +
+    ` <span class="pm-x">· Workforce ${fmtTok(wf5)}</span>` +
+    (five.pct != null ? `<span class="mbar"><i style="width:${Math.min(100, five.pct)}%"></i></span>` : "");
+  el.title = [
+    "Your Claude subscription's usage limits, as Claude Code last reported them.",
+    "The % covers everything on your Claude account: Workforce, Claude Code, claude.ai and other chats.",
+    `Workforce's own staff used ${fmtTok(wf5)} tokens in this 5-hour window and ${fmtTok(wf7)} in the past week.`,
+    five.pct != null ? `5-hour window: ${five.pct}% used, resets ${dayHhmm(five.resets_at)}.` : "5-hour window: no current reading (it updates whenever Workforce calls Claude Code).",
+    week.pct != null ? `Weekly: ${week.pct}% used, resets ${dayHhmm(week.resets_at)}.` : "",
+    p.seen_at ? `Last reading ${hhmm(p.seen_at)}.` : "",
+    thr ? `Workforce switches to Local at ${thr}% of the 5-hour limit.` : "Click to make Workforce switch to Local near the 5-hour limit.",
+  ].filter(Boolean).join("\n");
+}
 function renderSettings() {
   const st = S.settings, u = st.claude_usage || {}, budget = st.claude_daily_token_budget || 0;
   const tok = u.tokens || 0, pct = budget ? Math.min(100, (tok / budget) * 100) : 0;
@@ -151,6 +178,7 @@ function renderSettings() {
   $("#claudeMeter").className = "stat meter" + (over ? " alert" : "");
   $("#claudeMeter").innerHTML = `Claude today <b>${fmtTok(tok)}</b>${budget ? " / " + fmtTok(budget) : ""}${u.cost_usd ? ` · $${u.cost_usd.toFixed(2)}` : ""}` +
     (budget ? `<span class="mbar"><i style="width:${pct}%"></i></span>` : "");
+  renderPlan(st);
   // compute hosts
   const mock = S.config.mock;
   const chips = (S.compute || []).map((h) => {
@@ -649,6 +677,10 @@ $("#claudeMeter").onclick = () => form({ title: "Daily Claude token budget", sub
   { type: "info", text: "When today's Claude usage (API + Claude Code) reaches this, the company switches to local-only mode automatically. 0 = unlimited." },
   { name: "tokens", type: "number", label: "Tokens per day", value: S.settings.claude_daily_token_budget || 0 }],
   onSubmit: (v) => post("/api/settings", { claude_daily_token_budget: parseInt(v.tokens || "0") || 0 }) });
+$("#planMeter").onclick = () => form({ title: "Claude plan limit", submit: "Save", fields: [
+  { type: "info", text: "When your Claude subscription's 5-hour use reaches this %, Workforce switches to Local mode (switch back with the Auto button). The % includes everything on your account, not just Workforce. 0 = off." },
+  { name: "pct", type: "number", label: "Switch to Local at (% of the 5-hour limit)", value: S.settings.claude_plan_local_pct || 0 }],
+  onSubmit: (v) => post("/api/settings", { claude_plan_local_pct: parseFloat(v.pct || "0") || 0 }) });
 $("#newDivision").onclick = () => form({ title: "New top-level leader", submit: "Hire", fields: [
   { type: "info", text: "Start a new division with its own head, or create a layer above your existing executives (hire here, then Move them under this leader)." },
   { name: "title", label: "Title", placeholder: "e.g. CEO, Chairman, Head of R&D Division" },

@@ -202,6 +202,15 @@ Free tiers are `local`, `local_lead`, `openclaw` and `hermes`. Paid tiers are `e
 
   Agents keep their job grade, so switching back restores Claude. Cards show the brain each agent is actually running on.
 - **Daily Claude budget:** set `limits.claude_daily_token_budget` (or set it from the dashboard). When the day's Claude tokens reach it, the company switches to local-only automatically and posts an alert.
+- **Claude plan meter:** when Workforce runs on your subscription, the header shows the plan's own limits next to
+  "Claude today", e.g. `Plan 5h 42% (resets 23:10) · week 18% · Workforce 123.4k`. The percentages come from
+  Claude Code (its `rate_limit_event`) and cover everything on your Claude account: Workforce, Claude Code, claude.ai
+  and other chats. "Workforce" is only its own staff's tokens in the current 5-hour window; hover for the weekly figure.
+  The reading updates each time Workforce calls Claude Code, so it can lag while the company is idle. Phones show it
+  under the header.
+- **Switch to Local near the plan limit:** click the plan meter, or set `limits.claude_plan_local_pct` (default `0` =
+  off). When the 5-hour use reaches that %, every company switches to Local mode. It doesn't switch back on its own
+  when the window resets: press Auto.
 - **Fallback on error:** with `limits.fallback_on_error: true`, a Claude call that keeps failing (rate limit, no credit) runs that step on the local fallback instead of stalling.
 - **Hand bulk work to local models:** Claude workers can call `ask_local_model` to push drafting and variations to Ollama.
 

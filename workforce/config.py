@@ -87,6 +87,7 @@ DEFAULTS: dict = {
         "question_timeout_s": 900,
         "auto_replace_stuck": False,
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
+        "claude_plan_local_pct": 0,       # 0 = off; switch to local when the Claude plan's 5-hour use reaches this %
         "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback
     },
     "tools": {"allow_shell": True, "shell_timeout_s": 180},

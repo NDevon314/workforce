@@ -120,6 +120,8 @@ i = sys.argv.index("-p") + 1
 prompt = sys.argv[i] if i < len(sys.argv) and not sys.argv[i].startswith("--") else sys.stdin.read()  # Windows pipes it in
 def out(o): print(json.dumps(o), flush=True)
 out({"type": "system", "subtype": "init", "model": "fake-sonnet"})
+out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+    "five_hour": {"utilization": 0.12, "resetsAt": int(time.time()) + 600, "status": "allowed"}}}})
 out({"type": "assistant", "message": {"content": [{"type": "text", "text": "On it."},
      {"type": "tool_use", "id": "1", "name": "Write", "input": {"file_path": "app.py"}}], "usage": {"input_tokens": 10, "output_tokens": 5}}})
 open("app.py", "w").write("print('hi')\n")
@@ -144,6 +146,8 @@ def test_claude_code_worker_subprocess(tmp_path):
         assert await wait_for(lambda: t.status == "done")
         assert t.result == "Built app.py" and (org.root / "app.py").exists()
         assert abs(w.cost_usd - 0.0123) < 1e-9 and w.steps == 1
+        five = org.settings()["claude_plan"]["windows"]["five_hour"]
+        assert five["pct"] == 12.0 and five["workforce_tokens"] == 15, "Claude Code workers feed the plan meter too"
         # firing mid-run kills the process and hands the task to a replacement
         t2 = org.assign(by="human", assignee_id=w.id, title="Slow", instructions="SLOW job")
         assert await wait_for(lambda: w.status == "acting" and t2.status == "in_progress")

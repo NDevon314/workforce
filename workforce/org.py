@@ -31,9 +31,73 @@ class OrgError(Exception):
 class ClaudeLedger:
     """Claude API usage for the day, shared by every company on this computer (one account, one budget)."""
 
+    WINDOWS = {"five_hour": 5 * 3600, "seven_day": 7 * 86400}
+
     def __init__(self) -> None:
         self.usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
         self.orgs: list["Org"] = []
+        # The Claude subscription's own limits, as Claude Code last reported them (rate_limit_event). They cover
+        # everything on the account (Claude Code, claude.ai, other apps), not just Workforce.
+        self.plan: dict = {}
+        self.sub_log: list[list] = []   # [minute, tokens]: Workforce's own subscription use, last 7 days
+
+    def log_sub(self, tokens: int, now: float | None = None) -> None:
+        if tokens <= 0:
+            return
+        now = now or time.time()
+        minute = int(now // 60 * 60)
+        if self.sub_log and self.sub_log[-1][0] == minute:
+            self.sub_log[-1][1] += tokens
+        else:
+            self.sub_log.append([minute, tokens])
+        cutoff = now - self.WINDOWS["seven_day"]
+        while self.sub_log and self.sub_log[0][0] < cutoff:
+            self.sub_log.pop(0)
+
+    def note_plan(self, info: dict, now: float | None = None) -> bool:
+        """Take a rate_limit_info from Claude Code. True when it held a usable reading."""
+        wins = dict(info.get("unifiedWindows") or {})
+        if not wins and info.get("rateLimitType") and info.get("utilization") is not None:   # older single-window form
+            wins[info["rateLimitType"]] = {"utilization": info["utilization"], "resetsAt": info.get("resetsAt"),
+                                           "status": info.get("status")}
+        got = {}
+        for name, w in wins.items():
+            if isinstance(w, dict) and w.get("utilization") is not None:
+                got[name] = {"pct": round(float(w["utilization"]) * 100, 1), "resets_at": w.get("resetsAt"),
+                             "status": w.get("status") or ""}
+        if not got and not info.get("status"):
+            return False
+        windows = dict(self.plan.get("windows") or {})
+        windows.update(got)
+        self.plan = {"seen_at": now or time.time(), "status": info.get("status") or "", "windows": windows}
+        return bool(got)
+
+    def workforce_tokens(self, since: float) -> int:
+        return sum(t for m, t in self.sub_log if m >= since - 60)
+
+    def plan_view(self, now: float | None = None) -> dict:
+        """The plan's 5-hour and weekly use plus Workforce's own share of each window, for the dashboard."""
+        now = now or time.time()
+        out: dict = {"seen_at": self.plan.get("seen_at"), "status": self.plan.get("status", ""), "windows": {}}
+        for name, span in self.WINDOWS.items():
+            w = (self.plan.get("windows") or {}).get(name)
+            resets = (w or {}).get("resets_at")
+            row: dict = {"pct": None, "resets_at": None, "status": ""}
+            if w and resets and now < float(resets):
+                row = {"pct": w["pct"], "resets_at": resets, "status": w.get("status", "")}
+                start = float(resets) - span
+            else:   # no reading, or that window has reset since (a new one began at the reset at the earliest)
+                start = max(now - span, float(resets)) if resets else now - span
+            row["workforce_tokens"] = self.workforce_tokens(start)
+            out["windows"][name] = row
+        return out
+
+    def merge_saved_plan(self, plan: dict | None, sub_log: list | None) -> None:
+        if plan and float(plan.get("seen_at") or 0) > float(self.plan.get("seen_at") or 0):
+            self.plan = plan
+        if sub_log and not self.sub_log:   # every company saves the same shared log: take the first one
+            cutoff = time.time() - self.WINDOWS["seven_day"]
+            self.sub_log = [[int(m), int(t)] for m, t in sub_log if m >= cutoff]
 
     def merge_saved(self, saved: dict | None) -> None:
         """Take usage saved by a company before a restart, if it's from today and higher than what's known."""
@@ -258,10 +322,13 @@ class Org:
             self.unflag_stuck(a)
         self.emit_agent(a)
 
-    def add_usage(self, a: Agent, tin: int, tout: int, cost: float = 0.0, paid: bool = False) -> None:
+    def add_usage(self, a: Agent, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
+                  subscription: bool = False) -> None:
         a.tokens_in += tin
         a.tokens_out += tout
         a.cost_usd += cost
+        if subscription:
+            self.ledger.log_sub(tin + tout)
         if paid:
             today = time.strftime("%Y-%m-%d")
             if self.claude_usage["day"] != today:
@@ -809,6 +876,8 @@ class Org:
                 "claude_key_missing": getattr(self, "claude_key_missing", False),
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
+                "claude_plan": self.ledger.plan_view(),
+                "claude_plan_local_pct": float(self.cfg["limits"].get("claude_plan_local_pct") or 0),
                 "detected_agents": self.cfg.get("detected_agents", {})}
 
     def set_local_only(self, on: bool, reason: str = "Set by the boss") -> None:
@@ -816,6 +885,26 @@ class Org:
             self.set_brain_mode("local", reason)
         elif self.brain_mode == "local":
             self.set_brain_mode("auto", reason)
+
+    def note_plan(self, info: dict) -> None:
+        """Claude Code reported the subscription's limits: show them, and go local past the 5-hour threshold."""
+        if not self.ledger.note_plan(info):
+            return
+        thr = float(self.cfg["limits"].get("claude_plan_local_pct") or 0)
+        five = (self.ledger.plan.get("windows") or {}).get("five_hour") or {}
+        for o in self.ledger.orgs:   # one account: the limit covers every company
+            if thr and five.get("pct") is not None and five["pct"] >= thr and not o.local_only:
+                o.set_local_only(True, reason=f"Claude plan's 5-hour use reached {five['pct']:.0f}% "
+                                              f"(switch-to-local set at {thr:.0f}%)")
+            o.bus.emit("settings", o.settings())
+            o._dirty = True
+
+    def set_plan_local_pct(self, pct: float) -> None:
+        self.cfg["limits"]["claude_plan_local_pct"] = max(0.0, min(100.0, float(pct or 0)))
+        for o in self.ledger.orgs:
+            o.cfg["limits"]["claude_plan_local_pct"] = self.cfg["limits"]["claude_plan_local_pct"]
+            o.bus.emit("settings", o.settings())
+            o._dirty = True
 
     def set_claude_budget(self, tokens: int) -> None:
         self.cfg["limits"]["claude_daily_token_budget"] = max(0, int(tokens or 0))
@@ -1167,7 +1256,9 @@ class Org:
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
-                         "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0)},
+                         "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
+                         "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
+                         "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0)},
         }
         tmp = self.meta / "state.json.tmp"
         tmp.write_text(redact(json.dumps(data, default=str)), encoding="utf-8")
@@ -1205,6 +1296,9 @@ class Org:
             self.ledger.merge_saved(st.get("claude_usage"))
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
+            self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
+            if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
+                self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
         # Recover from the restart.
         for q in self.questions.values():
             if q.status == "open" and q.from_id in self.agents and self.agents[q.from_id].kind == "worker":

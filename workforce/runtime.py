@@ -146,8 +146,9 @@ class BaseRuntime:
         self.agent.activity = text[:300]
         self.org.touch(self.agent)
 
-    def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None) -> None:
-        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier))
+    def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None,
+                  subscription: bool = False) -> None:
+        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier), subscription=subscription)
 
     def attach_process(self, proc) -> None:
         self._proc = proc
@@ -187,7 +188,10 @@ class BaseRuntime:
             try:
                 reply = await self.provider_for(tier).chat(system, messages, specs)
                 self.agent.steps += 1
-                self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=tier)
+                self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=tier,
+                               subscription=reply.subscription)
+                if reply.plan:
+                    self.org.note_plan(reply.plan)
                 return reply
             except ProviderError as e:
                 last_err = e
@@ -491,6 +495,8 @@ class WorkerRuntime(BaseRuntime):
         self.set_status(ACTING, f"Claude Code: {t.title}")
         a.progress = None
         env = dict(os.environ)
+        on_sub = bool(cc.get("use_subscription", True)) or not env.get(
+            self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))
         if cc.get("use_subscription", True):
             # Claude Code prefers ANTHROPIC_API_KEY over your logged-in subscription; hide it so it bills the subscription.
             env.pop(self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"), None)
@@ -528,7 +534,7 @@ class WorkerRuntime(BaseRuntime):
                 msg = ev.get("message") or {}
                 u = msg.get("usage") or {}
                 self.add_usage(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0),
-                               int(u.get("output_tokens") or 0), tier=tier_name)
+                               int(u.get("output_tokens") or 0), tier=tier_name, subscription=on_sub)
                 for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text"):
                         self.org.log(a, "thought", block["text"])
@@ -544,6 +550,8 @@ class WorkerRuntime(BaseRuntime):
                         c = block.get("content")
                         text = c if isinstance(c, str) else json.dumps(c, default=str)
                         self.org.log(a, "error" if block.get("is_error") else "result", text[:800])
+            elif etype == "rate_limit_event" and isinstance(ev.get("rate_limit_info"), dict):
+                self.org.note_plan(ev["rate_limit_info"])
             elif etype == "result":
                 result_text = ev.get("result") or ""
                 ok = ev.get("subtype") == "success" and not ev.get("is_error")
