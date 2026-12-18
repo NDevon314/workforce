@@ -1532,12 +1532,19 @@ async function renderPlaybook() {
     ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
       ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div>
         <div class="ltrig">${(l.triggers || []).length ? `When: ${l.triggers.map((w) => `<span class="chip">${esc(w)}</span>`).join(" ")}` : `<span class="muted">Always considered (no triggers)</span>`}
-        <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button></div></div>`).join("")}</section>`).join("")
+        <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button> <button class="btn small" data-lretire="${esc(l.id)}" title="Out of date? Take it out of the playbook so nobody acts on it">Retire</button></div></div>`).join("")}</section>`).join("")
       : `<div class="empty">No lessons recorded yet. They appear as agents finish work and leaders run retrospectives.</div>`}
   </div>`;
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
   body.onclick = async (e) => {
+    const r = e.target.closest("[data-lretire]");
+    if (r) {
+      const why = prompt("Retire this lesson? Agents stop seeing it. Why is it out of date? (optional, shown in the feed)", "");
+      if (why === null) return;
+      try { await post(`/api/lessons/${encodeURIComponent(r.dataset.lretire)}/retire`, { reason: why }); renderPlaybook(); } catch {}
+      return;
+    }
     const b = e.target.closest("[data-ltrig]"); if (!b) return;
     const l = (pb.lessons || []).find((x) => x.id === b.dataset.ltrig); if (!l) return;
     const v = prompt("Trigger words, separated by commas. The lesson goes into a prompt only when one appears in the task or a leader's events. Leave blank to always consider it.", (l.triggers || []).join(", "));
@@ -1684,7 +1691,7 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",

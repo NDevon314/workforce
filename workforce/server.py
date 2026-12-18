@@ -29,6 +29,10 @@ class TextIn(BaseModel):
     text: str
 
 
+class RetireIn(BaseModel):
+    reason: str = ""
+
+
 class GpuReserveIn(BaseModel):
     minutes: float = 30       # 0 ends the reservation
     why: str = ""
@@ -430,6 +434,10 @@ def create_app(cfg: dict) -> FastAPI:
     @app.post("/api/lessons")
     async def add_lesson(body: LessonIn):
         return org.record_lesson("human", body.topic, body.text, triggers=body.triggers)
+
+    @app.post("/api/lessons/{lesson_id}/retire")
+    async def lesson_retire(lesson_id: str, body: RetireIn):
+        return guard(lambda: org.retire_lesson(lesson_id, by="human", reason=body.reason))
 
     @app.post("/api/lessons/{lesson_id}/triggers")
     async def lesson_triggers(lesson_id: str, body: TriggersIn):

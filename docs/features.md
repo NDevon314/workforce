@@ -545,8 +545,10 @@ What the company has learned.
 - Before each task or turn, an agent gets at most 8 lessons (`improvement.max_lessons_in_prompt`).
 - **Triggers** are words that bring a lesson up, like `comfyui, png`. A lesson with triggers goes into a prompt only
   when one of them appears in the task's title or brief (for a leader: in its new events). Those come first. Lessons
-  without triggers are picked by how related they are, as before. A trigger matches the start of a word, so `image`
-  also matches "images". This keeps prompts short for local models.
+  without triggers are picked by how related they are, as before. A trigger matches a whole word or its simple plural,
+  so `image` also matches "images" (but `print` doesn't match "printer"). This keeps prompts short for local models.
+- **Retire** takes an out-of-date lesson out, for example a workaround Workforce no longer needs ("pause local agents
+  during image batches"). Agents stop seeing it at once; it's recorded in the audit log and the feed.
 - **Edit triggers** on a lesson changes them; leave it blank to make it a lesson that's always considered. Leaders
   can set triggers with `record_lesson`.
 - The playbook is also saved as `PLAYBOOK.md` in the workspace.

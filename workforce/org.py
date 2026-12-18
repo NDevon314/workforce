@@ -1597,6 +1597,21 @@ class Org:
         self._dirty = True
         return lesson
 
+    def retire_lesson(self, lesson_id: str, by: str = "human", reason: str = "") -> dict:
+        """Take an out-of-date lesson out of the playbook (for example a workaround Workforce no longer needs), so
+        nobody keeps acting on it. Logged in the audit log and the feed."""
+        lesson = next((l for l in self.lessons if l.get("id") == lesson_id), None)
+        if not lesson:
+            raise OrgError(f"No lesson {lesson_id}")
+        self.lessons = [l for l in self.lessons if l is not lesson]
+        self.audit(by, "lesson_retire", lesson_id, {"text": lesson["text"][:600], "reason": reason[:300]})
+        self._feed("system", f"{self.name_of(by)} retired a playbook lesson ({lesson['topic']}): \"{lesson['text'][:160]}\""
+                             + (f" Reason: {reason[:200]}" if reason else ""), from_id=by if by in self.agents else "system")
+        self.bus.emit("playbook", {"retired": lesson_id})
+        self._write_playbook()
+        self._dirty = True
+        return lesson
+
     def _write_playbook(self) -> None:
         by_topic: dict[str, list[dict]] = {}
         for l in self.lessons:

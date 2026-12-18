@@ -105,3 +105,23 @@ def test_leader_held_up_by_ollama_is_retried_when_it_is_back(tmp_path):
         assert not lead.stuck and lead.status != ERROR
         await org.stop()
     run(go())
+
+
+def test_boss_can_retire_an_out_of_date_lesson(tmp_path):
+    org_cfg = make_cfg(tmp_path)
+
+    async def go():
+        org = Org(org_cfg)
+        await org.start(load=False)
+        l = org.record_lesson("human", "GPU scheduling", "During image batches pause other local agents.")
+        keep = org.record_lesson("human", "art", "Save seeds with every image.")
+        org.retire_lesson(l["id"], by="human", reason="Workforce schedules the GPU itself now")
+        assert [x["id"] for x in org.lessons] == [keep["id"]]
+        assert "pause other local agents" not in (org.root / "PLAYBOOK.md").read_text(encoding="utf-8")
+        assert any("retired a playbook lesson" in f.text for f in org.feed)
+        import pytest
+        from workforce.models import OrgError
+        with pytest.raises(OrgError):
+            org.retire_lesson("ls_nope")
+        await org.stop()
+    run(go())
