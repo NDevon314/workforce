@@ -1081,7 +1081,9 @@ function renderCompanies() {
       <span class="coname">${esc(c.name)}</span><span class="cobs">${coBadges(c)}</span><span class="hint">${c.staff ?? 0} staff</span></button>`).join("")}
     <div class="cosep"></div>
     <button class="coitem" data-coact="new">+ New business</button>
+    <button class="coitem" data-coact="template">New business from template…</button>
     <button class="coitem" data-coact="rename">Rename "${esc(cur.name || "")}"</button>
+    <button class="coitem" data-coact="export">Export "${esc(cur.name || "")}" as template</button>
     ${active.length > 1 ? `<button class="coitem danger" data-coact="archive">Archive "${esc(cur.name || "")}"</button>` : ""}
     ${archived.length ? `<div class="cosep"></div><div class="cohead">Archived</div>${archived.map((c) => `<div class="coitem dim"><span class="codot" style="background:${esc(c.color)}"></span>
       <span class="coname">${esc(c.name)}</span><button class="btn small" data-corestore="${esc(c.id)}">Restore</button></div>`).join("")}` : ""}`;
@@ -1107,6 +1109,33 @@ $("#coMenu").addEventListener("click", async (e) => {
       { name: "name", label: "Name", placeholder: "e.g. Bike Shop" },
       { name: "brief", type: "textarea", label: "What should it do? (optional: sent to its Chief of Staff as the first directive)" }],
     onSubmit: async (v) => { const c = await post("/api/companies", v); await refreshCompanies(); switchCompany(c.id); toast(`Started ${c.name}.`, "report"); } });
+  else if (t.dataset.coact === "export") form({ title: `Export "${cur.name}" as a template`, submit: "Download .zip", fields: [
+      { type: "info", text: "A .zip with the org chart (titles, tiers, specialties, coaching notes, notebooks), routines, team budgets and the playbook. No tasks, history, token counts or keys: anything that looks like a key is replaced with [REDACTED]." },
+      { name: "include_files", type: "checkbox", label: "Include workspace files (skips files over 20 MB and secret-looking files like .env)" }],
+    onSubmit: async (v) => {
+      const a = document.createElement("a");
+      a.href = `/api/companies/${encodeURIComponent(cur.id)}/export${v.include_files ? "?include_files=1" : ""}`;
+      a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+      toast("Exporting the template: your browser saves the .zip.", "report");
+    } });
+  else if (t.dataset.coact === "template") form({ title: "New business from template", submit: "Create", fields: [
+      { type: "info", text: "Pick a template .zip exported from Workforce. It becomes a new business with the same staff, coaching notes, routines and playbook. Everyone starts paused: press Resume on the people you want working." },
+      { name: "file", type: "file", label: "Template (.zip)" },
+      { name: "name", label: "Name (optional: blank gives \"<name> (copy)\")", placeholder: "e.g. Coloring Books 2" }],
+    onSubmit: async (v) => {
+      const input = $('#modal input[name="file"]');
+      const file = input && input.files ? input.files[0] : null;
+      if (!file) { toast("Pick a template .zip first.", "error"); throw new Error("no file"); }
+      const fd = new FormData(); fd.append("file", file); if (v.name) fd.append("name", v.name);
+      let c;
+      try {
+        const r = await fetch("/api/companies/import", { method: "POST", headers: coHeaders(), body: fd });
+        c = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(c.detail || r.statusText);
+      } catch (e) { toast(e.message, "error"); throw e; }
+      await refreshCompanies(); switchCompany(c.id);
+      toast(`Started ${c.name} from the template. Everyone is paused: press Resume to start.`, "report");
+    } });
   else if (t.dataset.coact === "rename") form({ title: "Rename business", fields: [{ name: "name", label: "Name", value: cur.name || "" }],
     onSubmit: async (v) => { await post(`/api/companies/${encodeURIComponent(cur.id)}/rename`, v); refreshCompanies(); } });
   else if (t.dataset.coact === "archive") form({ title: `Archive "${cur.name}"?`, submit: "Archive", danger: true, fields: [

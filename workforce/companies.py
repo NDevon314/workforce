@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -185,7 +186,19 @@ class Companies:
             raise CompanyError(f"There's already a business called '{name}'.")
         return name
 
-    async def create(self, name: str, brief: str = "") -> dict:
+    def free_name(self, name: str) -> str:
+        """`name`, or `name 2`, `name 3`… : the first one no business uses yet (cut to fit the name limit)."""
+        name = " ".join((name or "").split())[:NAME_MAX] or "Business"
+        taken = {m["name"].lower() for m in self.meta.values()}
+        cand, n = name, 2
+        while cand.lower() in taken:
+            sfx = f" {n}"
+            cand, n = name[:NAME_MAX - len(sfx)] + sfx, n + 1
+        return cand
+
+    async def create(self, name: str, brief: str = "", prepare=None) -> dict:
+        """A new business. `prepare(folder)` (optional) fills its empty folder before its staff start, e.g. with a
+        template's saved state and files (templates.py)."""
         name = self._check_name(name)
         cid = self._unique_id(slugify(name))
         stem = ("demo-" if self.cfg.get("mock_mode") else "") + cid
@@ -193,6 +206,13 @@ class Companies:
         while folder.exists() and any(folder.iterdir()):   # never reuse a folder that already has files
             folder = self.base / f"{stem}-{n}"
             n += 1
+        if prepare:
+            folder.mkdir(parents=True, exist_ok=True)
+            try:
+                prepare(folder)
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)   # it was empty or new: nothing of anyone's is lost
+                raise
         used = {m.get("color") for m in self.meta.values()}
         color = next((c for c in COLORS if c not in used), COLORS[len(self.meta) % len(COLORS)])
         self.meta[cid] = {"id": cid, "name": name, "workspace": self._rel(folder), "color": color,

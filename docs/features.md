@@ -437,7 +437,16 @@ Click the business name at the top left.
 - Every business is listed with "N working", "N stuck", "N ?" (questions) and its staff count. Click one to switch.
 - **+ New business**: a separate company with its own CEO, Chief of Staff, staff and folder. The optional "What should
   it do?" goes to its Chief of Staff as its first directive.
+- **New business from template…**: pick a template `.zip` and, if you like, a name. You get a new business with the
+  template's staff, titles, tiers, coaching notes, notebooks, team budgets, routines and playbook. With no name it's
+  called "<name> (copy)". Everyone starts **paused**, so nothing runs or spends tokens until you press **Resume** on
+  the people you want working. A tier this computer doesn't have becomes the usual tier for that job.
 - **Rename**.
+- **Export "<name>" as template**: downloads the business as a `.zip` you can keep, share, or start new businesses
+  from. It holds the org chart, coaching notes, notebooks, team budgets, routines, playbook and brain mode. It doesn't
+  hold tasks, history, token counts or keys: anything that looks like a key is replaced with `[REDACTED]`. Tick
+  **Include workspace files** to add the business's files too. Files over 20 MB and secret-looking files (like
+  `.env` or `secrets.env`) are left out.
 - **Archive** stops its staff and keeps its files; **Restore** brings it back from the *Archived* list.
 
 All businesses keep running while you look at another, and share your GPUs, the Claude daily budget, installed agents
