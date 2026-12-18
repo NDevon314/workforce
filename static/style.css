@@ -738,6 +738,31 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .evreg { border-color: #5a2a2a; background: #2a1518; }
 .evreg ul, .evfix ul { margin: 4px 0 0; padding-left: 18px; }
 .evrun summary { cursor: pointer; }
+/* Tables tab: business records in a grid (cards on a phone) */
+.tables { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: 1200px; }
+.tables .tbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tables .tbar input[type=search] { width: auto; flex: 1 1 180px; max-width: 320px; }
+.tables .tbar select { width: auto; }
+.tcardx { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--teal); border-radius: 8px; padding: 9px 12px; display: grid; gap: 6px; }
+.tcardx .gt { font-weight: 600; }
+.tcardx .gm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
+.tables .bacts { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.tgridwrap { overflow: auto; max-height: 70vh; border: 1px solid var(--line); border-radius: 8px; }
+.tgrid { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.tgrid th, .tgrid td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; max-width: 320px; word-break: break-word; }
+.tgrid th { position: sticky; top: 0; background: var(--panel2); white-space: nowrap; font-weight: 600; }
+.tgrid th .muted { font-weight: 400; font-size: 10.5px; }
+.tgrid .tsort { cursor: pointer; }
+.tgrid .tcolbtn { background: none; border: 0; color: var(--dim); cursor: pointer; padding: 0 4px; }
+.tgrid td.tcell { cursor: text; }
+.tgrid td.tcell.number { text-align: right; font-variant-numeric: tabular-nums; }
+.tgrid td.tcell.bool { cursor: pointer; text-align: center; }
+.tgrid tr:hover td { background: #ffffff08; }
+.tgrid .tdel { width: 1%; }
+.tedit { width: 100%; min-width: 90px; font: inherit; padding: 2px 4px; }
+.trowcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; gap: 4px; margin-bottom: 8px; }
+.trowcard .tkv { display: grid; grid-template-columns: minmax(90px, 35%) 1fr; gap: 8px; align-items: center; min-height: 30px; }
+.trowcard .tcell { cursor: text; word-break: break-word; }
 .evres { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 4px; }
 .evres pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 6px 8px; max-height: 220px; overflow: auto; }
 .evst { font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 1px 6px; border-radius: 99px; background: var(--panel2); }

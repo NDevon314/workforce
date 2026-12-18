@@ -102,6 +102,15 @@ function apply(ev) {
     case "brain": S.brain = d.list || []; if (UI.view === "brain") renderBrain(); break;
     case "goals": S.goals = d.list || []; break;   // render() redraws the view and the header chip
     case "evals": if (UI.view === "evals") { clearTimeout(UI.evalT); UI.evalT = setTimeout(() => renderEvals(), 300); } break;
+    case "tables":   // a row or column changed (by you or an agent): redraw, unless you're typing in the view
+      if (UI.view === "tables" && (!UI.tbl || UI.tbl === d.table)) {
+        clearTimeout(UI.tblT);
+        UI.tblT = setTimeout(() => {
+          const a = document.activeElement, busy = UI.tblEditing || (a && a.closest && a.closest("#view-tables") && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
+          if (!busy && !$("#modal").classList.contains("open")) renderTables();
+        }, 400);
+      }
+      break;
     case "feed":
       S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
       if (!UI.seenFeed.has(d.id)) {
@@ -1205,12 +1214,13 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "evals", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
     else if (UI.view === "evals") renderEvals();
+    else if (UI.view === "tables") renderTables();
     else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
     return;
   }
@@ -1304,6 +1314,7 @@ function switchCompany(id) {
   else if (UI.view === "brain") renderBrain();
   else if (UI.view === "goals") renderGoals();
   else if (UI.view === "evals") { UI.evalSet = null; renderEvals(); }
+  else if (UI.view === "tables") { UI.tbl = null; UI.tblData = null; renderTables(); }
   else if (UI.view === "gallery") renderGallery(true);
   connect();
 }
@@ -2081,6 +2092,276 @@ document.addEventListener("click", (e) => {
   }
 });
 
+// ---------------------------------------------------------------- Tables tab: business records (orders, leads, manifests)
+// One grid per table: click a cell to edit it, a header to sort, the filter box to narrow. Agents read and write the
+// same rows with table_query / table_add_row; private columns are masked for workers (never for you).
+const TBL_TYPES = { text: "Text", number: "Number", date: "Date (YYYY-MM-DD)", bool: "Yes / no", choice: "Choice (a list of options)", link: "Link (a workspace file)" };
+const tblUrl = (slug, rest = "") => "/api/tables/" + encodeURIComponent(slug) + rest;
+function tblText(c, v) {
+  if (v === null || v === undefined || v === "") return "";
+  if (c.type === "bool") return v ? "yes" : "no";
+  return String(v);
+}
+function tblCell(c, v) {
+  const t = tblText(c, v);
+  if (!t) return `<span class="muted">—</span>`;
+  if (c.type === "bool") return v ? "✓" : `<span class="muted">no</span>`;
+  if (c.type === "link") return `<a href="#" data-openpath="${esc(t)}">${esc(t)}</a>`;
+  return esc(t.length > 200 ? t.slice(0, 200) + "…" : t);
+}
+function tblColHead(c) {
+  const bits = [c.type === "choice" ? "choice" : c.type, c.private ? "private" : ""].filter(Boolean).join(", ");
+  return `${esc(c.name)} <span class="muted">${esc(bits)}</span>`;
+}
+async function renderTables() {
+  const el = $("#view-tables");
+  if (!el) return;
+  if (UI.tbl) return renderTable(el, UI.tbl);
+  let d;
+  try { d = await api("GET", "/api/tables"); } catch { return; }
+  if (UI.view !== "tables" || UI.tbl) return;
+  const list = d.tables || [];
+  el.innerHTML = `<div class="tables"><p class="muted">Records the business keeps: orders, leads, a page manifest. Agents read them with <code>table_query</code> and add or change rows with <code>table_add_row</code> and <code>table_update_row</code>; leaders can make a new table. A <b>private</b> column (a customer's email) is hidden from workers and never shows in the feed, the audit log or search. Up to ${d.caps.tables} tables of ${d.caps.rows.toLocaleString()} rows each.</p>
+    <div class="tbar"><button class="btn primary" data-tact="new">+ New table</button><button class="btn" data-tact="import">Import CSV</button></div>
+    ${d.in_prompts ? `<div class="hint">Leaders' briefings say: ${esc(d.in_prompts)}</div>` : ""}
+    ${list.length ? list.map((t) => `<div class="tcardx" data-tslug="${esc(t.slug)}">
+      <div class="gt">${esc(t.name)}</div>${t.description ? `<div class="muted">${esc(t.description)}</div>` : ""}
+      <div class="gm"><span>${t.rows.toLocaleString()} row${t.rows === 1 ? "" : "s"}</span><span>${t.columns.map((c) => esc(c.name) + (c.private ? " (private)" : "")).join(", ")}</span>
+        <span>changed ${esc(ago(t.updated_ts))} ago${t.by && t.by !== "human" ? ` · made by ${esc(nameOf(t.by))}` : ""}</span>
+        <span class="bacts"><button class="chip" data-tact="open">Open</button></span></div></div>`).join("")
+      : `<div class="empty">No tables yet. Make one for records the team keeps (say, orders: customer, price, status, due date), or import a CSV. Leaders can also make one when they need it.</div>`}</div>`;
+}
+function tblRows(d) {
+  const f = (UI.tblFilter || "").trim().toLowerCase();
+  let rows = d.row_list.slice();
+  if (f) rows = rows.filter((r) => d.columns.some((c) => tblText(c, r.values[c.name]).toLowerCase().includes(f)) || r.id.includes(f));
+  const s = UI.tblSort;
+  if (s && s.col) {
+    const c = d.columns.find((x) => x.name === s.col);
+    if (c) {
+      const key = (r) => { const v = r.values[c.name]; return c.type === "number" || c.type === "bool" ? Number(v) : String(v).toLowerCase(); };
+      const have = rows.filter((r) => r.values[c.name] !== undefined && r.values[c.name] !== null && r.values[c.name] !== "");
+      const empty = rows.filter((r) => !have.includes(r));
+      have.sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * s.dir; });
+      rows = have.concat(empty);
+    }
+  }
+  return rows;
+}
+function tblBody(d) {
+  const rows = tblRows(d);
+  const n = `<div class="hint">${rows.length === d.row_list.length ? `${rows.length.toLocaleString()} rows` : `${rows.length.toLocaleString()} of ${d.row_list.length.toLocaleString()} rows match`}. Click a cell to edit it.</div>`;
+  if (!d.columns.length) return `<div class="empty">This table has no columns. Add one with + Column.</div>`;
+  if (!rows.length) return n + `<div class="empty">${d.row_list.length ? "No rows match the filter." : "No rows yet. Add one, or import a CSV."}</div>`;
+  const shown = rows.slice(0, 1000);
+  const more = rows.length > shown.length ? `<div class="hint">Showing the first 1,000. Narrow with the filter, or export the CSV for the rest.</div>` : "";
+  if (isPhone()) {
+    return n + shown.map((r) => `<div class="trowcard" data-trow="${esc(r.id)}">${d.columns.map((c) => `<div class="tkv"><span class="muted">${esc(c.name)}${c.private ? " (private)" : ""}</span><span class="tcell" data-tcell="${esc(c.name)}">${tblCell(c, r.values[c.name])}</span></div>`).join("")}
+      <div class="tkv"><span class="muted">${esc(r.id)}</span><button class="chip" data-tact="delrow">Delete</button></div></div>`).join("") + more;
+  }
+  const s = UI.tblSort || {};
+  return n + `<div class="tgridwrap"><table class="tgrid"><thead><tr>${d.columns.map((c) => `<th><span class="tsort" data-tsort="${esc(c.name)}" title="Sort">${tblColHead(c)}${s.col === c.name ? (s.dir > 0 ? " ▲" : " ▼") : ""}</span>
+      <button class="tcolbtn" data-tcol="${esc(c.name)}" title="Edit or delete this column" aria-label="Edit column ${esc(c.name)}">⋯</button></th>`).join("")}<th></th></tr></thead>
+    <tbody>${shown.map((r) => `<tr data-trow="${esc(r.id)}">${d.columns.map((c) => `<td class="tcell ${esc(c.type)}" data-tcell="${esc(c.name)}">${tblCell(c, r.values[c.name])}</td>`).join("")}
+      <td class="tdel"><button class="chip" data-tact="delrow" title="Delete this row (${esc(r.id)})">×</button></td></tr>`).join("")}</tbody></table></div>` + more;
+}
+async function renderTable(el, slug) {
+  let d;
+  try { d = await api("GET", tblUrl(slug)); } catch { UI.tbl = null; return; }
+  if (UI.view !== "tables" || UI.tbl !== slug) return;
+  UI.tblData = d;
+  const sortSel = isPhone() ? `<select id="tblSortSel"><option value="">Sort: as added</option>${d.columns.flatMap((c) => [1, -1].map((dir) => `<option value="${dir}:${esc(c.name)}" ${UI.tblSort && UI.tblSort.col === c.name && UI.tblSort.dir === dir ? "selected" : ""}>${esc(c.name)} ${dir > 0 ? "▲" : "▼"}</option>`)).join("")}</select>` : "";
+  el.innerHTML = `<div class="tables">
+    <div><button class="chip" data-tact="back">← All tables</button></div>
+    <div class="evhead"><div class="gt">${esc(d.name)}</div>${d.description ? `<div class="muted">${esc(d.description)}</div>` : ""}
+      <div class="gm"><span>${d.rows.toLocaleString()} rows</span><span>${d.columns.length} columns</span>
+        <span class="bacts"><button class="chip" data-tact="rename">Rename</button><button class="chip" data-tact="deltable">Delete table</button></span></div></div>
+    <div class="tbar"><button class="btn primary" data-tact="addrow">+ Add row</button><button class="btn" data-tact="addcol">+ Column</button>
+      <a class="btn" href="${esc(co(tblUrl(d.slug, "/export.csv")))}" download>Export CSV</a><button class="btn" data-tact="import">Import CSV</button>
+      <input id="tblFilter" type="search" placeholder="Filter rows…" value="${esc(UI.tblFilter || "")}">${sortSel}</div>
+    <div id="tblBody">${tblBody(d)}</div></div>`;
+  const f = $("#tblFilter", el);
+  f.oninput = () => { UI.tblFilter = f.value; $("#tblBody").innerHTML = tblBody(UI.tblData); };
+  const ss = $("#tblSortSel", el);
+  if (ss) ss.onchange = () => { const [dir, ...col] = ss.value.split(":"); UI.tblSort = ss.value ? { col: col.join(":"), dir: Number(dir) } : null; $("#tblBody").innerHTML = tblBody(UI.tblData); };
+  if (UI.tblFlash) { const id = UI.tblFlash; UI.tblFlash = null; setTimeout(() => flash(document.querySelector(`[data-trow="${CSS.escape(id)}"]`)), 60); }
+}
+function tblFieldFor(c, v) {
+  const value = tblText(c, v);
+  if (c.type === "choice") return { name: c.name, type: "select", label: c.name, value, options: [{ value: "", label: "—" }, ...c.options.map((o) => ({ value: o, label: o }))] };
+  if (c.type === "bool") return { name: c.name, type: "select", label: c.name, value: value === "yes" ? "yes" : value === "no" ? "no" : "", options: [{ value: "", label: "—" }, { value: "yes", label: "yes" }, { value: "no", label: "no" }] };
+  return { name: c.name, type: c.type === "date" ? "date" : "text", label: c.name + (c.private ? " (private)" : "") + (c.type === "link" ? " (workspace file path)" : ""), value };
+}
+function tblAddRow() {
+  const d = UI.tblData; if (!d) return;
+  if (!d.columns.length) { toast("Add a column first.", "error"); return; }
+  form({ title: `Add a row to ${d.name}`, submit: "Add row", fields: d.columns.map((c) => tblFieldFor(c)),
+    onSubmit: async (v) => {
+      const fields = {}; Object.entries(v).forEach(([k, x]) => { if (x !== "") fields[k] = x; });
+      if (!Object.keys(fields).length) { toast("Fill in at least one field.", "error"); throw new Error("empty"); }
+      await post(tblUrl(d.slug, "/rows"), { fields });
+      renderTables();
+    } });
+}
+function tblColumnForm(c = null) {
+  const d = UI.tblData; if (!d) return;
+  form({ title: c ? `Column: ${c.name}` : "Add a column", submit: c ? "Save" : "Add column", fields: [
+    { name: "name", label: "Name", value: c ? c.name : "", placeholder: "e.g. due date" },
+    { name: "type", type: "select", label: "Type", value: c ? c.type : "text", options: Object.entries(TBL_TYPES).map(([value, label]) => ({ value, label })) },
+    { name: "options", label: "Options (for a choice column, separated by |)", value: c ? c.options.join(" | ") : "", placeholder: "open | in progress | done" },
+    { name: "private", type: "checkbox", label: "Private: hidden from workers, never in the feed, audit log or search", value: c ? c.private : false },
+    ...(c ? [{ type: "info", text: "Changing the type converts every value; if one can't be converted, nothing changes and you're told which row." },
+             { name: "remove", type: "checkbox", label: "Delete this column and its values", value: false }] : [])],
+    onSubmit: async (v) => {
+      if (c && v.remove) {
+        if (!confirm(`Delete the column "${c.name}" and its values in every row? This can't be undone.`)) throw new Error("kept");
+        await api("DELETE", tblUrl(d.slug, "/columns/" + encodeURIComponent(c.name)));
+      } else {
+        if (!v.name) { toast("Name the column.", "error"); throw new Error("empty"); }
+        const body = { name: v.name, type: v.type, options: v.type === "choice" ? v.options.split("|").map((x) => x.trim()).filter(Boolean) : [], private: v.private };
+        if (c) await api("PATCH", tblUrl(d.slug, "/columns/" + encodeURIComponent(c.name)), body);
+        else await post(tblUrl(d.slug, "/columns"), body);
+      }
+      renderTables();
+    } });
+}
+function tblNewTable() {
+  form({ title: "New table", submit: "Create", fields: [
+    { name: "name", label: "Name", placeholder: "e.g. orders" },
+    { name: "description", label: "What it's for (optional)", placeholder: "e.g. Upscaling orders, one row per job" },
+    { type: "info", text: "Columns, one per line: name:type. Types: text, number, date, bool, choice(a|b|c), link (a workspace file). Add :private to hide a column from workers." },
+    { name: "columns", type: "textarea", label: "Columns", value: "customer\nprice:number\nstatus:choice(open|in progress|done)\ndue:date\nemail:text:private" }],
+    onSubmit: async (v) => {
+      if (!v.name) { toast("Name the table.", "error"); throw new Error("empty"); }
+      const r = await post("/api/tables", { name: v.name, description: v.description, columns: v.columns });
+      UI.tbl = r.slug; UI.tblSort = null; UI.tblFilter = "";
+      renderTables();
+    } });
+}
+// CSV import: pick or paste a CSV, see a preview (rows, errors, columns), then confirm. Nothing changes before Confirm.
+function tblImport() {
+  const d = UI.tbl ? UI.tblData : null;
+  const m = $("#modal");
+  m.innerHTML = `<form class="mbox"><h3>Import CSV</h3>
+    <label>Into table<input name="table" value="${esc(d ? d.name : "")}" placeholder="an existing table, or a name for a new one"></label>
+    <div class="hint">The first line names the columns. Into an existing table, columns are matched by name and the rest are skipped; a new table takes its columns (and their types) from the CSV. You'll see a preview before anything changes.</div>
+    <label>CSV file<input name="file" type="file" accept=".csv,text/csv"></label>
+    <label>…or paste it<textarea name="csv" placeholder="customer,price,status&#10;Ann,120,open"></textarea></label>
+    <div class="foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Preview</button></div></form>`;
+  m.classList.add("open");
+  const fm = $("form", m);
+  fm.onsubmit = async (e) => {
+    e.preventDefault();
+    const table = fm.elements.table.value.trim();
+    if (!table) { toast("Name the table to import into.", "error"); return; }
+    const file = fm.elements.file.files[0];
+    const text = file ? await file.text() : fm.elements.csv.value;
+    if (!text.trim()) { toast("Pick a CSV file or paste one.", "error"); return; }
+    let p;
+    try { p = await post("/api/tables/import/preview", { table, csv: text }); } catch { return; }
+    tblImportPreview(p);
+  };
+}
+function tblImportPreview(p) {
+  const cols = p.columns || [];
+  const sample = (p.sample || []).map((r) => `<tr>${cols.map((c) => `<td>${esc(tblText(c, r[c.name]))}</td>`).join("")}</tr>`).join("");
+  const m = $("#modal");
+  m.innerHTML = `<div class="mbox wide"><h3>Import preview: ${esc(p.table)}${p.new ? " (new table)" : ""}</h3>
+    <div><b>${p.count.toLocaleString()}</b> row${p.count === 1 ? "" : "s"} ready to import${p.error_count ? ` · <span class="red">${p.error_count} with errors, skipped</span>` : ""}${p.skipped_columns.length ? ` · columns skipped: ${esc(p.skipped_columns.join(", "))}` : ""}</div>
+    ${p.problem ? `<div class="red">${esc(p.problem)}</div>` : ""}
+    <div class="hint">Columns: ${cols.map((c) => esc(c.name) + " (" + esc(c.type) + (c.private ? ", private" : "") + ")").join(", ")}</div>
+    ${p.errors.length ? `<details class="gnotes" open><summary>Errors</summary>${p.errors.map((x) => `<div>Line ${x.line}: ${esc(x.error)}</div>`).join("")}${p.error_count > p.errors.length ? `<div>…and ${p.error_count - p.errors.length} more</div>` : ""}</details>` : ""}
+    ${sample ? `<div class="tgridwrap"><table class="tgrid"><thead><tr>${cols.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${sample}</tbody></table></div>
+      ${p.count > (p.sample || []).length ? `<div class="hint">First ${(p.sample || []).length} rows shown.</div>` : ""}` : ""}
+    <div class="foot"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="tblImportGo" ${p.can_import ? "" : "disabled"}>Import ${p.count.toLocaleString()} row${p.count === 1 ? "" : "s"}</button></div></div>`;
+  m.classList.add("open");
+  $("#tblImportGo").onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await post("/api/tables/import/confirm", { token: p.token });
+      closeModal();
+      toast(`Imported ${r.added.toLocaleString()} rows into ${r.table.name}.`);
+      UI.tbl = r.table.slug; UI.tblFilter = "";
+      if (UI.view !== "tables") goView("tables"); else renderTables();
+    } catch { e.target.disabled = false; }
+  };
+}
+// Inline edit: click a cell, type, Enter (or leave the cell) saves, Escape cancels. A yes/no cell flips on click.
+function tblEdit(td) {
+  const d = UI.tblData, tr = td.closest("[data-trow]");
+  if (!d || !tr || td.querySelector("input,select")) return;
+  const c = d.columns.find((x) => x.name === td.dataset.tcell), r = d.row_list.find((x) => x.id === tr.dataset.trow);
+  if (!c || !r) return;
+  const save = async (value) => {
+    UI.tblEditing = false;
+    if (value === tblText(c, r.values[c.name])) { td.innerHTML = tblCell(c, r.values[c.name]); return; }
+    try {
+      const nr = await api("PATCH", tblUrl(d.slug, "/rows/" + encodeURIComponent(r.id)), { fields: { [c.name]: value } });
+      r.values = nr.values; r.updated_ts = nr.updated_ts;
+    } catch {}
+    td.innerHTML = tblCell(c, r.values[c.name]);
+  };
+  if (c.type === "bool") { save(r.values[c.name] ? "no" : "yes"); return; }
+  const cur = tblText(c, r.values[c.name]);
+  td.innerHTML = c.type === "choice"
+    ? `<select class="tedit"><option value="">—</option>${c.options.map((o) => `<option ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`
+    : `<input class="tedit" type="${c.type === "date" ? "date" : "text"}" value="${esc(cur)}">`;
+  const inp = td.querySelector(".tedit");
+  UI.tblEditing = true;
+  let done = false;
+  const finish = (keep) => { if (done) return; done = true; if (keep) save(inp.value.trim()); else { UI.tblEditing = false; td.innerHTML = tblCell(c, r.values[c.name]); } };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } });
+  inp.addEventListener("blur", () => finish(true));
+  if (c.type === "choice") inp.addEventListener("change", () => finish(true));
+  inp.focus();
+}
+document.addEventListener("click", (e) => {
+  if (UI.view !== "tables") return;
+  const srt = e.target.closest("[data-tsort]");
+  if (srt) {
+    const col = srt.dataset.tsort, s = UI.tblSort;
+    UI.tblSort = !s || s.col !== col ? { col, dir: 1 } : s.dir > 0 ? { col, dir: -1 } : null;
+    $("#tblBody").innerHTML = tblBody(UI.tblData); return;
+  }
+  const cb = e.target.closest("[data-tcol]");
+  if (cb && UI.tblData) { tblColumnForm(UI.tblData.columns.find((c) => c.name === cb.dataset.tcol)); return; }
+  const td = e.target.closest("[data-tcell]");
+  if (td && !e.target.closest("a,input,select")) { tblEdit(td); return; }
+  const b = e.target.closest("[data-tact]"); if (!b) return;
+  const kind = b.dataset.tact, d = UI.tblData, card = b.closest("[data-tslug]"), tr = b.closest("[data-trow]");
+  if (kind === "new") tblNewTable();
+  else if (kind === "import") tblImport();
+  else if (kind === "open" && card) { UI.tbl = card.dataset.tslug; UI.tblSort = null; UI.tblFilter = ""; renderTables(); }
+  else if (kind === "back") { UI.tbl = null; UI.tblData = null; renderTables(); }
+  else if (kind === "addrow") tblAddRow();
+  else if (kind === "addcol") tblColumnForm();
+  else if (kind === "rename" && d) form({ title: "Rename table", submit: "Save", fields: [
+      { name: "name", label: "Name", value: d.name }, { name: "description", label: "What it's for", value: d.description }],
+    onSubmit: async (v) => { await api("PATCH", tblUrl(d.slug), v); renderTables(); } });
+  else if (kind === "deltable" && d && confirm(`Delete the table "${d.name}" and its ${d.rows.toLocaleString()} rows? Agents stop seeing it. (The file is kept in .workforce/tables/deleted.)`))
+    api("DELETE", tblUrl(d.slug)).then(() => { UI.tbl = null; UI.tblData = null; renderTables(); }).catch(() => {});
+  else if (kind === "delrow" && d && tr) {
+    const r = d.row_list.find((x) => x.id === tr.dataset.trow); if (!r) return;
+    const label = d.columns.filter((c) => !c.private).map((c) => tblText(c, r.values[c.name])).find(Boolean) || r.id;
+    if (confirm(`Delete the row "${label}"?`))
+      api("DELETE", tblUrl(d.slug, "/rows/" + encodeURIComponent(r.id))).then(() => renderTables()).catch(() => {});
+  }
+});
+function tableAuditDetail(e) {
+  const x = e.detail || {};
+  const kv = (o) => Object.entries(o || {}).map(([k, v]) => `${k}=${v === null || v === undefined ? "—" : typeof v === "boolean" ? (v ? "yes" : "no") : v}`).join(", ");
+  const bits = [];
+  if (x.label) bits.push(x.label);
+  if (x.fields) bits.push(kv(x.fields));
+  if (x.before && x.after && typeof x.before === "object") bits.push(`${kv(x.before) || "—"} → ${kv(x.after) || "—"}`);
+  else if (x.before && x.after) bits.push(`${x.before} → ${x.after}`);
+  if (x.column) bits.push(x.column);
+  if (x.columns) bits.push(x.columns.join(", "));
+  if (x.rows !== undefined) bits.push(`${x.rows} rows${x.new_table ? " (new table)" : ""}`);
+  const t = bits.join(" · ");
+  return esc(t.length > 220 ? t.slice(0, 220) + "…" : t);
+}
+
 // ------------------------------------------------------------------ Quit: save everything and close Workforce
 async function quitWorkforce() {
   if (!confirm("Quit Workforce?\n\nEverything is saved. Agents stop, and pick up where they left off next time you start Workforce.")) return;
@@ -2133,7 +2414,10 @@ const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reser
   guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
   plan_submit: "Plan submitted", plan_answer: "Plan answered",
   eval_set_add: "Eval set added", eval_set_edit: "Eval set edited", eval_set_delete: "Eval set deleted", eval_case_add: "Eval case added",
-  eval_case_edit: "Eval case edited", eval_case_delete: "Eval case deleted", eval_run: "Eval run", eval_cancel: "Eval run cancelled" };
+  eval_case_edit: "Eval case edited", eval_case_delete: "Eval case deleted", eval_run: "Eval run", eval_cancel: "Eval run cancelled",
+  table_create: "Table made", table_edit: "Table renamed", table_delete: "Table deleted", table_column_add: "Table column added",
+  table_column_edit: "Table column changed", table_column_delete: "Table column deleted", table_row_add: "Table row added",
+  table_row_edit: "Table row edited", table_row_delete: "Table row deleted", table_import: "Table CSV import", table_export: "Table CSV export" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
@@ -2145,6 +2429,7 @@ function auditDetail(e) {
   const who = (id) => id ? (id === "human" ? "you" : nameOf(id)) : "top level";
   const cut = (v) => { const t = typeof v === "string" ? v : JSON.stringify(v); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
   if (String(e.action || "").startsWith("goal_")) return goalAuditDetail(x);
+  if (String(e.action || "").startsWith("table_")) return tableAuditDetail(e);
   if (e.action === "eval_run") {
     const pts = x.change === null || x.change === undefined ? "" : ` (${x.change > 0 ? "+" : ""}${Math.round(100 * x.change)} pts)`;
     const nf = (x.newly_failing || []).length ? ` · newly failing: ${x.newly_failing.join(", ")}` : "";
@@ -2366,8 +2651,8 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------------------------------------------------------------- search (search.py): one box for everything
-const SK_ORDER = ["task", "file", "artifact", "directive", "question", "feed", "brain", "lesson", "agent"];
-const SK_LABEL = { task: "Tasks", file: "Files", artifact: "Outputs (Gallery)", directive: "Directives", question: "Questions", feed: "Feed", brain: "Brain", lesson: "Playbook", agent: "Staff" };
+const SK_ORDER = ["task", "file", "artifact", "directive", "question", "feed", "brain", "lesson", "row", "agent"];
+const SK_LABEL = { task: "Tasks", file: "Files", artifact: "Outputs (Gallery)", directive: "Directives", question: "Questions", feed: "Feed", brain: "Brain", lesson: "Playbook", row: "Table rows", agent: "Staff" };
 const SR = { q: "", words: [], hits: [], flat: [], sel: 0, seq: 0, all: false, timer: null, err: false };
 // Highlight the query's words in plain text: every piece is escaped on its own, and only our <mark> tags are added.
 function hlText(text, words) {
@@ -2454,7 +2739,8 @@ function goView(v) {
   const tab = document.querySelector(`.tab[data-view="${v}"]`);
   if (UI.view !== v && tab) { tab.click(); return; }
   if (was !== v) return;                            // the bottom bar just switched to it
-  if (v === "files") renderFiles(); else if (v === "brain") renderBrain(); else if (v === "playbook") renderPlaybook(); else render();
+  if (v === "files") renderFiles(); else if (v === "brain") renderBrain(); else if (v === "playbook") renderPlaybook();
+  else if (v === "tables") renderTables(); else render();
 }
 function flash(el) {
   if (!el) return;
@@ -2507,6 +2793,8 @@ function openHit(h) {
     goView("brain"); setTimeout(() => flash(document.querySelector(`[data-bf="${CSS.escape(h.id)}"]`)), 120);
   } else if (k === "lesson") {
     goView("playbook");
+  } else if (k === "row") {
+    UI.tbl = h.table; UI.tblFilter = ""; UI.tblFlash = h.id; goView("tables");
   }
 }
 if ($("#searchBox")) {

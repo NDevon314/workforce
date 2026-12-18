@@ -49,9 +49,9 @@ ARGS_SHOWN = 600      # characters of each argument shown to the boss
 def known_names() -> set[str]:
     """Categories plus every tool name Workforce has."""
     from . import (COACH_TOOLS, COMFY_TOOLS, COMMS_TOOLS, EMAIL_TOOLS, LEADER_TOOLS, LESSON_TOOLS, OLLAMA_TOOLS,
-                   READ_TOOLS, SHELL_TOOLS, WEB_TOOLS, WORKER_COMMS, WRITE_TOOLS)
+                   READ_TOOLS, SHELL_TOOLS, TABLE_TOOLS, WEB_TOOLS, WORKER_COMMS, WRITE_TOOLS)
     every = [*COACH_TOOLS, *COMFY_TOOLS, *COMMS_TOOLS, *EMAIL_TOOLS, *LEADER_TOOLS, *LESSON_TOOLS, *OLLAMA_TOOLS,
-             *READ_TOOLS, *SHELL_TOOLS, *WEB_TOOLS, *WORKER_COMMS, *WRITE_TOOLS]
+             *READ_TOOLS, *SHELL_TOOLS, *TABLE_TOOLS, *WEB_TOOLS, *WORKER_COMMS, *WRITE_TOOLS]
     return set(CATEGORIES) | {t.name for t in every}
 
 

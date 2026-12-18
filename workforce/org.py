@@ -162,6 +162,7 @@ class Org:
         self.eval_running: dict | None = None   # the one eval run going now, if any (not saved)
         self.eval_job = None                 # ...and its asyncio task, so it can be cancelled
         self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
+        self._tables = None                  # records tables, one file each under .workforce/tables (tables.py)
         self._review_counts: dict[str, int] = {}
         self.company_budget: dict = {}       # tokens, cost_usd, period, state (budgets.py)
 
@@ -433,6 +434,11 @@ class Org:
                 c = next((c for c in s["cases"] if c["id"] == ref_id), None)
                 if c:
                     return {"id": ref_id, "name": f"{s['name']}: {c['input']['title']}"[:120]}
+        if str(ref_id).startswith("tb_"):            # a records table
+            from .tables import all_tables
+            t = next((t for t in all_tables(self) if t["id"] == ref_id), None)
+            if t:
+                return {"id": ref_id, "name": t["name"][:120]}
         label = getattr(thing, "title", None) or getattr(thing, "text", None) or ref_id
         return {"id": ref_id, "name": " ".join(str(label).split())[:120]}
 

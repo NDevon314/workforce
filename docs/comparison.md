@@ -65,3 +65,5 @@ and OpenClaw.
 16. ✅ **Eval sets** (LangSmith, OpenAI Evals, Braintrust): saved test cases per role with graders, re-run on demand,
     each run compared with the last so a regression shows before you trust a change.
 17. ✅ Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
+18. ✅ **Records tables** (Airtable, Relevance AI knowledge tables, Lindy tables): typed columns, private columns hidden
+    from workers, filters and sorting for agents, an editable grid, and CSV export and import with a preview.

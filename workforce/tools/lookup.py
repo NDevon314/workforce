@@ -12,11 +12,12 @@ TOP = 10
 
 @tool("search_company",
       "Search everything in this business: tasks (briefs and results), directives, questions and the boss's answers, "
-      "the feed, Brain facts, playbook lessons, outputs, workspace files (names and text) and staff. Use it before "
+      "the feed, Brain facts, playbook lessons, outputs, workspace files (names and text), staff and table rows. Use it before "
       "asking the boss or a manager something, and before researching or writing something that may already exist. "
       "Returns the top 10 matches, best first. Every word must appear; short specific words work best.",
       {"query": S("Words to look for, e.g. 'cover price' or 'brand voice'."),
-       "kinds": A("Optional: only these kinds: task, directive, question, feed, brain, lesson, artifact, file, agent.")},
+       "kinds": A("Optional: only these kinds: task, directive, question, feed, brain, lesson, artifact, file, agent, row "
+                  "(a table record).")},
       ["query"])
 async def search_company(rt, args):
     from .. import search

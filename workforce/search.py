@@ -3,7 +3,8 @@ the same search (search_company) instead of re-asking or re-researching.
 
 What is searched, straight from the business's state in memory (nothing is indexed ahead of time):
 tasks (title, instructions, result), directives, questions and their answers, feed lines, Brain facts, playbook
-lessons, Gallery outputs, staff (name, title, specialty), and workspace files: their names, and the text of text files
+lessons, Gallery outputs, staff (name, title, specialty), records-table rows (never their private columns, see
+tables.py), and workspace files: their names, and the text of text files
 up to MAX_FILE_TEXT each. Files come from a small cache per workspace, kept by modification time and size and refreshed
 lazily (at most every WALK_EVERY_S seconds). The walk never follows a symlink or junction, never reads a file that
 resolves outside the workspace, and skips SKIP_DIRS (.git, .workforce, node_modules, .venv ...). So Workforce's own
@@ -26,9 +27,9 @@ from pathlib import Path
 
 from .secrets import redact
 
-KINDS = ("task", "directive", "question", "feed", "brain", "lesson", "artifact", "file", "agent")
+KINDS = ("task", "directive", "question", "feed", "brain", "lesson", "artifact", "file", "agent", "row")
 KIND_LABEL = {"task": "Task", "directive": "Directive", "question": "Question", "feed": "Feed", "brain": "Brain fact",
-              "lesson": "Lesson", "artifact": "Output", "file": "File", "agent": "Staff"}
+              "lesson": "Lesson", "artifact": "Output", "file": "File", "agent": "Staff", "row": "Table row"}
 MAX_LIMIT = 200
 MAX_WORDS = 8
 MAX_FILE_TEXT = 200 * 1024             # text files up to this size are searched by content
@@ -282,6 +283,10 @@ def search(org, query: str, kinds=None, limit: int = 50, files: dict | None = No
             name = ag.name if ag.name == ag.title else f"{ag.name} ({ag.title})"
             add("agent", ag.id, name, f"{ag.title}\n{ag.specialty}", ag.fired_ts or ag.last_activity_ts,
                 f"agent:{ag.id}", status=ag.status)
+    if "row" in want:
+        from .tables import search_items
+        for t, r, title, body in search_items(org):
+            add("row", r["id"], title, body, r["updated_ts"], f"row:{r['id']}", table=t["slug"])
     if "file" in want:
         for rel, e in (workspace_files(org.root) if files is None else files).items():
             add("file", rel, rel, e["text"] or "", e["mtime"], f"file:{rel}", size=e["size"],

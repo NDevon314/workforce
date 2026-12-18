@@ -16,6 +16,7 @@ how they think, how they're supervised, and what happens when something goes wro
 - [Internet research](#internet-research)
 - [Self-improvement](#self-improvement)
 - [Eval sets](#eval-sets)
+- [Records tables](#records-tables)
 
 ## Leaders
 
@@ -30,6 +31,8 @@ Leaders (CEO, VPs, managers) are event-driven:
   - oversight: `team_status`, `read_file`, `list_files`, `search_company`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
   - business goals: `update_goal` (progress), `propose_goal` (asks you A) Add / B) Don't)
+  - records: `table_create`, `table_list`, `table_query`, `table_add_row`, `table_update_row` (see
+    [Records tables](#records-tables))
   - plans: `submit_plan` (asks you A) Go / B) Change it / C) Stop before a big directive's work goes out; see
     [Plan approval](#plan-approval))
 - **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
@@ -64,6 +67,8 @@ Workers take tasks one at a time and run a tool loop until they call `finish`. T
 - research: `web_search`, `fetch_url` (see [Internet research](#internet-research)), and `search_company` to find
   what the business already has (tasks, answers, files, Brain facts, lessons) before redoing it
 - communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout), `withdraw_question`
+- records: `table_list`, `table_query`, `table_add_row`, `table_update_row`, once the business has a table (they can't
+  make one; see [Records tables](#records-tables))
 
 Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their output streams into the dashboard, and they're killed when fired. Pause sends SIGSTOP/SIGCONT.
 
@@ -482,3 +487,32 @@ A task can sit in a worker's queue for hours while the plan moves on. For exampl
 pages" can become pointless once a bigger batch already drew those pages. When a task starts more than an hour after it was
 given, the worker is told so and asked to check the workspace first: if what the task asks for already exists, it
 doesn't redo it and finishes by saying where the work is. This note comes only with the first start, not after a done-check send-back, a retry or a context compaction. Setting: `limits.stale_task_s` (3600; 0 turns it off).
+
+## Records tables
+
+Business records (orders, leads, a page manifest) live in tables instead of markdown lists
+([dashboard](features.md#tables)).
+
+- **Storage.** Each table is one JSON file, `.workforce/tables/<slug>.json`, kept out of `state.json` (which is
+  rewritten often). Every change rewrites that table's file through a temporary file and `os.replace`, under a lock per
+  table, so a crash never leaves half a file. Tables are read from disk once, when the business first needs them.
+- **Rows.** A row is `{id, values, created_ts, updated_ts, created_by, updated_by}`. Every value is checked against
+  its column's type when it's written; a bad one is refused with a message that says what's wrong and how to write it
+  (`price is a number column: 'cheap' isn't a number.`). Caps: 50 tables, 5,000 rows each, 30 columns, 2,000
+  characters per cell.
+- **Who does what.** Leaders and workers read and write rows; only leaders make tables, and only you change columns,
+  delete rows or tables, and import or export CSV. The table tools are left out of the model's tool list until the
+  business has a table, and a worker never gets `table_create`: about 450 tokens a small local model doesn't carry
+  for nothing. Once tables exist, every leader's briefing gets one line with their names and row counts.
+- **Queries.** `table_query` takes filters (`col=value`, `!=`, `>`, `>=`, `<`, `<=`, `~` for "contains"; numbers
+  and dates compare as numbers and dates, text ignores case; `col=` finds empty cells), a sort (`-col` for descending;
+  empty cells always last) and a limit of at most 50 rows. The answer is a compact text table, each cell cut to 60
+  characters and the whole thing to about 4,000, so it fits beside a 16k-context local model's briefing.
+- **Private columns.** A column marked private is masked as `(private)` for workers, who also can't filter or sort by
+  it; leaders see it. Private values are never written to the feed, the audit log (`(private)` stands in),
+  `events.jsonl` (dashboard events name the table and its row count, nothing else) or company search, which reads
+  only the other columns. A row's name in the audit log comes from its first non-private value.
+- **CSV.** Export quotes text that starts with `=`, `+`, `-` or `@` with a leading `'`, the same way wide research
+  does, so a cell can't run as a spreadsheet formula. Import is two steps: a preview (nothing changes; bad rows are
+  listed) and a confirm with the preview's token, which expires after 30 minutes. A leading `'` before a formula
+  character is removed again on import.

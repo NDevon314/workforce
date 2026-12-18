@@ -217,12 +217,20 @@ class BaseRuntime:
             messages.append({"role": "user", "content": f"[New message(s) arrived]\n{text}"})
             self.org.log(self.agent, "note", f"Received: {text}")
 
+    def tool_specs(self) -> list[dict]:
+        """The tools offered to the model this step. Some are left out while they can't be used, to keep small
+        prompts small: submit_plan until a plan can be needed, the table tools until the business has a table."""
+        from .plans import offered
+        from .tables import count as table_count
+        has_tables = bool(table_count(self.org))
+        return [t.spec() for t in self.tools.values()
+                if (t.name != "submit_plan" or offered(self.org, self.agent))
+                and ("needs_tables" not in t.tags or has_tables)]
+
     async def llm(self, system: str, messages: list[dict]):
         last_err = None
         tier = self._pinned_tier or self.effective_tier()
-        from .plans import offered
-        specs = [t.spec() for t in self.tools.values()   # submit_plan only when a plan can be needed (small prompts)
-                 if t.name != "submit_plan" or offered(self.org, self.agent)]
+        specs = self.tool_specs()
         for attempt in range(3):
             try:
                 reply = await self.provider_for(tier).chat(system, messages, specs)

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run
 
-from workforce import artifacts, brain, search
+from workforce import artifacts, brain, search, tables
 from workforce.org import Org
 from workforce.prompts import comms_system, leader_system
 from workforce.runtime import BaseRuntime
@@ -113,12 +113,14 @@ def test_every_kind_is_found(tmp_path):
     artifacts.record(org, org.root / "art" / "zephyr-cover.png", w.id, t.id)
     (org.root / "copy.md").write_text("The zephyr tagline", encoding="utf-8")
     z = org.hire(kind="worker", tier=None, title="Zephyr Writer", specialty="", parent_id=ceo.id, by="human")
+    tables.create(org, "orders", "customer, product")
+    row = tables.add_row(org, "orders", {"customer": "Ann", "product": "Zephyr pack"})
 
     hits = search.search(org, "zephyr", limit=200)
     found = {(h["kind"], h["id"]) for h in hits}
     for want in [("task", t.id), ("directive", d.id), ("question", q.id), ("question", q2.id), ("feed", f.id),
                  ("brain", card["id"]), ("lesson", lesson["id"]), ("artifact", "art/zephyr-cover.png"),
-                 ("file", "art/zephyr-cover.png"), ("file", "copy.md"), ("agent", z.id)]:
+                 ("file", "art/zephyr-cover.png"), ("file", "copy.md"), ("agent", z.id), ("row", row["id"])]:
         assert want in found, want
     assert {h["kind"] for h in hits} == set(search.KINDS)
     for h in hits:

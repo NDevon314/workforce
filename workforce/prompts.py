@@ -34,6 +34,11 @@ def _goals_block(org: "Org", a: "Agent") -> str:
     return prompt_block(org, a) if getattr(org, "goals", None) else ""
 
 
+def _tables_line(org: "Org") -> str:
+    from .tables import prompt_line
+    return prompt_line(org)
+
+
 def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
     ls = org.relevant_lessons(query, trigger_text=trigger_text)
     if not ls:
@@ -241,6 +246,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     goals = _goals_block(org, a)
     if goals:
         parts.append(goals)
+    tables = _tables_line(org)
+    if tables:
+        parts.append(tables)
     parts.append("## Your organization (everyone below you)\n" +
                  _cap_lines(org.render_subtree(a.id), 4 * n, "people (use team_status for the rest)"))
     parts.append(_capacity_line(org))
@@ -558,6 +566,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     goals = _goals_block(org, a)
     if goals:
         parts.append(goals)
+    tables = _tables_line(org)
+    if tables:
+        parts.append(tables)
     parts.append("## Company overview\n" + _cap_lines("\n".join(f"{t.name} ({t.id}) {t.title}\n{org.render_subtree(t.id, 1)}"
                                                                  for t in org.top_leaders()) or "(no one)",
                                                        4 * n, "people"))

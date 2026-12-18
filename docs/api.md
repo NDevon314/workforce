@@ -71,6 +71,17 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/evals/{id}/cases/from_task/{task_id}` | a finished task becomes a case, with a suggested `contains` grader |
 | POST | `/api/evals/{id}/run` | `{tier?}` starts a run in the background and returns at once with `{ok, running}`. 409 while another eval run is going; 400 for a local tier while the GPU is reserved |
 | POST | `/api/evals/{id}/cancel` | cancels this set's run in progress (`{ok, cancelled}`); 409 when it has none |
+| GET | `/api/tables` | `{tables, types, in_prompts, caps}`: each table's summary (`rows` is the row count); see [Tables](#tables) |
+| POST | `/api/tables` | `{name, columns, description?}` makes a table. `columns` is a list of `{name, type?, options?, private?}` or a string (`"customer, price:number, status:choice(open\|done), email:text:private"`) |
+| GET | `/api/tables/{table}` | the table with `row_list` (every row, private columns included). `{table}` is the slug, name or id |
+| PATCH | `/api/tables/{table}` · DELETE | `{name?, description?}` renames; DELETE removes it (the file moves to `.workforce/tables/deleted/`) |
+| POST | `/api/tables/{table}/columns` | `{name, type?, options?, private?}` adds a column |
+| PATCH | `/api/tables/{table}/columns/{name}` · DELETE | `{name?, type?, options?, private?}` changes a column (values are converted; 400 naming a row when one can't be); DELETE removes it and its values |
+| POST | `/api/tables/{table}/rows` | `{fields: {column: value}}` adds a row; 400 with the reason for a bad value |
+| PATCH | `/api/tables/{table}/rows/{row_id}` · DELETE | `{fields}` changes those cells (`""` or `null` clears one); DELETE removes the row |
+| GET | `/api/tables/{table}/export.csv` | the table as CSV (formula-like text quoted with `'`) |
+| POST | `/api/tables/import/preview` | `{table, csv}`: `table` is an existing table or a new name. Returns `{token, table, new, columns, skipped_columns, count, sample, errors, error_count, problem, can_import}`; nothing changes |
+| POST | `/api/tables/import/confirm` | `{token}` imports the previewed rows: `{table, added}`. 410 when the preview expired (30 minutes) or was used |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
@@ -255,6 +266,19 @@ comparison (`null`).
 `running` is `null` or `{set_id, name, run_id, tier, done, total, case, activity, started}`. Changes arrive on `/ws`
 as `evals` events (`{set_id, running}`); fetch the set again to see them.
 
+## Tables
+
+A table is `{id, slug, name, description, columns, rows, created_ts, updated_ts, by}`; the list and the mutations
+return it with `rows` as a count, and `GET /api/tables/{table}` adds `row_list`. A column is `{name, type, options,
+private}` with `type` one of `text`, `number`, `date`, `bool`, `choice` (`options` lists the choices) or `link` (a
+workspace file path). A row is `{id, values, created_ts, updated_ts, created_by, updated_by}`; `values` holds only the
+cells that are set, numbers as numbers, dates as `YYYY-MM-DD` and yes/no as booleans.
+
+Errors: 404 for an unknown table, row or column; 400 for a bad value, a duplicate name or a cap (50 tables, 5,000 rows
+per table, 30 columns, 2,000 characters per cell). Changes arrive on `/ws` as `tables` events (`{table, rows,
+count}`: the slug and row count only, never a value). Every change is in the audit log as `table_*` actions, with
+private values written as `(private)`.
+
 ## Outputs (Gallery)
 
 Every file an agent creates or overwrites with `write_file`, `edit_file` or `generate_image` is recorded as an output.
@@ -292,7 +316,8 @@ Both POSTs are refused (403) when sent from another website, like every other ch
 
 `GET /api/search?q=cover` searches everything in the business picked by `X-Company`: tasks (title, brief, result),
 directives, questions and their answers, feed lines, Brain facts, playbook lessons, Gallery outputs, staff (name,
-title, specialty) and workspace files (names, and the text of text files up to 200 KB each).
+title, specialty), [table](#tables) rows (their non-private columns) and workspace files (names, and the text of text
+files up to 200 KB each).
 
 ```json
 {"query": "cover", "words": ["cover"], "all_companies": false, "kinds": ["task", "directive", "..."],
@@ -304,8 +329,9 @@ title, specialty) and workspace files (names, and the text of text files up to 2
 - Every word of `q` must appear, in the title or the text. A whole word (or its plural: "cover", "covers") ranks
   above a word that starts with it ("coverage"), which ranks above one inside another word ("discover"). A match in
   the title counts extra, and newer items get a small boost that never lifts a partial match over a whole-word one.
-- `kind` is `task`, `directive`, `question`, `feed`, `brain`, `lesson`, `artifact`, `file` or `agent`. `id` is the
-  item's id, or the workspace path for files and outputs. `link` is `<kind>:<id>`.
+- `kind` is `task`, `directive`, `question`, `feed`, `brain`, `lesson`, `artifact`, `file`, `agent` or `row`. `id` is
+  the item's id, or the workspace path for files and outputs. `link` is `<kind>:<id>`. Row hits carry `table` (the
+  table's slug); their title is `<table>: <first non-private value>`.
 - `snippet` is about 180 characters around the first match, on one line, with secrets replaced by `[REDACTED]`.
 - Artifact hits carry `artifact`: the same object as `GET /api/artifacts`. File hits carry `size` and `text` (false
   when only the name was searched: binaries, files over 200 KB, and secret-looking names such as `.env`).
