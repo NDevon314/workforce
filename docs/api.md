@@ -103,6 +103,14 @@ The reply is the new business, plus `imported: {agents, routines, lessons, files
 | GET | `/api/artifacts?status=&agent=&task=&kind=&limit=` | outputs for the Gallery, newest first (see below) |
 | POST | `/api/artifacts/approve` | `{paths: [...]}` |
 | POST | `/api/artifacts/reject` | `{path, reason}`: sends the work back with the reason |
+| GET | `/api/guardrails` | the business's guardrail rules, allowed words and open exception questions (see below) |
+| PATCH | `/api/guardrails` | `{defaults: bool}`: switch every built-in rule on or off |
+| POST | `/api/guardrails/rules` | `{name, words, pattern, globs, severity, why}`: add a rule |
+| PATCH | `/api/guardrails/rules` | `{name, severity?, enabled?, words?, patterns?, globs?, why?}`: change a rule |
+| DELETE | `/api/guardrails/rules?name=` | delete one of your own rules |
+| POST | `/api/guardrails/allow` | `{word}`: never flag it in this business |
+| DELETE | `/api/guardrails/allow?word=` | take it off the allowed list |
+| POST | `/api/guardrails/check` | `{text, path?}`: what the rules would find in this text |
 
 ## Webhooks
 
@@ -238,3 +246,34 @@ title, specialty) and workspace files (names, and the text of text files up to 2
   `node_modules`, `.venv`, `venv`, `__pycache__`, `.hg` and `.svn`.
 
 Agents have the same search as the `search_company` tool (`query`, optional `kinds`): the top 10 hits as short lines.
+Each artifact also has `findings`: the [guardrail](#guardrails) findings in the file as it is now (an empty list for
+pictures and for files no rule looks at).
+
+## Guardrails
+
+`GET /api/guardrails` returns:
+
+```json
+{"defaults": true, "rules": [{"name": "Trademarked characters and toys", "words": ["Disney", "..."],
+  "patterns": ["(?-i:Marvel)(?!\\s+at\\b)"], "globs": ["site/**", "..."], "severity": "block", "why": "...",
+  "builtin": true, "enabled": true, "default_severity": "block"}],
+ "allow": ["Bluey"], "auto_allow": ["Topaz Upscaling", "hello@topazup.com"], "default_globs": ["site/**", "..."],
+ "severities": ["warn", "block"], "pending": [{"question_id": "q_1a2b3c", "word": "Peppa Pig", "agent_id": "ag_..."}]}
+```
+
+- `words` are matched as whole words, any case; spaces and hyphens inside a phrase may be spaces, hyphens or nothing.
+  `patterns` are regexes, also whole-word and case-insensitive (use `(?-i:...)` for a case-sensitive part).
+- `globs`: a glob with a `/` matches the workspace path (`site/**`); one without matches the file name (`listing*`,
+  `*.html`). Code files are only checked when a glob names their extension.
+- `auto_allow`: always allowed: the business's name, and the emails and phone numbers in its Brain facts.
+- Built-in rules can only be switched on or off and set to warn or block (400 for anything else, and for deleting
+  them). An unknown rule name is a 404; a bad regex, an empty rule or a duplicate name is a 400.
+- `POST /api/guardrails/check` returns `{"findings": [{"rule", "severity", "match", "line", "why", "path", "count"}]}`,
+  block findings first. `path` (default `site/index.html`) decides which rules apply.
+- Settings are saved in the business's `.workforce/guardrails.yaml`. Changes are in the audit log (`guardrail_add`,
+  `guardrail_edit`, `guardrail_delete`, `guardrail_defaults`, `guardrail_allow`, `guardrail_unallow`) and are refused
+  (403) from another website.
+
+A leader asks for an exception with `ask_boss` and `guardrail_exception: "<words>"`. The boss's answer to that
+question (`POST /api/questions/{id}/answer`) allows the words when it's "A", "Allow", "yes" and the like; anything else
+keeps them blocked.

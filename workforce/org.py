@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, donechecks, infra, pip, recovery
+from . import budgets, donechecks, guardrails, infra, pip, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -636,15 +636,26 @@ class Org:
         if by not in ("human", "system") and t.assignee_id != by:
             raise OrgError(f"Task {task_id} isn't assigned to you.")
         why = None if ok else infra.cause(result)
-        if ok and t.done_checks and by == t.assignee_id:   # definition of done: the files must really be there
-            t.check_results = donechecks.run_all(self.root, t.done_checks)
-            failed = [r for r in t.check_results if not r["ok"]]
+        if ok and by == t.assignee_id:
+            failed = []
+            if t.done_checks:   # definition of done: the files must really be there
+                t.check_results = donechecks.run_all(self.root, t.done_checks)
+                failed = [r for r in t.check_results if not r["ok"]]
+            # Output guardrails: risky words in the customer-facing files it touched send it back once.
+            guard = self._guard_check(t)
+            if guard and not t.guard_bounced:
+                t.guard_bounced = True
+                t.check_results = [*(t.check_results if t.done_checks else []), *guard]
+                return self._bounce(t, result, failed + guard)
             if failed and t.bounces < int(self.cfg["limits"].get("done_check_bounces", 2)):
                 return self._bounce(t, result, failed)
             if failed:   # sent back too often: it goes to the leader as a failure, with the reasons
                 ok = False
                 result = (f"Definition of done not met after {t.bounces} send-back(s). Failed checks:\n"
                           + "\n".join(f"- {r['label']}: {r['detail']}" for r in failed) + f"\n\nTheir report:\n{result}")
+            if guard:     # already sent back once for these: the leader decides
+                result += ("\n\nGuardrail findings still in the files (sent back once already; check them, or ask the "
+                           "boss for an exception):\n" + "\n".join(f"- {r['label']}: {r['detail']}" for r in guard[:10]))
         if why and t.retries < int(self.cfg["limits"].get("infra_max_retries", 3)):
             return self._block(t, result, why)
         recovered, recovery_note = (False, "") if ok or why else \
@@ -683,12 +694,22 @@ class Org:
             pip.after_task(self, a, t, ok)
         return t
 
+    def _guard_check(self, t: Task) -> list[dict]:
+        """Guardrail findings in the customer-facing files this task touched. Never stops the task on its own error."""
+        try:
+            return guardrails.task_check(self, t)
+        except Exception as e:   # noqa: BLE001 - a scan problem must not lose the work
+            self._feed("alert", f"Guardrail check on {t.id} failed: {type(e).__name__}: {e}", from_id="system")
+            return []
+
     def _bounce(self, t: Task, result: str, failed: list[dict]) -> Task:
         """The assignee said done but a done check failed: give the task straight back to them, with the reasons."""
         t.bounces += 1
         t.result = result
         t.updated_ts = time.time()
         reasons = "; ".join(f"{r['label']} ({r['detail']})" for r in failed)
+        what = " and ".join(x for x, on in (("its done checks failed", any(not r.get("guardrail") for r in failed)),
+                                            ("guardrails found risky text", any(r.get("guardrail") for r in failed))) if on)
         a = self.agents.get(t.assignee_id or "")
         if a:
             if a.current_task_id == t.id:
@@ -710,7 +731,7 @@ class Org:
         self.emit_task(t)
         who = a.name if a else "Someone"
         self.notify(t.assigned_by, {"kind": "system", "ref": t.id, "from": t.assignee_id or "system",
-                                    "text": f"{who} reported {t.id} \"{t.title}\" done, but its done checks failed, so it went back "
+                                    "text": f"{who} reported {t.id} \"{t.title}\" done, but {what}, so it went back "
                                             f"to them ({t.bounces}x): {reasons}"}, wake=False)
         return t
 
@@ -873,6 +894,7 @@ class Org:
                 self.emit_agent(old)
         t.result, t.run_tier = "", ""      # a stronger tier picked by automatic recovery was for the old assignee
         t.bounces = 0   # a new person gets the full number of send-backs
+        t.guard_bounced = False
         self._deliver(t, new)
         self.audit(by, "reassign_task", t.id, {"before": old.id if old else None, "after": new.id}, task_id=t.id)
         return t
@@ -1399,6 +1421,10 @@ class Org:
             if goal_answer(self, q):   # A) Add / B) Don't on a leader's proposed goal
                 return q
         if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
+            return q
+        if by == "human" and guardrails.on_answer(self, q):   # a guardrail exception: allow it or keep it blocked
+            if q.future and not q.future.done():
+                q.future.set_result(answer)
             return q
         if any(hook(q) for hook in list(self.answer_hooks)):
             pass                         # handled (e.g. an email draft the boss approved, edited or stopped)

@@ -633,13 +633,16 @@ function describeCheck(c) {
 }
 function doneChecks(t, full) {
   const cs = t.done_checks || [];
-  if (!cs.length) return "";
   const rs = t.check_results || [];
-  const passed = rs.filter((r) => r.ok).length;
-  const sum = rs.length ? `${passed}/${cs.length} passed` : `${cs.length} not run yet`;
-  const head = `<div class="tm dchk">Done checks: ${sum}${t.bounces ? ` · sent back ${t.bounces}×` : ""}</div>`;
+  const guard = rs.filter((r) => r.guardrail && !r.ok);       // output guardrail findings (see guardrails.py)
+  if (!cs.length && !guard.length) return "";
+  const passed = rs.slice(0, cs.length).filter((r) => r.ok).length;
+  const sum = !cs.length ? "" : rs.length ? `Done checks: ${passed}/${cs.length} passed` : `Done checks: ${cs.length} not run yet`;
+  const gsum = guard.length ? `<span class="gwarn" title="Risky words in customer-facing files it wrote">⚠ ${guard.length} guardrail finding${guard.length > 1 ? "s" : ""}</span>` : "";
+  const head = `<div class="tm dchk">${[sum, gsum].filter(Boolean).join(" · ")}${t.bounces ? ` · sent back ${t.bounces}×` : ""}</div>`;
   if (!full) return head;
-  return head + `<ul class="dchecks">${cs.map((c, i) => {
+  const grows = guard.map((r) => `<li class="bad"><span class="ic">⚠</span> ${esc(r.label)} <span class="muted">(${esc(r.detail)})</span></li>`).join("");
+  return head + `<ul class="dchecks">${grows}${cs.map((c, i) => {
     const r = rs[i];
     const st = !r ? "wait" : r.skipped ? "skip" : r.ok ? "ok" : "bad";
     const ic = { wait: "○", skip: "–", ok: "✓", bad: "✗" }[st];
@@ -1620,7 +1623,8 @@ function renderBrain() {
       <form class="bform" id="brainForm"><span class="section-h">Add a fact</span>
         <select id="brainCat">${BRAIN_CATS.map((c) => `<option value="${c}">${esc(BRAIN_LABEL[c])}</option>`).join("")}</select>
         <input id="brainText" maxlength="300" placeholder="e.g. We sound warm and plain; no jargon.">
-        <button class="btn primary">Add</button></form><div id="brainBody"></div></div>`;
+        <button class="btn primary">Add</button></form><div id="brainBody"></div><div id="guardBody"></div></div>`;
+    UI.guardCo = undefined;
     $("#brainForm").onsubmit = async (e) => {
       e.preventDefault();
       const t = $("#brainText"), cat = $("#brainCat");
@@ -1638,7 +1642,82 @@ function renderBrain() {
       : `<div class="empty">No facts yet. Add the basics: what you sell, who buys it, how you sound, your prices.<br>Or press +Brain on a feed line or an answer.</div>`}`;
   const body = $("#brainBody");
   if (body && body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
+  if (UI.guardCo !== UI.company) { UI.guardCo = UI.company; renderGuardrails(); }
 }
+
+// ---------------------------------------------------------------- Guardrails (in the Brain tab): risky words in
+// customer-facing files. Warn = a note to the agent; block = the write is refused. See guardrails.py.
+async function renderGuardrails() {
+  const el = $("#guardBody");
+  if (!el) return;
+  const co0 = UI.company;
+  let g;
+  try { g = await api("GET", "/api/guardrails"); } catch { return; }
+  if (UI.company !== co0) return;
+  UI.guard = g;
+  const sevSel = (r) => `<select data-grsev="${esc(r.name)}" title="Warn: a note to whoever wrote it. Block: the write is refused.">${g.severities.map((v) => `<option value="${v}" ${v === r.severity ? "selected" : ""}>${v}</option>`).join("")}</select>`;
+  const what = (r) => [...r.words.slice(0, 10), ...r.patterns.slice(0, 2).map((p) => "/" + p + "/")].join(", ") + (r.words.length > 10 ? `, +${r.words.length - 10} more` : "");
+  const row = (r) => `<div class="grule${r.enabled ? "" : " off"}${r.severity === "block" ? " blk" : ""}">
+    <div class="grh"><label class="cb"><input type="checkbox" data-gron="${esc(r.name)}" ${r.enabled ? "checked" : ""}> <b>${esc(r.name)}</b></label>
+      <span class="badge">${r.builtin ? "built-in" : "yours"}</span>${sevSel(r)}${r.builtin ? "" : `<button class="chip" data-grdel="${esc(r.name)}">Delete</button>`}</div>
+    <div class="hint" title="${esc(what(r))}">${esc(what(r))}</div><div class="muted grwhy">Why: ${esc(r.why)}${r.builtin ? "" : ` · files: ${esc(r.globs.join(", "))}`}</div></div>`;
+  el.innerHTML = `<section class="guard"><h3 class="section-h">Guardrails <span class="muted">· checked when your team writes customer-facing files (${esc(g.default_globs.join(", "))})</span></h3>
+    <p class="muted">Warn: the agent gets a note to rewrite it. Block: the write is refused. Tasks that leave findings in those files are sent back once, and the Gallery marks them ⚠. Code files are never checked.</p>
+    <label class="cb"><input type="checkbox" id="grDefaults" ${g.defaults ? "checked" : ""}> Use the built-in rules (trademarks, claims, personal data, placeholders)</label>
+    ${g.rules.map(row).join("")}
+    <div><button class="btn small" id="grAdd">Add a rule</button></div>
+    <h3 class="section-h">Allowed words <span class="muted">· never flagged in this business</span></h3>
+    <div class="gallow">${g.allow.map((w) => `<span class="chip">${esc(w)} <button class="x" data-grunallow="${esc(w)}" title="Remove">×</button></span>`).join("") || `<span class="muted">None yet.</span>`}</div>
+    ${g.auto_allow.length ? `<div class="hint">Always allowed: ${esc(g.auto_allow.join(", "))} (the business's name, and contact details in its Brain facts).</div>` : ""}
+    <form class="bform gform" id="grAllowForm"><input id="grAllowWord" maxlength="120" placeholder="e.g. a brand you're licensed to use"><button class="btn">Allow</button></form>
+    ${g.pending.length ? `<div class="hint">Waiting for your answer in Questions: ${g.pending.map((p) => esc(p.word)).join(", ")}</div>` : ""}
+    <details class="gtry"><summary>Try some text</summary><textarea id="grTry" placeholder="Paste a listing or page text"></textarea><button class="btn small" id="grTryBtn">Check</button><div id="grTryOut"></div></details></section>`;
+}
+function guardRuleForm() {
+  form({ title: "Add a guardrail rule", submit: "Add rule", fields: [
+    { type: "info", text: "Words are matched as whole words, any case. Use a regex for anything fancier. Applies to customer-facing files unless you list your own." },
+    { name: "name", label: "Name", placeholder: "e.g. Competitor names" },
+    { name: "words", type: "textarea", label: "Words or phrases (one per line)", placeholder: "Upscale Pro\nVideoMagic" },
+    { name: "pattern", label: "Or a regex (optional)", placeholder: "\\bfree\\s+forever\\b" },
+    { name: "severity", type: "select", label: "When found", value: "warn", options: [{ value: "warn", label: "Warn (a note to rewrite it)" }, { value: "block", label: "Block (refuse the write)" }] },
+    { name: "why", label: "Why (shown to the agent)", placeholder: "we never name competitors" },
+    { name: "globs", type: "textarea", label: "Files (optional, one glob per line)", placeholder: "site/**\nlisting*" }],
+    onSubmit: async (v) => {
+      const words = v.words.split("\n").map((x) => x.trim()).filter(Boolean), globs = v.globs.split("\n").map((x) => x.trim()).filter(Boolean);
+      await post("/api/guardrails/rules", { name: v.name, words, pattern: v.pattern, severity: v.severity, why: v.why, globs });
+      toast("Guardrail added", "report"); renderGuardrails();
+    } });
+}
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.id === "grDefaults") api("PATCH", "/api/guardrails", { defaults: t.checked }).then(renderGuardrails).catch(renderGuardrails);
+  else if (t.dataset && t.dataset.gron !== undefined) api("PATCH", "/api/guardrails/rules", { name: t.dataset.gron, enabled: t.checked }).then(renderGuardrails).catch(renderGuardrails);
+  else if (t.dataset && t.dataset.grsev !== undefined) api("PATCH", "/api/guardrails/rules", { name: t.dataset.grsev, severity: t.value }).then(renderGuardrails).catch(renderGuardrails);
+});
+document.addEventListener("click", async (e) => {
+  const t = e.target;
+  if (t.id === "grAdd") { e.preventDefault(); guardRuleForm(); return; }
+  const del = t.closest && t.closest("[data-grdel]");
+  if (del) { if (confirm(`Delete the guardrail "${del.dataset.grdel}"?`)) api("DELETE", "/api/guardrails/rules?name=" + encodeURIComponent(del.dataset.grdel)).then(renderGuardrails).catch(() => {}); return; }
+  const un = t.closest && t.closest("[data-grunallow]");
+  if (un) { api("DELETE", "/api/guardrails/allow?word=" + encodeURIComponent(un.dataset.grunallow)).then(renderGuardrails).catch(() => {}); return; }
+  if (t.id === "grTryBtn") {
+    e.preventDefault();
+    const out = $("#grTryOut"), text = ($("#grTry") || {}).value || "";
+    if (!out || !text.trim()) return;
+    try {
+      const r = await post("/api/guardrails/check", { text });
+      out.innerHTML = r.findings.length ? `<ul>${r.findings.map((f) => `<li class="${f.severity === "block" ? "red" : ""}"><b>${esc(f.match)}</b> · ${esc(f.severity)} · ${esc(f.rule)} <span class="muted">line ${f.line}</span></li>`).join("")}</ul>` : `<div class="hint">Nothing flagged.</div>`;
+    } catch {}
+  }
+});
+document.addEventListener("submit", (e) => {
+  if (e.target.id !== "grAllowForm") return;
+  e.preventDefault();
+  const w = $("#grAllowWord");
+  if (!w || !w.value.trim()) return;
+  post("/api/guardrails/allow", { word: w.value.trim() }).then(() => { toast(`Allowed: ${w.value.trim()}`, "report"); renderGuardrails(); }).catch(() => {});
+});
 document.addEventListener("click", (e) => {
   const fb = e.target.closest("[data-brainfeed]");
   if (fb) {
@@ -1820,7 +1899,8 @@ const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reser
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
-  approve_output: "Output approved", reject_output: "Output rejected" };
+  approve_output: "Output approved", reject_output: "Output rejected",
+  guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
@@ -1898,6 +1978,18 @@ function galActs(a, where) {
   return `${cap}${st}<span class="aacts"><button type="button" class="btn danger" data-gno="${esc(where)}">Reject</button>
     <button type="button" class="btn ok" data-gok="${esc(where)}" ${a.status === "approved" ? "disabled" : ""}>Approve</button></span>`;
 }
+// Guardrail findings on an output: risky words found in the file (trademarks, claims, personal data, placeholders).
+const galFindings = (a) => a.findings || [];
+function galFindText(a, n = 6) {
+  const fs = galFindings(a);
+  return fs.slice(0, n).map((f) => `${f.severity === "block" ? "BLOCK" : "warn"}: '${f.match}' (line ${f.line}, ${f.rule})`).join("\n") + (fs.length > n ? `\n…and ${fs.length - n} more` : "");
+}
+function galFindBlock(a) {
+  const fs = galFindings(a);
+  if (!fs.length) return "";
+  return `<details class="gfind"><summary>⚠ ${fs.length} guardrail finding${fs.length > 1 ? "s" : ""}</summary><ul>${fs.slice(0, 12).map((f) =>
+    `<li class="${f.severity === "block" ? "blk" : ""}"><b>${esc(f.match)}</b> <span class="muted">line ${f.line} · ${esc(f.rule)}</span><div class="hint">${esc(f.why)}</div></li>`).join("")}</ul></details>`;
+}
 function galTile(a, i) {
   const name = baseName(a.path);
   const thumb = a.kind === "image" && a.exists
@@ -1905,9 +1997,9 @@ function galTile(a, i) {
     : `<span class="galicon">${GAL_ICON[a.kind] || "📄"}<b>${esc(String(a.kind).toUpperCase())}</b></span>`;
   return `<div class="atile st-${esc(a.status)}">
     <button type="button" class="athumb" data-gopen="${i}" title="${esc(a.path)}"${a.exists ? "" : " disabled"}>${thumb}</button>
-    <div class="ameta"><b title="${esc(a.path)}">${esc(name)}</b>
+    <div class="ameta"><b title="${esc(a.path)}">${galFindings(a).length ? `<span class="gwarn" title="${esc(galFindText(a))}">⚠</span> ` : ""}${esc(name)}</b>
       <span class="hint">${esc(a.agent_name || "unknown")} · ${ago(a.ts)} ago${a.exists ? "" : " · file is gone"}</span>
-      ${a.task_title ? `<span class="hint atask" title="${esc(a.task_id)}">${esc(a.task_title)}</span>` : ""}</div>
+      ${a.task_title ? `<span class="hint atask" title="${esc(a.task_id)}">${esc(a.task_title)}</span>` : ""}${galFindBlock(a)}</div>
     <div class="arow">${galActs(a, String(i))}</div></div>`;
 }
 async function renderGallery(force) {
@@ -1945,6 +2037,7 @@ async function renderGallery(force) {
 }
 async function galDecide(a, ok, inViewer) {
   if (!a) return;
+  if (ok && galFindings(a).length && !confirm(`${baseName(a.path)} has guardrail findings:\n\n${galFindText(a)}\n\nApprove anyway?`)) return;
   let reason = "";
   if (!ok) {
     reason = (prompt(`Why reject ${baseName(a.path)}? A short reason: it goes back to whoever made it.`) || "").trim();
@@ -1972,7 +2065,7 @@ function galPreview(a) {
   // Pages show in a sandboxed frame (no scripts, its own origin): nothing in them runs as the dashboard.
   const body = a.kind === "html" ? `<iframe class="galframe" id="galFrame" sandbox title="${esc(baseName(a.path))}"></iframe>`
     : a.kind === "text" ? `<pre class="galtext" id="galText">Loading…</pre>` : `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
-  m.innerHTML = `<div class="mbox galbox"><h3>${esc(baseName(a.path))}</h3><div class="hint">${esc(a.path)} · ${esc(a.agent_name || "")}</div>${body}
+  m.innerHTML = `<div class="mbox galbox"><h3>${esc(baseName(a.path))}</h3><div class="hint">${esc(a.path)} · ${esc(a.agent_name || "")}</div>${galFindBlock(a).replace("<details ", "<details open ")}${body}
     <div class="foot"><a class="btn" href="${esc(co("/api/file/download?path=" + encodeURIComponent(a.path)))}">Download</a>
       <button type="button" class="btn" data-close>Close</button>${galActs(a, "modal")}</div></div>`;
   m.classList.add("open");
@@ -1990,7 +2083,8 @@ if ($("#view-gallery")) $("#view-gallery").addEventListener("click", async (e) =
   const items = UI.galItems || [];
   if (b.id === "galApproveAll") {
     const fresh = items.filter((a) => a.status === "new");
-    if (!fresh.length || !confirm(`Approve all ${fresh.length} output${fresh.length > 1 ? "s" : ""} shown?`)) return;
+    const flagged = fresh.filter((a) => galFindings(a).length);
+    if (!fresh.length || !confirm(`Approve all ${fresh.length} output${fresh.length > 1 ? "s" : ""} shown?${flagged.length ? `\n\n⚠ ${flagged.length} of them ha${flagged.length > 1 ? "ve" : "s"} guardrail findings (${flagged.slice(0, 3).map((a) => baseName(a.path)).join(", ")}${flagged.length > 3 ? ", …" : ""}). Approve anyway?` : ""}`)) return;
     try { await post("/api/artifacts/approve", { paths: fresh.map((a) => a.path) }); } catch { return; }
     toast(`Approved ${fresh.length}`, "report");
     return renderGallery(true);

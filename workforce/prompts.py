@@ -347,8 +347,8 @@ def worker_task_message(org: "Org", a: "Agent", t) -> str:
     if history:
         parts.append("## Your recent tasks (for context)\n" + "\n".join(
             f"- {h.title} [{h.status}]: {_clip(h.result, 300)}" for h in history))
-    if t.done_checks:
-        from .donechecks import task_note
+    from .donechecks import task_note
+    if task_note(t):
         parts.append(task_note(t))
     parts.append("Begin. Use tools; finish with the finish tool.")
     return "\n\n".join(parts)
@@ -364,8 +364,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     ]
     if t.handoff_notes:
         parts.append("## Handoff from the previous assignee\n" + _clip(t.handoff_notes, 4000))
-    if t.done_checks:
-        from .donechecks import task_note
+    from .donechecks import task_note
+    if task_note(t):
         parts.append(task_note(t))
     if notes:
         parts.append("## Messages from management\n" + "\n".join(notes))
