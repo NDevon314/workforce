@@ -488,6 +488,8 @@ def test_a_report_with_options_is_sent_back_to_be_asked_as_a_question(tmp_path):
             await _call(org, ceo, "report_to_boss", {"message": text})
         assert "Asked the boss" in await _call(org, ceo, "report_to_boss", {"message": text, "needs_reply": True})
         plain = "Book 1 is ready. Done today:\n1) the cover\n2) the listing\nOption A from last week is live."
-        assert "Reported" in await _call(org, ceo, "report_to_boss", {"message": plain})
+        for news in (plain, "Done:\nA. Cover art (art/cover.png)\nB. Interior pages\nC. Listing text", "Test results:\nA: 12 sales\nB: 31 sales",
+                     "1) Currency: A) USD\n2) Paper: B) Gloss\nBoth are in."):
+            assert "Reported" in await _call(org, ceo, "report_to_boss", {"message": news}), news
         await org.stop()
     run(go())

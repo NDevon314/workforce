@@ -436,8 +436,9 @@ class LeaderRuntime(BaseRuntime):
                 self.empty_end = not reply.text   # a soft failure: counts toward the stall retries
                 self._end_turn = reply.text or "(ended turn without summary)"
                 break
-            self.turn_tools += [c.name for c in reply.tool_calls]
             results = [await self.exec_tool(c) for c in reply.tool_calls]
+            # A refused call didn't happen: a report that was sent back isn't a report (after_turn).
+            self.turn_tools += [c.name for c, r in zip(reply.tool_calls, results) if not r.get("is_error")]
             messages.append({"role": "tool", "results": results})
             if self._end_turn is not None:
                 break

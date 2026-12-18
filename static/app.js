@@ -428,7 +428,7 @@ async function askBack(id, business, text, done) {
   } catch { /* api() said why */ }
 }
 // Typed text that reads like a question ("wdym check topaz seats") isn't sent as an answer until you say it is one.
-const looksAsked = (s) => /\?["')\]\s]*$|^\W*(?:wdym|what(?:['’]?s)?|why|how|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|any|this|that|these|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|not following|(?:i['’]?m|i am) lost|no clue|need more (?:info|context|detail)|unclear|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(s);
+const looksAsked = (s) => /\?["')\]\s]*$|^\W*(?:wdym|what(?:['’]?s)?|why|how|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|any of (?:this|these|it)|this|that|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|^\W*(?:i['’]?m |i am )?not following(?=\W*$)|(?:i['’]?m|i am) lost|no clue|need more (?:info|context|detail)|^\W*(?:(?:it|this|that)(?:['’]?s| is) )?(?:very |really |still )?unclear(?=\W*$)|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(s);
 function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
   if (!unsure) { send(); return; }
   const m = $("#modal");
@@ -2283,7 +2283,11 @@ document.addEventListener("click", (ev) => {
     if (ibxNeedsText(o)) {
       const v = prompt(`${o.key}) ${o.label}`);
       if (v === null || !v.trim()) return;
-      ibxAnswer(e, `${o.key}: ${v.trim()}`); return;   // you chose this option, and a reply to a customer may well hold a "?"
+      const full = `${o.key}: ${v.trim()}`, box = card.querySelector("[data-ibtext]");
+      if (!box.value.trim()) box.value = full;   // kept on the card if it isn't sent after all
+      // A reply to a customer may well hold a "?"; a note to the team that reads like a question is checked.
+      if (/: type your /i.test(o.label)) ibxAnswer(e, full); else askOrAnswer(v.trim(), () => ibxAsk(e, v.trim(), [full]), () => ibxAnswer(e, full));
+      return;
     }
     ibxAnswer(e, o.send); return;
   }

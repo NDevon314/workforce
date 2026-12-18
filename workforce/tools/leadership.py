@@ -1,6 +1,8 @@
 """Tools for leaders (any level): staffing, delegation, restructuring, reporting."""
 from __future__ import annotations
 
+import re
+
 from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
                    withdraw_replaced)
 
@@ -318,11 +320,13 @@ async def report_to_boss(rt, args):
                         f"details in a workspace file (write it, or ask your team to) and give its path.")
     if not args.get("needs_reply"):
         from ..decisions import parse
-        asks = parse(str(args.get("message", "")))
-        if asks["multi"] or len(asks["options"]) >= 2:
-            raise ToolError("This report has options to choose from, but a report can't be answered: nobody will see a "
-                            "decision in it. Send the decision as its own question (needs_reply=true), and the news as a "
-                            "report without the options.")
+        said = str(args.get("message", ""))
+        asks = parse(said)
+        # "A) Open it (recommended)" or "Open the shop?": a decision. Lettered news ("A. Cover art") is just a list.
+        if (asks["multi"] or len(asks["options"]) >= 2) and ("?" in said or re.search(r"\brecommended\b", said, re.I)):
+            raise ToolError("This report asks for a decision, but a report can't be answered. Send the decision as its own "
+                            "question (needs_reply=true), and the news as a report without the options. If nothing needs "
+                            "deciding, send it again without A)/B) labels.")
     before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
     images, pairs, approval, visual = (carry_pictures(rt, args, args["message"]) if args.get("needs_reply") else
                                        (args.get("images"), args.get("pairs"), bool(args.get("approval_of_images")),

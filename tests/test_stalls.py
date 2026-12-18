@@ -68,6 +68,18 @@ def test_nudge_gets_the_report_out(tmp_path):
     run(go())
 
 
+def test_a_refused_report_is_not_a_report(tmp_path):
+    async def go():
+        asks = [("report_to_boss", {"message": "Print it?\nA) Yes (recommended)\nB) No"}), ("end_turn", {"summary": "sent"})]
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [asks], stall_retries=2)
+        brain.replies.append([("report_to_boss", {"message": "Docs are done.", "close_directive": True})])
+        d = org.directive("Write the docs.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
+        assert await wait_for(lambda: d.status == "closed"), "it was woken again and reported properly"
+        assert sum("SYSTEM CHECK" in m for m in brain.seen) == 1
+        await org.stop()
+    run(go())
+
+
 def test_chief_of_staff_brief_below_ceo_tells_the_ceo(tmp_path):
     async def go():
         org, ceo, comms, lead, brain = await _setup(tmp_path, [[("report_to_boss", {"message": "On it."})]])
