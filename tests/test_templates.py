@@ -205,6 +205,7 @@ def test_hand_written_template_is_made_safe(tmp_path, monkeypatch):
         assert r.status_code == 200, r.text
         dst = c.app.state.companies.orgs[r.json()["id"]]
         by = {a.name: a for a in dst.agents.values()}
+        by.update({"Ava": by["CEO"], "Ben": by["VP"], "Cleo": by["Writer"]})   # staff are named by title on import
         assert by["Ava"].tier != "no-such-tier" and by["Ava"].tier in dst.cfg["tiers"]
         assert by["Cleo"].parent_id is None, "a worker can't report to itself"
         assert by["Ava"].parent_id is None or by["Ben"].parent_id is None, "the loop is cut"
