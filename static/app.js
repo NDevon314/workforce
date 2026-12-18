@@ -98,6 +98,7 @@ function apply(ev) {
     case "companies": UI.companies = d.list || []; renderCompanies(); renderQPanel(); break;
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
+    case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
     case "lesson":
       toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
       if (UI.view === "playbook") renderPlaybook();
@@ -1303,7 +1304,7 @@ async function renderPlaybook() {
   if (!$("#pbForm", el)) {
     el.innerHTML = `<form class="pbform" id="pbForm"><span class="section-h">Add a lesson</span>
       <input id="pbTopic" placeholder="Topic, e.g. boss preferences"><input id="pbText" placeholder="What should everyone know?">
-      <button class="btn primary">Add</button></form><div id="pbBody"></div>`;
+      <button class="btn primary">Add</button></form><div class="pbmem" id="pbMem"></div><div id="pbBody"></div>`;
     $("#pbForm").onsubmit = async (e) => {
       e.preventDefault();
       const topic = $("#pbTopic").value.trim() || "general", text = $("#pbText").value.trim();
@@ -1311,6 +1312,7 @@ async function renderPlaybook() {
       try { await post("/api/lessons", { topic, text }); $("#pbText").value = ""; renderPlaybook(); } catch {}
     };
   }
+  renderMemoryCleanup();
   const lessons = [...(pb.lessons || [])].sort((a, b) => b.ts - a.ts);
   const groups = {};
   lessons.forEach((l) => (groups[l.topic || "General"] ||= []).push(l));
@@ -1318,11 +1320,38 @@ async function renderPlaybook() {
     <p class="muted">What the company has learned: lessons recorded by agents and curated by management. New hires get the relevant ones in their briefings.</p>
     ${pb.text ? `<section><h3 class="section-h">Company playbook</h3><div class="box pbtext">${esc(pb.text)}</div></section>` : ""}
     ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
-      ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(nameOf(l.author_id))} · ${clock(l.ts)} · ${ago(l.ts)} ago</div></div>`).join("")}</section>`).join("")
+      ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div></div>`).join("")}</section>`).join("")
       : `<div class="empty">No lessons recorded yet. They appear as agents finish work and leaders run retrospectives.</div>`}
   </div>`;
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
+}
+
+const lessonAuthors = (l) => [...new Set((l.sources && l.sources.length ? l.sources : [l]).map((s) => nameOf(s.author_id)))].join(", ");
+
+// Memory clean-up (memory.py): a free local model merges duplicate lessons and shortens long notebooks when the GPU is idle.
+async function renderMemoryCleanup() {
+  const box = $("#pbMem");
+  if (!box) return;
+  let m = null;
+  try { const r = await fetch("/api/memory", { headers: coHeaders() }); if (r.ok) m = await r.json(); } catch {}
+  if (!m) return;
+  const last = m.last_run ? `Last clean-up ${ago(m.last_run)} ago${m.last_summary && m.last_summary !== "running" ? ": " + m.last_summary.replace(/^Memory clean-up: /, "") : ""}` : "No clean-up yet.";
+  const how = m.ollama ? `Runs on a free local model after ${Math.round(m.idle_needed_s / 60)} quiet minutes on the GPU, at most every ${Math.round(m.every_s / 3600)} hours.`
+    : "Needs Ollama running: it never uses Claude.";
+  const html = `<span class="section-h">Memory clean-up</span>
+    <button class="btn" id="memRun" ${m.running || !m.ollama ? "disabled" : ""} title="Merge duplicate lessons and shorten long leader notebooks now, on a free local model">${m.running ? "Cleaning up…" : "Clean up now"}</button>
+    <button class="btn" id="memUndo" ${m.undo && !m.running ? "" : "disabled"} title="${esc(m.undo ? m.undo.summary : "Nothing to undo")}">Undo last clean-up</button>
+    <span class="muted">${esc(last)} ${esc(how)}</span>`;
+  if (box.dataset.h === html) return;
+  box.innerHTML = html; box.dataset.h = html;
+  if ($("#memRun")) $("#memRun").onclick = async () => {
+    try { await post("/api/memory/consolidate"); toast("Memory clean-up started. The result shows in the feed.", "report"); renderPlaybook(); } catch {}
+  };
+  if ($("#memUndo")) $("#memUndo").onclick = async () => {
+    if (!confirm("Undo the last memory clean-up?\n\n" + ((m.undo || {}).summary || ""))) return;
+    try { const r = await post("/api/memory/undo"); toast(r.text || "Undone.", "report"); renderPlaybook(); } catch {}
+  };
 }
 
 // ------------------------------------------------------------------ Quit: save everything and close Workforce

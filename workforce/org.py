@@ -179,6 +179,8 @@ class Org:
             self._bg.append(loop.create_task(self.compute.run_forever()))
         from .routines import run_forever as run_routines
         self._bg.append(loop.create_task(run_routines(self)))
+        from .memory import run_forever as run_memory_cleanup
+        self._bg.append(loop.create_task(run_memory_cleanup(self)))
         self.started = True
 
     async def stop(self) -> None:
@@ -1431,13 +1433,18 @@ class Org:
         out = ["# Company playbook", "", "Lessons the company has learned. Agents read the relevant ones before they work.", ""]
         for topic in sorted(by_topic):
             out.append(f"## {topic}")
-            out += [f"- {l['text']} _({self.name_of(l['author_id'])}, {time.strftime('%Y-%m-%d', time.localtime(l['ts']))})_"
+            out += [f"- {l['text']} _({self._lesson_authors(l)}, {time.strftime('%Y-%m-%d', time.localtime(l['ts']))})_"
                     for l in by_topic[topic]]
             out.append("")
         try:
             (self.root / "PLAYBOOK.md").write_text("\n".join(out), encoding="utf-8")
         except OSError:
             pass
+
+    def _lesson_authors(self, l: dict) -> str:
+        """Who wrote a lesson; a merged one (memory.py) names everyone whose lessons went into it."""
+        ids = [s.get("author_id") for s in l.get("sources") or []] or [l.get("author_id")]
+        return ", ".join(dict.fromkeys(self.name_of(i) for i in ids))
 
     def relevant_lessons(self, query: str, n: int | None = None) -> list[dict]:
         n = n or int(self.cfg.get("improvement", {}).get("max_lessons_in_prompt", 8))

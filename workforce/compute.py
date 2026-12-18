@@ -234,6 +234,22 @@ class ComputePool:
         self.on_alert = None      # set by the owner: a one-line note for the feed (e.g. too many model reloads)
         self.gpu_memory_probe = windows_gpu_memory   # async () -> (dedicated, shared) GB of Ollama's runners, or None
         self._watcher: asyncio.Task | None = None
+        self.last_busy = time.time()   # when local model or image work last ran or waited (memory.py waits for quiet)
+        self.local_runs = 0            # local agent runs (OpenClaw, Hermes) on a card that isn't shared
+
+    def busy(self) -> bool:
+        """Any local model or image work running or waiting, on any machine, from any business."""
+        if self.local_runs or any(h.inflight or h.queued for h in self.hosts):
+            return True
+        return any(g.llm or g.images or g.llm_waiting or g.image_waiting or g.outside or g.switching
+                   for g in self.leases.values())
+
+    def idle_for(self) -> float:
+        """Seconds since the GPUs last had local model or image work (0 while they have some)."""
+        if self.busy():
+            self.last_busy = time.time()
+            return 0.0
+        return time.time() - self.last_busy
 
     def status(self) -> list[dict]:
         out = []
@@ -457,7 +473,12 @@ class ComputePool:
         groups it with requests for the same model."""
         leases = self._local_llm_leases()
         if not leases:
-            yield
+            self.local_runs += 1
+            try:
+                yield
+            finally:
+                self.local_runs -= 1
+                self.last_busy = time.time()
             return
         self._ensure_watcher()
         label = who or "local agent"
@@ -495,6 +516,7 @@ class ComputePool:
                 for g in leases:
                     self._give_back(g, "llm", label, long=True, key=key)
                 self._cond.notify_all()
+            self.last_busy = time.time()
             self.on_change()
 
     # ------------------------------------------------------------------ watching the shared cards
@@ -817,6 +839,7 @@ class ComputePool:
                 if lease is not None:
                     self._give_back(lease, side, label, key=key)
                 self._cond.notify_all()
+            self.last_busy = time.time()
             self.on_change()
 
     # ------------------------------------------------------------------ ComfyUI health, checked before an image job

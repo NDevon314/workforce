@@ -395,6 +395,38 @@ What the company has learned.
 - Workers add lessons when they finish a task, and leaders add them in reviews and retrospectives.
 - Before each task or turn, an agent gets the 8 lessons most related to its work.
 - The playbook is also saved as `PLAYBOOK.md` in the workspace.
+- **Clean up now** tidies the playbook and long notebooks straight away (see [Memory clean-up](#memory-clean-up)).
+- **Undo last clean-up** puts back what the last clean-up changed. Lessons added since are kept.
+
+### Memory clean-up
+
+Over time the playbook fills with lessons that say the same thing, and leaders' notebooks creep toward their size limit.
+When the graphics card has had nothing to do for a while, Workforce tidies both, on a free local model.
+
+When it runs:
+
+- after the GPU has had no local model or image work, and nothing waiting, for 10 minutes (`limits.consolidate_idle_s`)
+- at most once every 4 hours per business (`limits.consolidate_every_s`)
+- or now, when you press **Clean up now**
+
+What it does:
+
+1. **Playbook.** Merges duplicate and near-duplicate lessons into one. Drops a lesson only when a newer one contradicts
+   it. A merged lesson keeps the names of everyone who wrote the originals.
+2. **Notebooks.** For each leader whose notebook is over 70% of its limit (`limits.consolidate_notebook_pct`), the
+   older part is summarised. Commitments, decisions and open threads stay. Any line that mentions the boss is kept word
+   for word. The newest part is kept as it is.
+
+It only ever uses Ollama, through the same GPU queue as everything else. If Ollama isn't running, it skips. It never
+uses Claude. The model is the local tier's, or `limits.consolidate_model`.
+
+Safety:
+
+- Every answer is checked before it's used. It's thrown away, and nothing changes, if it isn't valid JSON, a lesson
+  goes missing without being merged into another, a line about the boss is lost, or the result isn't smaller.
+- Before anything changes, a copy of the old playbook and notebooks is saved in `.workforce/memory_backups/`.
+- The feed gets one line, for example "Playbook: 55 → 38 lessons, merged 14 duplicates".
+- A notebook its leader rewrites while the model is working keeps the leader's version.
 
 ## Import
 
@@ -550,6 +582,8 @@ These work without a button.
   - simplify the work, or move to a stronger tier, anyone stuck twice or more
 - **Retrospectives.** When a directive is delivered, its leader records 1–3 lessons, coaches or re-tiers people whose
   work fell short, and restructures if the org got in the way.
+- **Memory clean-up.** When the GPU is idle, a free local model merges duplicate playbook lessons and shortens long
+  leader notebooks, with a backup and an undo. See [Memory clean-up](#memory-clean-up).
 - **Saving and resuming.** State is saved every few seconds and on Quit. After a restart, interrupted tasks are queued
   again with handoff notes.
 - **Keep awake.** While Workforce runs, the computer doesn't go to sleep (the screen still can). Set

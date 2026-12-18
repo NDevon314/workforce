@@ -187,6 +187,11 @@ limits:
   max_ctx_restarts: 3             # compactions per task; after that the Chief of Staff is told
   notebook_max_chars: 6000        # leaders' notebooks; longer ones must be summarised
   briefing_max_items: 25          # leaders' briefings list at most this many tasks, questions and events in full
+  # Memory clean-up: merge duplicate playbook lessons and shorten long leader notebooks, on a free local model only.
+  consolidate_idle_s: 600         # runs once the GPU has had no model or image work for this long (0 = off)
+  consolidate_every_s: 14400      # at most this often per business (4 hours)
+  consolidate_notebook_pct: 70    # shortens leader notebooks over this % of notebook_max_chars
+  consolidate_model: ""           # Ollama model to use; "" = the local tier's model
 
 tools:
   allow_shell: true               # workers may run shell commands inside the workspace
