@@ -321,3 +321,21 @@ def test_merges_keep_trigger_words_and_never_mix_different_ones():
     assert '"when": [\n"pdf",\n"print"\n]' in prompt and '"when": []' in prompt and "same \"when\" list" in prompt
     batches = memory._batches([a, b, c])
     assert sorted(len(x) for x in batches) == [1, 2] and {l["id"] for l in max(batches, key=len)} == {"ls_a", "ls_b"}
+
+
+def test_undo_never_brings_back_a_retired_lesson(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path, FakeBrain(), monkeypatch)
+        ids = _seed(org, ceo)
+        await memory.consolidate(org)
+        merged = next(l for l in org.lessons if len(l.get("sources") or []) > 1)
+        src = [x["id"] for x in merged["sources"]]
+        org.retire_lesson(merged["id"], by="human", reason="out of date")
+        memory.undo(org)
+        left = [l["id"] for l in org.lessons]
+        assert not set(src) & set(left) and merged["id"] not in left
+        assert set(ids) - set(src) <= set(left)            # the other lessons come back as before
+        org.save_state()
+        assert set(src) <= org.retired_lessons
+        await org.stop()
+    run(go())

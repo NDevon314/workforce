@@ -441,6 +441,19 @@ async def _consolidate(org, auto: bool) -> str:
         # Lessons recorded while the model was working are kept as they are.
         known = {l["id"] for l in lessons_before}
         new_lessons = new_lessons + [l for l in org.lessons if l["id"] not in known]
+        gone = getattr(org, "retired_lessons", set())     # retired by the boss while the model was working
+        if gone:
+            by_id = {l["id"]: l for l in lessons_before}
+            kept = []
+            for l in new_lessons:
+                src = {x.get("id") for x in (l.get("sources") or [])}
+                if l["id"] in gone:
+                    continue
+                if src & gone:     # merged from a lesson retired meanwhile: keep its other sources as they were
+                    kept += [by_id[i] for i in src - gone if i in by_id and i != l["id"]]
+                    continue
+                kept.append(l)
+            new_lessons = list({l["id"]: l for l in kept}.values())
         bits = [f"merged {info['merged']} duplicate{'s' * (info['merged'] != 1)}"] if info["merged"] else []
         if info["dropped"]:
             bits.append(f"dropped {info['dropped']} contradicted by newer ones")
@@ -499,7 +512,8 @@ def undo(org) -> str:
         before = data["lessons_before"]
         old_ids = {l["id"] for l in before} | set(data.get("lessons_after_ids") or [])
         since = [l for l in org.lessons if l["id"] not in old_ids]
-        org.lessons = (before + since)[-500:]
+        gone = getattr(org, "retired_lessons", set())     # retired since the clean-up: stay retired
+        org.lessons = [l for l in before + since if l["id"] not in gone][-500:]
         org._write_playbook()
         done.append(f"playbook back to {len(org.lessons)} lessons")
     for aid, nb in (data.get("notebooks") or {}).items():

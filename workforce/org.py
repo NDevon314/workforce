@@ -152,6 +152,7 @@ class Org:
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
+        self.retired_lessons: set[str] = set()   # ids the boss retired: a memory clean-up undo never brings them back
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
         self._review_counts: dict[str, int] = {}
@@ -1604,8 +1605,10 @@ class Org:
         if not lesson:
             raise OrgError(f"No lesson {lesson_id}")
         self.lessons = [l for l in self.lessons if l is not lesson]
+        self.retired_lessons.add(lesson_id)
+        self.retired_lessons |= {x.get("id") for x in (lesson.get("sources") or []) if x.get("id")}   # what it merged
         self.audit(by, "lesson_retire", lesson_id, {"text": lesson["text"][:600], "reason": reason[:300]})
-        self._feed("system", f"{self.name_of(by)} retired a playbook lesson ({lesson['topic']}): \"{lesson['text'][:160]}\""
+        self._feed("system", f"{self.name_of(by)} retired a playbook lesson ({lesson.get('topic', 'general')}): \"{lesson['text'][:160]}\""
                              + (f" Reason: {reason[:200]}" if reason else ""), from_id=by if by in self.agents else "system")
         self.bus.emit("playbook", {"retired": lesson_id})
         self._write_playbook()
@@ -2163,6 +2166,7 @@ class Org:
             "directives": [d.to_dict() for d in self.directives.values()],
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
+            "retired_lessons": sorted(self.retired_lessons)[-2000:],
             "brain": self.brain,
             "routines": [r.to_state() for r in self.routines.values()],
             "artifacts": self.artifacts,
@@ -2198,6 +2202,7 @@ class Org:
         for d in data.get("feed", []):
             self.feed.append(FeedItem(**d))
         self.lessons = data.get("lessons", [])
+        self.retired_lessons = set(data.get("retired_lessons") or [])
         self.company_budget = dict(data.get("company_budget") or {})
         budgets.migrate(self)
         self.brain = [c for c in data.get("brain") or [] if isinstance(c, dict) and c.get("text")]
