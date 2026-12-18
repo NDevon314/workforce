@@ -129,7 +129,7 @@ that Ollama and ComfyUI share (local models or an image job) and what's waiting.
   - **Token cost**: dim to bright orange, relative to the agent who has used the most tokens.
 - **Zoom (− 100% + Fit)**: **Fit** (the default, shown in blue) shrinks a wide chart to fit beside the right panel,
   down to 30%, so nobody is cut off. **−** and **+** zoom out and in (30%–200%); the percentage shows the current zoom,
-  and clicking it goes to 100%. **Ctrl + mouse wheel**, a trackpad pinch, or a two-finger pinch on a phone zoom around
+  and clicking it goes to 100%. The **mouse wheel** (Shift + wheel scrolls instead), a trackpad pinch, or a two-finger pinch on a phone zoom around
   the point you're pointing at. The zoom is remembered on this device.
 - **Moving around**: drag any empty part of the chart to move it (the cursor shows a hand), or use the scrollbars. On
   a phone, drag with one finger. Dragging that starts on a card doesn't move the chart, so clicking cards still works.

@@ -522,7 +522,7 @@ function renderOrg() {
 }
 
 // ---------------------------------------------------------------- org chart: zoom and pan
-// Zoom: "Fit" (default) shrinks a wide chart to the space beside the right panel (down to 30%); − / + / Ctrl+wheel /
+// Zoom: "Fit" (default) shrinks a wide chart to the space beside the right panel (down to 30%); − / + / mouse wheel /
 // trackpad or touch pinch set a zoom of your own, 30%–200%, kept around the point under the mouse or fingers. Clicking
 // the % shows 100%. Pan: drag empty space (or use the scrollbars; one finger on a phone). The choice is remembered.
 const ORG_ZMIN = 0.3, ORG_ZMAX = 2;
@@ -557,11 +557,12 @@ function setOrgZoom(z, cx, cy) {
 new ResizeObserver(() => { clearTimeout(UI.fitT); UI.fitT = setTimeout(fitOrg, 80); }).observe($("#view-org"));
 (() => {
   const view = $("#view-org");
-  view.addEventListener("wheel", (e) => {          // Ctrl+wheel, and trackpad pinch (which browsers send as Ctrl+wheel)
-    if (!e.ctrlKey || !$("#orgFit")) return;
+  view.addEventListener("wheel", (e) => {          // the mouse wheel zooms (also trackpad pinch); Shift+wheel scrolls instead
+    if (e.shiftKey || !$("#orgFit")) return;
     e.preventDefault();
     const r = view.getBoundingClientRect();
-    setOrgZoom(orgZoomNow() * Math.exp(-e.deltaY * 0.0025), e.clientX - r.left, e.clientY - r.top);
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;   // lines/pages -> pixels
+    setOrgZoom(orgZoomNow() * Math.exp(-Math.max(-300, Math.min(300, dy)) * 0.0025), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
   let drag = null;                                  // drag empty space to pan; a short click still clicks
   view.addEventListener("mousedown", (e) => {
