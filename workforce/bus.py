@@ -12,6 +12,7 @@ class EventBus:
     def __init__(self, logfile: Path | None = None) -> None:
         self._subs: set[asyncio.Queue] = set()
         self.logfile = logfile
+        self.listeners: list = []      # plain callbacks fn(type, data), e.g. phone notifications (push.py)
 
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=10000)
@@ -28,6 +29,11 @@ class EventBus:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 pass  # slow client; it resyncs from a snapshot on reconnect
+        for fn in list(self.listeners):
+            try:
+                fn(type_, data)
+            except Exception:   # a listener never breaks the company
+                pass
         if self.logfile and type_ != "log":
             try:
                 from .secrets import redact

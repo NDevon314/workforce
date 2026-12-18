@@ -15,3 +15,40 @@ self.addEventListener("fetch", (e) => {
     return resp;
   }).catch(() => caches.match(e.request)));
 });
+
+// ---------------------------------------------------------------- notifications
+// Pushed by Workforce (push.py) when the app is closed: a new question for you, or an alert.
+self.addEventListener("push", (e) => {
+  let p = {};
+  try { p = e.data ? e.data.json() : {}; } catch { p = { body: e.data ? e.data.text() : "" }; }
+  e.waitUntil(self.registration.showNotification(p.title || "Workforce", {
+    body: p.body || "", tag: p.tag || "wf", data: p.data || {}, actions: p.actions || [],
+    icon: "/static/icon-192.png", badge: "/static/icon-192.png", renotify: false,
+  }));
+});
+
+// A tap on an answer button answers the question right there; a tap on the notification opens the questions panel.
+self.addEventListener("notificationclick", (e) => {
+  const n = e.notification, d = n.data || {};
+  n.close();
+  const m = /^a(\d)$/.exec(e.action || "");
+  if (m && d.qid && d.answers && d.answers[+m[1]]) {
+    const failed = (why) => self.registration.showNotification("Couldn't answer", {
+      body: why + " Open Workforce to answer.", tag: n.tag, data: { ...d, answers: null }, icon: "/static/icon-192.png" });
+    e.waitUntil(fetch(`/api/questions/${encodeURIComponent(d.qid)}/answer`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(d.company ? { "X-Company": d.company } : {}) },
+      body: JSON.stringify({ answer: d.answers[+m[1]] }),
+    }).then(async (r) => {
+      if (!r.ok) { const j = await r.json().catch(() => ({})); return failed(String(j.detail || r.statusText || "Error") + "."); }
+    }).catch(() => failed("Workforce couldn't be reached.")));
+    return;
+  }
+  const wantQ = d.kind === "question";
+  const url = "/?" + (wantQ ? "openq=1&" : "") + (d.company ? "company=" + encodeURIComponent(d.company) : "");
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+    const c = list.find((w) => new URL(w.url).origin === self.location.origin);
+    if (c) { c.postMessage({ type: "wf-open", company: d.company || null, questions: wantQ }); return c.focus(); }
+    return self.clients.openWindow(url);
+  }));
+});

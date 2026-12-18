@@ -45,6 +45,7 @@ class Companies:
         self.metrics: dict[str, Metrics] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._compute_task: asyncio.Task | None = None
+        self.on_make: list = []          # called with each business's Org as it starts (e.g. phone notifications)
         self._load_registry()
         for cid, m in self.meta.items():
             if not m.get("archived"):
@@ -98,6 +99,8 @@ class Companies:
                   company_id=cid, company_name=m["name"])
         self.orgs[cid] = org
         self.metrics[cid] = Metrics(org)
+        for fn in self.on_make:
+            fn(org)
         return org
 
     # ------------------------------------------------------------------ lifecycle

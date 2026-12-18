@@ -190,6 +190,14 @@ def create_app(cfg: dict) -> FastAPI:
     from .import_api import import_router; app.include_router(import_router(cur_org, same_site, companies))  # noqa: E702
     from .routines_api import routines_router; app.include_router(routines_router(cur_org, same_site))  # noqa: E702
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
+    # Phone notifications: real push (Web Push) to saved devices when pywebpush is installed; see push.py.
+    from .push import PushHub, push_router  # noqa: E402
+    push_hub = PushHub(cfg)
+    for _o in companies.orgs.values():
+        push_hub.attach(_o)
+    companies.on_make.append(push_hub.attach)          # businesses started or restored later
+    app.state.push = push_hub
+    app.include_router(push_router(push_hub, same_site))
     # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).
     # Added after SelectCompany so it runs first: nothing reaches a business without signing in.
     from .auth import AuthMiddleware  # noqa: E402

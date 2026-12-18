@@ -25,6 +25,7 @@
       <button data-mode="cloud" role="radio" title="Cloud: fastest. Everything runs on Claude">Cloud ⚡</button>
     </div>
     <button class="btn" id="newDivision" title="Hire a new top-level leader (a new division, or a layer above existing leaders)">+ New division</button>
+    <button class="btn" id="notifyBtn" data-notify hidden title="Get a notification when an agent asks you something">🔔 Notify me</button>
     <a class="btn" href="/setup" title="API key, GPU machines, local agents, config">⚙ Setup</a>
     <button class="btn" id="quitBtn" title="Save everything and close Workforce">⏻ Quit</button>
     <span class="conn" id="conn">● offline</span>
@@ -82,6 +83,8 @@
       <button class="btn" data-mview="import">Import</button>
       <a class="btn" href="/setup">Setup</a>
       <div class="hint">Brain mode, the Claude budget and + New division are in the header above while this panel is open.</div>
+      <button class="btn" id="mNotify" data-notify hidden>🔔 Notify me</button>
+      <div class="hint" id="notifyHint" hidden></div>
       <button class="btn" id="mSignOut" hidden>Sign out of this device</button>
       <button class="btn" id="mQuit">Quit Workforce</button>
     </section>
@@ -114,5 +117,6 @@
 <script src="/static/app.js"></script>
 <script src="/static/import.js"></script>
 <script src="/static/mobile.js"></script>
+<script src="/static/notify.js"></script>
 </body>
 </html>

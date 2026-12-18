@@ -668,3 +668,7 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .audbar select { max-width: 260px; }
 .grid.audit td { vertical-align: top; }
 .grid.audit .auddet { color: var(--muted); font-size: 12px; word-break: break-word; white-space: normal; min-width: 240px; }
+
+/* notifications toggle (notify.js): in the header on wide screens, under "More" on phones */
+[data-notify].on { border-color: var(--blue); }
+@media (max-width: 760px) { #notifyBtn { display: none; } }
