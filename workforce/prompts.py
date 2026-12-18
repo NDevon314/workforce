@@ -223,8 +223,9 @@ def _notebook_block(org: "Org", a: "Agent", empty: str) -> str:
 
 # Only cancelled and failed tasks: re-ordering those from a stale note is the costly mistake; a done task noted as
 # "shipped" or "delivered" isn't worth a note every turn.
-_CLOSED_WORDS = {"cancelled": ("cancel", "abandon", "drop", "scrap", "stop", "kill", "withdrawn", "\u274c", "\u2717"),
-                 "failed": ("fail", "broke", "error", "\u274c", "\u2717")}
+_CLOSED_WORDS = {   # whole words only: "scrapbook", "product drop" and "skills" mustn't count
+    "cancelled": r"\b(?:cancel\w*|abandon\w*|dropped|scrapped|stopped|killed|withdrawn)\b|\u274c|\u2717",
+    "failed": r"\b(?:fail\w*|broken|errored)\b|\u274c|\u2717"}
 
 
 def _stale_notebook_note(org: "Org", a: "Agent", most: int = 5) -> str:
@@ -239,10 +240,10 @@ def _stale_notebook_note(org: "Org", a: "Agent", most: int = 5) -> str:
             t = org.tasks.get(m.group())
             if not t or t.open or t.status not in _CLOSED_WORDS:
                 continue
-            start = ms[k - 1].end() if k else 0
+            start = m.start() if k else 0       # from this id (or the line's start) to the next id
             end = ms[k + 1].start() if k + 1 < len(ms) else len(line)
             near = line[start:end].lower()
-            said[t.id] = said.get(t.id, False) or any(w in near for w in _CLOSED_WORDS[t.status])
+            said[t.id] = said.get(t.id, False) or bool(re.search(_CLOSED_WORDS[t.status], near))
     out = []
     for tid, ok in said.items():
         if ok:

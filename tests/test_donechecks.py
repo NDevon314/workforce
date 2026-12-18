@@ -420,5 +420,10 @@ def test_notebook_lines_naming_closed_tasks_are_flagged(tmp_path):
         f = flagged(f"- Pages ({gone.id}) in progress; Old QC {also.id} cancelled")
         assert gone.id in f and also.id not in f
         assert not flagged(f"- Product 1 ({gone.id}): cancelled \u274c")
+        # "id: status" lines: the status after one id doesn't cover the next one.
+        assert gone.id in flagged(f"- {also.id}: cancelled; {gone.id}: in progress")
+        # Whole words only: business words that contain a closed word don't hide a stale task.
+        for title in ("Scrapbook kit", "Holiday drop page", "Skills page", "Dropship listings"):
+            assert gone.id in flagged(f"- {title} ({gone.id}): in progress"), title
         await org.stop()
     run(go())
