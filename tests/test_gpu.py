@@ -509,3 +509,15 @@ def test_a_failed_reload_is_remembered_across_restarts(tmp_path):
     assert compute._reload_failed_recently(now + 3600)
     assert not compute._reload_failed_recently(now + 2 * 86400)
 
+
+
+def test_the_system_ram_alert_is_not_repeated_after_a_restart():
+    from workforce import compute
+    now = time.time()
+    assert not compute._alerted_recently(now)
+    compute._remember_reload_failed(now)            # both notes live in one file and keep each other
+    compute._remember_alerted(now)
+    assert compute._alerted_recently(now + 3600) and compute._reload_failed_recently(now + 3600)
+    assert not compute._alerted_recently(now + 7 * 3600)
+    compute._forget_reload_failed()                  # a good load clears both
+    assert not compute._alerted_recently(now) and not compute._reload_failed_recently(now)

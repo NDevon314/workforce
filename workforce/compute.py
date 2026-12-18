@@ -215,12 +215,39 @@ def _reload_note() -> str:     # looked up each time, so a test's private home i
     return os.path.join(os.path.expanduser("~"), ".workforce", "gpu_reload_failed.json")
 
 
-def _reload_failed_recently(now: float, within_s: float = 86400) -> bool:
+def _read_reload_note() -> dict:
     try:
         with open(_reload_note(), encoding="utf-8") as f:
-            return now - float(__import__("json").load(f).get("ts", 0)) < within_s
-    except (OSError, ValueError, TypeError, AttributeError):
+            d = __import__("json").load(f)
+            return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _reload_failed_recently(now: float, within_s: float = 86400) -> bool:
+    try:
+        return now - float(_read_reload_note().get("ts", 0)) < within_s
+    except (ValueError, TypeError):
         return False
+
+
+def _alerted_recently(now: float, within_s: float = 6 * 3600) -> bool:
+    """The "model is in system RAM" alert was already posted in the last few hours (before a restart)."""
+    try:
+        return now - float(_read_reload_note().get("alerted_ts", 0)) < within_s
+    except (ValueError, TypeError):
+        return False
+
+
+def _remember_alerted(now: float) -> None:
+    d = _read_reload_note()
+    d["alerted_ts"] = now
+    try:
+        os.makedirs(os.path.dirname(_reload_note()), exist_ok=True)
+        with open(_reload_note(), "w", encoding="utf-8") as f:
+            __import__("json").dump(d, f)
+    except OSError:
+        pass
 
 
 def _forget_reload_failed() -> None:
@@ -231,10 +258,12 @@ def _forget_reload_failed() -> None:
 
 
 def _remember_reload_failed(now: float) -> None:
+    d = _read_reload_note()
+    d["ts"] = now
     try:
         os.makedirs(os.path.dirname(_reload_note()), exist_ok=True)
         with open(_reload_note(), "w", encoding="utf-8") as f:
-            __import__("json").dump({"ts": now}, f)
+            __import__("json").dump(d, f)
     except OSError:
         pass
 
@@ -741,9 +770,11 @@ class ComputePool:
             return
         if g.host_reported < 1:
             g.host_reported = 1
-            self._alert(f"Ollama's model on GPU {g.key} is mostly in shared system RAM, not VRAM ({ded:.1f} GB in VRAM, "
-                        f"{shared:.1f} GB in system RAM). Workforce unloads it once while the GPU is idle, so it loads "
-                        f"again into VRAM.")
+            if not _alerted_recently(now):     # posted before the last restart: reload quietly, don't repeat it
+                _remember_alerted(now)
+                self._alert(f"Ollama's model on GPU {g.key} is mostly in shared system RAM, not VRAM ({ded:.1f} GB "
+                            f"in VRAM, {shared:.1f} GB in system RAM). Workforce unloads it once while the GPU is "
+                            f"idle, so it loads again into VRAM.")
         idle = not (g.llm or g.images or g.outside or g.switching)
         if idle and gc["reload_from_system_ram"]:
             g.host_reload_tried, g.host_reload_ts = True, now
