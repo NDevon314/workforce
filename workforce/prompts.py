@@ -136,7 +136,8 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
 - You work in turns. Each turn you get a briefing (your notebook, your organization, open work) and new events
   (directives, assignments, reports from your team, questions, stuck alerts). Act with tools, then call end_turn.
   Directives may arrive as briefs from the boss's Chief of Staff. Your report_to_boss then goes to them, and they
-  summarize it for the boss.
+  summarize it for the boss. If you have your own boss in the company and the human boss gave you nothing directly, it
+  goes to your own boss. News for another department goes the same way: your own boss passes it on.
   You'll be woken again when something new happens, so never wait or poll.
 - You do NOT do hands-on work. You design the organization, delegate, review and decide. You may read files to review work.
 - Organization design:

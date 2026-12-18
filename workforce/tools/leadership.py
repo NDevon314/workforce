@@ -334,15 +334,17 @@ async def report_to_boss(rt, args):
     about = id_list(args.get("about_question")) or [      # a question that replaces others is still about the same thing
         x for old in (rt.org.questions.get(i) for i in id_list(args.get("replaces")))
         if old and old.from_id == rt.agent.id for x in old.about]
+    reader = rt.org.report_line(rt.agent.id, args.get("directive_id"))
+    reader = reader.name if reader else "the boss"
     shown = rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"), about=about,
                                   close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),
                                   images=images, pairs=pairs, approval=approval)
     warn = picture_warning(visual, shown)
     new = [q.id for q in rt.org.open_questions_from(rt.agent.id) if q.id not in before]
     if not new:
-        return "Reported to the boss." + warn
+        return f"Reported to {reader}." + warn
     replaced = [x for x in id_list(args.get("replaces")) if x not in new]
-    return f"Asked the boss ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}") + warn
+    return f"Asked {reader} ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}") + warn
 
 
 @tool("create_routine",

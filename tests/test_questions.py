@@ -493,3 +493,28 @@ def test_a_report_with_options_is_sent_back_to_be_asked_as_a_question(tmp_path):
             assert "Reported" in await _call(org, ceo, "report_to_boss", {"message": news}), news
         await org.stop()
     run(go())
+
+
+def test_a_managers_internal_report_goes_to_their_own_boss(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        lead = org.hire(kind="leader", tier="manager", title="Head of Web", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[lead.id].pause()
+        feed = lambda: [f.text for f in org.feed if f.from_id == lead.id and f.kind in ("report", "question")]     # noqa: E731
+        r = await _call(org, lead, "report_to_boss", {"message": "Lines 111-115 changed in the script."})
+        assert r == f"Reported to {ceo.name}." and not feed()
+        assert any(ev["kind"] == "report" and "Lines 111-115" in ev["text"] for ev in ceo.inbox)
+        r = await _call(org, lead, "report_to_boss", {"message": "Use wheels or tracks?\nA) Wheels (recommended)\nB) Tracks",
+                                                       "needs_reply": True})
+        q = org.open_questions_from(lead.id)[0]
+        assert r == f"Asked {ceo.name} ({q.id})." and q.to_id == ceo.id and not feed()
+        org.message("human", lead.id, "How is the site going?")          # the boss wrote to them: the reply goes back
+        assert await _call(org, lead, "report_to_boss", {"message": "The site is built."}) == "Reported to the boss."
+        assert feed() == ["The site is built."]
+        org.__dict__["_boss_wrote"].clear()
+        d = org.directive("Fix the header.", to_id=lead.id)              # and so does work the boss gave them directly
+        await _call(org, lead, "report_to_boss", {"message": "Header fixed.", "close_directive": True})
+        assert d.status == "closed" and feed()[-1] == "Header fixed."
+        assert await _call(org, ceo, "report_to_boss", {"message": "All good."}) == "Reported to the boss."
+        await org.stop()
+    run(go())

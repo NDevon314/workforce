@@ -1382,6 +1382,8 @@ class Org:
         if by not in ("human", "system"):
             self._authorize(by, a.id)
         sender = "the boss (human owner)" if by == "human" else self.name_of(by)
+        if by == "human":
+            self.__dict__.setdefault("_boss_wrote", {})[a.id] = time.time()      # their reply goes to the boss (report_line)
         self.notify(a.id, {"kind": "message", "from": by, "text": f"Message from {sender}: {text}"})
 
     def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None,
@@ -1779,6 +1781,23 @@ class Org:
             q.status = "expired"
             self.bus.emit("question", q.to_dict())
 
+    def _report_directive(self, by: str, directive_id: str | None) -> str | None:
+        """The directive a report is about: the one named, or the agent's only open one."""
+        ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
+        return directive_id or (ds[0].id if len(ds) == 1 else None)
+
+    def report_line(self, by: str, directive_id: str | None = None) -> Agent | None:
+        """Who reads this agent's report_to_boss: None = the human boss. The Chief of Staff, on a brief they wrote. A
+        manager's own boss, when the human boss gave them nothing directly (no directive, and no message in the last
+        day): what one department tells another isn't for the human boss."""
+        a, comms = self.live(by), self.comms_agent()
+        d = self.directives.get(self._report_directive(by, directive_id) or "")
+        if d:
+            return comms if d.origin_id and comms and comms.id != by else None
+        parent = self.agents.get(a.parent_id or "")
+        wrote = self.__dict__.get("_boss_wrote", {}).get(by, 0.0)
+        return parent if parent and parent.alive and time.time() - wrote > 86400 else None
+
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
                        needs_reply: bool = False, images=None, pairs=None, approval: bool = False,
                        about: list | None = None) -> list[str]:
@@ -1792,13 +1811,18 @@ class Org:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         if directive_id and directive_id not in self.directives:
             raise OrgError(f"No directive {directive_id}")
-        if not directive_id:
-            ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
-            if len(ds) == 1:
-                directive_id = ds[0].id
+        directive_id = self._report_directive(by, directive_id)
         d = self.directives.get(directive_id or "")
-        comms = self.comms_agent()
-        if d and d.origin_id and comms and comms.id != by:
+        comms = reader = self.report_line(by, directive_id)
+        if reader and not d:
+            if needs_reply:
+                self.ask(by, text, to_id=reader.id, images=imgs, pairs=prs, approval=approval, about=about)
+            else:
+                shown = f"\nImages attached: {', '.join(imgs)}" if imgs else ""
+                self.notify(reader.id, {"kind": "report", "from": by, "text": f"Report from {a.name} ({a.title}):\n{text}{shown}"})
+                self.log(a, "system", f"Reported to {reader.name}.")
+            return imgs
+        if reader:
             # The boss's Chief of Staff owns the conversation with the boss: report to them instead.
             if needs_reply:
                 self.ask(by, text, to_id=comms.id, images=imgs, pairs=prs, approval=approval, about=about)
