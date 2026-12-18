@@ -101,8 +101,10 @@ class Companies:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, load: bool = True) -> None:
+        """load=False (the --fresh option) starts only the configured workspace afresh; other businesses keep their state."""
         for cid in list(self.orgs):
-            await self._start_one(cid, load)
+            is_default = self._abs(self.meta[cid]["workspace"]) == self.default_root
+            await self._start_one(cid, load or not is_default)
         if not self.cfg.get("mock_mode"):
             self._compute_task = asyncio.get_running_loop().create_task(self.compute.run_forever())
 

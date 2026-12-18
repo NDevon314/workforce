@@ -112,3 +112,13 @@ def test_archive_restore_and_restart(tmp_path, monkeypatch):
     with TestClient(create_app(cfg)) as c2:
         names = {x["name"] for x in c2.get("/api/companies").json()["companies"]}
         assert names == {"Demo company", "Side Hustle"}
+
+
+def test_fresh_start_only_resets_the_first_business(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        c.post("/api/companies", json={"name": "Keep Me", "brief": "Remember this directive"})
+    cfg["fresh"] = True
+    with TestClient(create_app(cfg)) as c2:
+        keep = c2.app.state.companies.orgs["keep-me"]
+        assert any(d.text == "Remember this directive" for d in keep.directives.values())
