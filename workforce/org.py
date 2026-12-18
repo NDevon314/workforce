@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -159,6 +160,8 @@ class Org:
     async def start(self, load: bool = True) -> None:
         if load:
             self.load_state()
+            if not self.cfg["hiring"].get("personal_names", False):
+                self.use_title_names()
         for a in self.agents.values():
             if a.alive:
                 self._spawn(a)
@@ -442,7 +445,40 @@ class Org:
             rt.wake()
 
     # ------------------------------------------------------------------ hiring
-    def _pick_name(self, preferred: str | None) -> str:
+    def _title_name(self, title: str, skip: str | None = None) -> str:
+        """A name that is just the job title, numbered when someone working here already has it."""
+        base = " ".join((title or "Staff").split())[:40] or "Staff"
+        used = {a.name for a in self.agents.values() if a.fired_ts is None and a.id != skip}
+        if base not in used:
+            return base
+        n = 2
+        while f"{base} {n}" in used:
+            n += 1
+        return f"{base} {n}"
+
+    def use_title_names(self) -> dict[str, str]:
+        """Rename everyone still working to their job title (personal names off). Returns {old: new}."""
+        changed: dict[str, str] = {}
+        for a in sorted((a for a in self.agents.values() if a.fired_ts is None), key=lambda a: a.hired_ts):
+            if a.name == a.title or re.fullmatch(re.escape(" ".join(a.title.split())[:40]) + r"( \d+)?", a.name):
+                continue
+            new = self._title_name(a.title, skip=a.id)
+            changed[a.name] = new
+            a.name = new
+        if changed:
+            mapping = ", ".join(f"{o} → {n}" for o, n in changed.items())
+            self._feed("system", f"Staff are now named by their job title: {mapping}.", from_id="system")
+            for a in self.agents.values():
+                if a.fired_ts is None and a.kind == "leader":
+                    self.notify(a.id, {"kind": "system", "text": "Staff are now called by their job title instead of a "
+                                       f"first name. Old names in your notebook map like this: {mapping}. Use the new "
+                                       "names from now on (ids are unchanged)."}, wake=False)
+            self._dirty = True
+        return changed
+
+    def _pick_name(self, preferred: str | None, title: str = "") -> str:
+        if not self.cfg["hiring"].get("personal_names", False):
+            return self._title_name(title)
         used = {a.name for a in self.agents.values()}
         if preferred and preferred not in used:
             return preferred[:24]
@@ -484,7 +520,7 @@ class Org:
             over = self._over_budget(parent_id)
             if over:
                 raise OrgError(f"Hiring frozen: {over.name}'s organization is over its token budget.")
-        a = Agent(id=new_id("ag"), name=self._pick_name(name), kind=kind, title=title[:60], tier=tier,
+        a = Agent(id=new_id("ag"), name=self._pick_name(name, title[:60]), kind=kind, title=title[:60], tier=tier,
                   provider=tcfg["provider"], model=str(tcfg.get("model", "")), specialty=specialty,
                   parent_id=parent_id, hired_by=by, replaces=replaces, role_tag=role_tag)
         self.agents[a.id] = a

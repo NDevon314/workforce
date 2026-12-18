@@ -82,6 +82,7 @@ DEFAULTS: dict = {
         "worker_tiers": ["senior", "junior", "local", "coder"],
         "max_depth": 5,
         "max_reports": 6,
+        "personal_names": False,   # False: staff are named by their job title ("Copywriter 2"), not "Zoe"
     },
     "limits": {
         "max_steps_per_task": 60,

@@ -20,6 +20,9 @@ function ago(ts) {
 const fmtTok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const alive = (a) => a && a.status !== "fired";
+// "Name (Title)", or just the name when staff are named by their title (no "Copywriter (Copywriter)")
+const titled = (a) => a.name === a.title || a.name.startsWith(a.title + " ");
+const who = (a) => titled(a) ? a.name : who(a);
 const nameOf = (id) => id === "human" ? "you" : id === "system" ? "system" : (S.agents[id] ? S.agents[id].name : (id || "—"));
 const kids = (id) => Object.values(S.agents).filter((a) => alive(a) && a.parent_id === id).sort((a, b) => a.hired_ts - b.hired_ts);
 const provOf = (a) => (S.config.tiers[a.tier] || {}).provider || a.provider;
@@ -231,8 +234,8 @@ function leaders() { return Object.values(S.agents).filter((a) => alive(a) && a.
 function renderTargets() {
   const sel = $("#dirTarget"), cur = sel.value;
   const ls = leaders();
-  const label = (a) => a.role_tag === "comms" ? `→ ${a.name} (${a.title}): writes the brief for the right team`
-    : (a.parent_id ? "Direct order → " : "Straight to → ") + a.name + " (" + a.title + ")";
+  const label = (a) => a.role_tag === "comms" ? `→ ${who(a)}: writes the brief for the right team`
+    : (a.parent_id ? "Direct order → " : "Straight to → ") + who(a);
   const rank = (a) => a.role_tag === "comms" ? 0 : a.parent_id ? 2 : 1;   // the Chief of Staff is the default
   const html = ls.sort((a, b) => rank(a) - rank(b) || a.hired_ts - b.hired_ts)
     .map((a) => `<option value="${a.id}">${esc(label(a))}</option>`).join("");
@@ -425,7 +428,7 @@ function card(a) {
   return `<div class="card cb s-${a.status} ${a.kind} ${comms ? "comms" : ""} ${a.stuck ? "stuck" : ""} ${UI.sel === a.id ? "sel" : ""}" data-agent="${a.id}" style="--cc:${cc}">
     <div class="r1"><span class="dot" title="${a.status}"></span>${comms ? `<span class="cicon" title="Chief of Staff: your communications office">📣</span>` : ""}<span class="nm">${esc(a.name)}</span>
       ${tierChip(a)}</div>
-    <div class="ttl">${esc(a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
+    <div class="ttl" title="${esc(a.specialty)}">${esc(titled(a) ? (a.specialty || a.title).split(/[.\n]/)[0].slice(0, 70) : a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
     <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : a.activity)}</div>
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
     ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
@@ -596,7 +599,7 @@ function addRoutine() {
   form({ title: "Add a routine", submit: "Add routine", fields: [
     { type: "info", text: "On the schedule, they get a fresh task with this brief. A run is skipped while the last one is still open." },
     { name: "title", label: "Task title", placeholder: "e.g. Daily sales summary" },
-    { name: "assignee_id", type: "select", label: "Who does it", options: people.map((a) => ({ value: a.id, label: `${a.name} (${a.title})` })) },
+    { name: "assignee_id", type: "select", label: "Who does it", options: people.map((a) => ({ value: a.id, label: who(a) })) },
     { name: "schedule", label: "When (24-hour, this computer's time)", value: "daily 09:00", placeholder: "daily 09:00 · weekdays 08:30 · weekly mon 10:00 · every 4 hours" },
     { name: "brief", type: "textarea", label: "Brief", placeholder: "What to do each time, and where to put the result." }],
     onSubmit: (v) => post("/api/routines", v) });
@@ -785,7 +788,7 @@ function renderDrawer() {
       <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
   const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
       ${tierChip(a)}<button class="x" data-act="close">×</button></div>
-      <div style="color:var(--muted)">${esc(a.title)} · ${a.kind}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}</div>
+      <div style="color:var(--muted)">${esc(titled(a) ? a.kind : a.title + " · " + a.kind)}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}</div>
       ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ Stuck: ${esc(a.stuck_reason)}</div>` : ""}
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
       ${actions}</div>`;
@@ -886,7 +889,7 @@ function act(kind) {
     resume: () => post(`/api/agents/${id}/resume`),
     message: () => form({ title: `Message ${a.name}`, submit: "Send", fields: [{ name: "text", type: "textarea", label: a.kind === "worker" ? "Delivered at their next step" : "Delivered at their next turn" }],
       onSubmit: (v) => post(`/api/agents/${id}/message`, { text: v.text }) }),
-    directive: () => form({ title: `Directive to ${a.name} (${a.title})`, submit: "Send", fields: [
+    directive: () => form({ title: `Directive to ${who(a)}`, submit: "Send", fields: [
       { type: "info", text: a.parent_id ? "A direct order skips the chain of command. Their top executive is told for awareness." : "" },
       { name: "text", type: "textarea", label: "What should they make happen?" }],
       onSubmit: (v) => post("/api/directives", { text: v.text, to_id: id }) }),
@@ -898,13 +901,13 @@ function act(kind) {
       { name: "first_task", type: "textarea", label: "First task (optional)", placeholder: "Leave blank and their boss assigns work." }],
       onSubmit: (v) => post("/api/hire", { ...v, parent_id: id }) }),
     layer: () => form({ title: `Insert a new leader under ${a.name}, over some of their team`, submit: "Create layer", fields: [
-      { name: "over", type: "checks", label: "Move these direct reports under the new leader", options: kids(id).map((k) => ({ value: k.id, label: `${k.name} (${k.title})` })) },
+      { name: "over", type: "checks", label: "Move these direct reports under the new leader", options: kids(id).map((k) => ({ value: k.id, label: who(k) })) },
       { name: "title", label: "New leader's title", placeholder: "e.g. VP Product" },
       { name: "tier", type: "select", label: "Tier", options: tierOptions("leader", true) },
       { name: "specialty", type: "textarea", label: "Charter" }],
       onSubmit: (v) => post("/api/insert_layer", v) }),
     move: () => form({ title: `Move ${a.name} (and their team)`, submit: "Move", fields: [
-      { name: "new_parent_id", type: "select", label: "New boss", options: [{ value: "", label: "(top level: report to you)" }, ...allLeaders.map((l) => ({ value: l.id, label: `${l.name} (${l.title})` }))] }],
+      { name: "new_parent_id", type: "select", label: "New boss", options: [{ value: "", label: "(top level: report to you)" }, ...allLeaders.map((l) => ({ value: l.id, label: who(l) }))] }],
       onSubmit: (v) => post(`/api/agents/${id}/move`, v) }),
     promote: () => form({ title: `Promote ${a.name} to leader`, submit: "Promote", fields: [
       { name: "title", label: "New title", value: "Lead " + a.title }, { name: "tier", type: "select", label: "Leader tier", options: tierOptions("leader") }],
@@ -1408,7 +1411,7 @@ async function renderAudit() {
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
   const tools = `<div class="audbar"><span class="section-h">Audit log</span>
     <select id="audAgent" title="Who did it, or who it was done to">${opt("", "Everyone", UI.auditAgent || "")}${opt("human", "You", UI.auditAgent || "")}${opt("system", "Workforce (automatic)", UI.auditAgent || "")}
-      ${people.map((a) => opt(a.id, `${a.name} (${a.title})${alive(a) ? "" : " · fired"}`, UI.auditAgent || "")).join("")}</select>
+      ${people.map((a) => opt(a.id, who(a) + (alive(a) ? "" : " · fired"), UI.auditAgent || "")).join("")}</select>
     <select id="audAction" title="Kind of action">${opt("", "All actions", UI.auditAction || "")}${Object.entries(AUDIT_ACTIONS).map(([k, v]) => opt(k, v, UI.auditAction || "")).join("")}</select>
     <a class="btn small" href="${esc(co("/api/audit.csv" + (auditQuery() ? "?" + auditQuery() : "")))}" download="workforce-audit.csv" title="Download what's shown, as a spreadsheet">⬇ CSV</a></div>`;
   const rows = r.entries.map((e) => `<tr><td title="${esc(new Date(e.ts * 1000).toLocaleString())}">${dayHhmm(e.ts)}</td>

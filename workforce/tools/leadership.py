@@ -30,12 +30,12 @@ def _org_err(fn):
       {"kind": S("'leader' or 'worker'", enum=["leader", "worker"]),
        "title": S("Job title, e.g. 'VP Marketing', 'Art Director', 'Backend Engineer', 'Copywriter'."),
        "description": S("Leaders: the department charter (mission, scope, workspace folder). Workers: what they specialize in."),
-       "tier": S("Tier name from the tier table."), "name": S("Optional first name.")},
+       "tier": S("Tier name from the tier table.")},
       ["kind", "title", "description"])
 @_org_err
 async def hire(rt, args):
     a = rt.org.hire(kind=args["kind"], tier=args.get("tier"), title=args["title"], specialty=args["description"],
-                    parent_id=rt.agent.id, by=rt.agent.id, name=args.get("name"))
+                    parent_id=rt.agent.id, by=rt.agent.id)
     return (f"Hired {a.name} (id={a.id}) as {a.title} [{a.kind}, tier {a.tier}, {a.provider}:{a.model}]. "
             f"They're idle until you assign_task.")
 

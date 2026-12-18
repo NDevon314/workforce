@@ -210,3 +210,25 @@ def test_restart_wakes_a_leader_with_an_open_directive(tmp_path):
         assert org2.load_state()
         assert any("restarted" in e.get("text", "") for e in org2.agents[ceo.id].inbox)
     run(go())
+
+
+def test_staff_are_named_by_job_title(tmp_path):
+    from conftest import make_cfg, run
+    from workforce.org import Org
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        a = org.hire(kind="worker", tier="junior", title="Copywriter", specialty="Etsy listings", parent_id=ceo.id,
+                     by="human", name="Zoe")
+        b = org.hire(kind="worker", tier="junior", title="Copywriter", specialty="Emails", parent_id=ceo.id, by="human")
+        assert (a.name, b.name) == ("Copywriter", "Copywriter 2")
+        org.fire(b.id, by="human", reason="test")
+        c = org.hire(kind="worker", tier="junior", title="Copywriter", specialty="Ads", parent_id=ceo.id, by="human")
+        assert c.name == "Copywriter 2"                     # fired staff don't hold on to a name
+        a.name = "Omar"                                     # a business saved with personal names
+        assert org.use_title_names() == {"Omar": "Copywriter"}
+        assert "Omar → Copywriter" in org.feed[-1].text
+        await org.stop()
+    run(go())
