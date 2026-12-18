@@ -125,7 +125,7 @@ function apply(ev) {
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
     case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
-    case "lesson_updated": if (UI.view === "playbook") renderPlaybook(); break;
+    case "lesson_updated": if (UI.view === "playbook") renderPlaybook(); if (UI.lhist && d.id === UI.lhist) openLessonHistory(UI.lhist); break;
     case "lesson":
       toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
       if (UI.view === "playbook") renderPlaybook();
@@ -495,7 +495,7 @@ function renderFeed() {
     const pics = (f.images || []).length;
     const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
     return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a Brain fact every agent reads">+Brain</button></div>
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a Brain fact every agent reads">+Brain</button></div>
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
       ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
@@ -1235,7 +1235,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("alumni")) UI.alumniOpen = e.target.open; }, true);
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#qpanel").hidden) closeQPanel(); else if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#lhist") && $("#lhist").classList.contains("open")) closeLessonHistory(); else if (!$("#qpanel").hidden) closeQPanel(); else if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
 async function sendDirective() {
   const text = $("#dirText").value.trim(); if (!text) return;
   const plan = !!($("#dirPlan") && $("#dirPlan").checked);
@@ -1312,7 +1312,7 @@ function switchCompany(id) {
   Object.assign(UI, { sel: null, openTask: null, filesPath: ".", filePreview: null, fileMode: null, playbook: null,
                       seenFeed: new Set(), logRendered: { id: null, n: 0 }, ready: false, collapsed: new Set() });
   UI.auditAgent = ""; UI.auditAction = ""; UI.gal = { status: "", agent: "", task: "", images: false };
-  closeCoMenu(); render();
+  closeLessonHistory(); closeCoMenu(); render();
   if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
   else if (UI.view === "brain") renderBrain();
   else if (UI.view === "goals") renderGoals();
@@ -1613,9 +1613,9 @@ async function renderPlaybook() {
     <p class="muted">What the company has learned: lessons recorded by agents and curated by management. New hires get the relevant ones in their briefings.</p>
     ${pb.text ? `<section><h3 class="section-h">Company playbook</h3><div class="box pbtext">${esc(pb.text)}</div></section>` : ""}
     ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
-      ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div>
+      ${ls.map((l) => `<div class="lesson${l.pinned ? " pinned" : ""}"><div class="lt">${l.pinned ? `<span class="lpin" title="Pinned: the memory clean-up never edits or merges it">📌</span> ` : ""}${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div>
         <div class="ltrig">${(l.triggers || []).length ? `When: ${l.triggers.map((w) => `<span class="chip">${esc(w)}</span>`).join(" ")}` : `<span class="muted">Always considered (no triggers)</span>`}
-        <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button> <button class="btn small" data-lretire="${esc(l.id)}" title="Out of date? Take it out of the playbook so nobody acts on it">Retire</button></div></div>`).join("")}</section>`).join("")
+        <button class="btn small" data-lhist="${esc(l.id)}" title="Every version of this lesson: who changed it, what changed, revert or pin it">History</button> <button class="btn small" data-ledit="${esc(l.id)}" title="Change the text. The old text stays in its history.">Edit</button> <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button> <button class="btn small" data-lretire="${esc(l.id)}" title="Out of date? Take it out of the playbook so nobody acts on it">Retire</button></div></div>`).join("")}</section>`).join("")
       : `<div class="empty">No lessons recorded yet. They appear as agents finish work and leaders run retrospectives.</div>`}
   </div>`;
   const body = $("#pbBody");
@@ -1628,6 +1628,14 @@ async function renderPlaybook() {
       try { await post(`/api/lessons/${encodeURIComponent(r.dataset.lretire)}/retire`, { reason: why }); renderPlaybook(); } catch {}
       return;
     }
+    const ed = e.target.closest("[data-ledit]");
+    if (ed) {
+      const l = (pb.lessons || []).find((x) => x.id === ed.dataset.ledit); if (!l) return;
+      const v = prompt("Edit this lesson. The old text stays in its history, so you can compare or revert it later.", l.text);
+      if (v === null || !v.trim() || v.trim() === l.text) return;
+      try { await post(`/api/lessons/${encodeURIComponent(l.id)}/edit`, { text: v.trim() }); renderPlaybook(); } catch {}
+      return;
+    }
     const b = e.target.closest("[data-ltrig]"); if (!b) return;
     const l = (pb.lessons || []).find((x) => x.id === b.dataset.ltrig); if (!l) return;
     const v = prompt("Trigger words, separated by commas. The lesson goes into a prompt only when one appears in the task or a leader's events. Leave blank to always consider it.", (l.triggers || []).join(", "));
@@ -1637,6 +1645,82 @@ async function renderPlaybook() {
 }
 
 const lessonAuthors = (l) => [...new Set((l.sources && l.sources.length ? l.sources : [l]).map((s) => nameOf(s.author_id)))].join(", ");
+
+// Lesson history (lesson_history.py): every version of one lesson with word diffs, revert to any version, and pin.
+const LH_ACTION = { create: "Created", edit: "Edited", merge: "Merged", merged_into: "Merged into another", drop: "Dropped",
+  retire: "Retired", revert: "Reverted", restore: "Restored by undo", undone: "Split back by undo" };
+function lhDrawer() {
+  let dr = $("#lhist");
+  if (!dr) {
+    dr = document.createElement("div");
+    dr.id = "lhist"; dr.setAttribute("role", "dialog"); dr.setAttribute("aria-label", "Lesson history");
+    document.body.appendChild(dr);
+    dr.addEventListener("click", lhClick);
+  }
+  return dr;
+}
+function closeLessonHistory() { const dr = $("#lhist"); if (dr) dr.classList.remove("open"); UI.lhist = null; }
+const lhDiff = (d) => d.map(([op, t]) => op === "=" ? esc(t) : op === "-" ? `<del>${esc(t)}</del>` : `<ins>${esc(t)}</ins>`).join("");
+function lhVersion(x, h, newest) {
+  const current = h.live && x.v === newest.v;
+  const tchg = [...(x.triggers_added || []).map((w) => "+" + w), ...(x.triggers_removed || []).map((w) => "−" + w)];
+  const when = (x.triggers || []).length ? `When: ${x.triggers.map((w) => `<span class="chip">${esc(w)}</span>`).join(" ")}` : "";
+  const link = (i) => `<button class="linkbtn" data-lhopen="${esc(i)}">${esc(i)}</button>`;
+  return `<div class="lver${current ? " cur" : ""}"><div class="lvh"><b>v${x.v}</b><span class="badge">${esc(LH_ACTION[x.action] || x.action)}</span>
+      <span class="muted">${esc(x.by === "human" ? "you" : x.by_name)} · ${clock(x.ts)} · ${ago(x.ts)} ago${x.reverted_to ? ` · back to v${x.reverted_to}` : ""}</span>
+      ${current ? `<span class="badge">current</span>` : `<button class="btn small" data-lhrevert="${x.v}" title="${h.live ? "Put this version's text and triggers back, as a new version" : "Put this version back into the playbook"}">Revert to v${x.v}</button>`}</div>
+    <div class="ldiff">${x.diff ? lhDiff(x.diff) : esc(x.text)}</div>
+    ${x.topic_before ? `<div class="lvm">Topic: ${esc(x.topic_before)} → ${esc(x.topic)}</div>` : ""}
+    ${when || tchg.length ? `<div class="lvm">${when}${tchg.length ? `${when ? " · " : ""}triggers ${esc(tchg.join(" "))}` : ""}</div>` : ""}
+    ${x.why ? `<div class="lvm">Why: ${esc(x.why)}</div>` : ""}
+    ${(x.merged_from || []).length ? `<div class="lvm">Merged from: ${x.merged_from.map(link).join(", ")}</div>` : ""}
+    ${x.successor ? `<div class="lvm">Into: ${link(x.successor)}</div>` : ""}</div>`;
+}
+async function openLessonHistory(id) {
+  let h;
+  try { h = await api("GET", `/api/lessons/${encodeURIComponent(id)}/history`); } catch { return; }
+  UI.lhist = id;
+  const dr = lhDrawer();
+  const newest = h.versions[h.versions.length - 1];
+  const where = h.live ? (h.pinned ? "📌 Pinned: the memory clean-up never edits or merges it." : "In the playbook.")
+    : h.successor ? `Merged into <button class="linkbtn" data-lhopen="${esc(h.successor)}">${esc(h.successor)}</button>${h.successor_live ? "" : " (no longer in the playbook)"}. Revert a version to bring it back.`
+    : h.status === "retired" ? "Retired. Revert a version to bring it back." : "Not in the playbook. Revert a version to bring it back.";
+  const hold = h.held_until ? ` You reverted it ${ago(h.reverted_ts)} ago: the memory clean-up leaves it alone until ${esc(new Date(h.held_until * 1000).toLocaleDateString())}.` : "";
+  dr.innerHTML = `<div class="dh"><div class="r"><h2>Lesson history</h2><span class="pill">${esc(h.topic)}</span><button class="x" data-lhclose aria-label="Close">×</button></div>
+      <div class="muted">${where}${esc(hold)}</div>
+      ${h.successor_text ? `<div class="hint">Now part of: ${esc(h.successor_text)}</div>` : ""}
+      ${h.live ? `<div class="actions"><button class="btn small" data-lhpin="${h.pinned ? "0" : "1"}" title="A pinned lesson is never edited or merged by the memory clean-up">${h.pinned ? "📌 Unpin" : "📌 Pin"}</button></div>` : ""}</div>
+    <div class="dbody">${h.trimmed ? `<div class="hint">Only the first version and the newest ${h.max_versions - 1} are kept.</div>` : ""}
+      ${[...h.versions].reverse().map((x) => lhVersion(x, h, newest)).join("")}</div>`;
+  dr.classList.add("open");
+}
+async function lhClick(e) {
+  const t = e.target.closest("[data-lhclose],[data-lhopen],[data-lhpin],[data-lhrevert]");
+  if (!t) return;
+  e.stopPropagation();
+  const id = UI.lhist;
+  if (t.dataset.lhclose !== undefined) return closeLessonHistory();
+  if (t.dataset.lhopen) return openLessonHistory(t.dataset.lhopen);
+  if (!id) return;
+  if (t.dataset.lhpin) {
+    try { await post(`/api/lessons/${encodeURIComponent(id)}/pin`, { pinned: t.dataset.lhpin === "1" }); } catch { return; }
+  } else if (t.dataset.lhrevert) {
+    const v = Number(t.dataset.lhrevert);
+    if (!confirm(`Revert this lesson to version ${v}?\n\nOnly this lesson changes, and the current text stays in its history. The memory clean-up leaves it alone for 7 days.`)) return;
+    try {
+      const r = await post(`/api/lessons/${encodeURIComponent(id)}/revert`, { v });
+      toast(r.restored ? `Lesson back in the playbook (v${r.v}).` : `Lesson reverted to v${v} (now v${r.v}).`, "report");
+    } catch { return; }
+  }
+  openLessonHistory(id);
+  if (UI.view === "playbook") renderPlaybook();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-lhist]");
+  if (!b) return;
+  e.preventDefault();
+  openLessonHistory(b.dataset.lhist);
+});
 
 // Memory clean-up (memory.py): a free local model merges duplicate lessons and shortens long notebooks when the GPU is idle.
 async function renderMemoryCleanup() {
@@ -2417,7 +2501,7 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned",  gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
@@ -2441,6 +2525,8 @@ function auditDetail(e) {
   const cut = (v) => { const t = typeof v === "string" ? v : JSON.stringify(v); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
   if (String(e.action || "").startsWith("goal_")) return goalAuditDetail(x);
   if (String(e.action || "").startsWith("table_")) return tableAuditDetail(e);
+  if (e.action === "lesson_revert") return esc(`back to v${x.v}${x.restored ? ", restored to the playbook" : ""}: ${cut(x.after ?? "")}`);
+  if (e.action === "lesson_pin") return esc(x.pinned ? "pinned" : "unpinned");
   if (e.action === "eval_run") {
     const pts = x.change === null || x.change === undefined ? "" : ` (${x.change > 0 ? "+" : ""}${Math.round(100 * x.change)} pts)`;
     const nf = (x.newly_failing || []).length ? ` · newly failing: ${x.newly_failing.join(", ")}` : "";
@@ -2803,7 +2889,7 @@ function openHit(h) {
   } else if (k === "brain") {
     goView("brain"); setTimeout(() => flash(document.querySelector(`[data-bf="${CSS.escape(h.id)}"]`)), 120);
   } else if (k === "lesson") {
-    goView("playbook");
+    goView("playbook"); openLessonHistory(h.id);
   } else if (k === "row") {
     UI.tbl = h.table; UI.tblFilter = ""; UI.tblFlash = h.id; goView("tables");
   }

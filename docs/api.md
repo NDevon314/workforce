@@ -32,6 +32,10 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/memory/undo` | put back what the last memory clean-up changed (400 when there's nothing to undo) |
 | GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text, triggers?}` adds a lesson |
 | POST | `/api/lessons/{id}/triggers` | `{triggers}`: a list or "a, b" (blank removes them) |
+| POST | `/api/lessons/{id}/edit` | `{text?, topic?, triggers?, why?}` changes a lesson; the old text stays in its history (audit `lesson_edit`) |
+| GET | `/api/lessons/{id}/history` | the lesson's versions, oldest first: `{v, ts, by, by_name, action, text, triggers, topic, why, diff}`, plus `live`, `pinned`, `status`, `successor` (the lesson it was merged into), `held_until` (when the clean-up may touch it again after a revert) and `trimmed`. `diff` is a word-level diff from the version before: `[["=", same], ["-", removed], ["+", added]]` (null for the first). A merge version has `merged_from`; a merged-away one `successor`; a revert `reverted_to`. 404 for an unknown lesson |
+| POST | `/api/lessons/{id}/revert` | `{v}` puts that version's text and triggers back, as a new version (`action: "revert"`). A merged-away, dropped or retired lesson comes back into the playbook. The clean-up leaves it alone for 7 days. Returns `{lesson, restored, v}`; audit `lesson_revert` |
+| POST | `/api/lessons/{id}/pin` | `{pinned}`: a pinned lesson is never edited or merged by the memory clean-up (audit `lesson_pin`) |
 | POST | `/api/agents/{id}/task` | `{title, instructions, done_checks?}`: assign a task yourself; checks as a list or one per line |
 | POST | `/api/agents/{id}/guidance` | `{text}` sets coaching notes |
 | POST | `/api/agents/{id}/tier` | `{tier, reason}` changes the tier without firing |

@@ -469,6 +469,14 @@ change helped or hurt, before you trust it.
 - **Playbook.** Lessons from workers (`finish(lesson=...)`), leaders and you are stored in the company playbook, which is
   also saved as `PLAYBOOK.md` in the workspace. The most relevant lessons are injected into each agent's prompt for every
   task, so the company gets better at the kinds of work it does often.
+- **Lesson history.** Every change to a lesson appends a version `{v, ts, by, action, text, triggers, why}` (`by` is an
+  agent id, `human` or `consolidation`; `action` is create, edit, merge, merged_into, drop, retire, revert, restore
+  or undone). Merges record which lessons went in, and a merged-away lesson keeps its history and points to its
+  successor. The history lives in `.workforce/lesson_history.json`, apart from `state.json`, written atomically (a
+  temporary file, then a rename), at most 30 versions per lesson (the first and the newest 29). You can revert one
+  lesson to any version (it comes back into the playbook if it was merged away) or pin it. The memory clean-up skips
+  pinned lessons and lessons reverted in the last 7 days (`reverted_lessons` in `state.json`, like
+  `retired_lessons`). Agents' prompts are unchanged: they see the lesson's current text as before.
 - **Coaching notes.** Standing instructions a manager (or you, from the drawer) gives someone. They persist, and a
   replacement inherits them.
 

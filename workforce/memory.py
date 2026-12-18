@@ -11,6 +11,10 @@ as everything else) is asked to:
 It never uses Claude: without a running Ollama it does nothing. Every answer is checked before it's used (readable JSON,
 every lesson accounted for, smaller than before), a copy of what it replaced goes to .workforce/memory_backups/, the
 feed gets a one-line summary, and the Playbook tab's "Undo last clean-up" puts the copy back.
+
+Lessons the boss pinned, or reverted in the last 7 days, are never sent to the model (lesson_history.py). Every merge
+is recorded in the lessons' version history, and when it replaces a lesson the boss edited or reverted, the feed says
+so with a link to that lesson's history.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import lesson_history
 from .models import new_id
 from .secrets import redact
 
@@ -206,9 +211,12 @@ def _sources(l: dict) -> list[dict]:
     return l.get("sources") or [{"id": l["id"], "author_id": l.get("author_id"), "ts": l.get("ts", 0)}]
 
 
-def apply_lesson_plan(batch: list[dict], plan: dict) -> tuple[list[dict], int, int]:
+def apply_lesson_plan(batch: list[dict], plan: dict, fate: dict | None = None) -> tuple[list[dict], int, int]:
     """Check the model's plan for one batch and build the new lessons. Returns (lessons, merged, dropped); raises
-    Rejected when any lesson would be lost, an id is unknown or used twice, or the batch doesn't get smaller."""
+    Rejected when any lesson would be lost, an id is unknown or used twice, or the batch doesn't get smaller.
+    fate, when given, gets what happened to each lesson that was replaced: id -> (merged_into | drop, successor id,
+    reason)."""
+    gone: dict[str, tuple[str, str, str]] = {}
     by_id = {l["id"]: l for l in batch}
     groups, dropped = plan.get("lessons"), plan.get("dropped") or []
     if not isinstance(groups, list) or not isinstance(dropped, list):
@@ -246,6 +254,8 @@ def apply_lesson_plan(batch: list[dict], plan: dict) -> tuple[list[dict], int, i
             if triggers:
                 lesson["triggers"] = triggers
             merged += len(ids) - 1
+            for i in ids:
+                gone[i] = ("merged_into", lesson["id"], "")
         out.append(lesson)
         for i in ids:
             kept_ids[i] = lesson
@@ -258,6 +268,7 @@ def apply_lesson_plan(batch: list[dict], plan: dict) -> tuple[list[dict], int, i
             raise Rejected(f"lesson {i} was dropped without naming a kept lesson that replaces it")
         if by_id[d["replaced_by"]].get("ts", 0) <= by_id[i].get("ts", 0):
             raise Rejected(f"lesson {i} was dropped for an older lesson")
+        gone[i] = ("drop", newer["id"], redact(" ".join(str(d.get("reason") or "").split()))[:300])
     lost = [i for i in by_id if i not in seen]
     if lost:
         raise Rejected(f"{len(lost)} lesson(s) went missing without being merged ({', '.join(lost[:5])})")
@@ -265,25 +276,31 @@ def apply_lesson_plan(batch: list[dict], plan: dict) -> tuple[list[dict], int, i
         raise Rejected("the playbook got longer")
     if len(out) < len(batch) and sum(len(l["text"]) for l in out) >= sum(len(l["text"]) for l in batch):
         raise Rejected("the playbook didn't get smaller")
+    if fate is not None:
+        fate.update(gone)
     return out, merged, len(dropped)
 
 
 async def consolidate_lessons(org, brain, auto: bool) -> tuple[list[dict] | None, dict]:
-    """New lesson list (None: unchanged) and what happened."""
+    """New lesson list (None: unchanged) and what happened. Pinned lessons, and lessons the boss reverted in the last
+    7 days, are left out: the model never sees them, so they are never edited or merged."""
     lessons = list(org.lessons)
-    info = {"before": len(lessons), "merged": 0, "dropped": 0, "rejected": []}
-    if len(lessons) < 2:
+    open_ = [l for l in lessons if not lesson_history.protected(org, l)]
+    changed_ids: set[str] = set()
+    info = {"before": len(lessons), "merged": 0, "dropped": 0, "rejected": [], "fate": {}, "changed_ids": changed_ids,
+            "protected": len(lessons) - len(open_)}
+    if len(open_) < 2:
         return None, info
     replace: dict[str, list[dict]] = {}       # first id of each changed batch -> its new lessons
-    changed_ids: set[str] = set()
-    for batch in _batches(lessons):
+    for batch in _batches(open_):
         if len(batch) < 2:
             continue
         if auto and org.compute.busy():        # other work arrived: leave the rest for next time
             break
         try:
             text = await _ask(brain, LESSONS_SYSTEM, _lessons_prompt(batch, org.name_of))
-            new, merged, dropped = apply_lesson_plan(batch, parse_json(text))
+            fate: dict = {}
+            new, merged, dropped = apply_lesson_plan(batch, parse_json(text), fate)
         except Rejected as e:
             info["rejected"].append(str(e))
             continue
@@ -292,6 +309,7 @@ async def consolidate_lessons(org, brain, auto: bool) -> tuple[list[dict] | None
             info["dropped"] += dropped
             changed_ids |= {l["id"] for l in batch}
             replace[batch[0]["id"]] = new
+            info["fate"].update(fate)
     if not changed_ids:
         return None, info
     out = [l for l in lessons if l["id"] not in changed_ids] + [l for new in replace.values() for l in new]
@@ -418,6 +436,7 @@ async def _consolidate(org, auto: bool) -> str:
     t0 = time.time()
     lessons_before = list(org.lessons)
     retired_at_start = set(getattr(org, "retired_lessons", set()))
+    marks_at_start = {l["id"]: _mark(org, l) for l in lessons_before}
     new_lessons, info = await consolidate_lessons(org, brain, auto)
 
     limit = s["notebook_cap"] * s["notebook_pct"] / 100
@@ -446,6 +465,9 @@ async def _consolidate(org, auto: bool) -> str:
         # is now (the retired lesson is already gone) and merge again next time, rather than risk losing one.
         if set(getattr(org, "retired_lessons", set())) - retired_at_start:
             new_lessons = None
+        # Likewise when the boss edited, pinned or reverted a lesson the model was merging: theirs wins.
+        elif any(_mark(org, lesson_history.live(org, i)) != marks_at_start.get(i) for i in info["changed_ids"]):
+            new_lessons = None
     if new_lessons is not None:
         bits = [f"merged {info['merged']} duplicate{'s' * (info['merged'] != 1)}"] if info["merged"] else []
         if info["dropped"]:
@@ -473,8 +495,10 @@ async def _consolidate(org, auto: bool) -> str:
         backup["lessons_after_ids"] = [l["id"] for l in new_lessons]
     path = _write_backup(org, backup)
 
+    touched: list[str] = []
     if new_lessons is not None:
         org.lessons = new_lessons[-500:]
+        touched = lesson_history.record_consolidation(org, lessons_before, org.lessons, info["fate"])
         org._write_playbook()
     for aid, nb in notebooks.items():
         a = org.agents.get(aid)
@@ -484,10 +508,34 @@ async def _consolidate(org, auto: bool) -> str:
     org._dirty = True
     org.audit("system", "memory_cleanup", "company", {"summary": summary, "backup": path.name})
     org._feed("system", summary + " Undo it from the Playbook tab.", from_id="system")
+    _boss_lesson_notes(org, lessons_before, info["fate"], touched)
     org.bus.emit("playbook", {"count": len(org.lessons)})
     st.last_note = summary
     _save_last_run(org, summary)
     return summary
+
+
+def _mark(org, l: dict | None):
+    """What the boss can change about a lesson while the model works (None: it's gone from the playbook)."""
+    if l is None:
+        return None
+    return (l.get("text"), tuple(l.get("triggers") or []), l.get("topic"), bool(l.get("pinned")),
+            (getattr(org, "reverted_lessons", None) or {}).get(l.get("id")))
+
+
+def _boss_lesson_notes(org, before: list[dict], fate: dict, touched: list[str]) -> None:
+    """One feed line for each replaced lesson the boss had edited or reverted, linking to its history. Routine merges
+    of lessons nobody touched get no line of their own."""
+    old = {l["id"]: l for l in before}
+    for i in touched[:5]:
+        l, (act, _succ, _why) = old[i], fate[i]
+        how = "merged it with similar lessons" if act == "merged_into" else "dropped it for a newer lesson"
+        org._feed("system", f"Memory clean-up {how}: a lesson you {lesson_history.boss_touched(org, i)} "
+                            f"([{l.get('topic', 'general')}] \"{l.get('text', '')[:120]}\"). Open its history to "
+                            "compare versions or revert it.", from_id="system", lesson_id=i)
+    if len(touched) > 5:
+        org._feed("system", f"Memory clean-up also changed {len(touched) - 5} more lessons you edited or reverted. "
+                            "Their histories are in the Playbook tab.", from_id="system")
 
 
 # ------------------------------------------------------------------ undo
@@ -506,7 +554,10 @@ def undo(org) -> str:
         old_ids = {l["id"] for l in before} | set(data.get("lessons_after_ids") or [])
         since = [l for l in org.lessons if l["id"] not in old_ids]
         gone = getattr(org, "retired_lessons", set())     # retired since the clean-up: stay retired
+        now_live = {l["id"]: l for l in org.lessons}
+        before = [now_live.get(l["id"], l) for l in before]   # one changed since (edited, reverted) keeps its changes
         org.lessons = [l for l in before + since if l["id"] not in gone][-500:]
+        lesson_history.record_undo(org, now_live, org.lessons)
         org._write_playbook()
         done.append(f"playbook back to {len(org.lessons)} lessons")
     for aid, nb in (data.get("notebooks") or {}).items():

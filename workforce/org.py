@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, donechecks, guardrails, infra, pip, plans, recovery
+from . import budgets, donechecks, guardrails, infra, lesson_history, pip, plans, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -153,6 +153,8 @@ class Org:
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
         self.retired_lessons: set[str] = set()   # ids the boss retired: a memory clean-up undo never brings them back
+        self.reverted_lessons: dict[str, float] = {}   # id -> when the boss reverted it: the clean-up waits 7 days
+        self.lesson_history: dict | None = None  # per-lesson versions (.workforce/lesson_history.json, lesson_history.py)
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
         self.goal_proposals: dict = {}       # question id -> a goal a leader proposed, waiting for the boss
@@ -405,9 +407,10 @@ class Org:
         return budgets.over_budget(self, agent_id)
 
     def _feed(self, kind: str, text: str, from_id: str = "human", directive_id: str | None = None,
-              question_id: str | None = None, images: list | None = None, pairs: list | None = None) -> FeedItem:
+              question_id: str | None = None, images: list | None = None, pairs: list | None = None,
+              lesson_id: str | None = None) -> FeedItem:
         f = FeedItem(new_id("fd"), kind, redact(text), from_id, directive_id, question_id,
-                     images=list(images or []), pairs=list(pairs or []))
+                     images=list(images or []), pairs=list(pairs or []), lesson_id=lesson_id)
         self.feed.append(f)
         self.bus.emit("feed", f.to_dict())
         self._dirty = True
@@ -434,6 +437,13 @@ class Org:
                 c = next((c for c in s["cases"] if c["id"] == ref_id), None)
                 if c:
                     return {"id": ref_id, "name": f"{s['name']}: {c['input']['title']}"[:120]}
+        if str(ref_id).startswith("ls_"):            # a playbook lesson, live or not
+            from .lesson_history import _book
+            l = next((l for l in self.lessons if l.get("id") == ref_id), None)
+            last = (_book(self).get(ref_id) or {}).get("versions", [None])[-1]
+            src = l or last
+            if src:
+                return {"id": ref_id, "name": " ".join(f"[{src.get('topic') or 'general'}] {src.get('text', '')}".split())[:120]}
         if str(ref_id).startswith("tb_"):            # a records table
             from .tables import all_tables
             t = next((t for t in all_tables(self) if t["id"] == ref_id), None)
@@ -1721,6 +1731,7 @@ class Org:
             lesson["triggers"] = words
         self.lessons.append(lesson)
         self.lessons = self.lessons[-500:]
+        lesson_history.record(self, lesson, "create", by)
         if by in self.agents:
             self.log(self.agents[by], "note", f"Lesson recorded ({lesson['topic']}): {lesson['text']}")
         self.bus.emit("lesson", lesson)
@@ -1728,17 +1739,8 @@ class Org:
         self._dirty = True
         return lesson
 
-    def set_lesson_triggers(self, lesson_id: str, triggers) -> dict:
-        lesson = next((l for l in self.lessons if l.get("id") == lesson_id), None)
-        if not lesson:
-            raise OrgError(f"No lesson {lesson_id}")
-        lesson["triggers"] = self.clean_triggers(triggers)
-        if not lesson["triggers"]:
-            lesson.pop("triggers")
-        self.bus.emit("lesson_updated", lesson)
-        self._write_playbook()
-        self._dirty = True
-        return lesson
+    def set_lesson_triggers(self, lesson_id: str, triggers, by: str = "human") -> dict:
+        return lesson_history.edit(self, lesson_id, by=by, triggers=triggers or [])
 
     def retire_lesson(self, lesson_id: str, by: str = "human", reason: str = "") -> dict:
         """Take an out-of-date lesson out of the playbook (for example a workaround Workforce no longer needs), so
@@ -1749,6 +1751,7 @@ class Org:
         self.lessons = [l for l in self.lessons if l is not lesson]
         self.retired_lessons.add(lesson_id)
         self.retired_lessons |= {x.get("id") for x in (lesson.get("sources") or []) if x.get("id")}   # what it merged
+        lesson_history.record(self, lesson, "retire", by, reason)
         self.audit(by, "lesson_retire", lesson_id, {"text": lesson["text"][:600], "reason": reason[:300]})
         self._feed("system", f"{self.name_of(by)} retired a playbook lesson ({lesson.get('topic', 'general')}): \"{lesson['text'][:160]}\""
                              + (f" Reason: {reason[:200]}" if reason else ""), from_id=by if by in self.agents else "system")
@@ -2337,6 +2340,8 @@ class Org:
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
             "retired_lessons": sorted(self.retired_lessons)[-2000:],
+            "reverted_lessons": {k: v for k, v in self.reverted_lessons.items()
+                                 if time.time() - v < lesson_history.REVERT_HOLD_S},
             "brain": self.brain,
             "goals": self.goals,
             "goal_proposals": self.goal_proposals,
@@ -2380,6 +2385,10 @@ class Org:
             self.feed.append(FeedItem(**d))
         self.lessons = data.get("lessons", [])
         self.retired_lessons = set(data.get("retired_lessons") or [])
+        rv = data.get("reverted_lessons")
+        self.reverted_lessons = {str(k): float(v) for k, v in rv.items() if isinstance(v, (int, float))} \
+            if isinstance(rv, dict) else {}
+        lesson_history.migrate(self)         # lessons saved before history existed get their v1
         self.company_budget = dict(data.get("company_budget") or {})
         budgets.migrate(self)
         self.brain = [c for c in data.get("brain") or [] if isinstance(c, dict) and c.get("text")]

@@ -837,6 +837,20 @@ What the company has learned.
   during image batches"). Agents stop seeing it at once; it's recorded in the audit log and the feed.
 - **Edit triggers** on a lesson changes them; leave it blank to make it a lesson that's always considered. Leaders
   can set triggers with `record_lesson`.
+- **Edit** changes a lesson's text. The old text stays in its history.
+- **History** opens a drawer with every version of the lesson, newest first: who changed it (you, an agent, or the
+  memory clean-up), what they did (created, edited, merged, retired, reverted), why, and a word-by-word diff against
+  the version before (removed words in red, added words in green). A merged lesson lists the lessons that went into
+  it; a lesson that was merged away says which lesson it went into, with a link to that one's history.
+  - **Revert to vN** puts that version back as a new version. Only that lesson changes; nothing else is undone. A lesson
+    that was merged away, dropped or retired comes back into the playbook. For 7 days afterwards the memory clean-up
+    leaves it alone, so a bad merge can't come straight back overnight.
+  - **📌 Pin** keeps the lesson exactly as it is: the memory clean-up never edits or merges a pinned lesson. Pinned
+    lessons show 📌 in the playbook.
+  - Each lesson keeps its first version and its newest 29. The history is saved in `.workforce/lesson_history.json`,
+    so it survives a restart. Lessons from before history existed start with a v1 of their current text.
+  - Edits, reverts and pins are in the [Audit](#audit) log (`lesson_edit`, `lesson_revert`, `lesson_pin`).
+  - The drawer works the same on a phone: **More → Playbook → History**.
 - The playbook is also saved as `PLAYBOOK.md` in the workspace.
 - **Clean up now** tidies the playbook and long notebooks straight away (see [Memory clean-up](#memory-clean-up)).
 - **Undo last clean-up** puts back what the last clean-up changed. Lessons added since are kept.
@@ -870,6 +884,11 @@ Safety:
 - Before anything changes, a copy of the old playbook and notebooks is saved in `.workforce/memory_backups/`.
 - The feed gets one line, for example "Playbook: 55 → 38 lessons, merged 14 duplicates".
 - A notebook its leader rewrites while the model is working keeps the leader's version.
+- Pinned lessons, and lessons you reverted in the last 7 days, are never sent to the model. A lesson you edit, pin or
+  revert while the model is working keeps your version (that merge is skipped until next time).
+- Every merge is recorded in the lessons' history. When a clean-up merges or drops a lesson you edited or reverted, the
+  feed gets one line naming it, with a **history** link to compare versions or revert it. Routine merges of lessons
+  nobody touched get no line of their own.
 
 ## Import
 

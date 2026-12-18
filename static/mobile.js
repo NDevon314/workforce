@@ -7,6 +7,8 @@
   const VIEWS = ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
 
   function closeDrawer() {
+    const lh = document.getElementById("lhist");   // a lesson's history (Playbook): closes when you switch panes
+    if (lh && lh.classList.contains("open") && typeof closeLessonHistory === "function") closeLessonHistory();
     const dr = document.getElementById("drawer");
     if (dr && dr.classList.contains("open")) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   }

@@ -67,3 +67,6 @@ and OpenClaw.
 17. ✅ Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
 18. ✅ **Records tables** (Airtable, Relevance AI knowledge tables, Lindy tables): typed columns, private columns hidden
     from workers, filters and sorting for agents, an editable grid, and CSV export and import with a preview.
+19. ✅ **Lesson version history** (Letta and MemGPT memory edits, Claude skills with history): every playbook lesson keeps
+    its versions with who changed it and a word diff, reverts one lesson without undoing anything else, and can be
+    pinned so the memory clean-up never merges it.

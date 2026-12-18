@@ -210,6 +210,19 @@ main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
 #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); background: var(--panel); border-left: 1px solid var(--line2);
   box-shadow: -18px 0 40px #0008; transform: translateX(100%); transition: transform .2s ease; display: grid; grid-template-rows: auto 1fr; z-index: 20; }
 #drawer.open { transform: none; }
+/* lesson history drawer (app.js openLessonHistory) */
+#lhist { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); background: var(--panel); border-left: 1px solid var(--line2);
+  box-shadow: -18px 0 40px #0008; transform: translateX(100%); transition: transform .2s ease; display: grid; grid-template-rows: auto 1fr; z-index: 21; }
+#lhist.open { transform: none; }
+.lver { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; display: grid; gap: 5px; }
+.lver.cur { border-color: var(--purple); }
+.lvh { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.lvh .btn { margin-left: auto; }
+.ldiff { white-space: pre-wrap; word-break: break-word; line-height: 1.5; font-size: 13px; }
+.ldiff del { background: #4a1d22; color: #ffb3b3; text-decoration: line-through; border-radius: 3px; }
+.ldiff ins { background: #183f28; color: #b4efc6; text-decoration: none; border-radius: 3px; }
+.lvm { font-size: 11.5px; color: var(--muted); }
+.lesson.pinned { border-left-color: var(--amber, #e0a84c); }
 .dh { padding: 14px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
 .dh .r { display: flex; align-items: center; gap: 10px; }
 .dh h2 { margin: 0; font-size: 18px; }
@@ -496,6 +509,7 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
 
   /* drawer and dialogs fill the screen */
   #drawer { width: 100vw; border-left: 0; bottom: calc(58px + env(safe-area-inset-bottom)); }  /* keep the bottom bar tappable */
+  #lhist { width: 100vw; border-left: 0; bottom: calc(58px + env(safe-area-inset-bottom)); }
   .dh { padding-top: max(14px, env(safe-area-inset-top)); }
   .dh .x { min-width: 44px; min-height: 44px; font-size: 24px; }
   .kv { grid-template-columns: 96px 1fr; }

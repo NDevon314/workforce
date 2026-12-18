@@ -232,6 +232,7 @@ def create_app(cfg: dict) -> FastAPI:
     app.include_router(push_router(push_hub, same_site))
     from .templates_api import templates_router; app.include_router(templates_router(companies, same_site))  # noqa: E702
     from .memory_api import memory_router; app.include_router(memory_router(cur_org, same_site))  # noqa: E702
+    from .lessons_api import lessons_router; app.include_router(lessons_router(cur_org, same_site))  # noqa: E702
     # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).
     # Added after SelectCompany so it runs first: nothing reaches a business without signing in.
     from .auth import AuthMiddleware  # noqa: E402

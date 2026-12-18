@@ -225,6 +225,7 @@ class FeedItem:
     ts: float = field(default_factory=time.time)
     images: list = field(default_factory=list)
     pairs: list = field(default_factory=list)
+    lesson_id: str | None = None      # a playbook lesson the line is about: the dashboard links to its history
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
