@@ -2,7 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141922">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/workforce.ico">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
   <title>Workforce · Setup</title>
   <link rel="stylesheet" href="/static/style.css">
   <style>
@@ -45,6 +49,19 @@
     .form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
     .form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
     .form label.wide { grid-column: 1 / -1; }
+    .row.wrap { flex-wrap: wrap; }
+    .row.wrap input { min-width: 180px; }
+    .urls { display: grid; gap: 6px; }
+    .url { display: flex; gap: 10px; align-items: center; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line);
+           border-radius: 8px; flex-wrap: wrap; }
+    .url code { font-size: 13px; }
+    .url .hint { flex: 1; min-width: 140px; }
+    ol.steps { margin: 8px 0 0; padding-left: 20px; color: var(--muted); line-height: 1.6; display: grid; gap: 4px; }
+    @media (max-width: 760px) { .setup { padding: 14px 10px 40px; } .top { flex-wrap: wrap; } .top a { margin-left: 0; }
+      .row { flex-wrap: wrap; } .row input { min-width: 100%; } .btn { min-height: 40px; } input, select, textarea { font-size: 16px; }
+      .row.wrap input { min-width: 100%; } .hosts .host { grid-template-columns: 14px auto 1fr; } .hosts .host .meta { grid-column: 2 / -1; } .hosts .host .badge { justify-self: start; } }
+    [hidden] { display: none !important; }
+    .setup, .sec { grid-template-columns: minmax(0, 1fr); } .sec code, .sec .badge { overflow-wrap: anywhere; min-width: 0; } .sec pre { overflow-x: auto; }
     @media (max-width: 760px) { .agents, .form { grid-template-columns: 1fr; } .host, .mrow { grid-template-columns: 14px 1fr; } .mrow { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -140,8 +157,46 @@ comfyui:
     </details>
   </section>
 
+  <section class="sec" id="remoteSec">
+    <h2>4 · Phone and remote access <span id="remBadge" class="badge">checking…</span></h2>
+    <p>Use Workforce from your phone: at home over Wi-Fi, or anywhere with <b>Tailscale</b> (a free app that links your own
+      devices privately). Other devices must sign in with a password. This PC never has to.</p>
+    <div class="section-h">Step 1 · Choose a password</div>
+    <div class="row wrap">
+      <input id="pwCur" type="password" placeholder="Current password" autocomplete="current-password" hidden>
+      <input id="pwNew" type="password" placeholder="New password (8 or more characters)" autocomplete="new-password">
+      <input id="pwNew2" type="password" placeholder="Type it again" autocomplete="new-password">
+      <button class="btn primary" id="pwSave">Save password</button>
+    </div>
+    <div class="msg" id="pwMsg"></div>
+    <div class="section-h">Step 2 · Let other devices connect</div>
+    <div class="row wrap"><button class="btn" id="remToggle">Turn on remote access</button><span class="msg" id="remMsg"></span></div>
+    <div id="remUrls" class="urls"></div>
+    <div id="remTs" class="hint"></div>
+    <div class="row wrap" id="fwRow" hidden>
+      <button class="btn" id="fwBtn">Allow through Windows Firewall</button>
+      <span class="hint">Windows asks for permission once, so phones on your home network can reach this PC.</span>
+    </div>
+    <div class="section-h">Signed-in devices</div>
+    <div class="row wrap"><span id="sessCount" class="hint"></span><button class="btn danger" id="revokeAll">Sign out all devices</button></div>
+    <details>
+      <summary>Step by step: phone on the same Wi-Fi, or anywhere with Tailscale</summary>
+      <ol class="steps">
+        <li>Save a password above, click <b>Turn on remote access</b>, then close Workforce and open it again.</li>
+        <li>If Windows asks whether Python may use the network, choose <b>Private networks</b> and click Allow
+          (or use the firewall button above).</li>
+        <li><b>At home:</b> on your phone, connected to the same Wi-Fi, open the "On the same Wi-Fi" address shown above and sign in.</li>
+        <li><b>Anywhere:</b> install Tailscale on this PC and on your phone (tailscale.com/download, and the Play Store),
+          sign in to the same account on both, then open the "Anywhere, with Tailscale" address.</li>
+        <li>To get an app icon: in Chrome on Android, tap ⋮ then <b>Add to Home screen</b>. For a full app install, use an https
+          address: run <code>tailscale serve --bg 8765</code> on this PC and open the https address it prints.</li>
+        <li>Never forward ports on your router to Workforce. Tailscale is the safe way in from outside your home.</li>
+      </ol>
+    </details>
+  </section>
+
   <section class="sec">
-    <h2>4 · Advanced: configuration <span class="badge" id="cfgPath"></span></h2>
+    <h2>5 · Advanced: configuration <span class="badge" id="cfgPath"></span></h2>
     <p>Tiers (which brain each job grade uses), hiring rules, limits, GPU machines and agents. Changes apply after a restart.</p>
     <textarea id="cfgText" spellcheck="false"></textarea>
     <div class="row">
@@ -152,5 +207,6 @@ comfyui:
   </section>
 </div>
 <script src="/static/setup.js"></script>
+<script src="/static/remote.js"></script>
 </body>
 </html>
