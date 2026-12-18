@@ -393,3 +393,24 @@ def test_tasks_from_older_saved_state_dont_get_the_stale_note(tmp_path):
         assert "Check the workspace first" in prompts.worker_task_message(org2, a2, q)
         await org2.stop()
     run(go())
+
+
+def test_notebook_lines_naming_closed_tasks_are_flagged(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        gone = org.assign(by=ceo.id, assignee_id=w.id, title="7 more pages", instructions="x")
+        org.cancel_task(gone.id, by="human", reason="Stale: these pages already exist")
+        done = org.assign(by=ceo.id, assignee_id=w.id, title="Cover", instructions="x")
+        org.start_task(done, w)
+        org.complete(done.id, by=w.id, result="cover.png", ok=True)
+        live = org.assign(by=ceo.id, assignee_id=w.id, title="QC", instructions="x")
+        ceo.notebook = (f"- Product 1 ({gone.id}): IN PROGRESS\n- Cover ({done.id}): DONE\n- QC ({live.id}): queued\n"
+                        f"- Cover again ({done.id}) waiting")
+        note = prompts._notebook_block(org, ceo, "")
+        assert gone.id in note and "cancelled" in note and "already exist" in note
+        assert live.id not in note.split("out of date")[1], "open tasks aren't flagged"
+        assert note.count(done.id) == 2 + 0, "a line that already says DONE isn't flagged (the id is seen once)"
+        ceo.notebook = f"- Product 1 ({gone.id}): cancelled"
+        assert "out of date" not in prompts._notebook_block(org, ceo, "")
+        await org.stop()
+    run(go())

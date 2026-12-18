@@ -481,6 +481,10 @@ every 2 hours, and only while the Claude plan has room. When the business has op
 note names the most urgent one (overdue first, then the soonest due). Settings: `limits.self_direct_after_s` (0 turns it off) and
 `limits.self_direct_every_s`.
 
+### Notebooks that drift
+
+A leader's notebook is its memory between turns, and it can go stale: it says a task is "in progress" after you or a manager cancelled it, and the leader re-orders the work from its own note, even after a restart. Each briefing now lists notebook lines that name a closed task (done, failed or cancelled) without saying so, with the reason it was cancelled, and asks the leader to fix its notes instead of re-ordering the work. Up to 5 are listed at a time.
+
 ### Tasks that waited a long time
 
 A task can sit in a worker's queue for hours while the plan moves on. For example, an artist's queued "make 7 more

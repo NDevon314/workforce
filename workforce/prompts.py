@@ -218,7 +218,36 @@ def _notebook_block(org: "Org", a: "Agent", empty: str) -> str:
     if cap and len(a.notebook) > cap:
         note = (f"\n\n(Your notebook is {len(a.notebook):,} characters, over the {cap:,} limit. This turn, summarise "
                 f"the older parts with update_notebook: keep commitments, decisions and open threads.)")
-    return "## Your notebook\n" + (a.notebook or empty) + note
+    return "## Your notebook\n" + (a.notebook or empty) + note + _stale_notebook_note(org, a)
+
+
+_CLOSED_WORDS = {"done": ("done", "complete", "finished"), "failed": ("fail",), "cancelled": ("cancel",)}
+
+
+def _stale_notebook_note(org: "Org", a: "Agent", most: int = 5) -> str:
+    """Notebooks drift: a leader writes "tk_x: IN PROGRESS", the task is cancelled or finished, and next turn (or after
+    a restart) it re-orders the work from its own stale note. Flag the notebook lines that name a closed task without
+    saying so."""
+    import re
+    out, seen = [], set()
+    for line in (a.notebook or "").splitlines():
+        for tid in re.findall(r"\btk_[0-9a-f]{6}\b", line):
+            t = org.tasks.get(tid)
+            if tid in seen or not t or t.open or t.status not in _CLOSED_WORDS:
+                continue
+            seen.add(tid)
+            if any(w in line.lower() for w in _CLOSED_WORDS[t.status]):
+                continue
+            why = f": {_clip(t.result, 120)}" if t.status != "done" and t.result else ""
+            out.append(f"- {tid} \"{_clip(t.title, 60)}\" is {t.status}{why}")
+            if len(out) >= most:
+                break
+        if len(out) >= most:
+            break
+    if not out:
+        return ""
+    return ("\n\n(Your notebook is out of date: these tasks are closed, but your notes don't say so. Don't re-order them; "
+            "fix the notes with update_notebook.)\n" + "\n".join(out))
 
 
 def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
