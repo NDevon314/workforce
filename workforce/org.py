@@ -748,10 +748,12 @@ class Org:
         if uses_api and not anth.has_key():
             env = self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
             self.claude_key_missing = True
-            if not self.local_only:
-                self.set_local_only(True, reason=f"no Claude API key found in {env}")
-            self._feed("alert", f"No Claude API key ({env}) found. Claude API tiers run on local fallbacks until you set it "
-                                f"and restart. Claude Code workers still use your logged-in `claude` subscription.",
+            if self.local_only:
+                return  # Already running locally (saved from an earlier start, or chosen): nothing changes, so no alert.
+            self.set_local_only(True, reason=f"no Claude API key found in {env}")
+            self._feed("system", f"No Claude API key ({env}) found, so everyone runs on local models: no API calls are made. "
+                                 f"Claude Code workers still use your logged-in `claude` subscription. "
+                                 f"Add a key in Setup only if you want Claude API tiers.",
                        from_id="system")
 
     # ------------------------------------------------------------------ settings: brain mode, Claude budget

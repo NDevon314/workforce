@@ -171,3 +171,18 @@ def test_missing_api_key_runs_locally(tmp_path, monkeypatch):
         assert org.top_leaders()[0].effective_tier == "local_lead"
         await org.stop()
     run(go())
+
+
+def test_missing_api_key_message_not_repeated_on_restart(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    async def go():
+        org = Org(make_cfg(tmp_path, mock=False))
+        await org.start(load=False)
+        await org.stop()
+        org2 = Org(make_cfg(tmp_path, mock=False))
+        await org2.start()
+        assert org2.local_only and org2.settings()["claude_key_missing"]
+        assert sum("No Claude API key" in f.text for f in org2.feed) == 1, "second start posted the message again"
+        await org2.stop()
+    run(go())

@@ -126,6 +126,12 @@ function tierChip(a) {
 }
 function isPaidTier(n) { const p = (S.config.tiers[n] || {}).provider; return p === "anthropic" || p === "claude_code"; }
 function brainMode() { const st = S.settings || {}; return st.brain_mode || (st.local_only ? "local" : "auto"); }
+// What the agent actually runs on: the fallback/upgrade tier's model when one is in effect, not the hired tier's.
+function brainLine(a, tier) {
+  const eff = a.effective_tier && S.config.tiers[a.effective_tier];
+  if (!eff) return `${esc(tier.label || a.tier)} · ${esc(provOf(a))}:${esc(a.model)}`;
+  return `${esc(eff.label || a.effective_tier)} · ${esc(eff.provider)}:${esc(eff.model)}${effNote(a)}<br><span class="muted">Hired as ${esc(tier.label || a.tier)}</span>`;
+}
 function effNote(a) {
   if (!a.effective_tier) return "";
   const up = isPaidTier(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
@@ -440,7 +446,7 @@ function renderDrawer() {
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
       ${actions}</div>`;
   const body = `<div class="kv">
-      <span class="k">Brain</span><span>${esc(tier.label || a.tier)} · ${esc(provOf(a))}:${esc(a.model)}${effNote(a)}</span>
+      <span class="k">Brain</span><span>${brainLine(a, tier)}</span>
       <span class="k">${a.kind === "leader" ? "Charter" : "Specialty"}</span><span>${esc(a.specialty || "—")}</span>
       <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
       <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>

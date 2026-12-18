@@ -1,3 +1,11 @@
 #!/bin/sh
 # Blocks commits that contain API keys or credentials. Enabled by scripts/install.sh (git config core.hooksPath .githooks).
-exec python3 "$(git rev-parse --show-toplevel)/scripts/check_secrets.py"
+root="$(git rev-parse --show-toplevel)"
+# Prefer the project venv: on Windows `python3` is often the Microsoft Store stub, which fails.
+for py in "$root/.venv/Scripts/python.exe" "$root/.venv/bin/python" python3 python; do
+  if command -v "$py" >/dev/null 2>&1 && "$py" -c "" >/dev/null 2>&1; then
+    exec "$py" "$root/scripts/check_secrets.py"
+  fi
+done
+echo "secret scan: no working Python found; commit blocked" >&2
+exit 1
