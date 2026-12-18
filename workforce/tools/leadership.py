@@ -316,6 +316,13 @@ async def report_to_boss(rt, args):
                         f"options A/B/C with what each leads to and your recommendation. If it's a list, ask only about the "
                         f"few that truly matter and offer to go with your defaults for the rest. Put the full list or the "
                         f"details in a workspace file (write it, or ask your team to) and give its path.")
+    if not args.get("needs_reply"):
+        from ..decisions import parse
+        asks = parse(str(args.get("message", "")))
+        if asks["multi"] or len(asks["options"]) >= 2:
+            raise ToolError("This report has options to choose from, but a report can't be answered: nobody will see a "
+                            "decision in it. Send the decision as its own question (needs_reply=true), and the news as a "
+                            "report without the options.")
     before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
     images, pairs, approval, visual = (carry_pictures(rt, args, args["message"]) if args.get("needs_reply") else
                                        (args.get("images"), args.get("pairs"), bool(args.get("approval_of_images")),

@@ -99,7 +99,7 @@ def test_questions_to_the_boss_are_short_and_plain(tmp_path):
         assert not org.open_questions_from(zoe.id), "nothing was sent"
         plain = "Should our posters be matte or glossy? " + "The printer waits until you choose between them. " * 22
         await _call(org, zoe, "report_to_boss", {"message": plain, "needs_reply": True})    # room to explain (~200 words)
-        r = await _call(org, zoe, "report_to_boss", {"message": long})   # a report may be long
+        r = await _call(org, zoe, "report_to_boss", {"message": long.split("\nA)")[0]})   # a report may be long
         assert r == "Reported to the boss."
         await org.stop()
     run(go())
@@ -476,5 +476,18 @@ def test_a_leader_waiting_on_an_approval_is_explained_by_the_chief_of_staff(tmp_
         q = org.ask(ceo.id, "Hire a designer?\nA) Approve\nB) Deny", to_id="human", gated_tool="hire")
         org.ask_back(q.id)
         assert any(ev["kind"] == "ask_back" for ev in zoe.inbox) and not any(ev["kind"] == "ask_back" for ev in ceo.inbox)
+        await org.stop()
+    run(go())
+
+
+def test_a_report_with_options_is_sent_back_to_be_asked_as_a_question(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        text = "Book 1 is ready to list.\nOpen the Etsy shop?\nA) Open it (recommended): $0.20 a listing\nB) Wait"
+        with pytest.raises(ToolError, match="needs_reply=true"):
+            await _call(org, ceo, "report_to_boss", {"message": text})
+        assert "Asked the boss" in await _call(org, ceo, "report_to_boss", {"message": text, "needs_reply": True})
+        plain = "Book 1 is ready. Done today:\n1) the cover\n2) the listing\nOption A from last week is live."
+        assert "Reported" in await _call(org, ceo, "report_to_boss", {"message": plain})
         await org.stop()
     run(go())
