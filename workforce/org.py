@@ -318,6 +318,8 @@ class Org:
             t = self.tasks.get(k.current_task_id or "") if k.kind == "worker" else None
             open_assign = [x for x in self.tasks.values() if x.assignee_id == k.id and x.open]
             bits = [f"{'  ' * indent}- {k.name} ({k.id}) {k.title} [{k.kind}, {k.tier}] status={k.status}"]
+            if k.role_tag == "temp":
+                bits.append("temporary, for wide research: let go by itself when it's done")
             if k.stuck and k.stuck_infra:
                 bits.append(f"HELD UP by {k.stuck_infra} (not their fault; resumes when it's back)")
             elif k.stuck:
@@ -493,7 +495,9 @@ class Org:
         return f"{random.choice(NAMES)} {len(self.agents) + 1}"
 
     def hire(self, *, kind: str, tier: str | None, title: str, specialty: str, parent_id: str | None, by: str,
-             name: str | None = None, replaces: str | None = None, enforce: bool = True, role_tag: str = "") -> Agent:
+             name: str | None = None, replaces: str | None = None, enforce: bool = True, role_tag: str = "",
+             quiet: bool = False) -> Agent:
+        """quiet: no feed line (temporary research assistants, research.py; the fan-out posts one line for them all)."""
         h = self.cfg["hiring"]
         if kind not in ("leader", "worker"):
             raise OrgError("kind must be 'leader' or 'worker'")
@@ -535,8 +539,9 @@ class Org:
         self.runtimes[a.id].effective_tier()
         budgets.hold_if_stopped(self, a)
         self.emit_agent(a)
-        self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier})"
-                         + (f" under {parent.name}" if parent else " at the top level") + ".", from_id=by)
+        if not quiet:
+            self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier})"
+                             + (f" under {parent.name}" if parent else " at the top level") + ".", from_id=by)
         self.audit(by, "hire", a.id, {"kind": kind, "title": a.title, "tier": tier, "parent_id": parent_id,
                                       "replaces": replaces})
         return a
@@ -550,6 +555,18 @@ class Org:
             raise OrgError(str(e))
         assignee = self.live(assignee_id)
         self._authorize(by, assignee.id, direct=True)
+        parent_task_id, directive_id = self.link_for(by, parent_task_id, directive_id)
+        t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
+                 directive_id=directive_id, done_checks=checks)
+        self.tasks[t.id] = t
+        if by not in ("human", "system"):
+            self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
+        self._deliver(t, assignee)
+        return t
+
+    def link_for(self, by: str, parent_task_id: str | None, directive_id: str | None) -> tuple[str | None, str | None]:
+        """The assignment and the directive new work from `by` serves: as given, or worked out (their one open
+        assignment; its directive; their one open directive)."""
         if by not in ("human", "system"):
             mine = [t for t in self.tasks.values() if t.assignee_id == by and t.open]
             if parent_task_id is None and len(mine) == 1:
@@ -566,13 +583,7 @@ class Org:
                 served = {t.directive_id for t in self.tasks.values() if t.assignee_id == by and t.open}
                 if len(served) == 1 and None not in served and not ds:
                     directive_id = served.pop()
-        t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
-                 directive_id=directive_id, done_checks=checks)
-        self.tasks[t.id] = t
-        if by not in ("human", "system"):
-            self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
-        self._deliver(t, assignee)
-        return t
+        return parent_task_id, directive_id
 
     def _deliver(self, t: Task, a: Agent) -> None:
         t.assignee_id = a.id
@@ -640,7 +651,7 @@ class Org:
             raise OrgError(f"Task {task_id} is already {t.status}.")
         if by not in ("human", "system") and t.assignee_id != by:
             raise OrgError(f"Task {task_id} isn't assigned to you.")
-        why = None if ok else infra.cause(result)
+        why = None if ok or t.fanout else infra.cause(result)   # a wide research parent's summary is never an outage
         if ok and by == t.assignee_id:
             failed = []
             if t.done_checks:   # definition of done: the files must really be there
@@ -697,14 +708,18 @@ class Org:
             self.log(a, "system", f"{'Completed' if ok else 'FAILED'} {t.id} \"{t.title}\"" + (f" ({why[1]})" if why else ""))
             self.emit_agent(a)
         self.emit_task(t)
-        who = a.name if a else "Someone"
+        who = a.name if a else "Wide research" if t.fanout else "Someone"
         if a and a.parent_id:
             self._count_for_review(a.parent_id)
         note = (f"\n(Not {who}'s fault: {why[1]}, still after {t.retries} automatic retries. Don't fire or re-tier "
                 f"them for it; check the service.)") if why else recovery_note
-        self.notify(t.assigned_by, {
-            "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
-            "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
+        if t.fanout_of:   # one row of a wide research: it goes into the merged table, not the leader's inbox
+            from . import research
+            research.child_closed(self, t)
+        else:
+            self.notify(t.assigned_by, {
+                "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
+                "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
         if a and by != "human":
             pip.after_task(self, a, t, ok)
         return t
@@ -778,8 +793,9 @@ class Org:
         text = (f"{who}'s task {t.id} \"{t.title}\" is blocked by {why[1]}. That's not {who}'s fault: don't fire, replace "
                 f"or re-tier them for it. Workforce retries the task by itself when it's back.")
         # No new turn for the leader (that would spend Claude usage on something it can't fix); it's in their briefing.
-        self.notify(t.assigned_by, {"kind": "task_blocked", "ref": t.id, "from": t.assignee_id or "system", "text": text},
-                    wake=False)
+        if not t.fanout_of:   # a wide research row waits inside its fan-out; the feed line below still says why
+            self.notify(t.assigned_by, {"kind": "task_blocked", "ref": t.id, "from": t.assignee_id or "system",
+                                        "text": text}, wake=False)
         self._feed("alert", text, from_id=t.assignee_id or "system")
         return t
 
@@ -880,8 +896,14 @@ class Org:
                 self.notify(a.id, {"kind": "message", "text": f"Your assignment {t.id} \"{t.title}\" was cancelled: {reason}"},
                             wake=False)
             self.emit_agent(a)
-        for sub in [s for s in self.tasks.values() if s.parent_task_id == t.id and s.open]:
+        for sub in [s for s in self.tasks.values() if (s.parent_task_id == t.id or s.fanout_of == t.id) and s.open]:
             self.cancel_task(sub.id, by="system", reason=f"Parent task {t.id} cancelled")
+        if t.fanout or t.fanout_of:   # wide research: let its temporary staff go, or move on to the next item
+            from . import research
+            if t.fanout:
+                research.cancelled(self, t)
+            else:
+                research.child_closed(self, t)
 
     def reassign(self, task_id: str, assignee_id: str, *, by: str) -> Task:
         t = self.tasks.get(task_id)
@@ -891,6 +913,8 @@ class Org:
             raise OrgError(f"Task {task_id} is {t.status}; assign a new task instead.")
         if by not in ("human", "system") and t.assigned_by != by:
             raise OrgError("You can only reassign tasks you assigned.")
+        if t.fanout:
+            raise OrgError(f"{task_id} is a wide research: it hands out its own items. Cancel it and start a new one instead.")
         new = self.live(assignee_id)
         if by not in ("human", "system"):
             self._authorize(by, new.id, direct=True)
@@ -931,12 +955,14 @@ class Org:
         return "\n".join(lines)
 
     def fire(self, agent_id: str, *, by: str, reason: str, replace: bool = False,
-             new_tier: str | None = None, override_reason: str = "") -> tuple[Agent, Agent | None]:
+             new_tier: str | None = None, override_reason: str = "", quiet: bool = False) -> tuple[Agent, Agent | None]:
+        """quiet: letting temporary staff go when their wide research is done (research.py): not a judgement on their
+        work, so no infrastructure check, no alert to their leader and no feed line."""
         a = self.live(agent_id)
         if by == a.id:
             raise OrgError("You can't fire yourself.")
         self._authorize(by, a.id)
-        if by != "human":       # the boss decides for themself; leaders and auto-replace are held to the rule
+        if by != "human" and not quiet:   # the boss decides for themself; leaders and auto-replace are held to the rule
             excuse = self.infra_excuse(a, reason)
             if excuse and not override_reason.strip():
                 raise OrgError(f"{excuse}: retry when it's back. Workforce retries blocked tasks by itself once the "
@@ -1031,14 +1057,15 @@ class Org:
                 msg += f" Their open tasks are now UNASSIGNED: {', '.join(t.id for t in own_work)}. Use reassign_task."
             if team:
                 msg += f" Their {len(team)} report(s) now report to {self.name_of(heir)}."
-        if a.parent_id and a.parent_id != by:
+        if a.parent_id and a.parent_id != by and not quiet:
             self.notify(a.parent_id, {"kind": "alert", "ref": a.id, "text": msg})
         elif a.parent_id is None or by == "human":
             pass
         if (not repl) and own_work and a.parent_id == by:
             # the firer gets the unassigned work back; it'll see it in its next briefing
             pass
-        self._feed("hr", msg, from_id=by)
+        if not quiet:
+            self._feed("hr", msg, from_id=by)
         self.audit(by, "fire", a.id, {"reason": reason, "replaced_by": repl.id if repl else None,
                                       "override_reason": override_reason or None, "open_tasks": [t.id for t in own_work]})
         return a, repl
@@ -1066,7 +1093,8 @@ class Org:
             p.parent_id = new.id
             self.log(p, "system", f"Now reporting to {new.name} ({new.title}).")
             self.emit_agent(p)
-        moved = [t for t in self.tasks.values() if t.open and t.assignee_id in over and t.assigned_by == parent_id]
+        moved = [t for t in self.tasks.values() if t.open and t.assignee_id in over and t.assigned_by == parent_id
+                 and not t.fanout_of]
         if moved and parent_id:
             umbrella = Task(new_id("tk"), f"Oversee: {title}", f"Oversee your team's open work and report up when it's all delivered:\n"
                             + "\n".join(f"- {t.id} \"{t.title}\" ({self.name_of(t.assignee_id)})" for t in moved),
@@ -2047,6 +2075,8 @@ class Org:
             self.retry_blocked(now)
             self.resume_held(now)
             budgets.tick(self, now)
+            from . import research
+            research.tick(self)
             if not self.cfg.get("mock_mode"):
                 from .brain import maybe_ask_gap
                 try:

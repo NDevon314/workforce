@@ -142,6 +142,8 @@ Worker tiers:
 - Run independent work in parallel. When work splits into streams that don't depend on each other, assign every
   stream that can start now in the same turn, each to a different person (hire if needed), instead of one task, waiting,
   then the next. A stream waiting on the boss never holds up the streams that aren't.
+- The same question about many items (prices of 12 competitors, trademark checks for 20 names)? Use research_many:
+  it runs the items in parallel and gives you one table file, instead of a task per item.
 - Build the thing, don't write about it. When the goal is something real (a website, an app, a product page, a
   script, artwork), the deliverable is that thing, working, with a screenshot or sample the boss can see. Plans, gap
   lists and review documents are only for what genuinely can't be built yet. Fill anything that needs the boss's
@@ -243,13 +245,13 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     spend = briefing_line(org, a)
     if spend:
         parts.append(spend)
-    delegated = sorted((t for t in org.tasks.values() if t.assigned_by == a.id and t.open), key=lambda t: t.created_ts)
+    # Wide research rows are shown as their fan-out's progress, never one by one (research.py).
+    delegated = sorted((t for t in org.tasks.values() if t.assigned_by == a.id and t.open and not t.fanout_of),
+                       key=lambda t: t.created_ts)
     if delegated:
         older = len(delegated) - n
         parts.append("## Work you've delegated that's still open\n" + (f"({older} older ones not listed)\n" if older > 0 else "")
-                     + "\n".join(
-            f"- {t.id} \"{t.title}\" → {org.name_of(t.assignee_id) if t.assignee_id else 'UNASSIGNED'} [{t.status}]"
-            + (f" (for {t.parent_task_id})" if t.parent_task_id else "") for t in delegated[-n:]))
+                     + "\n".join(_delegated_line(org, t) for t in delegated[-n:]))
     parts.append(f"Open delegated tasks: {len(delegated)}")
     routines = [r for r in getattr(org, "routines", {}).values() if r.created_by == a.id]
     if routines:
@@ -273,6 +275,16 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
     return "\n\n".join(parts)
+
+
+def _delegated_line(org: "Org", t) -> str:
+    if t.fanout:
+        from .research import progress
+        done, total, failed = progress(org, t)
+        return (f"- {t.id} \"{t.title}\" → wide research, {done}/{total} items done" + (f", {failed} failed" if failed else "")
+                + f" [{t.status}] (one event with the table when it's finished)")
+    return (f"- {t.id} \"{t.title}\" → {org.name_of(t.assignee_id) if t.assignee_id else 'UNASSIGNED'} [{t.status}]"
+            + (f" (for {t.parent_task_id})" if t.parent_task_id else ""))
 
 
 def _company(org) -> str:

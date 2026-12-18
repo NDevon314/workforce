@@ -24,7 +24,7 @@ Leaders (CEO, VPs, managers) are event-driven:
 - Leaders don't do hands-on work. Their tools:
   - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
   - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`,
-    `withdraw_question`
+    `withdraw_question`, `research_many` (see [Wide research](#wide-research-research_many))
   - oversight: `team_status`, `read_file`, `list_files`, `search_company`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
   - business goals: `update_goal` (progress), `propose_goal` (asks you A) Add / B) Don't)
@@ -316,6 +316,40 @@ Workers have `web_search` and `fetch_url`. Fetched pages are cleaned to readable
 | `brave` | Needs `BRAVE_API_KEY`. |
 
 Fetching private or LAN addresses is blocked unless `web.allow_private: true`. OpenClaw and Hermes workers use their own web tools.
+
+### Wide research (`research_many`)
+
+A leader can ask one question across many items at once: "price and turnaround for each of these 12 competitor
+sites", "trademark conflicts for each of these 20 names". It calls
+`research_many(question, items, columns?, assignee_tier?, max_parallel?)` instead of writing a task per item.
+
+- **One parent, one child per item.** The parent task belongs to the leader. Each child gets a short brief: answer
+  for this item only, a few searches, cite sources, and finish with one JSON object holding exactly the `columns`
+  plus `notes` and `sources`. Children carry the parent's directive. At most 30 items (blanks and repeats are
+  dropped) and 12 columns; `columns` defaults to `["answer"]`.
+- **Tier.** `assignee_tier` if given (a worker tier). Otherwise `junior` while Claude has room (the same rule as
+  [spilling to Claude](brains-and-tokens.md#claude-takes-over-when-the-local-models-are-backed-up): subscription or `spill_with_api_key`, under `spill_max_plan_pct`, under 80% of the
+  daily and team budgets), else junior's local fallback (`local`).
+- **Parallelism.** `max_parallel` rows at a time: 4 by default, 8 at most. Local tiers run at most 2 at a time, since
+  local models take turns on the GPU anyway. Rows past the cap wait, then start as others finish.
+- **Who runs the rows.** The leader's own idle workers on that tier first. The rest of the slots go to temporary
+  **Research Assistant** workers, hired for the fan-out and let go (quietly, not counted as a firing) once it's over
+  or cancelled. They show as one 🔎 line on the leader's card, not as cards of their own, and never on improvement
+  plans. If nobody can be hired (a budget freeze, say), the rows run one after another on one of the leader's workers
+  on that tier. Starting is refused while the leader's team is over its budget; with `hire` in
+  `tools.require_approval`, `research_many` waits for your yes like a hire.
+- **Failures.** A failed row gets the usual [automatic recovery](#automatic-recovery) first; infrastructure outages
+  are retried as for any task. A row whose answer isn't valid JSON keeps its raw text in `notes` and counts as "not in
+  the asked format"; it never fails the whole thing.
+- **Merging.** When every row has finished, failed or been cancelled, the rows go into `research/<slug>.md` (a table)
+  and `research/<slug>.csv` in the workspace (`<slug>` comes from the question; a repeat gets `-2`, `-3`). The parent
+  completes with a short summary: rows, how many failed and which, and the file paths. The leader is told the way it
+  is for any finished task. It fails only when every row failed.
+- **The leader's context stays small.** Rows never reach the leader one by one: its briefing shows the fan-out as one
+  line ("wide research, 7/12 items done"), and the final event holds only the summary and the path. The answers are
+  in the file.
+- **Guards.** One running fan-out per leader. Cancelling the parent cancels every row and lets the temporary staff
+  go. The CSV quotes cells that start with `=`, `+`, `-` or `@`, so web text can't run as a spreadsheet formula.
 
 ## Self-improvement
 

@@ -200,7 +200,7 @@ class Metrics:
         company = {
             "staff": len(live), "leaders": sum(1 for a in live if a.kind == "leader"),
             "workers": sum(1 for a in live if a.kind == "worker"),
-            "fired": sum(1 for a in org.agents.values() if not a.alive),
+            "fired": sum(1 for a in org.agents.values() if not a.alive and a.role_tag != "temp"),   # not research temps
             "busy_pct": round(sum(utils) / len(utils), 1) if utils else None,
             "success_pct": pct(tot_done, tot_done + tot_failed),
             "open_tasks": sum(1 for t in org.tasks.values() if t.open),

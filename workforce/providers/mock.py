@@ -141,7 +141,8 @@ class MockProvider(Provider):
                                   f"Delivered \"{d.text[:80]}\". " + " ".join(f"{t.title}: {'done' if t.status == 'done' else t.status}."
                                                                              for t in dts)}))
             reports = [r for r in org.reports(a.id)]
-            for t in [t for t in org.tasks.values() if t.assigned_by == a.id and t.status == "pending" and not t.assignee_id]:
+            for t in [t for t in org.tasks.values() if t.assigned_by == a.id and t.status == "pending" and not t.assignee_id
+                      and not t.fanout_of]:   # wide research rows wait for their own fan-out
                 pool = [r for r in reports if r.kind == "worker"] or reports
                 if pool:
                     calls.append(("reassign_task", {"task_id": t.id, "agent_id": random.choice(pool).id}))
@@ -212,6 +213,11 @@ class MockProvider(Provider):
         org, a = self.rt.org, self.rt.agent
         t = self.rt.current_task
         step = sum(1 for m in messages if m["role"] == "assistant")
+        if t and t.fanout_of:     # one row of a wide research: answer in the asked JSON shape
+            if step == 0:
+                return "Looking it up.", [("report_progress", {"message": f"Researching {t.fanout_item}", "percent": 30})]
+            text, ok = self._research_answer(t)
+            return "Done.", [("finish", {"result": text, "success": ok})]
         boss = org.agents.get(a.parent_id or "")
         folder = slug(boss.title) if boss else "misc"
         path = f"{folder}/{slug(a.title)}-{slug(a.name)}-{t.id if t else 'task'}.md"
@@ -232,6 +238,16 @@ class MockProvider(Provider):
         if random.random() < 0.25:
             fin["lesson"] = f"For {a.title.lower()} work, outline first, then fill in; it halves rework."
         return "Done.", [("finish", fin)]
+
+    def _research_answer(self, t) -> tuple[str, bool]:
+        """Demo data for one wide research row (tests replace this to script bad answers)."""
+        import json
+        parent = self.rt.org.tasks.get(t.fanout_of)
+        cols = (parent.fanout.get("columns") if parent else None) or ["answer"]
+        row = {c: f"demo {c} for {t.fanout_item}" for c in cols}
+        row.update({"notes": "Demo data (mock mode), not real research.",
+                    "sources": [f"https://example.com/{slug(t.fanout_item)}"]})
+        return json.dumps(row), True
 
     def _should_hang(self, org) -> bool:
         n = getattr(org, "_mock_hangs", 0)

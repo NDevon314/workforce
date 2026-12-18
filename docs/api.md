@@ -185,6 +185,20 @@ Each fact:
 Every task has a `directive_id`. It's set when a leader assigns work for a directive and passed down when the work is
 delegated further. Tasks saved before this existed load with `directive_id: null`.
 
+## Wide research fields on tasks
+
+Tasks in `/api/state` and the `task` live event carry three fields for [wide research](how-it-works.md#wide-research-research_many)
+(`research_many`; there's no endpoint of its own, leaders start it):
+
+- `fanout` (the parent; `{}` on other tasks): `question`, `columns`, `items`, `tier`, `why` (why that tier),
+  `max_parallel`, `sequential` (rows run one after another), `workers` and `temps` (agent ids), `slug`, `path` and
+  `csv` (the merged table, relative to the workspace), `rows` (`{child task id: row index}`), `started_ts`, and once
+  finished `done_ts`, `ok`, `failed`, `unparsed`.
+- `fanout_of`: on each row, the parent's id (`""` otherwise).
+- `fanout_item`: on each row, the item it answers for.
+
+Temporary research assistants are agents with `role_tag: "temp"`.
+
 ## Outputs (Gallery)
 
 Every file an agent creates or overwrites with `write_file`, `edit_file` or `generate_image` is recorded as an output.

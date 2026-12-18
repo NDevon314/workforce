@@ -179,6 +179,9 @@ starting research, so they stop re-asking and re-researching.
 - **▾** on a leader's card collapses their team; **▸ N hidden** opens it again.
 - A banner lists tasks that are unassigned and waiting for a manager.
 - **Former staff (N)** lists everyone fired: who fired them, why, and who replaced them. Click one to see their record.
+  Temporary research assistants (from wide research) aren't listed there.
+- **🔎 names** on a leader's card are its temporary research assistants, working on a wide research. Click a name to
+  open their drawer. They're let go by themselves when the research is over.
 
 **A card**, top to bottom:
 1. Status dot, name, a **PIP** badge when they're on an improvement plan (amber; red when they failed it; hover for
@@ -312,6 +315,10 @@ A board with columns **Unassigned**, **Queued**, **In progress**, **Blocked (not
   example CEO's task › Head of Art's task › this task). Click the directive to see its whole task tree.
 - **Cancel task** asks why, then stops the work.
 - Each column shows its 80 most recent tasks.
+- **Wide research** (`research_many`): the parent card shows a **research 7/12** chip (and "N failed"). The rows
+  don't get cards of their own. Open the parent to see each item with ✓, ✗, ▸ (running), … (queued) or ○ (waiting),
+  who has it, and, once it's finished, links to the merged table (`research/<slug>.md` and `.csv`) that open in the
+  file viewer. See [Wide research](how-it-works.md#wide-research-research_many).
 - Cards with done checks show **Done checks: 2/3 passed** (and "sent back N×"). Open the card to see each check with
   ✓ (passed), ✗ (failed, with why), – (skipped on this computer) or ○ (not run yet).
 

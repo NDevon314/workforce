@@ -66,7 +66,7 @@ def _counted(t: "Task") -> bool:
 
 def after_task(org: "Org", a: "Agent", t: "Task", ok: bool) -> None:
     """Called by Org.complete once a task's outcome is final (done or failed, not blocked, not being retried)."""
-    if not a.alive or a.role_tag == "comms" or not _counted(t):
+    if not a.alive or a.role_tag in ("comms", "temp") or not _counted(t):   # temp: wide research staff, let go soon
         return
     if a.pip and a.pip.get("status", "active") == "active":
         _test(org, a, t, ok)

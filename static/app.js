@@ -488,18 +488,20 @@ ${goals.length ? "Goals:\n" + goals.map((g) => "• " + esc(g)).join("\n") : ""}
 // ---------------------------------------------------------------- render: org chart
 function card(a) {
   const t = S.tasks[a.current_task_id] || (a.kind === "leader" ? Object.values(S.tasks).find((x) => x.assignee_id === a.id && ["in_progress", "queued", "blocked"].includes(x.status)) : null);
-  const n = kids(a.id).length;
+  const n = kids(a.id).filter((k) => k.role_tag !== "temp").length;
   const collapsed = UI.collapsed.has(a.id);
   const m = S.metrics.agents[a.id] || {};
   const dep = a.kind === "leader" ? S.metrics.departments.find((d) => d.id === a.id) : null;
   const cc = colorFor(a, m);
   const comms = a.role_tag === "comms";
+  const temps = kids(a.id).filter((k) => k.role_tag === "temp");
   return `<div class="card cb s-${a.status} ${a.kind} ${comms ? "comms" : ""} ${a.stuck ? "stuck" : ""} ${UI.sel === a.id ? "sel" : ""}" data-agent="${a.id}" style="--cc:${cc}">
     <div class="r1"><span class="dot" title="${a.status}"></span>${comms ? `<span class="cicon" title="Chief of Staff: your communications office">📣</span>` : ""}<span class="nm">${esc(a.name)}</span>
       ${pipBadge(a)}${tierChip(a)}</div>
     <div class="ttl" title="${esc(a.specialty)}">${esc(titled(a) ? (a.specialty || a.title).split(/[.\n]/)[0].slice(0, 70) : a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
     <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : a.activity)}</div>
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
+    ${temps.length ? `<div class="tk temps" title="Temporary staff for wide research, let go when it's done">🔎 ${temps.map((k) => `<span data-agent="${esc(k.id)}">${esc(k.name)}</span>`).join(", ")}</div>` : ""}
     ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
     ${ctxBar(a)}
     ${budgetBar(a)}
@@ -512,7 +514,7 @@ function card(a) {
   </div>`;
 }
 function branch(a) {
-  let ks = kids(a.id);
+  let ks = kids(a.id).filter((k) => k.role_tag !== "temp");   // shown as one line on the leader's card
   if (UI.hideWorkers) ks = ks.filter((k) => k.kind === "leader");
   const inner = !UI.collapsed.has(a.id) && ks.length ? `<ul>${ks.map(branch).join("")}</ul>` : "";
   return `<li>${card(a)}${inner}</li>`;
@@ -521,8 +523,8 @@ function renderOrg() {
   const el = $("#view-org");
   const tops = Object.values(S.agents).filter((a) => alive(a) && !a.parent_id)
     .sort((a, b) => (b.role_tag === "comms") - (a.role_tag === "comms") || a.hired_ts - b.hired_ts);
-  const unassigned = Object.values(S.tasks).filter((t) => t.status === "pending" && !t.assignee_id);
-  const fired = Object.values(S.agents).filter((a) => !alive(a)).sort((a, b) => b.fired_ts - a.fired_ts);
+  const unassigned = Object.values(S.tasks).filter((t) => t.status === "pending" && !t.assignee_id && !t.fanout_of);
+  const fired = Object.values(S.agents).filter((a) => !alive(a) && a.role_tag !== "temp").sort((a, b) => b.fired_ts - a.fired_ts);
   const banner = unassigned.length ? `<div class="banner">⚠ ${unassigned.length} unassigned task(s) waiting for a manager to reassign: ${unassigned.map((t) => esc(t.title)).join(", ")}</div>` : "";
   const html = banner + legend() + (tops.length ? (() => {
       const staff = tops.filter((a) => a.role_tag === "comms"), rest = tops.filter((a) => a.role_tag !== "comms");
@@ -650,17 +652,34 @@ function doneChecks(t, full) {
     return `<li class="${st}"><span class="ic">${ic}</span> ${esc(r ? r.label : describeCheck(c))}${r && r.detail && (!r.ok || r.skipped) ? ` <span class="muted">(${esc(r.detail)})</span>` : ""}</li>`;
   }).join("")}</ul>`;
 }
+// Wide research (research_many): a parent card shows "research 7/12"; opened, its rows and a link to the table.
+function fanoutKids(t) { return Object.values(S.tasks).filter((x) => x.fanout_of === t.id); }
+function fanoutChip(t) {
+  if (!t.fanout || !t.fanout.items) return "";
+  const ks = fanoutKids(t), shut = ks.filter((x) => !["pending", "queued", "in_progress", "blocked"].includes(x.status));
+  const bad = ks.filter((x) => ["failed", "cancelled"].includes(x.status)).length;
+  return `<span class="chip fan" title="Wide research: items finished of all items">research ${shut.length}/${ks.length}${bad ? ` · ${bad} failed` : ""}</span>`;
+}
+function fanoutDetail(t) {
+  if (!t.fanout || !t.fanout.items) return "";
+  const f = t.fanout, ic = { done: "✓", failed: "✗", cancelled: "–", in_progress: "▸", queued: "…", blocked: "⏸", pending: "○" };
+  const ks = fanoutKids(t).sort((a, b) => ((f.rows || {})[a.id] || 0) - ((f.rows || {})[b.id] || 0));
+  const link = t.status === "done" || t.status === "failed"
+    ? `<div class="fanfile">Table: <a href="#" data-openpath="${esc(f.path)}">${esc(f.path)}</a> · <a href="#" data-openpath="${esc(f.csv)}">${esc(f.csv)}</a></div>` : "";
+  return `<div class="tm">Tier ${esc(f.tier)} · ${esc(f.max_parallel)} at a time · columns: ${esc((f.columns || []).join(", "))}</div>${link}
+    <ul class="fanrows">${ks.map((x) => `<li class="${esc(x.status)}"><span class="ic">${ic[x.status] || "○"}</span> ${esc(x.fanout_item)}${x.assignee_id ? ` <span class="muted">(${esc(nameOf(x.assignee_id))})</span>` : ""}</li>`).join("")}</ul>`;
+}
 function renderTasks() {
   const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Blocked (not their fault)", ["blocked"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
-  const ts = Object.values(S.tasks).sort((a, b) => b.updated_ts - a.updated_ts);
+  const ts = Object.values(S.tasks).filter((t) => !t.fanout_of).sort((a, b) => b.updated_ts - a.updated_ts);
   const html = `<div class="board">${cols.map(([name, st]) => {
     const list = ts.filter((t) => st.includes(t.status));
     return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${list.slice(0, 80).map((t) => `
-      <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)}</div>
-      <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
+      <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)} ${fanoutChip(t)}</div>
+      <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
       ${doneChecks(t, UI.openTask === t.id)}
-      ${UI.openTask === t.id ? `${taskChain(t)}<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
+      ${UI.openTask === t.id ? `${taskChain(t)}${fanoutDetail(t)}<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
         ${["pending", "queued", "in_progress", "blocked"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
       </div>`).join("")}</div>`;
   }).join("")}</div>`;
@@ -1144,8 +1163,9 @@ document.addEventListener("click", (e) => {
   }
   const sk = e.target.closest("[data-sort]");
   if (sk) { const k = sk.dataset.sort; UI.deptSort = { key: k, dir: UI.deptSort.key === k ? -UI.deptSort.dir : -1 }; render(); return; }
-  const t = e.target.closest("[data-ff],[data-collapse],[data-agent],[data-act],[data-view],[data-answer],[data-task],[data-cancel],[data-dir],[data-file],[data-close]");
+  const t = e.target.closest("[data-ff],[data-collapse],[data-agent],[data-act],[data-view],[data-answer],[data-task],[data-cancel],[data-dir],[data-file],[data-close],[data-openpath]");
   if (!t) return;
+  if (t.dataset.openpath) { e.preventDefault(); e.stopPropagation(); const p = t.dataset.openpath; UI.filesPath = parentOf(p); UI.filePreview = p; UI.fileMode = null; goView("files"); return; }
   if (t.dataset.ff) { UI.feedFilter = t.dataset.ff; document.querySelectorAll("[data-ff]").forEach((b) => b.classList.toggle("on", b === t)); render(); return; }
   if (t.dataset.collapse) { e.stopPropagation(); const id = t.dataset.collapse; UI.collapsed.has(id) ? UI.collapsed.delete(id) : UI.collapsed.add(id); render(); return; }
   if (t.dataset.close !== undefined) return closeModal();

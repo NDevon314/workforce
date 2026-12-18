@@ -151,6 +151,11 @@ class Task:
     check_results: list = field(default_factory=list)   # the latest run of done_checks, for the task card
     bounces: int = 0          # times sent back because a done check failed
     guard_bounced: bool = False   # sent back once already for guardrail findings (guardrails.py)
+    # Wide research (research.py). On the parent: the question, columns, items, tier, workers and the table's path.
+    # On each child: fanout_of is the parent's id, fanout_item the one item it answers for.
+    fanout: dict = field(default_factory=dict)
+    fanout_of: str = ""
+    fanout_item: str = ""
     created_ts: float = field(default_factory=time.time)
     updated_ts: float = field(default_factory=time.time)
 

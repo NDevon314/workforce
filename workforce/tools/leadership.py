@@ -1,7 +1,7 @@
 """Tools for leaders (any level): staffing, delegation, restructuring, reporting."""
 from __future__ import annotations
 
-from .base import (IMAGE_NAME, REPLACES, A, B, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
+from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
                    withdraw_replaced)
 
 LEADER_TOOLS, tool = make_registry()
@@ -60,6 +60,36 @@ async def assign_task(rt, args):
     who = rt.org.agents[t.assignee_id]
     checks = f" Done checks: {len(t.done_checks)}." if t.done_checks else ""
     return f"Assigned task {t.id} \"{t.title}\" to {who.name}. Status: {t.status}.{checks}"
+
+
+@tool("research_many",
+      "Wide research: ask ONE question across many items at once (e.g. price and turnaround for each of 12 competitor "
+      "sites, or trademark conflicts for each of 20 names). Workforce runs one short web-research task per item in "
+      "parallel on a cheap tier (your idle workers first, temporary research assistants otherwise), merges the "
+      "answers into one table at research/<slug>.md and .csv, and sends you one event with the summary and the file "
+      "path. Use it instead of assigning the items one by one. One running at a time; at most 30 items.",
+      {"question": S("What to find out for each item, e.g. 'Price of the basic plan and delivery turnaround'."),
+       "items": A("The items, one string each (names, URLs, products). At most 30."),
+       "columns": A("The fields to fill per item, e.g. ['price', 'turnaround', 'source_url']. notes and sources are "
+                    "always added. Default: ['answer']."),
+       "assignee_tier": S("Worker tier for the per-item tasks. Default: junior when Claude has room, else local."),
+       "max_parallel": I("How many items run at once (default 4, at most 8; local tiers at most 2, they share the GPU)."),
+       "for_task_id": S("Your own assignment this serves (auto-filled if you have exactly one)."),
+       "directive_id": S("The boss directive this serves (auto-filled if unambiguous).")},
+      ["question", "items"])
+@_org_err
+async def research_many(rt, args):
+    from .. import research
+    t = research.start(rt.org, rt.agent.id, question=args["question"], items=args["items"],
+                       columns=args.get("columns"), tier=args.get("assignee_tier") or None,
+                       max_parallel=args.get("max_parallel"), for_task_id=args.get("for_task_id"),
+                       directive_id=args.get("directive_id"))
+    fo = t.fanout
+    how = ("one after another (no one free to run them in parallel)" if fo["sequential"]
+           else f"up to {fo['max_parallel']} at a time")
+    return (f"Started wide research {t.id}: {len(fo['items'])} items on tier {fo['tier']} ({fo['why']}), {how}. "
+            f"Columns: {', '.join(fo['columns'])}, notes, sources. You'll get one event when it's done, with the table "
+            f"at {fo['path']}. Don't assign these items separately; cancel_task {t.id} stops it all.")
 
 
 @tool("reassign_task", "Move a task you assigned (open or failed) to another direct report. Work-so-far notes go with it.",

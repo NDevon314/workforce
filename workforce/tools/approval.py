@@ -16,7 +16,7 @@ CATEGORIES: dict[str, set[str]] = {
     "shell": {"run_command"},                       # any shell command (which can also delete files or post to the web)
     "delete": {"cancel_task", "cancel_routine"},    # throwing away work; there is no file-delete tool (that's shell)
     "web_post": set(),                              # no tool sends data to websites today (shell `curl` is under shell)
-    "hire": {"hire", "insert_layer"},               # adding people to the org chart
+    "hire": {"hire", "insert_layer", "research_many"},   # adding people (research_many may hire temporary staff)
     "fire": {"fire"},
     "spend": set(),                                 # moving someone onto a paid Claude tier: see SPEND_TIER_ARG
 }
@@ -40,6 +40,7 @@ KEY_ARGS = {
     "promote": ("agent_id", "tier"),
     "cancel_task": ("task_id",),
     "cancel_routine": ("routine_id",),
+    "research_many": ("assignee_tier",),
 }
 FREE_TEXT = {"reason", "description", "charter", "brief", "override_reason", "message", "text"}
 ARGS_SHOWN = 600      # characters of each argument shown to the boss
