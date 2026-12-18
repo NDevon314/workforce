@@ -34,6 +34,14 @@ _GOALS = {
 }
 
 
+_WHAT = {
+    "format": "a bad tool call or a badly formatted answer",
+    "step_limit": "ran out of steps",
+    "too_hard": "too hard for them as they worked it",
+    "other": "the work didn't meet the brief",
+}
+
+
 def _lim(org: "Org", key: str, default):
     v = org.cfg["limits"].get(key, default)
     return default if v is None else v
@@ -96,7 +104,9 @@ def open_plan(org: "Org", a: "Agent", reason: str, by: str = "system") -> dict:
         kind = text_kind(t.result)
         kind = kind if kind in _GOALS else "other"
         kinds.append(kind)
-        went_wrong.append(f"- {t.id} \"{t.title}\": " + " ".join((t.result or "(no result)").split())[:220])
+        # The kind of failure and the title only: a failed task's own output never goes into coaching notes (it would
+        # read as instructions every time they work).
+        went_wrong.append(f"- {t.id} \"{' '.join(t.title.split())[:120]}\": {_WHAT[kind]}")
     goals = [_GOALS[x] for x in dict.fromkeys(kinds or ["other"])]
     need = k // 2 + 1
     goals.append(f"Succeed at {need} of your next {k} tasks.")

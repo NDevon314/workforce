@@ -306,3 +306,18 @@ def test_dashboard_has_the_buttons():
     js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
     assert "/api/memory/consolidate" in js and "/api/memory/undo" in js and "Undo last clean-up" in js
     assert 'if ($("#memRun"))' in js and 'if ($("#memUndo"))' in js
+
+
+def test_merges_keep_trigger_words_and_never_mix_different_ones():
+    a = {"id": "ls_a", "ts": 1.0, "author_id": "human", "topic": "pdf", "text": "Embed fonts.", "triggers": ["pdf", "print"]}
+    b = {"id": "ls_b", "ts": 2.0, "author_id": "a1", "topic": "pdf", "text": "Embed all fonts.", "triggers": ["print", "pdf"]}
+    c = {"id": "ls_c", "ts": 3.0, "author_id": "a1", "topic": "pdf", "text": "Embed fonts in exports."}
+    out, merged, _ = memory.apply_lesson_plan([a, b], {"lessons": [{"from": ["ls_a", "ls_b"], "text": "Embed all fonts."}]})
+    assert merged == 1 and set(out[0]["triggers"]) == {"pdf", "print"}, "a merged lesson keeps its trigger words"
+    with pytest.raises(memory.Rejected, match="different trigger"):
+        memory.apply_lesson_plan([a, c], {"lessons": [{"from": ["ls_a", "ls_c"], "text": "Embed fonts."}]})
+    # the model sees each lesson's trigger words, and lessons with different ones never share a request
+    prompt = memory._lessons_prompt([a, c], lambda i: i or "Boss")
+    assert '"when": [\n"pdf",\n"print"\n]' in prompt and '"when": []' in prompt and "same \"when\" list" in prompt
+    batches = memory._batches([a, b, c])
+    assert sorted(len(x) for x in batches) == [1, 2] and {l["id"] for l in max(batches, key=len)} == {"ls_a", "ls_b"}

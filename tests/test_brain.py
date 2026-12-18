@@ -120,7 +120,12 @@ def test_gap_question_at_most_once_a_day_and_never_after_an_answer(tmp_path):
         assert brain.maybe_ask_gap(org, now + 3600) is None, "at most once a day"
         q2 = brain.maybe_ask_gap(org, now + 25 * 3600)
         assert q2, "a day later it may ask again"
+        sent = []
+        real_notify = org.notify
+        org.notify = lambda to, ev, **kw: (sent.append((to, ev)), real_notify(to, ev, **kw))[1]
         org.answer(q2.id, by="human", answer="Hand-made mugs\nCoffee lovers\nWarm and plain")
+        org.notify = real_notify
+        assert q2.status == "answered" and not sent, "saved to the Brain; the asker isn't sent the answer"
         got = {c["category"]: c["text"] for c in org.brain}
         assert got == {"product": "Hand-made mugs", "customers": "Coffee lovers", "brand": "Warm and plain"}
         assert all(c["status"] == "active" and c["source"] == "boss answer" for c in org.brain)

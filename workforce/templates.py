@@ -1,7 +1,7 @@
 """Company templates: export a business as a .zip and start a new business from one.
 
 A template holds the shape of a company, not its history: the org chart (names, titles, tiers, specialties, coaching
-notes, notebooks, who reports to whom, team token budgets), its routines, its playbook of lessons and its brain mode.
+notes, notebooks, who reports to whom, team and company budgets), its routines, its playbook of lessons and its brain mode.
 No tasks, inbox, logs, token counts or costs, and never a key: every text goes through `redact`, and workspace files
 (optional) skip secret-looking names, big files and Workforce's own `.workforce` folder.
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import stat
 import time
@@ -20,9 +21,10 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
+from .budgets import PERIODS
 from .config import tier_available
 from .models import PAUSED, Agent, Routine, new_id
-from .org import WORKER_ONLY
+from .org import WORKER_ONLY, Org
 from .secrets import redact, secret_values
 
 FORMAT = "workforce-company-template"
@@ -39,6 +41,27 @@ SECRET_FILE = re.compile(r"(?i)(^|/)(\.env(\..*)?|secrets?\.(env|json|ya?ml|toml
                          r"|\.git-credentials|config\.yaml|.*token.*\.json)$")
 SKIP_DIRS = {".workforce", ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".ssh", ".aws",
              ".gnupg"}
+# Names Windows keeps for devices, with or without an extension ("NUL.txt" is the NUL device too).
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def _norm_part(part: str) -> str:
+    """A path part as Windows sees it: case doesn't matter and trailing dots and spaces are dropped (".GIT." is .git)."""
+    return part.lower().rstrip(". ")
+
+
+def _blocked_part(part: str) -> bool:
+    """A part a template must never write or export: tooling folders (at any depth) and Windows device names."""
+    n = _norm_part(part)
+    return not n or n in SKIP_DIRS or n.split(".", 1)[0].rstrip(" ") in RESERVED
+
+
+def _is_link(p: Path) -> bool:
+    """A symlink or an NTFS junction (either can point outside the workspace)."""
+    try:
+        return p.is_symlink() or bool(getattr(os.path, "isjunction", lambda _p: False)(p))
+    except OSError:
+        return True
 
 
 class TemplateError(Exception):
@@ -82,15 +105,20 @@ def build(org, company_name: str = "") -> dict:
     key = lambda ref: keys.get(ref) or ("human" if ref in (None, "", "human") else "system")  # noqa: E731
     agents = [{"key": keys[a.id], "name": a.name, "title": a.title, "kind": a.kind, "tier": a.tier,
                "specialty": a.specialty, "role_tag": a.role_tag, "guidance": a.guidance, "notebook": a.notebook,
-               "parent": keys.get(a.parent_id), "token_budget": a.token_budget} for a in staff]
+               "parent": keys.get(a.parent_id), "token_budget": a.token_budget, "budget_cost_usd": a.budget_cost_usd,
+               "budget_period": a.budget_period} for a in staff]
     routines = [{"title": r.title, "brief": r.brief, "assignee": keys[r.assignee_id], "schedule": r.schedule,
                  "enabled": r.enabled, "created_by": key(r.created_by)}
                 for r in org.routines.values() if r.assignee_id in keys]
     playbook = [{"topic": l.get("topic", "general"), "text": l.get("text", ""), "ts": l.get("ts"),
-                 "author": key(l.get("author_id"))} for l in org.lessons]
+                 "author": key(l.get("author_id")), **({"triggers": list(l["triggers"])} if l.get("triggers") else {})}
+                for l in org.lessons]
+    cb = org.company_budget or {}
+    company_budget = ({"tokens": cb.get("tokens"), "cost_usd": cb.get("cost_usd"), "period": cb.get("period") or "total"}
+                      if cb.get("tokens") or cb.get("cost_usd") else None)
     data = {"format": FORMAT, "version": VERSION, "exported_at": time.time(),
             "name": company_name or org.company_name or "Business",
-            "settings": {"brain_mode": org.brain_mode},
+            "settings": {"brain_mode": org.brain_mode, "company_budget": company_budget},
             "agents": agents, "routines": routines, "playbook": playbook}
     return _clean(data)
 
@@ -100,14 +128,24 @@ def _secret_bytes() -> list[bytes]:
 
 
 def _workspace_files(root: Path):
-    """(path, relative name) of workspace files worth exporting, and [(relative name, reason)] left out."""
+    """(path, relative name) of workspace files worth exporting, and [(relative name, reason)] left out. Never follows
+    a symlink or junction, and never reads a file that resolves outside the workspace."""
     keep, skipped = [], []
-    for p in sorted(root.rglob("*")):
+    base = root.resolve()
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        d = Path(dirpath)
+        dirnames[:] = sorted(n for n in dirnames
+                             if _norm_part(n) not in SKIP_DIRS and not _is_link(d / n))   # never walk into a link
+        found += [d / n for n in filenames if _norm_part(n) not in SKIP_DIRS]
+    for p in sorted(found):
         rel = p.relative_to(root).as_posix()
-        parts = p.relative_to(root).parts
-        if any(x in SKIP_DIRS for x in parts[:-1]) or (p.is_dir() and parts[-1] in SKIP_DIRS):
+        if _is_link(p) or not p.is_file():
             continue
-        if p.is_symlink() or not p.is_file():
+        try:
+            if not p.resolve().is_relative_to(base):
+                continue
+        except OSError:
             continue
         if SECRET_FILE.search(rel):
             skipped.append((rel, "looks like a secret"))
@@ -245,8 +283,8 @@ def open_zip(data: bytes) -> tuple[dict, list[tuple[str, bytes]]]:
             if i.is_dir() or not n.startswith("files/"):
                 continue
             rel = n[len("files/"):]
-            if not rel or rel.split("/")[0] in SKIP_DIRS:
-                continue   # never let a template write Workforce's own state
+            if not rel or any(_blocked_part(x) for x in rel.split("/")):
+                continue   # never let a template write Workforce's own state, a .git folder or a device name
             files.append((rel, read(i)))
     return company, files
 
@@ -289,12 +327,15 @@ def plan(company: dict, cfg: dict) -> dict:
             budget = int(a["token_budget"]) if a.get("token_budget") else None
         except (TypeError, ValueError):
             budget = None
+        cost = _money(a.get("budget_cost_usd"))
+        period = str(a.get("budget_period") or "total")
         agents.append(Agent(id=ids[k], name=name, kind=kind, title=_s(a.get("title"), 60) or "Staff", tier=tier,
                             provider=tc["provider"], model=str(tc.get("model", "")),
                             specialty=_s(a.get("specialty"), 4000), role_tag=_s(a.get("role_tag"), 20),
                             guidance=_s(a.get("guidance"), 2500), notebook=_s(a.get("notebook"), 20000),
                             parent_id=parent_id, status=PAUSED, activity=IMPORTED_NOTE, hired_by="human",
-                            token_budget=budget if budget and budget > 0 else None))
+                            token_budget=budget if budget and budget > 0 else None, budget_cost_usd=cost,
+                            budget_period=period if period in PERIODS else "total"))
     # A parent loop (a reports to b reports to a) can't be drawn: cut it at the top level.
     by_id = {a.id: a for a in agents}
     for a in agents:
@@ -333,19 +374,45 @@ def plan(company: dict, cfg: dict) -> dict:
             ts = float(l.get("ts") or now)
         except (TypeError, ValueError):
             ts = now
-        lessons.append({"id": new_id("ls"), "ts": ts, "author_id": who(l.get("author")),
-                        "topic": _s(l.get("topic"), 60).strip() or "general", "text": _s(l.get("text"), 600).strip()})
+        lesson = {"id": new_id("ls"), "ts": ts, "author_id": who(l.get("author")),
+                  "topic": _s(l.get("topic"), 60).strip() or "general", "text": _s(l.get("text"), 600).strip()}
+        if words := Org.clean_triggers(l.get("triggers") if isinstance(l.get("triggers"), (list, str)) else None):
+            lesson["triggers"] = [redact(w) for w in words]
+        lessons.append(lesson)
 
-    mode = str((company.get("settings") or {}).get("brain_mode") or "")
+    raw_settings = company.get("settings") if isinstance(company.get("settings"), dict) else {}
+    mode = str(raw_settings.get("brain_mode") or "")
     settings = {"brain_mode": mode, "local_reason": "Imported from template" if mode == "local" else ""} \
         if mode in ("auto", "local", "cloud") else {}
-    return {"agents": agents, "routines": routines, "lessons": lessons, "settings": settings}
+    company_budget = {}
+    cb = raw_settings.get("company_budget")
+    if isinstance(cb, dict):
+        try:
+            tokens = int(cb["tokens"]) if cb.get("tokens") else None
+        except (TypeError, ValueError):
+            tokens = None
+        cost, period = _money(cb.get("cost_usd")), str(cb.get("period") or "total")
+        if (tokens and tokens > 0) or cost:
+            company_budget = {"tokens": tokens if tokens and tokens > 0 else None, "cost_usd": cost,
+                              "period": period if period in PERIODS else "total"}
+    return {"agents": agents, "routines": routines, "lessons": lessons, "settings": settings,
+            "company_budget": company_budget}
+
+
+def _money(v) -> float | None:
+    try:
+        f = round(float(v), 2) if v else None
+    except (TypeError, ValueError):
+        return None
+    return f if f and f > 0 and f == f and f != float("inf") else None
 
 
 def write_state(folder: Path, p: dict, files: list[tuple[str, bytes]]) -> None:
     """Fill a new business's empty folder: workspace files, then the saved state its Org loads on start."""
     root = folder.resolve()
     for rel, body in files:
+        if any(_blocked_part(x) for x in rel.split("/")):   # checked in open_zip too
+            continue
         dest = (root / rel).resolve()
         if root not in dest.parents:   # checked in open_zip too; never write outside the folder
             raise TemplateError(f"Unsafe path in the template: '{rel}'.")
@@ -355,7 +422,7 @@ def write_state(folder: Path, p: dict, files: list[tuple[str, bytes]]) -> None:
     meta.mkdir(parents=True, exist_ok=True)
     state = {"version": 1, "agents": [{**a.to_dict(), "log": []} for a in p["agents"]], "tasks": [], "questions": [],
              "directives": [], "feed": [], "lessons": p["lessons"], "routines": [r.to_dict() for r in p["routines"]],
-             "settings": p["settings"]}
+             "settings": p["settings"], "company_budget": p.get("company_budget") or {}}
     (meta / "state.json").write_text(redact(json.dumps(state, default=str)), encoding="utf-8")
 
 

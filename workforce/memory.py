@@ -166,31 +166,37 @@ def parse_json(text: str) -> dict:
 LESSONS_SYSTEM = (
     "You tidy a company's playbook of lessons. Merge lessons that say the same thing (duplicates or near-duplicates) "
     "into one clear lesson. When an older lesson is contradicted by a newer one, drop the older one. Keep every other "
-    "lesson as it is. Never invent advice. Answer with JSON only, no other text.")
+    "lesson as it is. Never merge lessons whose \"when\" lists differ: they apply in different situations. Never "
+    "invent advice. Answer with JSON only, no other text.")
 
 
 def _lessons_prompt(batch: list[dict], name_of) -> str:
     rows = [{"id": l["id"], "topic": l.get("topic", ""), "date": time.strftime("%Y-%m-%d", time.localtime(l.get("ts", 0))),
-             "by": name_of(l.get("author_id")), "text": l.get("text", "")} for l in batch]
+             "by": name_of(l.get("author_id")), "when": sorted(l.get("triggers") or []), "text": l.get("text", "")}
+            for l in batch]
     return ("Lessons (oldest first):\n" + json.dumps(rows, ensure_ascii=False, indent=0) + "\n\n"
             "Answer with this JSON:\n"
             '{"lessons": [{"from": ["<id>", ...], "topic": "<topic>", "text": "<lesson>"}],\n'
             ' "dropped": [{"id": "<id>", "replaced_by": "<id of the newer lesson that contradicts it>", "reason": "..."}]}\n'
             "Rules: every id above must appear exactly once, either in one lesson's \"from\" or in \"dropped\". "
             "A lesson that isn't merged is listed alone: {\"from\": [\"<its id>\"]}. A merged lesson lists every id it "
-            "replaces and keeps the details of each. Only drop a lesson when a newer one contradicts it.")
+            "replaces and keeps the details of each. \"when\" lists the words that make a lesson apply ([] means always): "
+            "only merge lessons with the same \"when\" list. Only drop a lesson when a newer one contradicts it.")
 
 
 def _batches(lessons: list[dict]) -> list[list[dict]]:
-    """Lessons grouped by topic (so related ones are side by side), packed into requests of at most BATCH_CHARS."""
-    out, cur, size = [], [], 0
-    for l in sorted(lessons, key=lambda l: ((l.get("topic") or "").lower(), l.get("ts", 0))):
+    """Lessons grouped by topic (so related ones are side by side), packed into requests of at most BATCH_CHARS. Only
+    lessons with the same trigger words share a request: those are the only ones that may be merged."""
+    out, cur, size, key = [], [], 0, None
+    when = lambda l: tuple(sorted(l.get("triggers") or []))   # noqa: E731
+    for l in sorted(lessons, key=lambda l: (when(l), (l.get("topic") or "").lower(), l.get("ts", 0))):
         n = len(l.get("text", "")) + len(l.get("topic", "")) + 80
-        if cur and size + n > BATCH_CHARS:
+        if cur and (size + n > BATCH_CHARS or when(l) != key):
             out.append(cur)
             cur, size = [], 0
         cur.append(l)
         size += n
+        key = when(l)
     if cur:
         out.append(cur)
     return out
@@ -229,11 +235,16 @@ def apply_lesson_plan(batch: list[dict], plan: dict) -> tuple[list[dict], int, i
             if not text:
                 raise Rejected("a merged lesson has no text")
             srcs = [by_id[i] for i in ids]
+            if len({frozenset(l.get("triggers") or []) for l in srcs}) > 1:
+                raise Rejected("lessons with different trigger words were merged")
             newest = max(srcs, key=lambda l: l.get("ts", 0))
             topic = " ".join(str(g.get("topic") or newest.get("topic") or "general").split())[:60]
             sources = [s for l in srcs for s in _sources(l)]
             lesson = {"id": new_id("ls"), "ts": newest.get("ts", time.time()), "author_id": newest.get("author_id"),
                       "topic": topic, "text": redact(text[:LESSON_MAX]), "sources": sources, "merged_ts": time.time()}
+            triggers = list(dict.fromkeys(w for l in srcs for w in l.get("triggers") or []))   # the union, in order
+            if triggers:
+                lesson["triggers"] = triggers
             merged += len(ids) - 1
         out.append(lesson)
         for i in ids:

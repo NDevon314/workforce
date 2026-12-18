@@ -461,6 +461,7 @@ class WorkerRuntime(BaseRuntime):
         self.current_task: "Task | None" = None
         self.compact_reason: str | None = None     # set by Org.compact: shrink the context at the next step
         self._loop_task_id: str | None = None      # the task Workforce's own tool loop is running
+        self._hold: tuple[str, str] | None = None   # (task id, why): a run stopped on purpose, to be queued again
 
     def finish_task(self, result: str, ok: bool) -> None:
         self._finish = (result, ok)
@@ -515,6 +516,18 @@ class WorkerRuntime(BaseRuntime):
             self.kill_process()
             self.job.cancel()
 
+    def hold_subprocess(self, why: str) -> bool:
+        """Stop a Claude Code / CLI agent run now (pausing alone can't stop a subprocess on Windows, and it keeps
+        spending) and put its task back at the front of the queue, where it waits for the resume instead of failing.
+        True when a run was stopped."""
+        t, p = self.current_task, self._proc
+        if not t or not p or p.returncode is not None or not self.job or self.job.done():
+            return False
+        self._hold = (t.id, why)
+        self.kill_process()
+        self.job.cancel()
+        return True
+
     async def ask_and_wait(self, question: str) -> str:
         q = self.org.ask(self.agent.id, question, blocking=True)
         prev = self.shadow_status
@@ -547,13 +560,17 @@ class WorkerRuntime(BaseRuntime):
                 except asyncio.CancelledError:
                     if self.stopped or (asyncio.current_task() and asyncio.current_task().cancelling()):
                         raise
-                    self.org.log(self.agent, "system", f"Task {t.id} was taken away (cancelled or reassigned).")
+                    if self._hold and self._hold[0] == t.id:
+                        self.org.requeue_stopped(t, self.agent, self._hold[1])
+                    else:
+                        self.org.log(self.agent, "system", f"Task {t.id} was taken away (cancelled or reassigned).")
                 except Exception as e:
                     if t.open and t.assignee_id == self.agent.id:
                         self.org.complete(t.id, by=self.agent.id, result=f"Crashed: {type(e).__name__}: {e}", ok=False)
                 finally:
                     self.job = None
                     self.current_task = None
+                    self._hold = None
                     self.kill_process()
             if self.shadow_status != ERROR:
                 self.agent.progress = None
@@ -734,6 +751,8 @@ class WorkerRuntime(BaseRuntime):
             self.org.emit_agent(a)
         rc = await proc.wait()
         self.attach_process(None)
+        if self._hold:   # stopped on purpose (a budget ran out): it goes back in the queue, not failed
+            return
         if result_text is None:
             err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
             self.org.complete(t.id, by=a.id, result=f"Claude Code exited with code {rc} without a result.\n{err}", ok=False)
@@ -807,6 +826,8 @@ class WorkerRuntime(BaseRuntime):
         await asyncio.gather(pump(proc.stdout, False), pump(proc.stderr, True))
         rc = await proc.wait()
         self.attach_process(None)
+        if self._hold:   # stopped on purpose (a budget ran out): it goes back in the queue, not failed
+            return
         raw_out = "\n".join(out_lines)
         result = raw_out
         if spec.get("output") == "json":

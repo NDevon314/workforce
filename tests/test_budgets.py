@@ -1,4 +1,5 @@
 """Budgets that stop spending: 80% warning, pause and ask at 100%, one-tap answers, period resets, old state."""
+import asyncio
 import json
 import time
 
@@ -162,7 +163,7 @@ def test_old_saved_team_budget_loads(tmp_path):
         org = Org(cfg)
         await org.start(load=False)
         ceo = org.top_leaders()[0]
-        ceo.tokens_in, ceo.tokens_out = 600, 300
+        ceo.tokens_in, ceo.tokens_out = 1600, 300           # past the old lifetime cap, local tokens included
         await org.stop()
         path = org.meta / "state.json"
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -177,9 +178,12 @@ def test_old_saved_team_budget_loads(tmp_path):
         org2 = Org(cfg)
         await org2.start()
         c2 = org2.agents[ceo.id]
-        assert c2.budget_period == "total" and c2.budget_state["tokens"] == 900 and c2.budget_state["warned"]
-        assert org2.company_budget == {}
-        org2.add_usage(c2, 100, 50, paid=True)              # past the old lifetime cap: now it stops
+        # Old totals mixed local and paid tokens: the paid-only count starts at zero instead of at 1,900.
+        assert c2.budget_period == "total" and c2.budget_state["tokens"] == 0 and not c2.budget_state["warned"]
+        assert not c2.budget_alerted and org2.company_budget == {}
+        org2.add_usage(c2, 100, 50, paid=True)              # the first call after the upgrade doesn't stop the team
+        assert not org2.runtimes[c2.id].paused
+        org2.add_usage(c2, 600, 300, paid=True)             # 1,050 paid tokens: past the cap, now it stops
         assert org2.runtimes[c2.id].paused and _budget_question(org2)
         await org2.stop()
     run(go())
@@ -201,3 +205,66 @@ def test_budget_api(tmp_path, monkeypatch):
         r = c.post("/api/budget", json={"tokens": 9000, "period": "month"})
         assert r.json()["budget"]["tokens"] == 9000
         assert c.get("/api/state").json()["settings"]["company_budget"]["period"] == "month"
+
+
+FAKE_SLOW_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys, time
+mark = os.environ["FAKE_MARK"]
+if os.path.exists(mark):            # the second run, after the budget was raised
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0}), flush=True)
+    sys.exit(0)
+open(mark, "w").write("1")
+print(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 400, "output_tokens": 200}, "content": []}}), flush=True)
+time.sleep(4)
+open(mark + ".late", "w").write("still running")
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "late", "total_cost_usd": 0}), flush=True)
+'''
+
+
+def test_budget_stop_kills_a_claude_code_run_and_requeues_its_task(tmp_path, monkeypatch):
+    from conftest import fake_program
+    mark = tmp_path / "mark"
+    monkeypatch.setenv("FAKE_MARK", str(mark))
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["tiers"]["coder"]["provider"] = "claude_code"
+        cfg["claude_code"]["bin"] = fake_program(tmp_path / "claude", FAKE_SLOW_CLAUDE)
+        org = Org(cfg)
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+        org.set_budget(w.id, 500)
+        t0 = time.time()
+        t = org.assign(by="human", assignee_id=w.id, title="Build", instructions="Build it.")
+        rt = org.runtimes[w.id]
+        assert await wait_for(lambda: rt.paused and t.status == "queued", timeout=15), (t.status, rt.paused)
+        assert t.open and t.status != "failed" and w.tasks_failed == 0 and w.queue[0] == t.id
+        assert rt._proc is None or rt._proc.returncode is not None, "the subprocess was killed"
+        assert "stopped partway" in t.handoff_notes
+        assert any("Stopped 1 run(s) in progress" in f.text for f in _alerts(org, "BUDGET REACHED"))
+        org.answer(_budget_question(org).id, by="human", answer="B")
+        assert await wait_for(lambda: t.status == "done", timeout=15), t.status
+        assert t.result == "done"
+        await asyncio.sleep(max(0.0, t0 + 5 - time.time()))
+        assert not (tmp_path / "mark.late").exists(), "the first run didn't keep going"
+        await org.stop()
+    run(go())
+
+
+def test_firing_a_budget_owner_without_a_replacement_releases_their_team(tmp_path):
+    async def go():
+        org, ceo, w = await _team(tmp_path)
+        lead = org.hire(kind="leader", tier="manager", title="Lead", specialty="", parent_id=ceo.id, by="human")
+        w.parent_id = lead.id
+        org.set_budget(lead.id, 1000)
+        org.add_usage(w, 700, 400, paid=True)
+        assert org.runtimes[w.id].paused and org.runtimes[lead.id].paused
+        q = _budget_question(org)
+        org.fire(lead.id, by="human", reason="restructure", replace=False)
+        assert w.parent_id == ceo.id and not org.runtimes[w.id].paused, "nobody stays paused by a budget that's gone"
+        assert org.questions[q.id].status == "cancelled", "its question to the boss is withdrawn"
+        assert not lead.budget_state and not lead.token_budget
+        assert any("budget ended with them" in f.text for f in org.feed)
+        await org.stop()
+    run(go())

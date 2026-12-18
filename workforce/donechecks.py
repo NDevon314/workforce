@@ -253,6 +253,7 @@ def task_note(t) -> str:
         lines.append(f"\nSENT BACK ({t.bounces}x): you reported success but these checks failed:")
         lines += [f"- {r['label']}: {r['detail']}" for r in failed]
         if t.result:
-            lines.append("Your report was: " + (t.result if len(t.result) <= 600 else t.result[:600] + " …"))
+            from .models import quoted
+            lines.append("Your report was:\n" + quoted(t.result, 600))
         lines.append("Fix them (the files must really exist in the workspace), then finish again.")
     return "\n".join(lines)

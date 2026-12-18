@@ -15,7 +15,13 @@ from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
 from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, WAITING, Agent, Directive, FeedItem, LogEntry,
-                     Question, Task, new_id)
+                     Question, Task, new_id, quoted)
+
+TRIGGER_MIN = 3   # shortest lesson trigger word kept
+STOPWORDS = {"the", "and", "for", "with", "a", "an", "of", "to", "in", "on", "it", "is", "are", "was", "be", "as", "at",
+             "by", "or", "if", "this", "that", "these", "those", "from", "but", "not", "you", "your", "our", "we",
+             "they", "their", "all", "any", "can", "will", "has", "have", "had", "its", "into", "out", "use", "new",
+             "get", "make", "when", "then", "than", "also", "some", "each", "per", "via", "etc"}
 
 NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jade", "Kai", "Lena", "Milo", "Nia",
          "Omar", "Pia", "Quinn", "Rosa", "Sami", "Tess", "Uma", "Vik", "Wren", "Xena", "Yusuf", "Zoe", "Arlo", "Bea",
@@ -580,6 +586,24 @@ class Org:
         self.emit_task(t)
         self.emit_agent(a)
 
+    def requeue_stopped(self, t: Task, a: Agent, why: str) -> None:
+        """A worker's run was stopped on purpose (its budget ran out mid-run): the task goes back to the front of their
+        queue and waits, instead of failing."""
+        if not t.open or t.assignee_id != a.id:
+            return
+        t.status = "queued"
+        t.updated_ts = time.time()
+        t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
+            f"Your last run was stopped partway ({why}). Check the workspace for your partial work and continue."
+        if a.current_task_id == t.id:
+            a.current_task_id = None
+        if t.id not in a.queue:
+            a.queue.insert(0, t.id)
+        self.log(a, "system", f"Stopped {t.id} \"{t.title}\" mid-run ({why}); it waits in the queue.")
+        self.emit_task(t)
+        self.emit_agent(a)
+        self._dirty = True
+
     def start_task(self, t: Task, a: Agent) -> None:
         t.status = "in_progress"
         t.updated_ts = time.time()
@@ -820,7 +844,7 @@ class Org:
         if old:
             t.handoff_notes = self._handoff(old, reason="task reassigned") + ("\n\n" + t.handoff_notes if t.handoff_notes else "")
             if t.result and t.status == "failed":
-                t.handoff_notes += f"\n\nPrevious attempt failed with: {t.result[:1500]}"
+                t.handoff_notes += f"\n\nPrevious attempt failed with:\n{quoted(t.result, 1500)}"
             if old.alive:
                 if t.id in old.queue:
                     old.queue.remove(t.id)
@@ -910,6 +934,8 @@ class Org:
             sub.parent_id = heir
             self.log(sub, "system", f"Now reporting to {self.name_of(heir)} ({a.name} was fired).")
             self.emit_agent(sub)
+        if not repl:   # their budget goes with them: nobody stays paused by it, and its question to the boss closes
+            budgets.owner_gone(self, a)
         for t in self.tasks.values():
             if t.assigned_by == a.id and t.open:
                 t.assigned_by = heir or "human"
@@ -1348,8 +1374,12 @@ class Org:
         self._dirty = True
         if by == "human":
             self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
-            from .brain import on_answer
-            on_answer(self, q)   # an answer to a Brain gap question becomes Brain facts
+            from .brain import GAP_HEAD, on_answer
+            if q.to_id == "human" and q.text.startswith(GAP_HEAD):
+                on_answer(self, q)   # an answer to a Brain gap question becomes Brain facts; that's all it's for
+                if q.future and not q.future.done():
+                    q.future.set_result(answer)
+                return q
         if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
             return q
         if q.future and not q.future.done():
@@ -1512,16 +1542,23 @@ class Org:
 
     @staticmethod
     def clean_triggers(raw) -> list[str]:
-        """Trigger words for a lesson: a list, or one string separated by commas. Lowercase, de-duplicated, at most 12."""
+        """Trigger words for a lesson: a list, or one string separated by commas. Lowercase, de-duplicated, at most 12.
+        A trigger shorter than 3 characters or a common word ("the", "and", ...) would fire on almost any task: dropped."""
         if not raw:
             return []
         items = raw.split(",") if isinstance(raw, str) else [str(x) for x in raw]
         out: list[str] = []
         for w in items:
             w = " ".join(w.lower().split())[:40]
-            if w and w not in out:
+            if len(w) >= TRIGGER_MIN and w not in STOPWORDS and w not in out:
                 out.append(w)
         return out[:12]
+
+    @staticmethod
+    def trigger_hit(word: str, hay: str) -> bool:
+        """Whether a trigger word (or phrase) appears in lowercase text as a whole word, or as its simple plural:
+        "cover" matches "cover" and "covers", not "discover" or "coverage"."""
+        return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?:s|es)?(?![a-z0-9])", hay) is not None
 
     def record_lesson(self, by: str, topic: str, text: str, triggers=None) -> dict:
         lesson = {"id": new_id("ls"), "ts": time.time(), "author_id": by, "topic": topic.strip()[:60] or "general",
@@ -1578,15 +1615,20 @@ class Org:
         if not self.lessons:
             return []
         hay = (query if trigger_text is None else trigger_text).lower()
-        def hit(l) -> bool:
-            return any(re.search(r"(?<![a-z0-9])" + re.escape(w), hay) for w in l["triggers"])
-        triggered = sorted((l for l in self.lessons if l.get("triggers") and hit(l)), key=lambda l: l["ts"], reverse=True)
+        trig = {id(l): self.clean_triggers(l.get("triggers")) for l in self.lessons}   # saved before the stopword rule too
+        triggered = sorted((l for l in self.lessons if any(self.trigger_hit(w, hay) for w in trig[id(l)])),
+                           key=lambda l: l["ts"], reverse=True)
         words = {w for w in "".join(c.lower() if c.isalnum() else " " for c in query).split() if len(w) > 3}
         def score(l):
             lw = set("".join(c.lower() if c.isalnum() else " " for c in l["topic"] + " " + l["text"]).split())
             return (len(words & lw), l["ts"])
-        plain = sorted((l for l in self.lessons if not l.get("triggers")), key=score, reverse=True)
-        return (triggered + plain)[:n]
+        plain = sorted((l for l in self.lessons if not trig[id(l)]), key=score, reverse=True)
+        # Triggered lessons get about half the places, so relevant plain lessons still go in; the rest fill up after
+        # the plain lessons that match the query, before the ones that don't.
+        cap = max(1, n // 2)
+        relevant = [l for l in plain if score(l)[0] > 0]
+        rest = [l for l in plain if score(l)[0] == 0]
+        return (triggered[:cap] + relevant + triggered[cap:] + rest)[:n]
 
     def coach(self, by: str, agent_id: str, guidance: str) -> None:
         a = self.live(agent_id)
@@ -2030,7 +2072,7 @@ class Org:
         if now - since < after or now - last < float(lim.get("self_direct_every_s", 7200) or 7200):
             return
         from .recovery import claude_room
-        if self.runtimes.get(top.id) and self.runtimes[top.id].is_paid() and claude_room(self):
+        if self.runtimes.get(top.id) and self.runtimes[top.id].is_paid() and claude_room(self, top):
             return
         self._capacity_nudged = now
         names = ", ".join(f"{a.name}" for a in idle[:8]) + (f" and {len(idle) - 8} more" if len(idle) > 8 else "")

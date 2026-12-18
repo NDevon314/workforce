@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .config import PAID, cloud_ready, real_provider, resolve_cloud, tier_available
+from .models import quoted
 
 if TYPE_CHECKING:
     from .models import Agent, Task
@@ -136,13 +137,19 @@ def stronger_tier(cfg: dict, tier: str, kind: str = "worker") -> str | None:
     return cands[0] if cands else None
 
 
-def claude_room(org: "Org") -> str:
+def claude_room(org: "Org", a: "Agent | None" = None) -> str:
     """'' when Claude can take extra work right now, else why not. The same rule as spilling work to Claude:
     subscription only (or an API key when spill_with_api_key is on), below spill_max_plan_pct of the plan's 5-hour
-    and weekly use, and under 80% of the daily token budget."""
+    and weekly use, and under 80% of the daily token budget. Also no while the agent's team budget (or the company's)
+    is at 80% or more: extra Claude work there would only run into the stop."""
+    from . import budgets
     lim = org.cfg["limits"]
     if org.brain_mode == "local":
         return "the company is in local mode"
+    for b in (budgets.covering(org, a) if a else [budgets.Budget(org, None)]):
+        budgets.reset_if_due(b)
+        if b.active and b.pct() >= budgets.WARN_AT:
+            return f"{b.who() if b.owner else 'the company'} budget is at {100 * b.pct():.0f}%"
     via = getattr(org, "claude_via", None)
     if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
         return "Claude is billed per token here" if via == "api" else "Claude isn't connected"
@@ -186,7 +193,8 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
         note = (f"Automatic recovery: not retried, because {d.why}.{ask} Send it back with {fix} "
                 f"(reassign_task {t.id} to them, or assign_task with a better brief).")
         _record(org, t, a, d, "escalate", note=d.question)
-        t.handoff_notes = f"Escalated to the leader: {d.why}.{ask}" + ("\n\n" + t.handoff_notes if t.handoff_notes else "")
+        t.handoff_notes = (f"Escalated to the leader: {d.why}." + (f" Their question:\n{quoted(d.question)}" if d.question else "")
+                           + ("\n\n" + t.handoff_notes if t.handoff_notes else ""))
         org._feed("hr", f"Auto-recovery: {a.name}'s task {t.id} \"{t.title}\" went back to "
                         f"{org.name_of(t.assigned_by)}: {d.why}.{ask}", from_id="system")
         return False, "\n" + note
@@ -197,7 +205,7 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
     action, tier, why_not = d.action, "", ""
     if action == "upgrade":
         up = stronger_tier(org.cfg, t.run_tier or a.tier, a.kind)
-        why_not = "no stronger tier is set up" if not up else claude_room(org)
+        why_not = "no stronger tier is set up" if not up else claude_room(org, a)
         if up and not why_not:
             tier = up
         elif d.kind == "too_hard" and (_FORMAT.search(result or "") or _STEPS.search(result or "")):
@@ -226,7 +234,8 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
                   "Don't answer in plain text.")
     extra = f" ({why_not}, so the same tier)" if why_not and d.action == "upgrade" else ""
     t.handoff_notes = (f"Automatic recovery, attempt {retries_used(t) + 1}: your last try failed because of {d.why}{extra}. "
-                       f"It said: {summary}\n{advice}") + ("\n\n" + t.handoff_notes if t.handoff_notes else "")
+                       f"{advice}\nWhat the last try reported:\n{quoted(summary)}") \
+        + ("\n\n" + t.handoff_notes if t.handoff_notes else "")
     _record(org, t, a, d, action, tier=tier)
     org.log(a, "system", f"FAILED {t.id} \"{t.title}\" ({d.why}): {how}.")
     org._feed("hr", f"Auto-recovery: {a.name}'s task {t.id} \"{t.title}\" failed ({d.why}); {how}{extra}.",

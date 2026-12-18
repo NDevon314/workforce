@@ -95,18 +95,19 @@ async def restart_agent(rt, args):
       ["task_id", "result"])
 @_org_err
 async def complete_task(rt, args):
-    t = rt.org.tasks.get(args["task_id"])
+    # Done checks (and recovery) first: open subtasks are only cancelled once the task has really closed. When a check
+    # sends it back, the team's work carries on.
+    t = rt.org.complete(args["task_id"], by=rt.agent.id, result=args["result"], ok=bool(args.get("success", True)))
     warn = ""
-    if t:
+    if t.status in ("done", "failed"):
         open_subs = [s for s in rt.org.tasks.values() if s.parent_task_id == t.id and s.open]
         if open_subs:
             warn = f" Warning: {len(open_subs)} subtasks were still open and have been cancelled."
             for s in open_subs:
                 rt.org.cancel_task(s.id, by="system", reason="Parent task completed")
-    t = rt.org.complete(args["task_id"], by=rt.agent.id, result=args["result"], ok=bool(args.get("success", True)))
     if t.open and args.get("success", True):   # a done check failed: it's still yours
         return f"Not done: {args['task_id']}'s done checks failed. Fix these, then complete it again.\n" + "\n".join(
-            f"- {r['label']}: {r['detail']}" for r in t.check_results if not r["ok"]) + warn
+            f"- {r['label']}: {r['detail']}" for r in t.check_results if not r["ok"])
     return f"Reported {args['task_id']} as {t.status}.{warn}"
 
 

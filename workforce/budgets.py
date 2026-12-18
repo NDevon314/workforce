@@ -206,8 +206,15 @@ def trip(b: Budget) -> None:
             org.pause(m.id, by="system", reason=f"{b.who()} reached its budget")
             paused.append(m.id)
     st["paused"] = list(dict.fromkeys([*st.get("paused", []), *paused]))
+    stopped = 0
+    for m in b.members():   # a Claude Code / CLI agent run keeps going (and spending) while paused: stop it now
+        rt = org.runtimes.get(m.id)
+        if rt and rt.paused and hasattr(rt, "hold_subprocess") and rt.hold_subprocess(f"{b.who()} reached its budget"):
+            stopped += 1
     org._feed("alert", f"BUDGET REACHED: {b.who()} has used {b.describe()}. Paused {len(paused)} "
-                       f"{'person' if len(paused) == 1 else 'people'}; their open tasks are waiting.", from_id="system")
+                       f"{'person' if len(paused) == 1 else 'people'}; their open tasks are waiting."
+                       + (f" Stopped {stopped} run(s) in progress; they wait in the queue." if stopped else ""),
+              from_id="system")
     _tell_owner(b, f"Your budget is used up ({b.describe()}). Your team is paused until the boss decides.")
     org.audit("system", "budget_stop", b.key, {"used": b.view(), "paused": paused})
     _ask(b)
@@ -313,6 +320,24 @@ def release(b: Budget) -> int:
         if rt and rt.paused:
             org.resume(aid, by="system", reason="budget raised or reset")
             n += 1
+    return n
+
+
+def owner_gone(org: "Org", owner: "Agent") -> int:
+    """A budget's owner left with no replacement to take it over: the budget ends. Release the members it paused (unless
+    another stopped budget still covers them), withdraw its open question to the boss, and clear its caps. Returns
+    how many resumed."""
+    if not owner.budget_state and not (owner.token_budget or owner.budget_cost_usd):
+        return 0
+    b = Budget(org, owner)
+    had_stop = bool(b.state.get("tripped") or b.state.get("paused") or b.state.get("qid"))
+    n = release(b)
+    owner.token_budget, owner.budget_cost_usd, owner.budget_state, owner.budget_alerted = None, None, {}, False
+    if had_stop:
+        org._feed("system", f"{owner.name}'s team budget ended with them. Resumed {n} "
+                            f"{'person' if n == 1 else 'people'} it had paused.", from_id="system")
+    org.bus.emit("settings", org.settings())
+    org._dirty = True
     return n
 
 
@@ -429,12 +454,12 @@ def briefing_line(org: "Org", a: "Agent") -> str:
 
 # ---------------------------------------------------------------- saved state
 def migrate(org: "Org") -> None:
-    """State saved before periods: an agent's token_budget was a lifetime cap on every token its team used. Keep that
-    meaning (period total, counted from what the team has used so far) and carry over whether it was alerted."""
+    """State saved before periods: an agent's token_budget was a lifetime cap on every token its team used, local ones
+    included. Budgets now count paid (Claude) tokens only, and the saved totals don't say which tokens were paid, so
+    the count starts at zero in the current period rather than at the all-time total: a team that was over its old cap
+    isn't paused on its first call after the upgrade."""
     for a in org.agents.values():
         if a.token_budget and not a.budget_state:
-            st = fresh_state("total")
-            st["tokens"] = org.subtree_tokens(a.id)
-            st["warned"] = bool(a.budget_alerted)
             a.budget_period = a.budget_period if a.budget_period in PERIODS else "total"
-            a.budget_state = st
+            a.budget_state = fresh_state(a.budget_period)
+            a.budget_alerted = False

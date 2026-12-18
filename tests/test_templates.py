@@ -34,14 +34,16 @@ def _setup_company(c):
                                   "parent_id": ceo.id, "name": "Iris"}).json()
     c.post(f"/api/agents/{w['id']}/pause")
     c.post(f"/api/agents/{w['id']}/guidance", json={"text": "Clean thick outlines, no shading."})
-    c.post(f"/api/agents/{ceo.id}/budget", json={"tokens": 250000})
+    c.post(f"/api/agents/{ceo.id}/budget", json={"tokens": 250000, "cost_usd": 12.5, "period": "week"})
+    c.post("/api/budget", json={"tokens": 900000, "cost_usd": 40, "period": "month"})
     ceo.notebook = "Plan: 3 books a month."
     ceo.tokens_in, ceo.cost_usd = 12345, 1.5            # runtime numbers: never exported
     ceo.inbox.append({"ts": 0, "kind": "system", "text": "private inbox item"})
     assert c.post("/api/routines", json={"title": "Weekly sales check", "brief": "Check Etsy sales and report.",
                                          "assignee_id": ceo.id, "schedule": "weekly mon 09:00"}).status_code == 200
     c.post("/api/lessons", json={"topic": "printing", "text": "Use 300 dpi for print files."})
-    c.post("/api/lessons", json={"topic": "etsy", "text": "Bundle three books for the best price."})
+    c.post("/api/lessons", json={"topic": "etsy", "text": "Bundle three books for the best price.",
+                                 "triggers": "etsy, bundle"})
     return org
 
 
@@ -55,7 +57,8 @@ def _export(c, cid, files=False):
 def _shape(org):
     alive = {a.id: a for a in org.agents.values() if a.alive}
     return sorted((a.name, a.title, a.kind, a.tier, a.specialty, a.guidance, a.notebook, a.role_tag, a.token_budget,
-                   alive[a.parent_id].name if a.parent_id in alive else None) for a in alive.values())
+                   a.budget_cost_usd, a.budget_period, alive[a.parent_id].name if a.parent_id in alive else None)
+                  for a in alive.values())
 
 
 def _import(c, data, name=None, multipart=True):
@@ -91,8 +94,17 @@ def test_round_trip_keeps_org_routines_and_playbook(tmp_path, monkeypatch):
         assert (dr.title, dr.brief, dr.schedule, dr.enabled) == (sr.title, sr.brief, sr.schedule, sr.enabled)
         assert dst.agents[dr.assignee_id].name == src.agents[sr.assignee_id].name
         assert dr.next_ts and dr.runs == 0
-        # Playbook.
-        assert [(l["topic"], l["text"]) for l in dst.lessons] == [(l["topic"], l["text"]) for l in src.lessons]
+        # Budgets: the caps travel, the spending doesn't.
+        ceo = next(a for a in dst.agents.values() if a.title == "CEO")
+        assert (ceo.token_budget, ceo.budget_cost_usd, ceo.budget_period) == (250000, 12.5, "week")
+        assert ceo.budget_state.get("tokens", 0) == 0
+        assert {k: dst.company_budget.get(k) for k in ("tokens", "cost_usd", "period")} == \
+            {"tokens": 900000, "cost_usd": 40.0, "period": "month"}
+        assert not (dst.company_budget.get("state") or {}).get("tokens")
+        # Playbook, with trigger words.
+        assert [(l["topic"], l["text"], l.get("triggers")) for l in dst.lessons] == \
+            [(l["topic"], l["text"], l.get("triggers")) for l in src.lessons]
+        assert dst.lessons[1]["triggers"] == ["etsy", "bundle"]
         assert "300 dpi" in (dst.root / "PLAYBOOK.md").read_text(encoding="utf-8")
         # It survives a save and reload like any business.
         dst.save_state()
@@ -212,3 +224,50 @@ def test_hand_written_template_is_made_safe(tmp_path, monkeypatch):
         assert not dst.routines, "routines for missing people or with bad schedules are dropped"
         assert [l["text"] for l in dst.lessons] == ["a lesson"]
         assert (dst.root / "ok.md").exists()
+
+
+def test_import_skips_tooling_folders_at_any_depth_and_windows_device_names(tmp_path, monkeypatch):
+    bad = ["files/.GIT/config", "files/.git./config", "files/.git /hooks/pre-commit", "files/sub/.Workforce/x",
+           "files/a/b/.git/config", "files/NUL.txt", "files/docs/con", "files/com1.log", "files/LPT9 .md",
+           "files/node_modules/x.js"]
+    company, files = tpl.open_zip(_zip({"company.json": GOOD, "files/ok.md": "hi", "files/sub/notes.md": "n",
+                                        **{n: "boom" for n in bad}}))
+    assert sorted(rel for rel, _ in files) == ["ok.md", "sub/notes.md"]
+    with _app(tmp_path, monkeypatch) as c:
+        r = _import(c, _zip({"company.json": GOOD, "files/ok.md": "hi", **{n: "boom" for n in bad}}))
+        assert r.status_code == 200, r.text
+        dst = c.app.state.companies.orgs[r.json()["id"]]
+        assert (dst.root / "ok.md").exists()
+        assert not any(p.name in ("config", "x", "pre-commit") for p in dst.root.rglob("*"))
+        assert not (dst.root / "sub").exists() and not (dst.root / "docs").exists()
+
+
+def _link_dir(link, target) -> bool:
+    """A directory link: a junction on Windows (no admin rights needed), else a symlink. False if not allowed."""
+    import os
+    import subprocess
+    if os.name == "nt":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+        return r.returncode == 0 and link.exists()
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+
+
+def test_export_never_follows_links_out_of_the_workspace(tmp_path):
+    import pytest
+    root, outside = tmp_path / "ws", tmp_path / "outside"
+    (root / "art").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "private.txt").write_text("not yours", encoding="utf-8")
+    (root / "art" / "page.svg").write_text("<svg/>", encoding="utf-8")
+    (root / "Sub").mkdir()
+    (root / "Sub" / ".GIT").mkdir()
+    (root / "Sub" / ".GIT" / "config").write_text("x", encoding="utf-8")
+    if not _link_dir(root / "linked", outside):
+        pytest.skip("can't make a directory link here")
+    keep, _ = tpl._workspace_files(root)
+    names = [rel for _, rel in keep]
+    assert names == ["art/page.svg"], names
