@@ -266,6 +266,17 @@ async def answer_question(rt, args):
     return "Answered."
 
 
+@tool("pass_question_to_boss",
+      "Hand a question someone asked YOU on to the boss, word for word, when only the boss can decide it. The boss gets it "
+      "as a card (a form, when it has numbered decisions) and the answer goes straight back to the asker. Any length: "
+      "don't rewrite, shorten or split it.",
+      {"question_id": S("Id of the question waiting for you.")}, ["question_id"])
+@_org_err
+async def pass_question_to_boss(rt, args):
+    q = rt.org.pass_to_boss(args["question_id"], by=rt.agent.id)
+    return f"The boss has {q.id} now. The answer goes straight to {rt.org.name_of(q.from_id)}; nothing more for you to do."
+
+
 @tool("report_to_boss",
       "Report to the human owner. Use for directives the boss gave YOU directly: progress, final results "
       "(close_directive=true), or a question that needs their decision (needs_reply=true). First line = the news or the "

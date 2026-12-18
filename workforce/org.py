@@ -1564,6 +1564,50 @@ class Org:
             self.log(self.agents[by], "system", f"Answered {qid}")
         return q
 
+    def pass_to_boss(self, qid: str, *, by: str) -> Question:
+        """Hand a question asked to the Chief of Staff on to the boss, word for word. It keeps its id and its asker, so
+        the boss's answer goes straight back to whoever asked. by: the Chief of Staff, or "system" (pass_overdue)."""
+        q = self.questions.get(qid)
+        if not q:
+            raise OrgError(f"No question {qid}")
+        if q.status != "open":
+            raise OrgError(f"Question {qid} is already {q.status}.")
+        if q.to_id == "human":
+            raise OrgError(f"The boss already has {qid}.")
+        if not self._is_comms(q.to_id) or by not in (q.to_id, "system"):
+            raise OrgError("Only a question asked to the Chief of Staff can be passed to the boss.")
+        comms = self.agents[q.to_id]
+        comms.inbox[:] = [ev for ev in comms.inbox if ev.get("ref") != q.id]
+        q.to_id = "human"
+        self.bus.emit("question", q.to_dict())
+        self._dirty = True
+        self.notify("human", {"kind": "question", "ref": q.id, "from": q.from_id, "images": q.images, "pairs": q.pairs,
+                              "text": f"Question {q.id} from {self.name_of(q.from_id)}: {q.text}"})
+        if by == "system":
+            self.log(comms, "system", f"Passed {q.id} to the boss: it waited here too long")
+            self.notify(comms.id, {"kind": "passed_on", "ref": q.id, "text":
+                f"Workforce passed question {q.id} (\"{q.text[:160]}\") to the boss, because it was still waiting with "
+                "you. The answer goes straight to whoever asked: don't ask the boss about it yourself."}, wake=False)
+        else:
+            self.log(comms, "system", f"Passed {q.id} to the boss")
+        self.emit_agent(comms)
+        return q
+
+    def pass_overdue(self, now: float | None = None) -> None:
+        """A question left with the Chief of Staff goes to the boss: nobody else will ever answer it, and the boss
+        can't see it there. Not when the Chief of Staff already put it to the boss in their own words."""
+        after = float(self.cfg["limits"].get("question_pass_s", 1800) or 0)
+        comms = self.comms_agent()
+        if not after or not comms:
+            return
+        now = now or time.time()
+        from .decisions import asker_gone, same_topic
+        asked = [x for x in self.questions.values() if x.from_id == comms.id and x.status != "cancelled"]
+        for q in list(self.questions.values()):
+            if q.status == "open" and q.to_id == comms.id and now - q.ts > after and not asker_gone(self, q) and \
+                    not any(x.ts >= q.ts and same_topic(q, x) for x in asked):
+                self.pass_to_boss(q.id, by="system")
+
     def open_questions_from(self, agent_id: str) -> list[Question]:
         return sorted((q for q in self.questions.values() if q.from_id == agent_id and q.status == "open"),
                       key=lambda q: q.ts)
@@ -2149,7 +2193,8 @@ class Org:
             self.check_idle_capacity(now)
             self.retry_blocked(now)
             self.resume_held(now)
-            for name, tick in (("budgets", lambda: budgets.tick(self, now)), ("wide research", self._research_tick)):
+            for name, tick in (("budgets", lambda: budgets.tick(self, now)), ("wide research", self._research_tick),
+                               ("waiting questions", lambda: self.pass_overdue(now))):
                 try:   # one failing check never stops the watchdog
                     tick()
                 except Exception as e:  # noqa: BLE001

@@ -492,7 +492,9 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    once it's fully delivered.
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
-6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear; otherwise ask the boss.
+6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear; otherwise hand
+   the question over with pass_question_to_boss. The boss can't see a question that's waiting for you, so never wait for
+   the boss to answer one.
    Don't let questions pile up: withdraw your own stale questions (withdraw_question) and use replaces when a new
    question supersedes an old one. The boss should only ever see questions that still need an answer.
 7. Watch the staff's context and runaways (CONTEXT WATCH alerts, and the context watch in your briefing). For a context
@@ -614,7 +616,10 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
                                                        4 * n, "people"))
     qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
     if qs:
-        parts.append("## Questions waiting for you\n" + "\n".join(f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+        parts.append("## Questions waiting for you (the boss has NOT seen these)\n" + "\n".join(
+            f"- {q.id} from {org.name_of(q.from_id)}, {_ago(q.ts)}: {q.text}" for q in qs) +
+            "\nFor each: answer_question, or pass_question_to_boss if only the boss can decide (unless you already asked "
+            "the boss about it yourself).")
     decided = boss_decisions(org)
     if decided:
         parts.append(decided)

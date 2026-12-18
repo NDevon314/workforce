@@ -609,7 +609,7 @@ def topic_words(text: str) -> set:
     return {w for w in re.findall(r"[^\W\d_][\w'-]{3,}", first.lower()) if w not in _STOP}
 
 
-def _same_topic(old, new) -> bool:
+def same_topic(old, new) -> bool:
     """The newer question names the older one, or their first lines share most of their words."""
     if old.id in new.text:
         return True
@@ -629,7 +629,7 @@ def replaced_by(org, q, open_qs: list, letter: bool):
     if letter:
         return None
     return next((x for x in open_qs if x.from_id == q.from_id and x.ts > q.ts and not x.gated_tool and not x.plan_for
-                 and _same_topic(q, x)), None)
+                 and same_topic(q, x)), None)
 
 
 def open_questions(org) -> list:

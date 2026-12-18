@@ -1088,6 +1088,10 @@ These work without a button.
   - A Claude call that keeps failing runs that step on the local fallback (`limits.fallback_on_error`).
 - **Questions from workers.** `ask_manager` waits up to 15 minutes (`limits.question_timeout_s`) for an answer, then the
   worker carries on with its best judgment.
+- **Questions left with the Chief of Staff.** You can't see a question a leader asked the Chief of Staff. They answer
+  it, or hand it to you word for word (`pass_question_to_boss`), and your answer goes straight to the leader who asked.
+  One left for 30 minutes (`limits.question_pass_s`, 0 = off) is passed to you by Workforce, unless the Chief of Staff
+  already asked you about it.
 - **Performance reviews.** After every 8 finished tasks (done or failed) by a leader's direct reports, the leader gets a
   scorecard: each person's tasks, success rate, times stuck and tokens per task. It comes with suggestions:
   - coach anyone failing half their tasks or more

@@ -119,3 +119,62 @@ def test_leaders_see_what_the_boss_already_decided(tmp_path):
             assert "Brand name?" not in text.split("already decided")[1].split("##")[0]   # unanswered ones aren't decisions
         await org.stop()
     run(go())
+
+
+LONG = ("29 open site decisions. Reply with codes.\n"
+        + "\n".join(f"{i}) Choice number {i} for the site: A) the first option (recommended) B) the second option" for i in range(1, 29))
+        + "\n29) Type in: legal name, contact email")
+
+
+def test_chief_of_staff_hands_a_long_question_to_the_boss_word_for_word(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        org.runtimes[zoe.id].pause()
+        org.runtimes[ceo.id].pause()
+        assert "pass_question_to_boss" not in org.runtimes[ceo.id].tools
+        q = org.ask(ceo.id, LONG)
+        assert q.to_id == zoe.id
+        text = prompts.comms_briefing(org, zoe, [])
+        assert "the boss has NOT seen these" in text and q.id in text
+        with pytest.raises(ToolError, match="Rewrite it"):      # their own words are capped: that's why it got stuck
+            await _call(org, zoe, "report_to_boss", {"message": LONG, "needs_reply": True})
+        await _call(org, zoe, "pass_question_to_boss", {"question_id": q.id})
+        assert q.to_id == "human" and q.text == LONG and q.from_id == ceo.id
+        assert not any(ev.get("ref") == q.id for ev in zoe.inbox)
+        assert any(f.kind == "question" and f.question_id == q.id for f in org.feed)
+        with pytest.raises(ToolError, match="already has"):
+            await _call(org, zoe, "pass_question_to_boss", {"question_id": q.id})
+        with pytest.raises(OrgError, match="wasn't asked to you"):
+            org.answer(q.id, by=zoe.id, answer="1A")
+        org.answer(q.id, by="human", answer="1B")
+        assert any(ev.get("ref") == q.id and ev["kind"] == "answer" for ev in ceo.inbox), "straight to the asker"
+        await org.stop()
+    run(go())
+
+
+def test_question_left_with_the_chief_of_staff_is_passed_on(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        org.runtimes[zoe.id].pause()
+        org.runtimes[ceo.id].pause()
+        lead = org.hire(kind="leader", tier="manager", title="Head of Art", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[lead.id].pause()
+        inner = org.ask(lead.id, "Matte or gloss?")             # to the CEO: the CEO's to answer, never passed on
+        late = org.ask(ceo.id, "Which currency should the shop use?")
+        asked = org.ask(ceo.id, "Ship the poster before Christmas?")
+        mine = org.ask(zoe.id, f"CEO asks ({asked.id}): ship the poster?", to_id="human")
+        now = late.ts
+        org.pass_overdue(now + 1700)
+        assert late.to_id == zoe.id, "not before 30 minutes"
+        org.answer(mine.id, by="human", answer="Yes")           # answered, and still to be relayed: not asked again
+        org.cfg["limits"]["question_pass_s"] = 0
+        org.pass_overdue(now + 9000)
+        assert late.to_id == zoe.id, "0 turns it off"
+        org.cfg["limits"]["question_pass_s"] = 1800
+        org.pass_overdue(now + 1900)
+        org.pass_overdue(now + 1900)
+        assert late.to_id == "human" and asked.to_id == zoe.id and inner.to_id == ceo.id
+        assert sum(f.kind == "question" and f.question_id == late.id for f in org.feed) == 1
+        assert sum(ev["kind"] == "passed_on" for ev in zoe.inbox) == 1
+        await org.stop()
+    run(go())
