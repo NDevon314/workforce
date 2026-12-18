@@ -334,7 +334,7 @@ async def report_to_boss(rt, args):
     about = id_list(args.get("about_question")) or [      # a question that replaces others is still about the same thing
         x for old in (rt.org.questions.get(i) for i in id_list(args.get("replaces")))
         if old and old.from_id == rt.agent.id for x in old.about]
-    reader = rt.org.report_line(rt.agent.id, args.get("directive_id"))
+    reader = rt.org.report_line(rt.agent.id, args.get("directive_id"), question=bool(args.get("needs_reply")))
     reader = reader.name if reader else "the boss"
     shown = rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"), about=about,
                                   close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),

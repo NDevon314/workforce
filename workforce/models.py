@@ -99,6 +99,7 @@ class Agent:
     progress_step: int = 0    # task_steps when progress last changed
     progress_seen: int | None = None
     restarts: int = 0         # restarted with a fresh context
+    boss_wrote_ts: float = 0.0           # when the human boss last wrote to them or answered them (Org.report_line)
     stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
     token_budget: int | None = None      # cap on tokens their whole team (them and everyone below) uses per period
     budget_cost_usd: float | None = None # optional dollar cap (only an API key costs dollars)

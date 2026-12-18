@@ -1058,6 +1058,7 @@ class Org:
             repl = self.hire(kind=a.kind, tier=new_tier or a.tier, title=a.title, specialty=a.specialty,
                              parent_id=a.parent_id, by=by, replaces=a.id, enforce=False, role_tag=a.role_tag)
             repl.notebook = a.notebook
+            repl.boss_wrote_ts = a.boss_wrote_ts
             repl.guidance = pip.strip_block(a.guidance)    # their own coaching notes, not their improvement plan
             repl.token_budget, repl.budget_cost_usd, repl.budget_period = a.token_budget, a.budget_cost_usd, a.budget_period
             repl.budget_state, repl.budget_alerted, a.budget_state = a.budget_state, a.budget_alerted, {}
@@ -1383,7 +1384,7 @@ class Org:
             self._authorize(by, a.id)
         sender = "the boss (human owner)" if by == "human" else self.name_of(by)
         if by == "human":
-            self.__dict__.setdefault("_boss_wrote", {})[a.id] = time.time()      # their reply goes to the boss (report_line)
+            a.boss_wrote_ts = time.time()      # their reply goes to the boss (report_line)
         self.notify(a.id, {"kind": "message", "from": by, "text": f"Message from {sender}: {text}"})
 
     def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None,
@@ -1529,6 +1530,8 @@ class Org:
             from . import decisions
             answer, saved = decisions.settle(self, q, answer)
         q.status, q.answer, q.answered_by = "answered", answer, by
+        if by == "human" and q.from_id in self.agents:
+            self.agents[q.from_id].boss_wrote_ts = time.time()
         self._drop_ask_back(q)
         self.bus.emit("question", q.to_dict())
         self._dirty = True
@@ -1611,6 +1614,7 @@ class Org:
         if not a:
             raise OrgError("There's nobody to explain this: whoever asked can't reply, and there's no Chief of Staff. "
                            "Answer it in your own words instead.")
+        a.boss_wrote_ts = time.time()
         if text not in q.asked_back():
             self._add_to_thread(q, "human", text, self.ASK_MAX)
             self.audit("human", "ask_back", q.id, {"asked_by": q.from_id, "question": q.text[:300], "text": text[:2000]})
@@ -1786,17 +1790,22 @@ class Org:
         ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
         return directive_id or (ds[0].id if len(ds) == 1 else None)
 
-    def report_line(self, by: str, directive_id: str | None = None) -> Agent | None:
+    def report_line(self, by: str, directive_id: str | None = None, question: bool = False) -> Agent | None:
         """Who reads this agent's report_to_boss: None = the human boss. The Chief of Staff, on a brief they wrote. A
-        manager's own boss, when the human boss gave them nothing directly (no directive, and no message in the last
-        day): what one department tells another isn't for the human boss."""
+        manager's own boss, for a report (never a question) when the human boss isn't dealing with that manager: no
+        directive or task from them, and nothing written to them in the last day. What one department tells another
+        isn't for the human boss."""
         a, comms = self.live(by), self.comms_agent()
         d = self.directives.get(self._report_directive(by, directive_id) or "")
-        if d:
-            return comms if d.origin_id and comms and comms.id != by else None
+        if d and d.origin_id and comms and comms.id != by:
+            return comms
         parent = self.agents.get(a.parent_id or "")
-        wrote = self.__dict__.get("_boss_wrote", {}).get(by, 0.0)
-        return parent if parent and parent.alive and time.time() - wrote > 86400 else None
+        if question or not parent or not parent.alive or (d and d.to_id == by):
+            return None
+        direct = (any(x.to_id == by and x.status == "open" and x.from_id == "human" for x in self.directives.values())
+                  or any(t.assignee_id == by and t.open and t.assigned_by == "human" for t in self.tasks.values())
+                  or time.time() - a.boss_wrote_ts < 86400)
+        return None if direct else parent
 
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
                        needs_reply: bool = False, images=None, pairs=None, approval: bool = False,
@@ -1813,14 +1822,11 @@ class Org:
             raise OrgError(f"No directive {directive_id}")
         directive_id = self._report_directive(by, directive_id)
         d = self.directives.get(directive_id or "")
-        comms = reader = self.report_line(by, directive_id)
-        if reader and not d:
-            if needs_reply:
-                self.ask(by, text, to_id=reader.id, images=imgs, pairs=prs, approval=approval, about=about)
-            else:
-                shown = f"\nImages attached: {', '.join(imgs)}" if imgs else ""
-                self.notify(reader.id, {"kind": "report", "from": by, "text": f"Report from {a.name} ({a.title}):\n{text}{shown}"})
-                self.log(a, "system", f"Reported to {reader.name}.")
+        comms = reader = self.report_line(by, directive_id, question=needs_reply)
+        if reader and not (d and d.origin_id):      # their own boss. Somebody else's directive isn't theirs to close
+            shown = f"\nImages attached: {', '.join(imgs)}" if imgs else ""
+            self.notify(reader.id, {"kind": "report", "from": by, "text": f"Report from {a.name} ({a.title}):\n{text}{shown}"})
+            self.log(a, "system", f"Reported to {reader.name}.")
             return imgs
         if reader:
             # The boss's Chief of Staff owns the conversation with the boss: report to them instead.

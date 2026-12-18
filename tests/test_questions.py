@@ -500,21 +500,45 @@ def test_a_managers_internal_report_goes_to_their_own_boss(tmp_path):
         org, ceo, zoe = await _quiet(tmp_path)
         lead = org.hire(kind="leader", tier="manager", title="Head of Web", specialty="", parent_id=ceo.id, by="human")
         org.runtimes[lead.id].pause()
+        say = lambda text, **kw: _call(org, lead, "report_to_boss", {"message": text, **kw})     # noqa: E731
         feed = lambda: [f.text for f in org.feed if f.from_id == lead.id and f.kind in ("report", "question")]     # noqa: E731
-        r = await _call(org, lead, "report_to_boss", {"message": "Lines 111-115 changed in the script."})
-        assert r == f"Reported to {ceo.name}." and not feed()
+        theirs = org.directive("Run the business.", to_id=ceo.id)
+        assert await say("Lines 111-115 changed.") == f"Reported to {ceo.name}." and not feed()
         assert any(ev["kind"] == "report" and "Lines 111-115" in ev["text"] for ev in ceo.inbox)
-        r = await _call(org, lead, "report_to_boss", {"message": "Use wheels or tracks?\nA) Wheels (recommended)\nB) Tracks",
-                                                       "needs_reply": True})
+        await say("Done.", directive_id=theirs.id, close_directive=True)
+        assert theirs.status == "open" and not feed(), "naming the CEO's directive doesn't reach the boss or close it"
+        # A question still goes to the human boss, and so does its rewrite.
+        r = await say("Wheels or tracks?\nA) Wheels (recommended)\nB) Tracks", needs_reply=True)
         q = org.open_questions_from(lead.id)[0]
-        assert r == f"Asked {ceo.name} ({q.id})." and q.to_id == ceo.id and not feed()
-        org.message("human", lead.id, "How is the site going?")          # the boss wrote to them: the reply goes back
-        assert await _call(org, lead, "report_to_boss", {"message": "The site is built."}) == "Reported to the boss."
-        assert feed() == ["The site is built."]
-        org.__dict__["_boss_wrote"].clear()
-        d = org.directive("Fix the header.", to_id=lead.id)              # and so does work the boss gave them directly
-        await _call(org, lead, "report_to_boss", {"message": "Header fixed.", "close_directive": True})
-        assert d.status == "closed" and feed()[-1] == "Header fixed."
+        assert r == f"Asked the boss ({q.id})." and q.to_id == "human"
+        await say("Should the toy have wheels?\nA) Yes (recommended)\nB) No", needs_reply=True, replaces=[q.id])
+        assert [x.to_id for x in org.open_questions_from(lead.id)] == ["human"]
         assert await _call(org, ceo, "report_to_boss", {"message": "All good."}) == "Reported to the boss."
+        await org.stop()
+    run(go())
+
+
+def test_a_manager_the_boss_is_dealing_with_reports_to_the_boss(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+
+        def manager(title):
+            m = org.hire(kind="leader", tier="manager", title=title, specialty="", parent_id=ceo.id, by="human")
+            org.runtimes[m.id].pause()
+            return m
+        wrote, answered, asked, busy, tasked = (manager(f"Head of {x}") for x in ("Web", "Art", "Print", "Sales", "Ads"))
+        for m in (wrote, answered, asked, busy, tasked):
+            assert org.report_line(m.id) is ceo
+        org.message("human", wrote.id, "How is the site going?")
+        org.answer(org.ask(answered.id, "Red?\nA) Yes\nB) No", to_id="human").id, by="human", answer="A, tell me when it's in")
+        org.ask_back(org.ask(asked.id, "Gloss?\nA) Yes\nB) No", to_id="human").id)
+        org.directive("Fix the header.", to_id=busy.id)
+        org.directive("Fix the footer.", to_id=busy.id)                 # two, so neither is "the" directive
+        org.assign(by="human", assignee_id=tasked.id, title="Pick a domain", instructions="Find a free one.")
+        for m in (wrote, answered, asked, busy, tasked):
+            assert org.report_line(m.id) is None, m.title
+        assert org.agents[wrote.id].to_dict()["boss_wrote_ts"] > 0, "saved, so a restart doesn't forget it"
+        _, repl = org.fire(wrote.id, by="human", reason="test", replace=True)
+        assert org.report_line(repl.id) is None, "the replacement answers the boss too"
         await org.stop()
     run(go())

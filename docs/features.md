@@ -1104,7 +1104,7 @@ These work without a button.
   question to you itself. It waits while you have the Chief of Staff's own question about it, and one you dismissed
   never comes back: the leader is told to use their judgment.
 - **Reports between departments stay inside.** A manager who has their own boss reports to them, not to you, unless you
-  gave that manager a directive or wrote to them in the last day. Their questions go the same way.
+  gave that manager a directive or a task, or wrote to them or answered them in the last day. Their questions still come to you.
 - **Performance reviews.** After every 8 finished tasks (done or failed) by a leader's direct reports, the leader gets a
   scorecard: each person's tasks, success rate, times stuck and tokens per task. It comes with suggestions:
   - coach anyone failing half their tasks or more
