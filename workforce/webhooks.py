@@ -121,7 +121,9 @@ def fire(org, r: Routine, payload: str, now: float | None = None) -> dict:
     a = routines._resolve_assignee(org, r)
     if not a:
         return {"status": 409, "ok": False, "detail": "This routine has nobody to do it."}
-    why = "" if r.hook_queue else routines._why_not(org, r, a)
+    why = routines._why_not(org, r, a)
+    if r.hook_queue and why.startswith("the last run"):
+        why = ""                          # queueing calls: an open earlier run doesn't stop this one (a pause still does)
     if why:
         routines._skip(org, r, why)
         return {"status": 200, "ok": True, "skipped": why, "task_id": None}

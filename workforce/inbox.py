@@ -309,9 +309,15 @@ def _make_tasks(org, data: dict, msgs: list) -> tuple[list, list, Exception | No
         tasks.append(t)
         done.append(uid)
     if tasks:
-        save(org, data)            # remember them before they're marked seen on the server
+        # Remember them before they're marked seen on the server. Merge into what's saved now, not the copy read
+        # before the fetch: a draft, a sent status or new settings may have been saved meanwhile.
+        fresh = load(org)
+        for k, v in data["mail"].items():
+            fresh["mail"].setdefault(k, v)
+        fresh["seen"] = list(dict.fromkeys(list(fresh["seen"]) + list(data["seen"])))
+        save(org, fresh)
         org._feed("system", f"{len(tasks)} new email{'s' if len(tasks) != 1 else ''} for {who.name}: "
-                            + "; ".join(f"\"{t.title[7:67]}\"" for t in tasks[:5]), from_id="system")
+                            + ", ".join(t.id for t in tasks[:5]), from_id="system")
     return tasks, done, err
 
 
@@ -326,7 +332,7 @@ def _task_for(org, data: dict, who, where: str, m: dict):
              "- If it needs other work, do it or pass it on as you would any task.\n"
              "- If it needs nothing (spam, a newsletter), say so in your result.\n"
              "Then finish this task with a one-line summary of the email and what you did.\n\n" + block)
-    t = org.assign(by="system", assignee_id=who.id, title=("Email: " + (m["subject"] or "(no subject)"))[:120],
+    t = org.assign(by="system", assignee_id=who.id, title=f"Email {eid}: read it and decide what it needs",
                    instructions=brief)
     data["mail"][eid] = {k: m[k] for k in ("message_id", "from", "reply_to", "subject", "date", "references")}
     data["mail"][eid].update(ts=time.time(), task_id=t.id)
@@ -381,7 +387,14 @@ def poll_once(org, now: float | None = None) -> list:
 
 
 async def poll(org, now: float | None = None) -> list:
-    """The same check, with the network parts off the event loop so the dashboard stays responsive."""
+    """The same check, with the network parts off the event loop so the dashboard stays responsive. One check at a
+    time per business: a "Check now" during the background check waits for it instead of fetching the same mail."""
+    lock = org.__dict__.setdefault("_inbox_lock", asyncio.Lock())
+    async with lock:
+        return await _poll(org, now)
+
+
+async def _poll(org, now: float | None = None) -> list:
     now = time.time() if now is None else now
     data = load(org)
     if not imap_ready(org, data) or now < float(data["status"].get("backoff_until") or 0):
@@ -478,9 +491,10 @@ def draft_verdict(answer: str) -> tuple[str, str]:
         if key == "c":
             return "stop", ""
         return "edit", "" if rest.lower().startswith(B_LABEL[:12].lower()) or rest.lower() == "edit" else rest
-    if len(a) < 40 and re.match(r"(?i)^(send|yes|approve|approved|ok|okay|go ahead)\b", a):
+    # Only a plain yes sends. "Yes, but change Friday to Monday" is an edit: it must never go out unchanged.
+    if re.fullmatch(r"(?i)(send|send it|yes|yes,? send( it)?|approve|approved|ok|okay|go ahead)[.!]*", a):
         return "send", ""
-    if len(a) < 40 and re.match(r"(?i)^(don'?t send|do not send|no\b|cancel|stop|discard)", a):
+    if re.fullmatch(r"(?i)(don'?t send( it)?|do not send( it)?|no|nope|cancel|stop|discard)[.!]*", a):
         return "stop", ""
     return "edit", a
 

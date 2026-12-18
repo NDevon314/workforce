@@ -327,7 +327,8 @@ def test_imap_poll_creates_tasks_dedupes_and_marks_seen_after(tmp_path):
         assert box.logins == [("shop@example.com", FAKE_PW)]
         assert all(m["seen"] for m in box.msgs.values())
         t = tasks[1]
-        assert t.title == "Email: Order question 2"
+        assert t.title.startswith("Email em_") and "Order question 2" not in t.title   # subject stays in the fence
+        assert "Subject: Order question 2" in t.instructions
         brief, _, data = t.instructions.partition(webhooks.UNTRUSTED_LABEL)
         assert "wire money" not in brief and "wire money" in data and "customer2@example.com" in data
         assert "[cut: the email is" in data and len(data) < 10000, "body cut to about 8 KB"
@@ -390,7 +391,7 @@ def test_a_failure_midway_keeps_earlier_tasks_and_never_duplicates(tmp_path, mon
         assert box.msgs[b"1"]["seen"] and not box.msgs[b"2"]["seen"]   # ...but message 1 has its task
         box.msgs[b"1"]["seen"] = False                         # even if the server forgets it was read
         made = inbox.poll_once(org, now=inbox.load(org)["status"]["backoff_until"] + 1)
-        assert [t.title for t in made] == ["Email: Order question 2"]
+        assert len(made) == 1 and "Subject: Order question 2" in made[0].instructions
         assert len([t for t in org.tasks.values() if t.assignee_id == w.id]) == 2
         await org.stop()
     run(go())
@@ -544,3 +545,33 @@ def test_draft_verdicts():
     assert inbox.draft_verdict(f"B: {inbox.B_LABEL}") == ("edit", "")
     assert inbox.draft_verdict("B: Thanks, Sam!") == ("edit", "Thanks, Sam!")
     assert inbox.draft_verdict("A lot of thanks, Sam!") == ("edit", "A lot of thanks, Sam!")
+
+
+def test_only_a_plain_yes_sends_a_draft():
+    from workforce.inbox import draft_verdict
+    for a in ("send", "Yes", "ok.", "Go ahead!", "A", "A) Send"):
+        assert draft_verdict(a)[0] == "send", a
+    for a in ("Yes but change Friday to Monday", "ok, drop the last line", "Send it but say Monday",
+              "Approve after fixing typo"):
+        assert draft_verdict(a) == ("edit", a), a
+    for a in ("no", "Don't send", "C"):
+        assert draft_verdict(a)[0] == "stop", a
+
+
+def test_two_polls_at_once_make_one_task_per_email(tmp_path, monkeypatch):
+    """A Check-now tap during the background check must not fetch and file the same mail twice."""
+    import asyncio
+    import time as _t
+    orig = inbox._fetch
+    monkeypatch.setattr(inbox, "_fetch", lambda cfg, pw: (_t.sleep(0.3), orig(cfg, pw))[1])
+
+    async def go():
+        org = await _org(tmp_path)
+        w = _worker(org)
+        _setup_inbox(org, w)
+        FakeIMAP.server = FakeMailbox([mail(1), mail(2)])
+        a, b = await asyncio.gather(inbox.poll(org), inbox.poll(org))
+        assert len(a) + len(b) == 2
+        assert len([x for x in org.tasks.values() if x.assignee_id == w.id]) == 2
+        await org.stop()
+    run(go())
