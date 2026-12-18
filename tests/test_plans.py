@@ -307,9 +307,14 @@ def test_work_without_the_right_directive_is_refused_while_a_plan_waits(tmp_path
         with pytest.raises(ToolError, match=f"give directive_id.*{d.id}|{d.id}.*directive_id"):
             await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Build", "instructions": "x"})
         assert not org.tasks
-        # Research with no directive is still fine; so is work for the small directive the CEO owns.
+        # Research with no directive must say which one too (so its cap and preamble apply); with it, it goes out.
+        with pytest.raises(ToolError, match="Which directive is this research for"):
+            await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Look around", "instructions": "x",
+                                                  "research_only": True})
         await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Look around", "instructions": "x",
-                                              "research_only": True})
+                                              "research_only": True, "directive_id": d.id})
+        assert [t for t in org.tasks.values() if t.title == "Look around"][0].instructions.startswith("Research only")
+        # Work for the small directive the CEO owns is fine.
         await _call(org, ceo, "assign_task", _assign(worker, other))
         # A directive that isn't the CEO's own (or behind an assignment it holds) can't carry the work either.
         sales = org.hire(kind="leader", tier=None, title="Head of Sales", specialty="", parent_id=ceo.id, by="human")

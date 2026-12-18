@@ -256,6 +256,11 @@ def start(org: "Org", leader_id: str, question: str, items, columns=None, tier: 
     cap = parallel_cap(org, tier, max_parallel, len(items))
     parent_task_id, directive_id = org.link_for(leader.id, for_task_id, directive_id)
     from . import plans
+    if not directive_id:   # like assign_task: while one of the leader's plans waits, say which directive this serves
+        waits = [x.id for x in org.directives.values() if x.to_id == leader.id and plans.waiting(org, x)]
+        if waits:
+            raise OrgError(f"Which directive is this research for? Your directive(s) {', '.join(waits)} wait on a "
+                           f"plan the boss approves, so give directive_id.")
     plan_wait = plans.waiting(org, org.directives.get(directive_id or ""))
     if plan_wait:   # the plan isn't approved yet: read-only research, few at a time, nobody hired for it
         cap = min(cap, plans.MAX_RESEARCH)

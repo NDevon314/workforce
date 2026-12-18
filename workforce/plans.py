@@ -98,12 +98,15 @@ def gate_assign(org, by: str, d, research_only: bool) -> None:
     if by in ("human", "system"):
         return
     gate(org, d, research_only)
-    if research_only:
-        return
     mine = [x for x in org.directives.values() if x.to_id == by and waiting(org, x)]
     if not mine:
         return
     ids = ", ".join(x.id for x in mine)
+    if research_only:   # research for a waiting plan must say which directive, so its cap and preamble apply
+        if d is None:
+            raise _err(f"Which directive is this research for? Your directive(s) {ids} wait on a plan the boss "
+                       f"approves, so give directive_id.")
+        return
     if d is None:
         raise _err(f"Which directive is this for? Your directive(s) {ids} wait on a plan the boss approves, so give "
                    f"directive_id. Work for them goes out only after the boss's Go; research_only=true can go now.")

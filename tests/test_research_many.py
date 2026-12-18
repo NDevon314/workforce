@@ -385,6 +385,12 @@ def test_research_while_the_plan_waits_is_read_only_capped_and_hires_no_one(tmp_
         t2 = research.start(org, ceo.id, "Q2", ITEMS[:3], directive_id=d.id)
         assert t2.fanout["sequential"] and t2.fanout["max_parallel"] == 1
         assert not [a for a in org.agents.values() if a.role_tag == "temp"]
+        # With two open directives and none named, it can't tell the waiting one apart: it asks which.
+        org.cancel_task(t2.id, by=ceo.id, reason="x")
+        await asyncio.sleep(0.05)
+        org.directive("Fix the typo.", to_id=ceo.id)
+        with pytest.raises(OrgError, match=f"Which directive is this research for.*{d.id}"):
+            research.start(org, ceo.id, "Q3", ITEMS[:3])
         await org.stop()
     run(go())
 
