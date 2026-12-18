@@ -84,6 +84,17 @@ class TierIn(BaseModel):
 class LessonIn(BaseModel):
     topic: str
     text: str
+    triggers: list[str] | str | None = None
+
+
+class TriggersIn(BaseModel):
+    triggers: list[str] | str = []
+
+
+class TaskIn(BaseModel):
+    title: str
+    instructions: str = ""
+    done_checks: list | str | None = None   # definition of done: list of checks, or one per line (donechecks.py)
 
 
 class AnswerIn(BaseModel):
@@ -390,7 +401,16 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/lessons")
     async def add_lesson(body: LessonIn):
-        return org.record_lesson("human", body.topic, body.text)
+        return org.record_lesson("human", body.topic, body.text, triggers=body.triggers)
+
+    @app.post("/api/lessons/{lesson_id}/triggers")
+    async def lesson_triggers(lesson_id: str, body: TriggersIn):
+        return guard(lambda: org.set_lesson_triggers(lesson_id, body.triggers))
+
+    @app.post("/api/agents/{agent_id}/task")
+    async def assign_task(agent_id: str, body: TaskIn):
+        return guard(lambda: org.assign(by="human", assignee_id=agent_id, title=body.title,
+                                        instructions=body.instructions or body.title, done_checks=body.done_checks)).to_dict()
 
     @app.post("/api/agents/{agent_id}/guidance")
     async def guidance(agent_id: str, body: TextIn):

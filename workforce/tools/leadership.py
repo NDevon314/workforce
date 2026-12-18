@@ -45,14 +45,21 @@ async def hire(rt, args):
       "You'll get an event when they finish.",
       {"agent_id": S("Direct report's id."), "title": S("Short task title."), "instructions": S("Full brief."),
        "for_task_id": S("Your own assignment this serves (auto-filled if you have exactly one)."),
-       "directive_id": S("The boss directive this serves (auto-filled if unambiguous).")},
+       "directive_id": S("The boss directive this serves (auto-filled if unambiguous)."),
+       "done_checks": {"type": "array", "items": {"type": "object"},
+                       "description": "Optional definition of done, checked when they finish; a failed check sends the task "
+                                      "back to them. Each item is one of: {\"exists\": \"path\"}, "
+                                      "{\"glob\": \"art/*.png\", \"min\": 18}, {\"image_min\": \"path or glob\", \"w\": 2400, \"h\": 3000}, "
+                                      "{\"pdf_pages_min\": \"path\", \"n\": 30}, {\"text_contains\": \"path\", \"text\": \"...\"}."}},
       ["agent_id", "title", "instructions"])
 @_org_err
 async def assign_task(rt, args):
     t = rt.org.assign(by=rt.agent.id, assignee_id=args["agent_id"], title=args["title"], instructions=args["instructions"],
-                      parent_task_id=args.get("for_task_id"), directive_id=args.get("directive_id"))
+                      parent_task_id=args.get("for_task_id"), directive_id=args.get("directive_id"),
+                      done_checks=args.get("done_checks"))
     who = rt.org.agents[t.assignee_id]
-    return f"Assigned task {t.id} \"{t.title}\" to {who.name}. Status: {t.status}."
+    checks = f" Done checks: {len(t.done_checks)}." if t.done_checks else ""
+    return f"Assigned task {t.id} \"{t.title}\" to {who.name}. Status: {t.status}.{checks}"
 
 
 @tool("reassign_task", "Move a task you assigned (open or failed) to another direct report. Work-so-far notes go with it.",
@@ -96,8 +103,11 @@ async def complete_task(rt, args):
             warn = f" Warning: {len(open_subs)} subtasks were still open and have been cancelled."
             for s in open_subs:
                 rt.org.cancel_task(s.id, by="system", reason="Parent task completed")
-    rt.org.complete(args["task_id"], by=rt.agent.id, result=args["result"], ok=bool(args.get("success", True)))
-    return f"Reported {args['task_id']} as {'done' if args.get('success', True) else 'failed'}.{warn}"
+    t = rt.org.complete(args["task_id"], by=rt.agent.id, result=args["result"], ok=bool(args.get("success", True)))
+    if t.open and args.get("success", True):   # a done check failed: it's still yours
+        return f"Not done: {args['task_id']}'s done checks failed. Fix these, then complete it again.\n" + "\n".join(
+            f"- {r['label']}: {r['detail']}" for r in t.check_results if not r["ok"]) + warn
+    return f"Reported {args['task_id']} as {t.status}.{warn}"
 
 
 @tool("fire",

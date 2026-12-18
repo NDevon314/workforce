@@ -23,7 +23,9 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?}` |
 | GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |
 | GET | `/api/metrics` | agent, department, directive, tier and company metrics |
-| GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text}` adds a lesson |
+| GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text, triggers?}` adds a lesson |
+| POST | `/api/lessons/{id}/triggers` | `{triggers}`: a list or "a, b" (blank removes them) |
+| POST | `/api/agents/{id}/task` | `{title, instructions, done_checks?}`: assign a task yourself; checks as a list or one per line |
 | POST | `/api/agents/{id}/guidance` | `{text}` sets coaching notes |
 | POST | `/api/agents/{id}/tier` | `{tier, reason}` changes the tier without firing |
 | GET/POST | `/api/setup/...`, `/setup` | setup: API key, machines, config editor |

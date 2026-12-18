@@ -1,0 +1,269 @@
+"""Definition-of-done checks on tasks, and keyword-triggered playbook lessons."""
+import json
+import struct
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import make_cfg, run
+
+from workforce import donechecks, prompts
+from workforce.org import Org, OrgError
+from workforce.server import create_app
+
+
+def _png(path, w, h):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x02\x00\x00\x00")
+
+
+def _check(root, c):
+    return donechecks.run_check(root, donechecks.normalize([c])[0])
+
+
+# --------------------------------------------------------------------------- each check type
+def test_exists(tmp_path):
+    assert not _check(tmp_path, {"exists": "site/index.html"})["ok"]
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site/index.html").write_text("<h1>hi</h1>")
+    r = _check(tmp_path, {"exists": "site/index.html"})
+    assert r["ok"] and r["label"] == "site/index.html exists"
+
+
+def test_glob_min(tmp_path):
+    for i in range(3):
+        _png(tmp_path / f"art/batch3/p{i}.png", 10, 10)
+    r = _check(tmp_path, {"glob": "art/batch3/*.png", "min": 4})
+    assert not r["ok"] and "3 file(s) match" in r["detail"]
+    _png(tmp_path / "art/batch3/p3.png", 10, 10)
+    assert _check(tmp_path, {"glob": "art/batch3/*.png", "min": 4})["ok"]
+
+
+def test_image_min(tmp_path):
+    _png(tmp_path / "art/a.png", 2400, 3000)
+    _png(tmp_path / "art/b.png", 1200, 3000)
+    assert _check(tmp_path, {"image_min": "art/a.png", "w": 2400, "h": 3000})["ok"]
+    r = _check(tmp_path, {"image_min": "art/*.png", "w": 2400, "h": 3000})
+    assert not r["ok"] and "art/b.png is 1200x3000" in r["detail"]
+    assert not _check(tmp_path, {"image_min": "nothing/*.png", "w": 1, "h": 1})["ok"]
+
+
+def test_image_min_without_pillow_skips_what_it_cant_measure(tmp_path, monkeypatch):
+    monkeypatch.setattr(donechecks, "have_pillow", lambda: False)
+    monkeypatch.setattr(donechecks, "image_size", donechecks._png_size)
+    (tmp_path / "art").mkdir()
+    (tmp_path / "art/a.jpg").write_bytes(b"\xff\xd8\xff\xe0 not measured")
+    r = _check(tmp_path, {"image_min": "art/*.jpg", "w": 10, "h": 10})
+    assert r["ok"] and r["skipped"] and "Pillow" in r["detail"]
+
+
+def test_pdf_pages_min(tmp_path):
+    pdf = b"%PDF-1.4\n<< /Type /Pages /Count 3 >>\n" + b"<< /Type /Page >>\n<</Type/Page>>\n<< /Type  /Page >>\n"
+    (tmp_path / "book.pdf").write_bytes(pdf)
+    assert donechecks.pdf_pages(tmp_path / "book.pdf") == 3
+    assert _check(tmp_path, {"pdf_pages_min": "book.pdf", "n": 3})["ok"]
+    r = _check(tmp_path, {"pdf_pages_min": "book.pdf", "n": 30})
+    assert not r["ok"] and r["detail"] == "3 page(s), need 30"
+    assert "does not exist" in _check(tmp_path, {"pdf_pages_min": "nope.pdf", "n": 1})["detail"]
+
+
+def test_text_contains(tmp_path):
+    (tmp_path / "README.md").write_text("# Tool\n\n## Install\npip install it\n", encoding="utf-8")
+    assert _check(tmp_path, {"text_contains": "README.md", "text": "## Install"})["ok"]
+    r = _check(tmp_path, {"text_contains": "README.md", "text": "## Usage"})
+    assert not r["ok"] and "doesn't contain" in r["detail"]
+
+
+def test_paths_stay_in_the_workspace(tmp_path):
+    with pytest.raises(donechecks.CheckError):
+        donechecks.normalize([{"exists": "../secret.txt"}])
+    with pytest.raises(donechecks.CheckError):
+        donechecks.normalize([{"exists": str(tmp_path / "x")}])
+    r = donechecks.run_check(tmp_path, {"exists": ".workforce/state.json"})
+    assert not r["ok"] and "reserved" in r["detail"]
+
+
+def test_normalize_accepts_lines_and_json(tmp_path):
+    lines = "exists site/index.html\nglob art/*.png 18\nimage_min art/*.png 2400x3000\npdf_pages_min b.pdf 30\ntext_contains R.md ## Install"
+    assert donechecks.normalize(lines) == [
+        {"exists": "site/index.html"}, {"glob": "art/*.png", "min": 18},
+        {"image_min": "art/*.png", "w": 2400, "h": 3000}, {"pdf_pages_min": "b.pdf", "n": 30},
+        {"text_contains": "R.md", "text": "## Install"}]
+    assert donechecks.normalize('[{"exists": "a.txt"}]') == [{"exists": "a.txt"}]
+    assert donechecks.normalize(None) == [] and donechecks.normalize("") == []
+    for bad in ["make it nice", [{"exists": "a", "glob": "b"}], [{"glob": "a", "min": "lots"}], [{"text_contains": "a"}]]:
+        with pytest.raises(donechecks.CheckError):
+            donechecks.normalize(bad)
+
+
+# --------------------------------------------------------------------------- the bounce and the cap
+async def _org(tmp_path, **limits):
+    cfg = make_cfg(tmp_path)
+    cfg["limits"].update(limits)
+    org = Org(cfg)
+    await org.start(load=False)
+    ceo = org.top_leaders()[0]
+    w = org.hire(kind="worker", tier="local", title="Illustrator", specialty="", parent_id=ceo.id, by="human")
+    org.pause(w.id)          # the test drives its task by hand
+    return org, ceo, w
+
+
+def test_failed_check_sends_the_task_back_then_passes(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Paint covers", instructions="18 covers",
+                       done_checks=[{"glob": "art/*.png", "min": 2}])
+        assert "Definition of done" in prompts.worker_task_message(org, w, t)
+        org.start_task(t, w)
+        org.complete(t.id, by=w.id, result="All done!", ok=True)
+        assert t.status == "queued" and t.open and t.bounces == 1 and w.queue[0] == t.id
+        assert w.tasks_done == 0 and not t.check_results[0]["ok"]
+        msg = prompts.worker_task_message(org, w, t)
+        assert "SENT BACK (1x)" in msg and "0 file(s) match art/*.png, need 2" in msg and "All done!" in msg
+        assert any("done checks failed" in e["text"] for e in ceo.inbox)
+        assert not any(e["kind"] == "task_done" for e in ceo.inbox)
+
+        _png(org.root / "art/a.png", 5, 5)
+        _png(org.root / "art/b.png", 5, 5)
+        w.queue.remove(t.id)
+        org.start_task(t, w)
+        org.complete(t.id, by=w.id, result="Really done", ok=True)
+        assert t.status == "done" and t.check_results[0]["ok"] and w.tasks_done == 1
+        await org.stop()
+    run(go())
+
+
+def test_bounces_are_capped_then_it_fails_to_the_leader(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Write README", instructions="x",
+                       done_checks="exists README.md")
+        for i in range(2):
+            org.start_task(t, w)
+            org.complete(t.id, by=w.id, result="done", ok=True)
+            assert t.status == "queued" and t.bounces == i + 1
+            w.queue.remove(t.id)
+        org.start_task(t, w)
+        org.complete(t.id, by=w.id, result="done", ok=True)
+        assert t.status == "failed" and w.tasks_failed == 1
+        assert "Definition of done not met after 2 send-back(s)" in t.result and "README.md does not exist" in t.result
+        assert any(e["kind"] == "task_failed" and "README.md does not exist" in e["text"] for e in ceo.inbox)
+        # A new assignee gets fresh tries.
+        w2 = org.hire(kind="worker", tier="local", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        org.pause(w2.id)
+        org.reassign(t.id, w2.id, by=ceo.id)
+        assert t.bounces == 0
+        await org.stop()
+    run(go())
+
+
+def test_reported_failure_and_human_close_skip_checks(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="x", instructions="x", done_checks=[{"exists": "nope.txt"}])
+        org.start_task(t, w)
+        org.complete(t.id, by=w.id, result="I couldn't do it", ok=False)
+        assert t.status == "failed" and t.bounces == 0
+        t2 = org.assign(by=ceo.id, assignee_id=w.id, title="y", instructions="y", done_checks=[{"exists": "nope.txt"}])
+        org.complete(t2.id, by="human", result="closing it myself", ok=True)
+        assert t2.status == "done"
+        with pytest.raises(OrgError, match="relative to the workspace"):
+            org.assign(by=ceo.id, assignee_id=w.id, title="z", instructions="z", done_checks=[{"exists": "../x"}])
+        await org.stop()
+    run(go())
+
+
+def test_legacy_tasks_without_checks_load(tmp_path):
+    async def go():
+        cfg = make_cfg(tmp_path)
+        org, ceo, w = await _org(tmp_path)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Old task", instructions="x")
+        await org.stop()
+        org.save_state()
+        path = org.meta / "state.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for d in data["tasks"]:
+            for k in ("done_checks", "check_results", "bounces"):
+                d.pop(k, None)
+        for l in data.get("lessons", []):
+            l.pop("triggers", None)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        org2 = Org(cfg)
+        assert org2.load_state()
+        t2 = org2.tasks[t.id]
+        assert t2.done_checks == [] and t2.check_results == [] and t2.bounces == 0
+    run(go())
+
+
+def test_human_assign_endpoint_with_checks(tmp_path):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        org = c.app.state.org
+        ceo = org.top_leaders()[0]
+        w = c.post("/api/hire", json={"kind": "worker", "title": "Tester", "parent_id": ceo.id}).json()
+        org.pause(w["id"])
+        r = c.post(f"/api/agents/{w['id']}/task", json={"title": "Make site", "instructions": "A page",
+                                                         "done_checks": "exists site/index.html\nglob site/*.css 1"})
+        assert r.status_code == 200, r.text
+        assert r.json()["done_checks"] == [{"exists": "site/index.html"}, {"glob": "site/*.css", "min": 1}]
+        bad = c.post(f"/api/agents/{w['id']}/task", json={"title": "x", "done_checks": "make it pretty"})
+        assert bad.status_code == 400
+
+
+# --------------------------------------------------------------------------- keyword-triggered lessons
+def _lessons_org(tmp_path, n=3):
+    cfg = make_cfg(tmp_path)
+    cfg["improvement"]["max_lessons_in_prompt"] = n
+    org = Org(cfg)
+    org.record_lesson("human", "general", "Name output files explicitly.")
+    org.record_lesson("human", "images", "ComfyUI needs the SDXL workflow for covers.", triggers=["comfyui", "Cover"])
+    org.record_lesson("human", "pdf", "Embed fonts when exporting a PDF.", triggers="pdf, print")
+    return org
+
+
+def test_triggered_lessons_only_when_a_trigger_appears(tmp_path):
+    org = _lessons_org(tmp_path)
+    texts = lambda ls: [l["text"] for l in ls]
+    assert org.lessons[1]["triggers"] == ["comfyui", "cover"] and org.lessons[2]["triggers"] == ["pdf", "print"]
+    # no trigger word in the task: only the untriggered lesson
+    assert texts(org.relevant_lessons("Illustrator", trigger_text="Write a blog post")) == ["Name output files explicitly."]
+    # a trigger in the task (start of a word: "covers"), and it comes first
+    got = texts(org.relevant_lessons("Illustrator", trigger_text="Paint 18 covers for batch 3"))
+    assert got == ["ComfyUI needs the SDXL workflow for covers.", "Name output files explicitly."]
+    # "printer" contains the trigger "print" at a word start, "blueprint" doesn't
+    assert "Embed fonts when exporting a PDF." in texts(org.relevant_lessons("x", trigger_text="fix the printer"))
+    assert "Embed fonts when exporting a PDF." not in texts(org.relevant_lessons("x", trigger_text="a blueprint"))
+
+
+def test_trigger_cap_and_prompts(tmp_path):
+    org = _lessons_org(tmp_path, n=2)
+    ls = org.relevant_lessons("x", trigger_text="comfyui cover for the pdf")
+    assert len(ls) == 2 and all(l.get("triggers") for l in ls), "the cap holds; triggered lessons come first"
+    # a worker's prompt matches triggers against its task; a leader's against its events
+    ceo = None
+    async def go():
+        nonlocal ceo
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="local", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        org.pause(w.id)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Export the book", instructions="Make the print PDF")
+        org.start_task(t, w)
+        assert "Embed fonts" in prompts.worker_system(org, w)
+        assert "ComfyUI needs" not in prompts.worker_system(org, w)
+        assert "ComfyUI needs" not in prompts.leader_system(org, ceo)
+        assert "ComfyUI needs" in prompts.leader_system(org, ceo, [{"kind": "task_done", "text": "Covers done in ComfyUI"}])
+        await org.stop()
+    run(go())
+
+
+def test_edit_triggers_and_playbook_api(tmp_path):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        l = c.post("/api/lessons", json={"topic": "art", "text": "Use 300 dpi.", "triggers": "print, dpi"}).json()
+        assert l["triggers"] == ["print", "dpi"]
+        l2 = c.post(f"/api/lessons/{l['id']}/triggers", json={"triggers": ["Poster"]}).json()
+        assert l2["triggers"] == ["poster"]
+        l3 = c.post(f"/api/lessons/{l['id']}/triggers", json={"triggers": ""}).json()
+        assert "triggers" not in l3
+        assert c.post("/api/lessons/ls_nope/triggers", json={"triggers": "x"}).status_code == 400
+        pb = c.get("/api/playbook").json()
+        assert any(x["id"] == l["id"] for x in pb["lessons"])

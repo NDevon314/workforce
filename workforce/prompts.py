@@ -24,8 +24,8 @@ def _guidance_block(a: "Agent") -> str:
     return f"\n## Coaching notes from your manager (follow these)\n{a.guidance}\n" if a.guidance else ""
 
 
-def _lessons_block(org: "Org", query: str) -> str:
-    ls = org.relevant_lessons(query)
+def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
+    ls = org.relevant_lessons(query, trigger_text=trigger_text)
     if not ls:
         return ""
     return "\n## Company playbook: lessons relevant to you\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls) + "\n"
@@ -57,7 +57,12 @@ TO_THE_BOSS = """## Writing to the boss (report_to_boss, questions)
   lists attached images, pass them on."""
 
 
-def leader_system(org: "Org", a: "Agent") -> str:
+def _events_text(events: list[dict] | None) -> str:
+    """A leader's new events as plain text, for matching lesson trigger words."""
+    return "\n".join(str(e.get("text", "")) for e in (events or []))[-20000:]
+
+
+def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
     h = org.cfg["hiring"]
     depth = org.depth(a)
     boss = org.agents.get(a.parent_id) if a.parent_id else None
@@ -134,6 +139,7 @@ Worker tiers:
   document twice when you could ship the work itself. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
 - Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+- When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
 - Anything the boss wants done regularly (a daily summary, a weekly check) is a routine (create_routine), not something to remember to assign.
 - Review results before passing them up. If something falls short, send it back with specific feedback (a new assign_task).
@@ -149,7 +155,7 @@ Worker tiers:
   Act on them: coach people with concrete notes (coach), move reliable people to cheaper tiers or struggling ones to
   stronger tiers (set_tier), replace persistent failures, and restructure when the org shape is the problem.
 - Record reusable lessons in the company playbook (record_lesson). Everyone reads the relevant ones before working.
-{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty)}
+{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty, _events_text(events))}
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
 {tools_note}- `coder`-type tiers are Claude Code engineers, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
@@ -290,12 +296,17 @@ Rules:
   If you can't complete the task, call finish with success=false and explain what blocked you.
 - Messages from your manager or the boss can arrive mid-task. Follow them.
 - If you learn something reusable (a pitfall, a better approach), pass it as `lesson` when you finish.
-{chr(10).join(extras)}{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty + ' ' + _current_task_text(org, a))}"""
+{chr(10).join(extras)}{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty + ' ' + _current_task_text(org, a), _task_trigger_text(org, a))}"""
 
 
 def _current_task_text(org: "Org", a: "Agent") -> str:
     t = org.tasks.get(a.current_task_id or "")
     return f"{t.title} {t.instructions[:500]}" if t else ""
+
+
+def _task_trigger_text(org: "Org", a: "Agent") -> str:
+    t = org.tasks.get(a.current_task_id or "")
+    return f"{t.title}\n{t.instructions}" if t else ""
 
 
 def worker_task_message(org: "Org", a: "Agent", t) -> str:
@@ -307,6 +318,9 @@ def worker_task_message(org: "Org", a: "Agent", t) -> str:
     if history:
         parts.append("## Your recent tasks (for context)\n" + "\n".join(
             f"- {h.title} [{h.status}]: {_clip(h.result, 300)}" for h in history))
+    if t.done_checks:
+        from .donechecks import task_note
+        parts.append(task_note(t))
     parts.append("Begin. Use tools; finish with the finish tool.")
     return "\n\n".join(parts)
 
@@ -320,11 +334,14 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     ]
     if t.handoff_notes:
         parts.append("## Handoff from the previous assignee\n" + _clip(t.handoff_notes, 4000))
+    if t.done_checks:
+        from .donechecks import task_note
+        parts.append(task_note(t))
     if notes:
         parts.append("## Messages from management\n" + "\n".join(notes))
     if a.guidance:
         parts.append("## Coaching notes from your manager\n" + a.guidance)
-    ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}")
+    ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}", trigger_text=f"{t.title}\n{t.instructions}")
     if ls:
         parts.append("## Company playbook: relevant lessons\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls))
     parts.append("Do the work, verify it (run tests if relevant), and finish with a concise summary of what you changed "
@@ -332,7 +349,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     return "\n\n".join(parts)
 
 
-def comms_system(org: "Org", a: "Agent") -> str:
+def comms_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
     ceo = sorted(org.top_leaders(), key=lambda x: x.hired_ts)
     ceo_s = f"{ceo[0].name} ({ceo[0].title}, id {ceo[0].id})" if ceo else "(no CEO yet)"
     return f"""You are {a.name}, the boss's {a.title}: the communications office between the human owner ("the boss") and the
@@ -368,7 +385,7 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 
 {TO_THE_BOSS}
-{_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief')}
+{_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief', _events_text(events))}
 Be concise. Never invent results."""
 
 
