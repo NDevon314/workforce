@@ -313,7 +313,12 @@ Nimbalyst is a desktop app for running and steering Claude Code and Codex sessio
   - move, promote
   - fire, or fire & replace with a choice of tier
 - **Tasks:** a board of unassigned, queued, in-progress, done and failed tasks. Click a task to see its brief, result and handoff notes, or cancel it.
-- **Files:** browse the workspace, with inline previews of text and images (ComfyUI output).
+- **Files:** manage the company workspace:
+  - browse folders, preview text and images (ComfyUI output)
+  - upload with the Upload button or by dropping files onto the list; download files, or any folder as a zip
+  - new folder, new file, rename, move (or drag a file onto a folder), and edit text files in place
+  - delete to *Deleted*, where items can be restored for 30 days
+  - *Show in folder* opens File Explorer at that file (on the PC running Workforce)
 - **Right panel:**
   - the directive box, with a choice of target (the CEO or a direct order to any leader)
   - questions for you, each with an answer box

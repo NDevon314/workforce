@@ -252,27 +252,142 @@ function renderTasks() {
 }
 
 // ---------------------------------------------------------------- render: files
+const isText = (f) => !/\.(png|jpe?g|webp|gif|bmp|ico|pdf|zip|gz|7z|rar|exe|dll|bin|mp3|wav|ogg|mp4|mov|webm|safetensors|ckpt|pt|onnx)$/i.test(f);
+const isImage = (f) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(f);
+const onThisPC = () => ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+const fmtSize = (n) => n == null ? "" : n > 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + " GB" : n > 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + " MB" : n > 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
+const parentOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".";
 async function renderFiles() {
   const el = $("#view-files");
   let items = [];
   try { items = await api("GET", "/api/files?path=" + encodeURIComponent(UI.filesPath)); } catch { UI.filesPath = "."; }
   const parts = UI.filesPath === "." ? [] : UI.filesPath.split("/");
   const crumb = [`<a data-dir=".">workspace</a>`].concat(parts.map((p, i) => `/ <a data-dir="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`)).join(" ");
-  let prev = `<div class="hint">Select a file to preview it. Everything your company produces lands here.</div>`;
+  let prev = `<div class="hint">Select a file to preview it. Drop files here to upload them into this folder.</div>`;
   const f = UI.filePreview;
-  if (f) {
+  if (UI.fileMode === "trash") {
+    const tr = await api("GET", "/api/files/trash").catch(() => ({ items: [] }));
+    prev = `<div class="fhead"><b>Recently deleted</b><span class="hint">kept ${tr.keep_days || 30} days</span>
+        <span class="acts"><button class="btn small danger" data-fx="empty">Empty</button><button class="btn small" data-fx="closeprev">Close</button></span></div>
+      ${tr.items.length ? tr.items.map((m) => `<div class="titem">${m.dir ? "📁" : "📄"} <span>${esc(m.path)}</span>
+        <span class="hint">${new Date(m.deleted * 1000).toLocaleString()}</span><button class="btn small" data-fx="restore" data-id="${esc(m.id)}">Restore</button></div>`).join("")
+        : `<div class="hint">Nothing here.</div>`}`;
+  } else if (f) {
     const url = "/api/file?path=" + encodeURIComponent(f);
-    if (/\.(png|jpe?g|webp|gif)$/i.test(f)) prev = `<div class="hint">${esc(f)}</div><img src="${url}&t=${Date.now()}">`;
+    const dl = "/api/file/download?path=" + encodeURIComponent(f);
+    const head = `<div class="fhead"><b title="${esc(f)}">${esc(f.split("/").pop())}</b><span class="acts">
+      <a class="btn small" href="${dl}">Download</a>
+      ${isText(f) && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="edit" data-path="${esc(f)}">Edit</button>` : ""}
+      <button class="btn small" data-fx="rename" data-path="${esc(f)}">Rename</button>
+      <button class="btn small" data-fx="move" data-path="${esc(f)}">Move</button>
+      ${onThisPC() ? `<button class="btn small" data-fx="reveal" data-path="${esc(f)}">Show in folder</button>` : ""}
+      <button class="btn small danger" data-fx="delete" data-path="${esc(f)}">Delete</button></span></div>`;
+    if (isImage(f)) prev = head + `<img src="${url}&t=${Date.now()}">`;
+    else if (!isText(f)) prev = head + `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
     else {
       const txt = await fetch(url).then((r) => r.ok ? r.text() : "(cannot read)");
-      prev = `<div class="hint" style="margin-bottom:8px">${esc(f)} · <a href="${url}" target="_blank">open raw</a></div><pre>${esc(txt.slice(0, 200000))}</pre>`;
+      prev = UI.fileMode === "edit"
+        ? head + `<textarea id="fedit" spellcheck="false">${esc(txt)}</textarea><div class="row" style="gap:8px;margin-top:8px">
+            <button class="btn primary small" data-fx="save" data-path="${esc(f)}">Save</button><button class="btn small" data-fx="canceledit">Cancel</button></div>`
+        : head + `<pre>${esc(txt.slice(0, 200000))}</pre>`;
     }
   }
-  el.innerHTML = `<div class="files"><div class="flist"><div class="crumb">${crumb} <a style="margin-left:auto" data-dir="${esc(UI.filesPath)}">↻</a></div>
-    ${items.length ? items.map((i) => `<div class="fitem" ${i.dir ? `data-dir="${esc(i.path)}"` : `data-file="${esc(i.path)}"`}>${i.dir ? "📁" : "📄"} ${esc(i.name)}
-      <span class="sz">${i.dir ? "" : (i.size > 1024 ? (i.size / 1024).toFixed(1) + " KB" : i.size + " B")}</span></div>`).join("") : `<div class="fitem">(empty)</div>`}
+  const row = (i) => `<div class="fitem" ${i.dir ? `data-dir="${esc(i.path)}"` : `data-file="${esc(i.path)}"`} draggable="true" data-drag="${esc(i.path)}">
+      <span class="fname">${i.dir ? "📁" : "📄"} ${esc(i.name)}</span><span class="sz">${i.dir ? "" : fmtSize(i.size)}</span>
+      <span class="facts">${i.dir ? `<a class="ib" title="Download as zip" href="/api/files/zip?path=${encodeURIComponent(i.path)}">⬇</a>`
+        : `<a class="ib" title="Download" href="/api/file/download?path=${encodeURIComponent(i.path)}">⬇</a>`}
+        <button class="ib" title="Rename" data-fx="rename" data-path="${esc(i.path)}">✎</button>
+        <button class="ib" title="Delete" data-fx="delete" data-path="${esc(i.path)}">✕</button></span></div>`;
+  el.innerHTML = `<div class="files"><div class="flist" id="fdrop">
+    <div class="crumb">${crumb}</div>
+    <div class="ftools">
+      <button class="btn small primary" data-fx="upload">Upload</button>
+      <button class="btn small" data-fx="mkdir">New folder</button>
+      <button class="btn small" data-fx="newfile">New file</button>
+      <a class="btn small" href="/api/files/zip?path=${encodeURIComponent(UI.filesPath)}" title="Download this folder as a zip">Zip</a>
+      <button class="btn small" data-fx="trash" title="Recently deleted">Deleted</button>
+      <button class="btn small" data-fx="refresh" title="Refresh">↻</button>
+      <input type="file" id="fupload" multiple hidden></div>
+    <div class="fup" id="fprog"></div>
+    ${UI.filesPath !== "." ? `<div class="fitem" data-dir="${esc(parentOf(UI.filesPath))}" data-dropdir="${esc(parentOf(UI.filesPath))}">⬑ ..</div>` : ""}
+    ${items.length ? items.map(row).join("") : `<div class="fitem empty">(empty folder)</div>`}
     </div><div class="fprev">${prev}</div></div>`;
 }
+function uploadOne(file, dir, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/api/files/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    x.onload = () => (x.status < 300 ? resolve(JSON.parse(x.responseText)) : reject(new Error((JSON.parse(x.responseText || "{}").detail) || x.statusText)));
+    x.onerror = () => reject(new Error("Upload failed"));
+    x.send(file);
+  });
+}
+async function uploadFiles(files) {
+  if (!files.length) return;
+  const dir = UI.filesPath, box = () => $("#fprog");
+  let done = 0;
+  for (const file of files) {
+    try {
+      await uploadOne(file, dir, (p) => { const b = box(); if (b) b.innerHTML = `Uploading ${esc(file.name)} (${done + 1} of ${files.length})<div class="bar"><i style="width:${Math.round(p * 100)}%"></i></div>`; });
+      done++;
+    } catch (e) { toast(`${file.name}: ${e.message}`, "error"); }
+  }
+  toast(`Uploaded ${done} file${done === 1 ? "" : "s"} to ${dir === "." ? "the workspace" : dir}.`, "report");
+  renderFiles();
+}
+async function fileAction(t) {
+  const fx = t.dataset.fx, path = t.dataset.path;
+  if (fx === "upload") return $("#fupload").click();
+  if (fx === "refresh") return renderFiles();
+  if (fx === "trash") { UI.fileMode = "trash"; UI.filePreview = null; return renderFiles(); }
+  if (fx === "closeprev" || fx === "canceledit") { UI.fileMode = null; return renderFiles(); }
+  if (fx === "edit") { UI.fileMode = "edit"; return renderFiles(); }
+  if (fx === "mkdir") { const name = prompt("New folder name:"); if (name) { await post("/api/files/mkdir", { dir: UI.filesPath, name }); renderFiles(); } return; }
+  if (fx === "newfile") {
+    const name = prompt("New file name (e.g. notes.md):"); if (!name) return;
+    const p = (UI.filesPath === "." ? "" : UI.filesPath + "/") + name;
+    await post("/api/files/write", { path: p, text: "", create: true }); UI.filePreview = p; UI.fileMode = "edit"; return renderFiles();
+  }
+  if (fx === "save") { await post("/api/files/write", { path, text: $("#fedit").value }); toast("Saved.", "report"); UI.fileMode = null; return renderFiles(); }
+  if (fx === "rename") {
+    const name = prompt("New name:", path.split("/").pop()); if (!name || name === path.split("/").pop()) return;
+    const r = await post("/api/files/rename", { path, new_name: name }); if (UI.filePreview === path) UI.filePreview = r.path; return renderFiles();
+  }
+  if (fx === "move") {
+    const dest = prompt("Move to which folder? (a path inside the workspace; . is the top)", parentOf(path)); if (dest == null) return;
+    const r = await post("/api/files/move", { path, dest_dir: dest.trim() || "." }); if (UI.filePreview === path) UI.filePreview = r.path; return renderFiles();
+  }
+  if (fx === "delete") {
+    if (!confirm(`Delete ${path}? You can restore it from Deleted for 30 days.`)) return;
+    await post("/api/files/delete", { path }); if (UI.filePreview === path) { UI.filePreview = null; UI.fileMode = null; } return renderFiles();
+  }
+  if (fx === "restore") { const r = await post("/api/files/restore", { id: t.dataset.id }); toast(`Restored ${r.path}.`, "report"); return renderFiles(); }
+  if (fx === "empty") { if (confirm("Permanently delete everything in Deleted?")) { await post("/api/files/empty_trash"); renderFiles(); } return; }
+  if (fx === "reveal") return post("/api/files/reveal", { path });
+}
+$("#view-files").addEventListener("click", (e) => {
+  const t = e.target.closest("[data-fx]");
+  if (t) { e.stopPropagation(); e.preventDefault(); fileAction(t).catch(() => {}); return; }
+  if (e.target.closest(".facts a")) e.stopPropagation();   // download links shouldn't also select the row
+  const f = e.target.closest("[data-file]");
+  if (f && f.dataset.file !== UI.filePreview) UI.fileMode = null;
+});
+$("#view-files").addEventListener("change", (e) => { if (e.target.id === "fupload") uploadFiles([...e.target.files]); });
+$("#view-files").addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("Files") || UI.dragging) { e.preventDefault(); const d = e.target.closest("[data-dir]"); document.querySelectorAll(".fitem.drop").forEach((x) => x !== d && x.classList.remove("drop")); if (UI.dragging && d) d.classList.add("drop"); else if (!UI.dragging) $("#fdrop")?.classList.add("dropping"); } });
+$("#view-files").addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) { $("#fdrop")?.classList.remove("dropping"); document.querySelectorAll(".fitem.drop").forEach((x) => x.classList.remove("drop")); } });
+$("#view-files").addEventListener("dragstart", (e) => { const r = e.target.closest("[data-drag]"); if (r) { UI.dragging = r.dataset.drag; e.dataTransfer.setData("text/plain", r.dataset.drag); } });
+$("#view-files").addEventListener("dragend", () => { UI.dragging = null; });
+$("#view-files").addEventListener("drop", async (e) => {
+  e.preventDefault(); $("#fdrop")?.classList.remove("dropping");
+  const d = e.target.closest("[data-dir]");
+  if (UI.dragging) {
+    const src = UI.dragging; UI.dragging = null;
+    if (d && d.dataset.dir !== src && d.dataset.dir !== parentOf(src)) { await post("/api/files/move", { path: src, dest_dir: d.dataset.dir }).catch(() => {}); renderFiles(); }
+    return;
+  }
+  uploadFiles([...e.dataTransfer.files]);
+});
 
 // ---------------------------------------------------------------- drawer
 function renderDrawer() {
@@ -479,7 +594,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.answer) { const inp = $(`input[data-q="${t.dataset.answer}"]`); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
   if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
   if (t.dataset.task) { UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task; render(); return; }
-  if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; renderFiles(); return; }
+  if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; if (UI.fileMode === "edit") UI.fileMode = null; renderFiles(); return; }
   if (t.dataset.file) { UI.filePreview = t.dataset.file; renderFiles(); return; }
 });
 document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("alumni")) UI.alumniOpen = e.target.open; }, true);
@@ -512,7 +627,7 @@ $("#newDivision").onclick = () => form({ title: "New top-level leader", submit: 
   onSubmit: (v) => post("/api/hire", { ...v, kind: "leader", parent_id: null }) });
 
 setInterval(() => { document.querySelectorAll("[data-ago]").forEach((el) => (el.textContent = ago(+el.dataset.ago))); }, 1000);
-setInterval(() => { if (UI.view === "files" && !UI.filePreview) renderFiles(); }, 5000);
+setInterval(() => { if (UI.view === "files" && !UI.filePreview && !UI.fileMode && !UI.dragging) renderFiles(); }, 5000);
 setInterval(() => { if (UI.view === "playbook") renderPlaybook(); }, 10000);
 $("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
 connect();

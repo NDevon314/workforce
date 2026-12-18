@@ -102,7 +102,8 @@ def create_app(cfg: dict) -> FastAPI:
 
     app = FastAPI(title="Workforce", lifespan=lifespan)
     app.state.org = org
-    from .setup_api import setup_router; app.include_router(setup_router(lambda: org))  # noqa: E702
+    from .setup_api import same_site, setup_router; app.include_router(setup_router(lambda: org))  # noqa: E702
+    from .files_api import files_router; app.include_router(files_router(lambda: org, same_site))  # noqa: E702
     app.state.metrics = metrics
 
     def guard(fn):
@@ -262,7 +263,7 @@ def create_app(cfg: dict) -> FastAPI:
             raise HTTPException(404)
         out = []
         for c in sorted(p.iterdir(), key=lambda c: (c.is_file(), c.name.lower())):
-            if c.name.startswith(".workforce") or c.name in (".git", "node_modules", "__pycache__"):
+            if c.name.startswith((".workforce", ".upload-", ".edit-")) or c.name in (".git", "node_modules", "__pycache__"):
                 continue
             out.append({"name": c.name, "path": str(c.relative_to(org.root)), "dir": c.is_dir(),
                         "size": c.stat().st_size if c.is_file() else None, "mtime": c.stat().st_mtime})
