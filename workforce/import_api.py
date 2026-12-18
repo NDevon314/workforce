@@ -1,18 +1,22 @@
 """Import tab API: Claude Code sessions (including Nimbalyst's) and claude.ai data exports."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
+from collections import OrderedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from . import importer as imp
+from . import nimbalyst_share as nshare
 from .files_api import free_name
 from .org import OrgError
 
 MAX_UPLOAD = 300 * 1024 ** 2
+SHARE_CACHE = 10
 
 
 class ContinueIn(BaseModel):
@@ -29,9 +33,21 @@ class ConvIn(BaseModel):
     uuid: str
 
 
+class ShareIn(BaseModel):
+    url: str = ""        # a Nimbalyst share link, with its #key=… (sent in the body so it never lands in a log)
+    share_id: str = ""   # or the id of one already previewed
+
+
+class ShareContinueIn(ShareIn):
+    note: str = ""
+    to_id: str | None = None
+
+
 class StartBusinessIn(BaseModel):
     session_id: str | None = None   # a Claude Code session
     uuid: str | None = None         # or a claude.ai conversation
+    share_url: str = ""             # or a Nimbalyst share link
+    share_id: str = ""              # (or the id of one already previewed)
     name: str = ""
     approve_first: bool = True
     note: str = ""
@@ -156,6 +172,66 @@ def import_router(get_org, same_site, companies=None) -> APIRouter:
         path = write_import("claude-ai", f"{day}-{imp.slug(c['name'])}.md", imp.conversation_markdown(c))
         return {"ok": True, "path": path}
 
+    # ------------------------------------------------------------------ Nimbalyst share links
+    # share id -> (fingerprint of the link's key, decrypted share): the last few, in memory only. A link reuses the
+    # cached copy only when its key matches; later actions may name the share id alone.
+    shares: OrderedDict[str, tuple[str, dict]] = OrderedDict()
+
+    async def share(url: str = "", share_id: str = "") -> dict:
+        try:
+            check = ""
+            if url.strip():
+                _, share_id, key = nshare.parse_share_url(url)
+                check = hashlib.sha256(key).hexdigest()
+            hit = shares.get(share_id)
+            if hit and (not check or hit[0] == check):
+                shares.move_to_end(share_id)
+                return hit[1]
+            if not url.strip():
+                raise nshare.ShareError("Paste the share link again: Workforce no longer has that share in memory.")
+            s = await nshare.fetch_share(url)
+        except nshare.ShareError as e:
+            raise HTTPException(e.status, str(e))
+        shares[s["share_id"]] = (check, s)
+        shares.move_to_end(s["share_id"])
+        while len(shares) > SHARE_CACHE:
+            shares.popitem(last=False)
+        return s
+
+    def share_info(s: dict) -> dict:
+        ev = nshare.events(s)
+        preview = [{"role": e["role"], "text": " ".join(e["text"].split())[:300]}
+                   for e in ev if e["role"] in ("user", "assistant")][:4]
+        return {"share_id": s["share_id"], "title": s["title"], "kind": s["kind"], "provider": s["provider"],
+                "message_count": nshare.message_count(s), "chars": len(s.get("text") or ""), "preview": preview}
+
+    def share_file(s: dict, org=None) -> str:
+        return write_import("nimbalyst-share", f"{s['fetched']}-{imp.slug(s['title'])}.md", nshare.share_markdown(s), org=org)
+
+    @r.post("/api/import/nimbalyst-share/preview", dependencies=guard)
+    async def share_preview(body: ShareIn):
+        return share_info(await share(body.url, body.share_id))
+
+    @r.post("/api/import/nimbalyst-share/continue", dependencies=guard)
+    async def share_continue(body: ShareContinueIn):
+        s = await share(body.url, body.share_id)
+        org = get_org()
+        path = share_file(s, org)
+        try:
+            d = org.directive(nshare.continue_directive(s, path, body.note), body.to_id or None)
+        except OrgError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True, "directive": d.to_dict(), "transcript": path}
+
+    @r.post("/api/import/nimbalyst-share/markdown", dependencies=guard)
+    async def share_save(body: ShareIn):
+        return {"ok": True, "path": share_file(await share(body.url, body.share_id))}
+
+    @r.post("/api/import/nimbalyst-share/lessons", dependencies=guard)
+    async def share_lessons(body: ShareIn):
+        s = await share(body.url, body.share_id)
+        return {"candidates": imp.lesson_candidates(nshare.events(s), imp.topic_for(None, s["title"]))}
+
     # ------------------------------------------------------------------ start a business from a session
     def free_business_name(name: str) -> str:
         from .companies import NAME_MAX
@@ -171,9 +247,15 @@ def import_router(get_org, same_site, companies=None) -> APIRouter:
         from .companies import CompanyError
         if companies is None:
             raise HTTPException(400, "Starting a business needs the business menu, which isn't available here.")
-        if bool(body.session_id) == bool(body.uuid):
-            raise HTTPException(400, "Choose one Claude Code session or one claude.ai conversation.")
-        if body.session_id:
+        picked = [bool(body.session_id), bool(body.uuid), bool(body.share_url.strip() or body.share_id.strip())]
+        if sum(picked) != 1:
+            raise HTTPException(400, "Choose one Claude Code session, one claude.ai conversation or one Nimbalyst share.")
+        if picked[2]:
+            sh = await share(body.share_url, body.share_id)
+            title, events, project, sid = sh["title"], nshare.events(sh), None, None
+            source = "Nimbalyst shared session" if sh["kind"] == "session" else "Nimbalyst shared file"
+            md = None
+        elif body.session_id:
             s = session(body.session_id)
             title, events, project, sid = s["title"], s["events"], s["project"], s["id"]
             source, folder = "Claude Code session", "claude-code"
@@ -190,7 +272,7 @@ def import_router(get_org, same_site, companies=None) -> APIRouter:
         except CompanyError as e:
             raise HTTPException(400, str(e))
         org = companies.orgs[summary["id"]]
-        path = write_import(folder, f"{day}-{imp.slug(title)}.md", md, org=org)
+        path = share_file(sh, org) if md is None else write_import(folder, f"{day}-{imp.slug(title)}.md", md, org=org)
         try:
             org.directive(imp.business_plan_directive(
                 source=source, title=title, transcript=path, events=events, cfg=org.cfg,

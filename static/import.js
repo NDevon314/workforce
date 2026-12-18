@@ -1,6 +1,8 @@
-// Import tab: bring Claude Code sessions (including Nimbalyst's) and claude.ai exports into the company.
+// Import tab: bring Claude Code sessions (including Nimbalyst's), Nimbalyst share links and claude.ai exports into the company.
 // Loaded after app.js and uses its globals ($, esc, toast, UI, coHeaders). Names here start with imp to avoid clashes.
-const IMP = { q: "", sessions: null, where: "", available: true, convs: null, open: null, lessons: {}, busy: false };
+const IMP = { q: "", sessions: null, where: "", available: true, convs: null, open: null, lessons: {}, busy: false,
+  // A pasted Nimbalyst share link holds its decryption key, so it lives only in memory here (never localStorage).
+  shareUrl: "", share: null, shareMsg: "" };
 
 async function impCall(method, url, body, raw) {
   const opts = { method, headers: { ...coHeaders() } };
@@ -30,6 +32,10 @@ async function impCall(method, url, body, raw) {
   .implessons { grid-column: 1 / -1; display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
   .implessons label { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: start; font-size: 12.5px; }
   .implessons input[type=checkbox] { width: auto; margin-top: 3px; }
+  .impshare .t { white-space: normal; }
+  .impprev { grid-column: 1 / -1; display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+  .impprev div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .impprev b { color: var(--text); font-weight: 600; }
   @media (max-width: 760px) { .improw { grid-template-columns: 1fr; } .improw .b { grid-row: auto; grid-column: 1; justify-content: flex-start; } }`;
   document.head.appendChild(st);
 })();
@@ -84,11 +90,35 @@ function impConvsHtml() {
       ${impLessonsBlock("ai:" + c.uuid)}</div>`).join("") + (IMP.convs.length > 300 ? `<div class="hint">Showing the newest 300 of ${IMP.convs.length}.</div>` : "");
 }
 
+function impShareHtml() {
+  const s = IMP.share;
+  const body = !s ? (IMP.shareMsg ? `<div class="hint">${esc(IMP.shareMsg)}</div>` : "") : `
+    <div class="improw impshare"><span class="t">${esc(s.title)}</span>
+      <span class="b">
+        <button class="btn small" data-imp="sbusiness" data-title="${esc(s.title)}" title="Create a new business from this share and have it write a business plan">Start a business</button>
+        <button class="btn small primary" data-imp="scontinue" title="Send it to the company as a directive, with the transcript copied into the workspace">Continue as a task</button>
+        <button class="btn small" data-imp="slessons">Lessons…</button>
+        <button class="btn small" data-imp="smarkdown" title="Save a readable copy under imports/nimbalyst-share">Save transcript</button></span>
+      <span class="m">${s.kind === "session" ? `Shared session · ${s.message_count} messages${s.provider ? " · " + esc(s.provider) : ""}`
+        : `Shared file · ${Math.max(1, Math.round(s.chars / 1000))}k characters`}</span>
+      ${s.preview.length ? `<div class="impprev">${s.preview.map((m) => `<div><b>${m.role === "user" ? "You" : "Claude"}:</b> ${esc(m.text)}</div>`).join("")}</div>` : ""}
+      ${impLessonsBlock("ns:" + s.share_id)}</div>`;
+  return `<section class="impsec"><h3>Nimbalyst share link</h3>
+      <p class="hint" style="margin:0">Paste a link from Nimbalyst's Share menu (it looks like https://share.nimbalyst.com/share/…#key=…).
+        The link's key stays on this computer; Workforce downloads the encrypted share from Nimbalyst and decrypts it here.</p>
+      <div class="row"><input id="impShareUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://share.nimbalyst.com/share/…#key=…" value="${esc(IMP.shareUrl)}">
+        <button class="btn small primary" data-imp="spreview">Preview</button></div>
+      ${body}</section>`;
+}
+
+const impShareBody = (extra) => ({ share_id: IMP.share ? IMP.share.share_id : "", url: IMP.shareUrl, ...extra });
+
 async function renderImport(reload = true) {
   const el = $("#view-import");
   if (reload) await impLoad();
   const keepFocus = document.activeElement && document.activeElement.id === "impSearch";
   el.innerHTML = `<div class="imp">
+    ${impShareHtml()}
     <section class="impsec"><h3>Claude Code sessions</h3>
       <p class="hint" style="margin:0">Sessions from Claude Code, including ones started in Nimbalyst, saved on the computer running Workforce.
         <b>Continue as a task</b> hands one to the company; a Claude Code worker can pick up the exact session with its history.</p>
@@ -136,6 +166,23 @@ $("#view-import").addEventListener("click", async (e) => {
     if (act === "refresh") await renderImport();
     else if (act === "upload") $("#impFile").click();
     else if (act === "business" || act === "cbusiness") impStartBusiness(act === "business" ? { session_id: id } : { uuid: id }, t.dataset.title || "");
+    else if (act === "spreview") {
+      IMP.shareUrl = ($("#impShareUrl").value || "").trim(); IMP.share = null; IMP.shareMsg = "Downloading and decrypting…";
+      await renderImport(false);
+      try { IMP.share = await impCall("POST", "/api/import/nimbalyst-share/preview", { url: IMP.shareUrl }); IMP.shareMsg = ""; }
+      catch (err) { IMP.shareMsg = err.message; }
+      await renderImport(false);
+    } else if (act === "sbusiness") impStartBusiness({ share_url: IMP.shareUrl, share_id: IMP.share.share_id }, t.dataset.title || "");
+    else if (act === "scontinue") {
+      const note = prompt("Anything to add for the company? (optional)\nFor example: finish the checkout page first.", "");
+      if (note !== null) { const r = await impCall("POST", "/api/import/nimbalyst-share/continue", impShareBody({ note })); toast(`Sent to the company, with the transcript at ${r.transcript}.`, "report"); }
+    } else if (act === "smarkdown") {
+      const r = await impCall("POST", "/api/import/nimbalyst-share/markdown", impShareBody());
+      toast(`Saved ${r.path} in the workspace.`, "report");
+    } else if (act === "slessons") {
+      IMP.lessons["ns:" + IMP.share.share_id] = (await impCall("POST", "/api/import/nimbalyst-share/lessons", impShareBody())).candidates;
+      await renderImport(false);
+    }
     else if (act === "continue") {
       const note = prompt("Anything to add for the company? (optional)\nFor example: finish the tests, then open a pull request.", "");
       if (note !== null) { await impCall("POST", "/api/import/claude-code/continue", { session_id: id, note }); toast("Sent to the company. The Chief of Staff will brief it.", "report"); }
@@ -155,6 +202,9 @@ $("#view-import").addEventListener("click", async (e) => {
   } catch { /* impCall already showed the error */ }
   finally { IMP.busy = false; t.disabled = false; }
 });
+$("#view-import").addEventListener("keydown", (e) => {
+  if (e.target.id === "impShareUrl" && e.key === "Enter") { e.preventDefault(); const b = document.querySelector('[data-imp="spreview"]'); if (b) b.click(); }
+});
 $("#view-import").addEventListener("change", async (e) => {
   if (e.target.id !== "impFile" || !e.target.files.length) return;
   const f = e.target.files[0];
@@ -166,6 +216,7 @@ $("#view-import").addEventListener("change", async (e) => {
 });
 let impTimer = null;
 $("#view-import").addEventListener("input", (e) => {
+  if (e.target.id === "impShareUrl") { IMP.shareUrl = e.target.value.trim(); return; }
   if (e.target.id !== "impSearch") return;
   IMP.q = e.target.value; clearTimeout(impTimer); impTimer = setTimeout(() => renderImport(), 300);
 });
