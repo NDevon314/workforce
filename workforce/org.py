@@ -1786,15 +1786,19 @@ class Org:
             self.bus.emit("question", q.to_dict())
 
     def _report_directive(self, by: str, directive_id: str | None) -> str | None:
-        """The directive a report is about: the one named, or the agent's only open one."""
+        """The directive a report is about: the one named, or the agent's only open one. A manager can't report on (or
+        close) somebody else's."""
+        named = self.directives.get(directive_id or "")
+        if named and named.to_id != by and self.agents[by].parent_id:
+            return None
         ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
         return directive_id or (ds[0].id if len(ds) == 1 else None)
 
     def report_line(self, by: str, directive_id: str | None = None, question: bool = False) -> Agent | None:
         """Who reads this agent's report_to_boss: None = the human boss. The Chief of Staff, on a brief they wrote. A
         manager's own boss, for a report (never a question) when the human boss isn't dealing with that manager: no
-        directive or task from them, and nothing written to them in the last day. What one department tells another
-        isn't for the human boss."""
+        directive or task from them that's open or finished in the last day, and nothing written to them in the last
+        day. What one department tells another isn't for the human boss."""
         a, comms = self.live(by), self.comms_agent()
         d = self.directives.get(self._report_directive(by, directive_id) or "")
         if d and d.origin_id and comms and comms.id != by:
@@ -1802,10 +1806,14 @@ class Org:
         parent = self.agents.get(a.parent_id or "")
         if question or not parent or not parent.alive or (d and d.to_id == by):
             return None
-        direct = (any(x.to_id == by and x.status == "open" and x.from_id == "human" for x in self.directives.values())
-                  or any(t.assignee_id == by and t.open and t.assigned_by == "human" for t in self.tasks.values())
-                  or time.time() - a.boss_wrote_ts < 86400)
-        return None if direct else parent
+        since, got = time.time() - 86400, [x for x in self.directives.values() if x.to_id == by]
+        if (a.boss_wrote_ts > since
+                or any(x.from_id == "human" and (x.status == "open" or (x.closed_ts or 0) > since) for x in got)
+                or any(t.assignee_id == by and t.assigned_by == "human" and (t.open or t.updated_ts > since)
+                       for t in self.tasks.values())):
+            return None
+        # Several briefs open and none named: the Chief of Staff wrote them, and tells the boss.
+        return comms if comms and any(x.origin_id and x.status == "open" for x in got) else parent
 
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
                        needs_reply: bool = False, images=None, pairs=None, approval: bool = False,

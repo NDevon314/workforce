@@ -542,3 +542,28 @@ def test_a_manager_the_boss_is_dealing_with_reports_to_the_boss(tmp_path):
         assert org.report_line(repl.id) is None, "the replacement answers the boss too"
         await org.stop()
     run(go())
+
+
+def test_a_correction_after_the_boss_s_job_is_done_still_reaches_the_boss(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        ink, ads, web = (org.hire(kind="leader", tier="manager", title=f"Head of {x}", specialty="", parent_id=ceo.id, by="human")
+                         for x in ("Ink", "Ads", "Web"))
+        for m in (ink, ads, web):
+            org.runtimes[m.id].pause()
+        d = org.directive("Fix the ink.", to_id=ink.id)
+        await _call(org, ink, "report_to_boss", {"message": "Fixed.", "close_directive": True})
+        assert d.status == "closed"
+        assert await _call(org, ink, "report_to_boss", {"message": "Correction: not fixed."}) == "Reported to the boss."
+        d.closed_ts -= 90000
+        assert org.report_line(ink.id) is ceo, "a day later it's internal again"
+        raw = org.directive("Sell more.", to_id=zoe.id)
+        briefs = [org.directive(x, to_id=ads.id, by=zoe.id, origin_id=raw.id) for x in ("Run ads.", "Write ads.")]
+        assert org.report_line(ads.id) is zoe, "two briefs and none named: the Chief of Staff wrote them"
+        # Another manager can't close them, by a report or with a question.
+        await _call(org, web, "report_to_boss", {"message": "Done.", "directive_id": briefs[0].id, "close_directive": True})
+        await _call(org, web, "report_to_boss", {"message": "Ok?", "directive_id": briefs[0].id, "close_directive": True,
+                                                  "needs_reply": True})
+        assert briefs[0].status == "open"
+        await org.stop()
+    run(go())
