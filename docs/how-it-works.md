@@ -477,4 +477,4 @@ note names the most urgent one (overdue first, then the soonest due). Settings: 
 A task can sit in a worker's queue for hours while the plan moves on. For example, an artist's queued "make 7 more
 pages" can become pointless once a bigger batch already drew those pages. When a task starts more than an hour after it was
 given, the worker is told so and asked to check the workspace first: if what the task asks for already exists, it
-doesn't redo it and finishes by saying where the work is. Setting: `limits.stale_task_s` (3600; 0 turns it off).
+doesn't redo it and finishes by saying where the work is. This note comes only with the first start, not after a done-check send-back, a retry or a context compaction. Setting: `limits.stale_task_s` (3600; 0 turns it off).

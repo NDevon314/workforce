@@ -159,6 +159,8 @@ class Task:
     research_only: bool = False   # read-only research given out while its directive's plan waits for the boss (plans.py)
     created_ts: float = field(default_factory=time.time)
     updated_ts: float = field(default_factory=time.time)
+    first_started_ts: float = 0.0   # when a worker first started it (0 = never)
+    stale_check: bool = False       # this start is the first, after a long wait in the queue (prompts.stale_task_note)
 
     @property
     def open(self) -> bool:

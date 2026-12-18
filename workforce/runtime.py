@@ -482,7 +482,7 @@ class WorkerRuntime(BaseRuntime):
         summary = await self._summarize(t, messages)
         t.handoff_notes = self.org.restart_handoff(a, t, reason, summary=summary)
         self.org.note_compacted(a, t, reason, before)
-        return [{"role": "user", "content": prompts.worker_task_message(self.org, a, t)}]
+        return [{"role": "user", "content": prompts.worker_task_message(self.org, a, t, first=False)}]
 
     async def _summarize(self, t: "Task", messages: list[dict]) -> str:
         """A short summary of the work so far, written by the worker's own brain, or by a free local model when the

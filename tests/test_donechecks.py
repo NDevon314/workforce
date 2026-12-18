@@ -333,11 +333,21 @@ def test_a_long_queued_task_tells_the_worker_to_check_it_isnt_already_done(tmp_p
     async def go():
         org, ceo, w = await _org(tmp_path)
         t = org.assign(by=ceo.id, assignee_id=w.id, title="Draw 7 pages", instructions="seeds 1006-1012")
-        assert "already exists" not in prompts.worker_task_message(org, w, t)     # fresh: no note
-        t.created_ts -= 2 * 3600                                                  # it waited 2 hours in the queue
-        assert "Check the workspace first" in prompts.worker_task_message(org, w, t)
-        assert "Check the workspace first" in prompts.claude_code_prompt(org, w, t, [])
-        org.cfg["limits"]["stale_task_s"] = 0                                     # 0 turns it off
+        org.start_task(t, w)                                                     # started at once: no note
         assert "Check the workspace first" not in prompts.worker_task_message(org, w, t)
+        t2 = org.assign(by=ceo.id, assignee_id=w.id, title="Draw 7 more", instructions="seeds 1013-1019")
+        t2.created_ts -= 2 * 3600                                                # it waited 2 hours in the queue
+        org.start_task(t2, w)
+        assert "Check the workspace first" in prompts.worker_task_message(org, w, t2)
+        assert "Check the workspace first" in prompts.claude_code_prompt(org, w, t2, [])
+        # Not after a context compaction mid-run, and not on a later start (a done-check send-back, a retry).
+        assert "Check the workspace first" not in prompts.worker_task_message(org, w, t2, first=False)
+        org.start_task(t2, w)
+        assert "Check the workspace first" not in prompts.worker_task_message(org, w, t2)
+        org.cfg["limits"]["stale_task_s"] = 0                                    # 0 turns it off
+        t3 = org.assign(by=ceo.id, assignee_id=w.id, title="Old", instructions="x")
+        t3.created_ts -= 9 * 3600
+        org.start_task(t3, w)
+        assert "Check the workspace first" not in prompts.worker_task_message(org, w, t3)
         await org.stop()
     run(go())

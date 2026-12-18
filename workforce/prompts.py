@@ -372,22 +372,20 @@ def _task_trigger_text(org: "Org", a: "Agent") -> str:
 
 
 def stale_task_note(org: "Org", t) -> str:
-    """A task that waited a long time in a queue may be overtaken (the work got done another way, or the plan moved
-    on): tell the worker to check before redoing it."""
-    after = float(org.cfg.get("limits", {}).get("stale_task_s", 3600) or 0)
-    age = time.time() - (t.created_ts or time.time())
-    if after <= 0 or age < after:
+    """The task waited a long time in a queue before its first start: the plan may have moved on (the work got done
+    another way), so the worker checks before redoing it. Only on that first start's opening prompt."""
+    if not getattr(t, "stale_check", False):
         return ""
-    return (f"Note: this task was given {_ago(t.created_ts)}. Things may have moved on since. Check the workspace "
-            f"first: if what it asks for already exists, don't redo it; finish and say where it is.")
+    return (f"Note: this task was given {_ago(t.created_ts)} and waited in the queue. Things may have moved on since. "
+            f"Check the workspace first: if what it asks for already exists, don't redo it; finish and say where it is.")
 
 
-def worker_task_message(org: "Org", a: "Agent", t) -> str:
+def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
     parts = [f"# Task {t.id}: {t.title}", f"Assigned by {org.name_of(t.assigned_by)}.", t.instructions]
     if t.handoff_notes:
         parts.append("## Handoff from whoever had this before you\n" + _clip(t.handoff_notes, 4000)
                      + "\nCheck the workspace for their partial work before redoing anything.")
-    if stale_task_note(org, t):
+    if first and stale_task_note(org, t):
         parts.append(stale_task_note(org, t))
     history = [org.tasks[i] for i in a.task_history[-3:] if i in org.tasks]
     if history:

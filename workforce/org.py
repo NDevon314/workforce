@@ -663,6 +663,11 @@ class Org:
     def start_task(self, t: Task, a: Agent) -> None:
         t.status = "in_progress"
         t.updated_ts = time.time()
+        first = not t.first_started_ts      # only the first start after a long wait gets "check it isn't done already"
+        if first:
+            t.first_started_ts = t.updated_ts
+        after = float(self.cfg["limits"].get("stale_task_s", 3600) or 0)
+        t.stale_check = bool(first and after > 0 and t.updated_ts - t.created_ts >= after)
         a.current_task_id = t.id
         a.progress = 0
         self._restarting.discard(a.id)
