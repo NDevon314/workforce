@@ -1077,11 +1077,11 @@ function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
   const m = $("#modal");
   m.innerHTML = `<form class="mbox"><h3>${esc(title)}</h3>${fields.map((f) => {
     if (f.type === "info") return `<div class="hint">${esc(f.text)}</div>`;
-    if (f.type === "checkbox") return `<label class="cb"><input type="checkbox" name="${f.name}" ${f.value ? "checked" : ""}> ${esc(f.label)}</label>`;
-    if (f.type === "checks") return `<label>${esc(f.label)}<div class="checks">${f.options.map((o) => `<label class="cb"><input type="checkbox" name="${f.name}" value="${esc(o.value)}"> ${esc(o.label)}</label>`).join("")}</div></label>`;
-    if (f.type === "select") return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === f.value ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
-    if (f.type === "textarea") return `<label>${esc(f.label)}<textarea name="${f.name}" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea></label>`;
-    return `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder || "")}"></label>`;
+    if (f.type === "checkbox") return `<label class="cb"><input type="checkbox" name="${esc(f.name)}" ${f.value ? "checked" : ""}> ${esc(f.label)}</label>`;
+    if (f.type === "checks") return `<label>${esc(f.label)}<div class="checks">${f.options.map((o) => `<label class="cb"><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}"> ${esc(o.label)}</label>`).join("")}</div></label>`;
+    if (f.type === "select") return `<label>${esc(f.label)}<select name="${esc(f.name)}">${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === f.value ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
+    if (f.type === "textarea") return `<label>${esc(f.label)}<textarea name="${esc(f.name)}" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea></label>`;
+    return `<label>${esc(f.label)}<input name="${esc(f.name)}" type="${esc(f.type || "text")}" value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder || "")}"></label>`;
   }).join("")}<div class="foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}">${esc(submit)}</button></div></form>`;
   m.classList.add("open");
   const fm = $("form", m);
@@ -1089,10 +1089,13 @@ function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
   fm.onsubmit = async (e) => {
     e.preventDefault();
     const v = {};
+    // Look fields up by their name attribute, not fm.elements[name]: a field called "length", "item" or "0" (a
+    // table's column) would hit the form's own properties instead.
+    const named = (n) => `[name="${CSS.escape(n)}"]`;
     fields.forEach((f) => {
-      if (f.type === "checkbox") v[f.name] = fm.elements[f.name].checked;
-      else if (f.type === "checks") v[f.name] = [...fm.querySelectorAll(`input[name="${f.name}"]:checked`)].map((i) => i.value);
-      else if (f.name) v[f.name] = fm.elements[f.name].value.trim();
+      if (f.type === "checkbox") v[f.name] = fm.querySelector(named(f.name)).checked;
+      else if (f.type === "checks") v[f.name] = [...fm.querySelectorAll(`input${named(f.name)}:checked`)].map((i) => i.value);
+      else if (f.name) v[f.name] = fm.querySelector(named(f.name)).value.trim();
     });
     try { await onSubmit(v); closeModal(); } catch {}
   };
@@ -2259,22 +2262,30 @@ function tblImport() {
     if (!text.trim()) { toast("Pick a CSV file or paste one.", "error"); return; }
     let p;
     try { p = await post("/api/tables/import/preview", { table, csv: text }); } catch { return; }
-    tblImportPreview(p);
+    tblImportPreview(p, { table, csv: text });
   };
 }
-function tblImportPreview(p) {
+function tblImportPreview(p, src) {
   const cols = p.columns || [];
   const sample = (p.sample || []).map((r) => `<tr>${cols.map((c) => `<td>${esc(tblText(c, r[c.name]))}</td>`).join("")}</tr>`).join("");
   const m = $("#modal");
   m.innerHTML = `<div class="mbox wide"><h3>Import preview: ${esc(p.table)}${p.new ? " (new table)" : ""}</h3>
     <div><b>${p.count.toLocaleString()}</b> row${p.count === 1 ? "" : "s"} ready to import${p.error_count ? ` · <span class="red">${p.error_count} with errors, skipped</span>` : ""}${p.skipped_columns.length ? ` · columns skipped: ${esc(p.skipped_columns.join(", "))}` : ""}</div>
     ${p.problem ? `<div class="red">${esc(p.problem)}</div>` : ""}
-    <div class="hint">Columns: ${cols.map((c) => esc(c.name) + " (" + esc(c.type) + (c.private ? ", private" : "") + ")").join(", ")}</div>
+    ${p.new ? `<div class="hint">A new table. Its column types are guessed from the values (phone numbers, zip codes and long ids stay text); change any of them, and the preview updates.</div>
+      <div class="timptypes">${cols.map((c) => `<label>${esc(c.name)}<select data-timptype="${esc(c.name)}">${(p.types || []).map((t) => `<option value="${esc(t)}" ${t === c.type ? "selected" : ""}>${esc(t)}${p.guessed && p.guessed[c.name] === t ? " (guessed)" : ""}</option>`).join("")}</select></label>`).join("")}</div>`
+      : `<div class="hint">Columns: ${cols.map((c) => esc(c.name) + " (" + esc(c.type) + (c.private ? ", private" : "") + ")").join(", ")}</div>`}
     ${p.errors.length ? `<details class="gnotes" open><summary>Errors</summary>${p.errors.map((x) => `<div>Line ${x.line}: ${esc(x.error)}</div>`).join("")}${p.error_count > p.errors.length ? `<div>…and ${p.error_count - p.errors.length} more</div>` : ""}</details>` : ""}
     ${sample ? `<div class="tgridwrap"><table class="tgrid"><thead><tr>${cols.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${sample}</tbody></table></div>
       ${p.count > (p.sample || []).length ? `<div class="hint">First ${(p.sample || []).length} rows shown.</div>` : ""}` : ""}
     <div class="foot"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="tblImportGo" ${p.can_import ? "" : "disabled"}>Import ${p.count.toLocaleString()} row${p.count === 1 ? "" : "s"}</button></div></div>`;
   m.classList.add("open");
+  m.querySelectorAll("[data-timptype]").forEach((sel) => sel.addEventListener("change", async () => {
+    const types = {};
+    m.querySelectorAll("[data-timptype]").forEach((s) => { types[s.dataset.timptype] = s.value; });
+    try { tblImportPreview(await post("/api/tables/import/preview", { ...src, types }), src); }
+    catch { sel.value = (cols.find((c) => c.name === sel.dataset.timptype) || {}).type || sel.value; }
+  }));
   $("#tblImportGo").onclick = async (e) => {
     e.target.disabled = true;
     try {

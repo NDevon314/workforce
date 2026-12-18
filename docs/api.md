@@ -80,7 +80,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/tables/{table}/rows` | `{fields: {column: value}}` adds a row; 400 with the reason for a bad value |
 | PATCH | `/api/tables/{table}/rows/{row_id}` · DELETE | `{fields}` changes those cells (`""` or `null` clears one); DELETE removes the row |
 | GET | `/api/tables/{table}/export.csv` | the table as CSV (formula-like text quoted with `'`) |
-| POST | `/api/tables/import/preview` | `{table, csv}`: `table` is an existing table or a new name. Returns `{token, table, new, columns, skipped_columns, count, sample, errors, error_count, problem, can_import}`; nothing changes |
+| POST | `/api/tables/import/preview` | `{table, csv, types?}`: `table` is an existing table or a new name; for a new table `types` (`{column: type}`) replaces the guessed types. Returns `{token, table, new, columns, guessed, types, skipped_columns, count, sample, errors, error_count, problem, can_import}`; nothing changes |
 | POST | `/api/tables/import/confirm` | `{token}` imports the previewed rows: `{table, added}`. 410 when the preview expired (30 minutes) or was used |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
@@ -275,7 +275,10 @@ workspace file path). A row is `{id, values, created_ts, updated_ts, created_by,
 cells that are set, numbers as numbers, dates as `YYYY-MM-DD` and yes/no as booleans.
 
 Errors: 404 for an unknown table, row or column; 400 for a bad value, a duplicate name or a cap (50 tables, 5,000 rows
-per table, 30 columns, 2,000 characters per cell). Changes arrive on `/ws` as `tables` events (`{table, rows,
+per table, 30 columns, 2,000 characters per cell); 503 when the change couldn't be saved to disk (it was undone).
+Column names can't contain `/` (it would split the URL path) or `= < > ! ~ , ; : | ( ) "`. A number cell is a JSON
+number, or a string of digits when a float would lose some (`"12345678901234567890"`). Private columns' values are
+stored in `~/.workforce/private/<business>/<slug>.json`, not in the workspace. Changes arrive on `/ws` as `tables` events (`{table, rows,
 count}`: the slug and row count only, never a value). Every change is in the audit log as `table_*` actions, with
 private values written as `(private)`.
 

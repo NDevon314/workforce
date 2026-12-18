@@ -9,12 +9,15 @@ A table is one JSON file, `.workforce/tables/<slug>.json` (kept out of state.jso
   and link (a workspace file path, checked like every agent path: inside the workspace, never .workforce).
 - a row is {id, values, created_ts, updated_ts, created_by, updated_by}; `values` holds only the cells that are set.
 
-Every write goes to a temporary file, then `os.replace`, under a per-table lock. Caps: MAX_TABLES tables, MAX_ROWS rows
-per table, MAX_CELL characters per cell.
+Every write goes to a temporary file, then `os.replace`, under a per-table lock; a change whose save fails is undone
+in memory (SaveError, a 503 from the API). Caps: MAX_TABLES tables, MAX_ROWS rows per table, MAX_CELL characters per
+cell. Numbers are stored without losing digits: an int, an exact float, or else the digits as text.
 
 Privacy: a column marked `private` (a customer's email) is masked as "(private)" in the tool output a worker gets;
-leaders see it. Private values never go into the feed, the audit log, dashboard events or company search. The boss
-sees everything in the Tables view and the CSV export.
+leaders see it. Its values are kept outside the workspace, in ~/.workforce/private/<business>/<table slug>.json (the
+table file holds "(private)" in their place), and never go into the feed, the audit log, the agents' activity logs,
+dashboard events or company search. The boss sees everything in the Tables view and the CSV export. This stops casual
+exposure, not a determined agent: anything with a shell can read whatever the Windows user can.
 
 Agents: table_list, table_query, table_add_row and table_update_row for leaders and workers (offered only once the
 business has a table, to keep small local prompts small), table_create for leaders. The boss does everything else
@@ -22,8 +25,11 @@ business has a table, to keep small local prompts small), table_create for leade
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as _dt
+import decimal
+import hashlib
 import io
 import json
 import math
@@ -63,7 +69,7 @@ MAX_PENDING = 5
 MASK = "(private)"
 DIR = "tables"
 RESERVED = {"id", "created", "updated", "created_by", "updated_by", "created_ts", "updated_ts"}
-BAD_NAME_CHARS = set('=<>!~,;:|()"')
+BAD_NAME_CHARS = set('=<>!~,;:|()"/')   # filter syntax, the column spec syntax, and / (it splits a URL path)
 TRUE = {"true", "yes", "y", "1", "x", "on", "t", "done", "checked", "✓", "✔"}
 FALSE = {"false", "no", "n", "0", "off", "f", "unchecked", "-"}
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
@@ -78,16 +84,64 @@ def _one(s, n: int) -> str:
 
 
 # ------------------------------------------------------------------ the store (one per business)
-class Store:
-    """The tables of one business, loaded from disk once and kept in memory. Changes are saved file by file."""
+class SaveError(OrgError):
+    """A table couldn't be written to disk (the change was undone). The API answers 503."""
 
-    def __init__(self, meta: Path):
+
+def private_root() -> Path:
+    """Where private column values live: outside every workspace, so a worker reading files (Claude Code's Read, a
+    shell command) doesn't find them next to the table."""
+    return Path.home() / ".workforce" / "private"
+
+
+def private_dir(org) -> Path:
+    cid = str(getattr(org, "company_id", "") or "")
+    if cid:
+        key = _slugify(cid)
+    else:   # a single business started without a company id: name it after its workspace (stable and unique)
+        root = str(Path(org.root).resolve()).lower()
+        key = f"{_slugify(Path(org.root).name)}-{hashlib.sha1(root.encode()).hexdigest()[:8]}"
+    return private_root() / key
+
+
+def _write_atomic(path: Path, text: str, what: str) -> None:
+    """The whole file to a temporary file, then os.replace over the old one (a crash never leaves half a file)."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(text, encoding="utf-8")
+        for attempt in range(5):     # Windows: a virus scanner or indexer can hold the file for a moment
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise SaveError(f"Couldn't save {what}: the file is busy. Try again.")
+                time.sleep(0.05)
+    except SaveError:
+        raise
+    except OSError as e:
+        raise SaveError(f"Couldn't save {what}: {e.strerror or e}. Check the disk, then try again.")
+
+
+class Store:
+    """The tables of one business, loaded from disk once and kept in memory. Changes are saved file by file.
+
+    Locks, always taken in this order: `lock` (creating or deleting a table), then a table's own lock (any change to
+    it, and its save). `_guard` only protects the dict of table locks and is never held while taking another."""
+
+    def __init__(self, meta: Path, private: Path | None = None):
         self.dir = Path(meta) / DIR
+        self.private = Path(private) if private else None   # None: private values stay in memory only (tests)
         self.tables: dict[str, dict] = {}            # slug -> table
-        self.lock = threading.RLock()                # creating, renaming or deleting tables
+        self.lock = threading.RLock()
+        self._guard = threading.Lock()
         self._locks: dict[str, threading.RLock] = {}
         self.pending: dict[str, dict] = {}           # CSV import previews waiting for the boss's Confirm
         self.load()
+
+    def _private_file(self, slug: str) -> Path | None:
+        return self.private / f"{slug}.json" if self.private else None
 
     def load(self) -> None:
         self.tables = {}
@@ -101,46 +155,64 @@ class Store:
             except (OSError, ValueError):
                 continue
             t = normalize(raw, p.stem) if isinstance(raw, dict) else None
-            if t and t["slug"] not in self.tables:
-                self.tables[t["slug"]] = t
+            if not t or t["slug"] in self.tables:
+                continue
+            secret = {}
+            pf = self._private_file(t["slug"])
+            if pf and pf.exists():
+                try:
+                    secret = json.loads(pf.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    secret = {}
+            hidden = {c["name"] for c in t["columns"] if c.get("private")}
+            for r in t["rows"]:
+                vals = secret.get(r["id"]) if isinstance(secret, dict) else None
+                for k in hidden:
+                    r["values"].pop(k, None)              # the placeholder (or a value saved before it was private)
+                    if isinstance(vals, dict) and vals.get(k) is not None:
+                        r["values"][k] = vals[k]
+            self.tables[t["slug"]] = t
 
     def lock_for(self, slug: str) -> threading.RLock:
-        with self.lock:
+        with self._guard:
             return self._locks.setdefault(slug, threading.RLock())
 
     def save(self, t: dict) -> None:
-        """Atomic: the whole table to a temporary file, then os.replace over the old one."""
-        self.dir.mkdir(parents=True, exist_ok=True)
-        path = self.dir / f"{t['slug']}.json"
-        tmp = self.dir / f"{t['slug']}.json.tmp"
+        """Private column values go to their own file outside the workspace (written first); the table file keeps
+        MASK in their place. Both are written atomically."""
+        hidden = {c["name"] for c in t["columns"] if c.get("private")}
+        secret, rows = {}, []
+        for r in t["rows"]:
+            vals = r["values"]
+            mine = {k: v for k, v in vals.items() if k in hidden}
+            if mine:
+                secret[r["id"]] = mine
+            rows.append({**r, "values": {k: (MASK if k in hidden else v) for k, v in vals.items()}})
         with self.lock_for(t["slug"]):
-            tmp.write_text(json.dumps(t, ensure_ascii=False, default=str), encoding="utf-8")
-            for attempt in range(5):     # Windows: a virus scanner or indexer can hold the file for a moment
-                try:
-                    os.replace(tmp, path)
-                    return
-                except PermissionError:
-                    if attempt == 4:
-                        raise _err(f"Couldn't save table {t['name']}: the file is busy. Try again.")
-                    time.sleep(0.05)
+            pf = self._private_file(t["slug"])
+            if pf and (secret or pf.exists()):
+                _write_atomic(pf, json.dumps(secret, ensure_ascii=False, default=str), f"table {t['name']}")
+            _write_atomic(self.dir / f"{t['slug']}.json", json.dumps({**t, "rows": rows}, ensure_ascii=False,
+                                                                     default=str), f"table {t['name']}")
 
     def remove_file(self, t: dict) -> None:
-        """A deleted table's file moves to tables/deleted/ (not loaded), so a mistake can be undone by hand."""
-        path = self.dir / f"{t['slug']}.json"
-        if not path.exists():
-            return
-        trash = self.dir / "deleted"
-        trash.mkdir(parents=True, exist_ok=True)
-        try:
-            os.replace(path, trash / f"{t['slug']}-{int(time.time())}.json")
-        except OSError:
-            path.unlink(missing_ok=True)
+        """A deleted table's files move to a deleted/ folder (not loaded), so a mistake can be undone by hand."""
+        stamp = int(time.time())
+        for path in (self.dir / f"{t['slug']}.json", self._private_file(t["slug"])):
+            if not path or not path.exists():
+                continue
+            trash = path.parent / "deleted"
+            try:
+                trash.mkdir(parents=True, exist_ok=True)
+                os.replace(path, trash / f"{t['slug']}-{stamp}.json")
+            except OSError:
+                path.unlink(missing_ok=True)
 
 
 def store(org) -> Store:
     st = getattr(org, "_tables", None)
     if st is None or st.dir != Path(org.meta) / DIR:
-        st = Store(org.meta)
+        st = Store(org.meta, private_dir(org))
         org._tables = st
     return st
 
@@ -167,6 +239,11 @@ def _clean_table_name(name) -> str:
     if len(n) > MAX_NAME:
         raise _err(f"Table names are at most {MAX_NAME} characters.")
     return redact(n)
+
+
+def safe_name(name) -> str:
+    """A column name with the characters names can't have turned into spaces (CSV headers, old saves)."""
+    return _one(re.sub("[" + re.escape("".join(sorted(BAD_NAME_CHARS))) + "]", " ", str(name or "")), MAX_COL_NAME)
 
 
 def _clean_col_name(name) -> str:
@@ -298,22 +375,51 @@ def get_column(t: dict, name: str) -> dict:
 
 
 # ------------------------------------------------------------------ values
+_THOUSANDS = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+SAFE_INT = 2 ** 53           # bigger whole numbers are kept as their digits (a browser would round them)
+
+
+def _not_number(v, col: str, why: str = "") -> OrgError:
+    return _err(f"{col} is a number column: '{_one(v, 60)}' isn't a number.{why}")
+
+
 def _number(v, col: str):
+    """A number, stored without losing digits: an int, a float that holds the value exactly, or else the digits as
+    text ("12345678901234567890", "0.12345678901234567891"). Commas only as thousands separators (1,234.5)."""
     if isinstance(v, bool):
         raise _err(f"{col} is a number column, not yes/no.")
-    if isinstance(v, (int, float)):
-        f = float(v)
-    else:
-        s = str(v).strip().replace(",", "").replace(" ", "")
-        s = s[1:] if s[:1] in ("$", "£", "€") else s
-        s = s[:-1] if s.endswith("%") else s
-        try:
-            f = float(s)
-        except ValueError:
-            raise _err(f"{col} is a number column: '{_one(v, 60)}' isn't a number.")
-    if not math.isfinite(f):
-        raise _err(f"{col} is a number column: '{_one(v, 60)}' isn't a number.")
-    return int(f) if f == int(f) and abs(f) < 1e15 else f
+    if isinstance(v, int):
+        return v if abs(v) < SAFE_INT else str(v)
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            raise _not_number(v, col)
+        return int(v) if v.is_integer() and abs(v) < SAFE_INT else v
+    s = str(v).strip().replace(" ", "").replace("\u00a0", "")
+    s = s[1:] if s[:1] in ("$", "£", "€") else s
+    s = s[:-1] if s.endswith("%") else s
+    if "," in s:
+        if not _THOUSANDS.fullmatch(s):
+            raise _not_number(v, col, " Use a dot for decimals (1.5); commas only between groups of three digits "
+                                      "(1,234.5).")
+        s = s.replace(",", "")
+    if "_" in s:
+        raise _not_number(v, col)
+    try:
+        d = decimal.Decimal(s)
+    except decimal.InvalidOperation:
+        raise _not_number(v, col)
+    if not d.is_finite():
+        raise _not_number(v, col)
+    if d == d.to_integral_value():
+        i = int(d)
+        return i if abs(i) < SAFE_INT else str(i)
+    f = float(d)
+    return f if decimal.Decimal(repr(f)) == d else s.lstrip("+")
+
+
+def _dec(v) -> decimal.Decimal:
+    """A stored number (int, float or digits kept as text) for comparing and sorting."""
+    return decimal.Decimal(repr(v) if isinstance(v, float) else str(v))
 
 
 def _date(v, col: str) -> str:
@@ -379,7 +485,7 @@ def text_of(v) -> str:
     if isinstance(v, bool):
         return "yes" if v else "no"
     if isinstance(v, float):
-        return f"{v:.10g}"
+        return repr(v)          # the shortest text that reads back as exactly this number
     return str(v)
 
 
@@ -419,12 +525,18 @@ def normalize(raw: dict, slug: str = "") -> dict | None:
     name = _one(raw.get("name"), MAX_NAME)
     if not name:
         return None
-    cols = []
+    cols, renamed = [], {}
     for c in raw.get("columns") or []:
         try:
             col = parse_column(c)
         except OrgError:
-            continue
+            if not isinstance(c, dict):
+                continue
+            try:     # a name saved before one of its characters was forbidden: keep the column, renamed
+                col = parse_column({**c, "name": safe_name(c.get("name"))})
+            except OrgError:
+                continue
+            renamed[str(c.get("name"))] = col["name"]
         if col["name"].lower() not in {x["name"].lower() for x in cols}:
             cols.append(col)
     names = {c["name"] for c in cols}
@@ -432,8 +544,9 @@ def normalize(raw: dict, slug: str = "") -> dict | None:
     for r in raw.get("rows") or []:
         if not isinstance(r, dict) or not isinstance(r.get("values"), dict):
             continue
+        vals = {renamed.get(k, k): v for k, v in r["values"].items()}
         rows.append({"id": str(r.get("id") or new_id("rw")),
-                     "values": {k: v for k, v in r["values"].items() if k in names and v is not None},
+                     "values": {k: v for k, v in vals.items() if k in names and v is not None},
                      "created_ts": float(r.get("created_ts") or now), "updated_ts": float(r.get("updated_ts") or now),
                      "created_by": str(r.get("created_by") or "human"), "updated_by": str(r.get("updated_by") or "human")})
     return {"id": str(raw.get("id") or new_id("tb")), "slug": _slugify(str(raw.get("slug") or slug or name)),
@@ -444,18 +557,18 @@ def normalize(raw: dict, slug: str = "") -> dict | None:
 
 # ------------------------------------------------------------------ tables
 def find(org, ref) -> dict | None:
-    """A table by slug, name or id (case-insensitive)."""
-    key = _one(ref, MAX_NAME + 10).lower()
+    """A table by name (exact first, then ignoring case), then by id or slug."""
+    raw = _one(ref, MAX_NAME + 10)
+    key = raw.lower()
     if not key:
         return None
-    st = store(org)
-    t = st.tables.get(key)
-    if t:
-        return t
-    for t in st.tables.values():
-        if key in (t["name"].lower(), t["id"].lower(), t["slug"]):
-            return t
-    return st.tables.get(_slugify(key))
+    ts = list(store(org).tables.values())
+    for test in (lambda t: t["name"] == raw, lambda t: t["name"].lower() == key,
+                 lambda t: t["id"].lower() == key, lambda t: t["slug"] == key, lambda t: t["slug"] == _slugify(key)):
+        hit = next((t for t in ts if test(t)), None)
+        if hit:
+            return hit
+    return None
 
 
 def get(org, ref) -> dict:
@@ -466,12 +579,48 @@ def get(org, ref) -> dict:
     return t
 
 
+def _named(org, name: str, other_than: dict | None = None) -> dict | None:
+    """The table with this name, ignoring case (names are unique that way)."""
+    return next((t for t in store(org).tables.values()
+                 if t is not other_than and t["name"].lower() == name.lower()), None)
+
+
+def _snapshot(t: dict) -> dict:
+    return {"meta": {k: t[k] for k in ("name", "description", "updated_ts")},
+            "columns": [{**c, "options": list(c["options"])} for c in t["columns"]], "rows": list(t["rows"]),
+            "vals": [(r, dict(r["values"]), r["updated_ts"], r["updated_by"]) for r in t["rows"]]}
+
+
+def _restore(t: dict, snap: dict) -> None:
+    t.update(snap["meta"])
+    t["columns"][:] = snap["columns"]
+    t["rows"][:] = snap["rows"]
+    for r, vals, ts, by in snap["vals"]:
+        r["values"], r["updated_ts"], r["updated_by"] = vals, ts, by
+
+
+@contextlib.contextmanager
+def _change(org, t: dict):
+    """Change a table under its lock, then save it. If anything fails (a bad value, a full disk) the table is put back
+    as it was, so memory and disk never disagree."""
+    st = store(org)
+    with st.lock_for(t["slug"]):
+        snap = _snapshot(t)
+        try:
+            yield
+            t["updated_ts"] = time.time()
+            st.save(t)
+        except BaseException:
+            _restore(t, snap)
+            raise
+
+
 def create(org, name: str, columns, by: str = "human", description: str = "") -> dict:
     name = _clean_table_name(name)
     cols = parse_columns(columns)
     st = store(org)
     with st.lock:
-        if find(org, name) and find(org, name)["name"].lower() == name.lower():
+        if _named(org, name):
             raise _err(f"There is already a table called '{name}'.")
         if len(st.tables) >= MAX_TABLES:
             raise _err(f"This business already has {MAX_TABLES} tables. Delete one first.")
@@ -482,7 +631,7 @@ def create(org, name: str, columns, by: str = "human", description: str = "") ->
         now = time.time()
         t = {"id": new_id("tb"), "slug": slug, "name": name, "description": redact(_one(description, MAX_DESC)),
              "columns": cols, "rows": [], "created_ts": now, "updated_ts": now, "by": by}
-        st.save(t)
+        st.save(t)                     # first: a table that couldn't be saved isn't added
         st.tables[slug] = t
     org.audit(by, "table_create", t["id"], {"name": name, "columns": [describe_column(c) for c in cols]})
     if by not in ("human", "system"):
@@ -494,19 +643,15 @@ def create(org, name: str, columns, by: str = "human", description: str = "") ->
 
 def update(org, ref, *, by: str = "human", name=None, description=None) -> dict:
     t = get(org, ref)
-    st = store(org)
-    with st.lock_for(t["slug"]):
-        before = {"name": t["name"], "description": t["description"]}
+    before = {"name": t["name"], "description": t["description"]}
+    with _change(org, t):
         if name is not None:
             name = _clean_table_name(name)
-            other = find(org, name)
-            if other and other is not t and other["name"].lower() == name.lower():
+            if _named(org, name, other_than=t):
                 raise _err(f"There is already a table called '{name}'.")
             t["name"] = name
         if description is not None:
             t["description"] = redact(_one(description, MAX_DESC))
-        t["updated_ts"] = time.time()
-        st.save(t)
     after = {"name": t["name"], "description": t["description"]}
     org.audit(by, "table_edit", t["id"], {"before": {k: v for k, v in before.items() if after[k] != v},
                                           "after": {k: v for k, v in after.items() if before[k] != v}})
@@ -518,24 +663,20 @@ def delete(org, ref, by: str = "human") -> None:
     t = get(org, ref)
     st = store(org)
     org.audit(by, "table_delete", t["id"], {"name": t["name"], "rows": len(t["rows"])})   # first: names the table
-    with st.lock:
-        with st.lock_for(t["slug"]):
-            st.remove_file(t)
-            st.tables.pop(t["slug"], None)
+    with st.lock, st.lock_for(t["slug"]):          # the same order as everywhere: the store, then the table
+        st.remove_file(t)
+        st.tables.pop(t["slug"], None)
     _emit(org, None, t["slug"])
 
 
 def add_column(org, ref, column, by: str = "human") -> dict:
     t = get(org, ref)
     col = parse_column(column)
-    st = store(org)
-    with st.lock_for(t["slug"]):
+    with _change(org, t):
         if len(t["columns"]) >= MAX_COLUMNS:
             raise _err(f"Table {t['name']} already has {MAX_COLUMNS} columns.")
         _no_dupes([*t["columns"], col])
         t["columns"].append(col)
-        t["updated_ts"] = time.time()
-        st.save(t)
     org.audit(by, "table_column_add", t["id"], {"table": t["name"], "column": describe_column(col)})
     _emit(org, t)
     return col
@@ -550,8 +691,7 @@ def edit_column(org, ref, column: str, *, by: str = "human", name=None, type=Non
     new = parse_column({"name": old["name"] if name is None else name, "type": old["type"] if type is None else type,
                         "options": old["options"] if options is None else options,
                         "private": old["private"] if private is None else private})
-    st = store(org)
-    with st.lock_for(t["slug"]):
+    with _change(org, t):
         _no_dupes([c for c in t["columns"] if c is not old] + [new])
         converted, bad = {}, []
         if (new["type"], new["options"]) != (old["type"], old["options"]):
@@ -569,13 +709,13 @@ def edit_column(org, ref, column: str, *, by: str = "human", name=None, type=Non
                            "Fix or clear those cells first.")
         for r in t["rows"]:
             if old["name"] in r["values"]:
-                v = r["values"].pop(old["name"])
-                v = converted.get(r["id"], v)
+                vals = dict(r["values"])
+                v = converted.get(r["id"], vals.pop(old["name"]))
+                vals.pop(old["name"], None)
                 if v is not None:
-                    r["values"][new["name"]] = v
+                    vals[new["name"]] = v
+                r["values"] = vals
         t["columns"][t["columns"].index(old)] = new
-        t["updated_ts"] = time.time()
-        st.save(t)
     org.audit(by, "table_column_edit", t["id"], {"table": t["name"], "before": describe_column(old),
                                                  "after": describe_column(new)})
     _emit(org, t)
@@ -585,13 +725,11 @@ def edit_column(org, ref, column: str, *, by: str = "human", name=None, type=Non
 def delete_column(org, ref, column: str, by: str = "human") -> None:
     t = get(org, ref)
     col = get_column(t, column)
-    st = store(org)
-    with st.lock_for(t["slug"]):
+    with _change(org, t):
         t["columns"].remove(col)
         for r in t["rows"]:
-            r["values"].pop(col["name"], None)
-        t["updated_ts"] = time.time()
-        st.save(t)
+            if col["name"] in r["values"]:
+                r["values"] = {k: v for k, v in r["values"].items() if k != col["name"]}
     org.audit(by, "table_column_delete", t["id"], {"table": t["name"], "column": describe_column(col)})
     _emit(org, t)
 
@@ -645,20 +783,13 @@ def get_row(t: dict, row_id) -> dict:
 def add_row(org, ref, fields, by: str = "human") -> dict:
     t = get(org, ref)
     values = _clean_values(org, t, fields)
-    st = store(org)
-    with st.lock_for(t["slug"]):
+    with _change(org, t):
         if len(t["rows"]) >= MAX_ROWS:
             raise _err(f"Table {t['name']} is full ({MAX_ROWS:,} rows). Delete old rows or start another table.")
         now = time.time()
         r = {"id": new_id("rw"), "values": {k: v for k, v in values.items() if v is not None}, "created_ts": now,
              "updated_ts": now, "created_by": by, "updated_by": by}
         t["rows"].append(r)
-        t["updated_ts"] = now
-        try:
-            st.save(t)
-        except Exception:
-            t["rows"].remove(r)
-            raise
     org.audit(by, "table_row_add", t["id"], {"table": t["name"], "row": r["id"], "label": row_label(t, r),
                                              "fields": masked(t, r["values"])})
     _emit(org, t)
@@ -667,19 +798,19 @@ def add_row(org, ref, fields, by: str = "human") -> dict:
 
 def update_row(org, ref, row_id, fields, by: str = "human") -> dict:
     t = get(org, ref)
-    st = store(org)
-    with st.lock_for(t["slug"]):
+    with _change(org, t):
         r = get_row(t, row_id)
         values = _clean_values(org, t, fields)
         before = {k: r["values"].get(k) for k in values}
+        vals = dict(r["values"])
         for k, v in values.items():
             if v is None:
-                r["values"].pop(k, None)
+                vals.pop(k, None)
             else:
-                r["values"][k] = v
-        r["updated_ts"] = t["updated_ts"] = time.time()
+                vals[k] = v
+        r["values"] = vals
+        r["updated_ts"] = time.time()
         r["updated_by"] = by
-        st.save(t)
     changed = {k for k in values if before[k] != values[k]}
     org.audit(by, "table_row_edit", t["id"], {"table": t["name"], "row": r["id"], "label": row_label(t, r),
                                               "before": masked(t, {k: before[k] for k in changed}),
@@ -690,12 +821,9 @@ def update_row(org, ref, row_id, fields, by: str = "human") -> dict:
 
 def delete_row(org, ref, row_id, by: str = "human") -> None:
     t = get(org, ref)
-    st = store(org)
-    with st.lock_for(t["slug"]):
+    with _change(org, t):
         r = get_row(t, row_id)
         t["rows"].remove(r)
-        t["updated_ts"] = time.time()
-        st.save(t)
     org.audit(by, "table_row_delete", t["id"], {"table": t["name"], "row": r["id"], "label": row_label(t, r)})
     _emit(org, t)
 
@@ -705,12 +833,48 @@ OPS = ("!=", ">=", "<=", "=", ">", "<", "~")
 _COND = re.compile(r"^\s*(.+?)\s*(!=|>=|<=|==|=|>|<|~)\s*(.*?)\s*$", re.S)
 
 
+def split_where(s: str) -> list[str]:
+    """Conditions separated by ',', ';' or ' and ', except inside a quoted value (customer="Smith, Jones") and a
+    thousands comma in a number (price>1,000)."""
+    parts, cur, quote, i = [], [], "", 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            cur.append(ch)
+            quote = "" if ch == quote else quote
+            i += 1
+            continue
+        before = "".join(cur).rstrip()
+        if ch in "\"'" and before[-1:] in ("=", "<", ">", "~"):    # a value that starts with a quote
+            quote = ch
+        elif ch in ",;" and not (ch == "," and before[-1:].isdigit() and before == "".join(cur)
+                                 and re.match(r"\d{3}(?!\d)", s[i + 1:])):
+            parts.append("".join(cur))
+            cur, i = [], i + 1
+            continue
+        else:
+            m = re.match(r"\s+and\s+", s[i:], re.I)
+            if m and before:
+                parts.append("".join(cur))
+                cur, i = [], i + m.end()
+                continue
+        cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _unquote_value(v: str) -> str:
+    v = v.strip()
+    return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'" else v
+
+
 def parse_where(t: dict, where, reveal: bool = True) -> list[tuple]:
     """'status=open, price>100, due<2026-12-31, name~smith' -> [(column or None for id, op, target)]. Conditions are
-    separated by commas, ';' or ' and '; all must hold."""
+    separated by commas, ';' or ' and '; all must hold. Quote a value that has a comma: customer="Smith, Jones"."""
     if not where:
         return []
-    parts = where if isinstance(where, (list, tuple)) else re.split(r"\s*[,;]\s*|\s+and\s+", str(where), flags=re.I)
+    parts = where if isinstance(where, (list, tuple)) else split_where(str(where))
     out = []
     for p in parts:
         p = str(p).strip()
@@ -720,7 +884,7 @@ def parse_where(t: dict, where, reveal: bool = True) -> list[tuple]:
         if not m:
             raise _err(f"Can't read the filter '{_one(p, 60)}'. Write it like status=open, price>100, "
                        "due<2026-12-31 or name~smith (contains). Operators: = != > >= < <= ~")
-        name, op, raw = m.group(1), m.group(2), m.group(3).strip().strip("'\"")
+        name, op, raw = m.group(1), m.group(2), _unquote_value(m.group(3))
         op = "=" if op == "==" else op
         if name.strip().lower() == "id":
             out.append((None, op, raw))
@@ -755,7 +919,12 @@ def _matches(row: dict, cond: tuple) -> bool:
         return op == "!="
     if op == "~":
         return str(target).lower() in text_of(v).lower()
-    if col is not None and col["type"] in ("number", "date", "bool"):
+    if col is not None and col["type"] == "number":
+        try:
+            return _cmp(op, _dec(v), _dec(target))
+        except (TypeError, decimal.InvalidOperation):
+            return False
+    if col is not None and col["type"] in ("date", "bool"):
         try:
             return _cmp(op, v, target)
         except TypeError:
@@ -766,6 +935,11 @@ def _matches(row: dict, cond: tuple) -> bool:
 def _sort_key(col: dict, v):
     if col["type"] in ("text", "choice", "link"):
         return str(v).lower()
+    if col["type"] == "number":
+        try:
+            return _dec(v)
+        except decimal.InvalidOperation:
+            return decimal.Decimal(0)
     return v
 
 
@@ -874,6 +1048,25 @@ def summary(t: dict) -> dict:
             "updated_ts": t["updated_ts"], "by": t["by"]}
 
 
+def log_args(org, name: str, args: dict) -> dict:
+    """A table tool's arguments as they go into the agent's activity log (shown live, saved in state.json, quoted in
+    handoff notes): the values of private columns are replaced by (private)."""
+    if name not in ("table_add_row", "table_update_row") or not isinstance(args, dict):
+        return args
+    t = find(org, args.get("table"))
+    if not t:
+        return args
+    try:
+        fields = parse_fields(args.get("fields"))
+    except OrgError:
+        return {**args, "fields": "(not shown)"}
+    out = {}
+    for k, v in fields.items():
+        col = next((c for c in t["columns"] if c["name"].lower() == _one(k, MAX_COL_NAME + 10).lower()), None)
+        out[k] = MASK if col and col.get("private") and v not in (None, "") else v
+    return {**args, "fields": out}
+
+
 # ------------------------------------------------------------------ search
 def search_items(org):
     """(table, row, title, body) for company search: private columns are left out of both."""
@@ -916,6 +1109,15 @@ def _unquote(s: str) -> str:
     return s[1:] if s[:1] == "'" and s[1:2] in FORMULA_START else s
 
 
+def _plain_number(v: str) -> bool:
+    """Text that reads back the same as a number: no leading + or 0 (a phone number, a zip code like 007) and at most
+    15 digits (an order or card number). Anything else stays text when a CSV's types are guessed."""
+    s = v.strip()
+    if s[:1] == "+" or re.match(r"-?0\d", s):
+        return False
+    return len(re.sub(r"\D", "", s.split("e")[0].split("E")[0])) <= 15
+
+
 def _infer_type(values: list[str]) -> str:
     vals = [v for v in values if v.strip()]
     if not vals:
@@ -928,7 +1130,7 @@ def _infer_type(values: list[str]) -> str:
             except OrgError:
                 return False
         return True
-    if all(not re.fullmatch(r"0\d+", v.strip()) for v in vals) and all_ok(_number):   # 007 stays text (zip codes)
+    if all(_plain_number(v) for v in vals) and all_ok(_number):
         return "number"
     if all(re.match(r"\d{4}-\d\d-\d\d", v.strip()) for v in vals) and all_ok(_date):
         return "date"
@@ -937,9 +1139,27 @@ def _infer_type(values: list[str]) -> str:
     return "text"
 
 
-def import_preview(org, ref, csv_text: str, by: str = "human") -> dict:
-    """Read a CSV for the boss to check: into the table `ref`, or a new table of that name (columns inferred from
-    the header and the values). Nothing changes until import_confirm(token)."""
+def _column_as(name: str, typ: str, values: list[str]) -> dict:
+    """A new table's column with the type the boss picked in the preview. A choice takes its options from the
+    values."""
+    typ = _clean_type(typ)
+    opts = []
+    if typ == "choice":
+        for v in values:
+            v = _one(v, MAX_OPTION + 1)
+            if v and v.lower() not in {o.lower() for o in opts}:
+                opts.append(v)
+        if not opts:
+            raise _err(f"Column {name} has no values to make choices from. Pick another type.")
+        if len(opts) > MAX_OPTIONS:
+            raise _err(f"Column {name} has {len(opts)} different values; a choice column has at most {MAX_OPTIONS}. "
+                       "Pick text instead.")
+    return parse_column({"name": name, "type": typ, "options": opts})
+
+
+def import_preview(org, ref, csv_text: str, by: str = "human", types: dict | None = None) -> dict:
+    """Read a CSV for the boss to check: into the table `ref`, or a new table of that name (column types guessed
+    from the values; `types` {column: type} overrides the guesses). Nothing changes until import_confirm(token)."""
     text = str(csv_text or "")
     if len(text) > MAX_IMPORT_CHARS:
         raise _err(f"That CSV is too big ({len(text):,} characters; at most {MAX_IMPORT_CHARS:,}).")
@@ -953,17 +1173,20 @@ def import_preview(org, ref, csv_text: str, by: str = "human") -> dict:
         raise _err("The CSV is empty. Its first line names the columns.")
     header = [_unquote(_one(h, MAX_COL_NAME + 20)) for h in lines[0]]
     data = lines[1:]
+    types = {str(k).lower(): v for k, v in (types or {}).items() if v}
     t = find(org, ref)
     new = t is None
+    guessed = {}
     if new:
         name = _clean_table_name(ref)
         cols, idx = [], []
         for i, h in enumerate(header):
-            h = _one(re.sub(r"[=<>!~,;:|()\"]", " ", h), MAX_COL_NAME)
+            h = safe_name(h)
             if not h or h.lower() in RESERVED:
                 continue
-            col = parse_column({"name": h, "type": _infer_type([_unquote(r[i]) if i < len(r) else "" for r in data])})
-            cols.append(col)
+            values = [_unquote(r[i]) if i < len(r) else "" for r in data]
+            guessed[h] = _infer_type(values)
+            cols.append(_column_as(h, types.get(h.lower()) or guessed[h], values))
             idx.append(i)
         if not cols:
             raise _err("The CSV's first line should name the columns.")
@@ -1019,8 +1242,8 @@ def import_preview(org, ref, csv_text: str, by: str = "human") -> dict:
         st.pending[token] = {"slug": None if new else t["slug"], "name": name, "columns": cols, "rows": rows,
                              "ts": now, "by": by}
     return {"token": token if not problem else "", "table": name, "new": new, "columns": cols,
-            "skipped_columns": skipped, "count": len(rows), "sample": rows[:10], "errors": errors[:20],
-            "error_count": len(errors), "problem": problem, "can_import": not problem}
+            "guessed": guessed, "types": TYPES, "skipped_columns": skipped, "count": len(rows), "sample": rows[:10],
+            "errors": errors[:20], "error_count": len(errors), "problem": problem, "can_import": not problem}
 
 
 def import_confirm(org, token: str, by: str = "human") -> dict:
@@ -1034,11 +1257,11 @@ def import_confirm(org, token: str, by: str = "human") -> dict:
         t = st.tables.get(p["slug"])
         if not t:
             raise _err(f"Table {p['name']} was deleted after the preview.")
-    with st.lock_for(t["slug"]):
+    added: list[dict] = []
+    with _change(org, t):
         if len(t["rows"]) + len(p["rows"]) > MAX_ROWS:
             raise _err(f"Only {MAX_ROWS - len(t['rows']):,} more rows fit in {t['name']}. Preview the CSV again.")
         now = time.time()
-        added = []
         for values in p["rows"]:
             clean = {}
             for k, v in values.items():
@@ -1049,12 +1272,6 @@ def import_confirm(org, token: str, by: str = "human") -> dict:
             added.append({"id": new_id("rw"), "values": {k: v for k, v in clean.items() if v is not None},
                           "created_ts": now, "updated_ts": now, "created_by": by, "updated_by": by})
         t["rows"].extend(added)
-        t["updated_ts"] = now
-        try:
-            st.save(t)
-        except Exception:
-            del t["rows"][-len(added):]
-            raise
     org.audit(by, "table_import", t["id"], {"table": t["name"], "rows": len(added), "new_table": p["slug"] is None})
     _emit(org, t)
     return {"table": summary(t), "added": len(added)}

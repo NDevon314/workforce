@@ -42,6 +42,7 @@ class RowIn(BaseModel):
 class ImportIn(BaseModel):
     table: str               # an existing table, or the name of a new one
     csv: str
+    types: dict[str, str] | None = None   # a new table: {column: type} instead of the guessed types
 
 
 class ConfirmIn(BaseModel):
@@ -62,6 +63,8 @@ def tables_router(cur_org, same_site) -> APIRouter:
     def guard(fn):
         try:
             return fn()
+        except tables.SaveError as e:     # the disk refused the write; the change was undone
+            raise HTTPException(503, str(e))
         except OrgError as e:
             raise HTTPException(_status(str(e)), str(e))
 
@@ -81,7 +84,7 @@ def tables_router(cur_org, same_site) -> APIRouter:
     # CSV import: preview first (nothing changes), then confirm with the preview's token.
     @r.post("/api/tables/import/preview", dependencies=[Depends(same_site)])
     async def import_preview(body: ImportIn):
-        return guard(lambda: tables.import_preview(cur_org(), body.table, body.csv, by="human"))
+        return guard(lambda: tables.import_preview(cur_org(), body.table, body.csv, by="human", types=body.types))
 
     @r.post("/api/tables/import/confirm", dependencies=[Depends(same_site)])
     async def import_confirm(body: ConfirmIn):

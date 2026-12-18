@@ -150,20 +150,20 @@ def test_atomic_save_and_reload(tmp_path, monkeypatch):
         # A write that fails halfway leaves the old file whole.
         def boom(*a, **k):
             raise PermissionError("busy")
-        monkeypatch.setattr(tables.os, "replace", boom)
-        monkeypatch.setattr(tables.time, "sleep", lambda s: None)
-        with pytest.raises(OrgError, match="busy"):
-            tables.add_row(org, "orders", {"customer": "Zed"})
+        with monkeypatch.context() as m:     # (not monkeypatch.undo(): that would also undo the private HOME)
+            m.setattr(tables.os, "replace", boom)
+            m.setattr(tables.time, "sleep", lambda s: None)
+            with pytest.raises(OrgError, match="busy"):
+                tables.add_row(org, "orders", {"customer": "Zed"})
         assert len(json.loads(path.read_text(encoding="utf-8"))["rows"]) == 3
         assert len(t["rows"]) == 3, "the row that couldn't be saved isn't kept"
-        monkeypatch.undo()
 
-        st = tables.Store(org.meta)      # what a fresh start reads
+        st = tables.Store(org.meta, tables.private_dir(org))      # what a fresh start reads
         again = st.tables["orders"]
         assert [r["id"] for r in again["rows"]] == [r["id"] for r in rows]
         assert again["columns"] == t["columns"] and again["rows"][0]["values"]["email"] == SECRET_EMAIL
         (org.meta / "tables" / "broken.json").write_text("{not json", encoding="utf-8")
-        assert set(tables.Store(org.meta).tables) == {"orders"}, "a broken file is skipped"
+        assert set(tables.Store(org.meta, tables.private_dir(org)).tables) == {"orders"}, "a broken file is skipped"
         tables.delete(org, "orders")
         assert not path.exists() and list((org.meta / "tables" / "deleted").glob("orders-*.json"))
         assert tables.count(org) == 0
@@ -465,4 +465,271 @@ def test_briefing_line_and_restart_persistence(tmp_path):
         assert tables.query(org2, "orders", "status=open")[2] == 2
         assert "orders (3 rows)" in await _call(org2, ceo2, "table_list", {})
         await org2.stop()
+    run(go())
+
+
+# ------------------------------------------------------------------ review fixes
+def _files_text(root):
+    out = []
+    for p in root.rglob("*"):
+        if p.is_file():
+            try:
+                out.append(p.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+    return "\n".join(out)
+
+
+def test_private_values_are_kept_outside_the_workspace(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        t, (ann, _, _) = _orders(org)
+        org.save_state()
+        table_file = org.meta / "tables" / "orders.json"
+        saved = json.loads(table_file.read_text(encoding="utf-8"))
+        assert saved["rows"][0]["values"]["email"] == tables.MASK, "the table file keeps a placeholder"
+        assert SECRET_EMAIL not in _files_text(org.root), "no file in the workspace has the private value"
+        pf = tables.private_dir(org) / "orders.json"
+        assert pf.exists() and not pf.is_relative_to(org.root.resolve())
+        assert json.loads(pf.read_text(encoding="utf-8"))[ann["id"]] == {"email": SECRET_EMAIL}
+        assert tables.Store(org.meta, tables.private_dir(org)).tables["orders"]["rows"][0]["values"]["email"] == SECRET_EMAIL
+        # Not private any more: the value moves into the table file; private again: back out.
+        tables.edit_column(org, "orders", "email", private=False)
+        assert SECRET_EMAIL in table_file.read_text(encoding="utf-8") and ann["id"] not in pf.read_text(encoding="utf-8")
+        tables.edit_column(org, "orders", "email", private=True)
+        assert SECRET_EMAIL not in table_file.read_text(encoding="utf-8")
+        assert tables.Store(org.meta, tables.private_dir(org)).tables["orders"]["rows"][0]["values"]["email"] == SECRET_EMAIL
+        tables.delete(org, "orders")
+        assert not pf.exists() and list((pf.parent / "deleted").glob("orders-*.json"))
+        await org.stop()
+    run(go())
+
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["FAKE_LOG"], "a").write(json.dumps({"argv": sys.argv[1:]}) + "\n")
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0}), flush=True)
+'''
+
+
+def test_claude_code_workers_cant_read_workforce_files(tmp_path, monkeypatch):
+    from conftest import fake_program, wait_for
+    log = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["tiers"]["coder"]["provider"] = "claude_code"
+        cfg["claude_code"]["bin"] = fake_program(tmp_path / "claude", FAKE_CLAUDE)
+        org = Org(cfg)
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+        t = org.assign(by="human", assignee_id=w.id, title="Build", instructions="Build it.")
+        assert await wait_for(lambda: t.status == "done", timeout=20), t.status
+        await org.stop()
+    run(go())
+    argv = json.loads(log.read_text().splitlines()[0])["argv"]
+    deny = argv[argv.index("--disallowedTools") + 1].split(",")
+    assert {"Read(./.workforce/**)", "Edit(./.workforce/**)", "Write(./.workforce/**)"} <= set(deny)
+
+
+def test_csv_import_keeps_digits_and_lets_the_boss_pick_types(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        csv_text = ("order,phone,zip,card,qty,price,status\n"
+                    "1,+15551234567,007,1234567890123456789,3,9.99,open\n"
+                    "2,+15559876543,010,9876543210987654321,4,10.50,done\n")
+        p = tables.import_preview(org, "Sales", csv_text)
+        types = {c["name"]: c["type"] for c in p["columns"]}
+        assert types == {"order": "number", "phone": "text", "zip": "text", "card": "text", "qty": "number",
+                         "price": "number", "status": "text"}, "+, leading 0 and over 15 digits stay text"
+        assert p["guessed"] == types
+        assert p["sample"][0]["card"] == "1234567890123456789" and p["sample"][0]["zip"] == "007"
+        # The boss changes the guesses in the preview before confirming.
+        p = tables.import_preview(org, "Sales", csv_text, types={"status": "choice", "order": "text", "card": "number"})
+        cols = {c["name"]: c for c in p["columns"]}
+        assert cols["status"]["type"] == "choice" and cols["status"]["options"] == ["open", "done"]
+        assert cols["order"]["type"] == "text" and p["sample"][0]["order"] == "1"
+        assert p["sample"][0]["card"] == "1234567890123456789", "a long number keeps every digit"
+        with pytest.raises(OrgError, match="Unknown column type"):
+            tables.import_preview(org, "Sales", csv_text, types={"status": "colour"})
+        tables.import_confirm(org, p["token"])
+        t = tables.get(org, "Sales")
+        assert t["rows"][1]["values"]["card"] == "9876543210987654321"
+        assert [r["values"]["order"] for r in tables.query(org, "Sales", sort="-card")[1]] == ["2", "1"], \
+            "long numbers still sort as numbers"
+        assert tables.query(org, "Sales", "card>5000000000000000000")[2] == 1
+        # Numbers in general: exact, or kept as their digits.
+        col = {"name": "n", "type": "number"}
+        assert tables.coerce(col, "0.1") == 0.1 and tables.coerce(col, "12345678901234567") == "12345678901234567"
+        assert tables.coerce(col, "0.12345678901234567891") == "0.12345678901234567891"
+        assert tables.coerce(col, 2 ** 60) == str(2 ** 60) and tables.coerce(col, 7.0) == 7
+        await org.stop()
+    run(go())
+
+
+def test_decimal_comma_is_refused_and_thousands_commas_are_read():
+    col = {"name": "price", "type": "number"}
+    assert tables.coerce(col, "1,234") == 1234 and tables.coerce(col, "1,234.56") == 1234.56
+    assert tables.coerce(col, "-12,345,678") == -12345678
+    for bad in ("1,5", "1,23", "12,3456", "1,234,5", ",5"):
+        with pytest.raises(OrgError, match="Use a dot for decimals"):
+            tables.coerce(col, bad)
+
+
+def test_column_names_with_a_slash_are_refused_and_old_ones_renamed(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        with pytest.raises(OrgError, match="can't contain /"):
+            tables.parse_columns("in/out")
+        with pytest.raises(OrgError, match="can't contain /"):
+            tables.create(org, "x", [{"name": "a/b"}])
+        p = tables.import_preview(org, "New", "in/out,qty\nyes,1\n")
+        assert [c["name"] for c in p["columns"]] == ["in out", "qty"]
+        # A table saved before / was forbidden still loads, with the column renamed and its values kept.
+        d = org.meta / "tables"
+        d.mkdir(exist_ok=True)
+        (d / "old.json").write_text(json.dumps({"name": "old", "columns": [{"name": "in/out", "type": "text"}],
+                                                "rows": [{"id": "rw_1", "values": {"in/out": "kept"}}]}), encoding="utf-8")
+        t = tables.Store(org.meta).tables["old"]
+        assert t["columns"][0]["name"] == "in out" and t["rows"][0]["values"] == {"in out": "kept"}
+        await org.stop()
+    run(go())
+
+
+def test_api_columns_by_name_and_failed_saves_roll_back_with_503(tmp_path, monkeypatch):
+    from workforce.server import create_app
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        org = c.app.state.org
+        assert c.post("/api/tables", json={"name": "jobs", "columns": "title, due date:date, notes"}).status_code == 200
+        assert c.post("/api/tables/jobs/columns", json={"name": "a/b"}).status_code == 400
+        assert c.patch("/api/tables/jobs/columns/due date", json={"name": "due"}).status_code == 200
+        rid = c.post("/api/tables/jobs/rows", json={"fields": {"title": "First", "notes": "keep"}}).json()["id"]
+        t = tables.get(org, "jobs")
+        before = json.dumps(t)
+
+        def disk_full(*a, **k):
+            raise OSError(28, "No space left on device")
+        with monkeypatch.context() as m:
+            m.setattr(tables.os, "replace", disk_full)
+            for method, url, body in [
+                ("post", "/api/tables/jobs/rows", {"fields": {"title": "Second"}}),
+                ("patch", f"/api/tables/jobs/rows/{rid}", {"fields": {"title": "Changed"}}),
+                ("delete", f"/api/tables/jobs/rows/{rid}", None),
+                ("post", "/api/tables/jobs/columns", {"name": "extra"}),
+                ("patch", "/api/tables/jobs/columns/notes", {"name": "remarks", "private": True}),
+                ("delete", "/api/tables/jobs/columns/notes", None),
+                ("patch", "/api/tables/jobs", {"name": "work"}),
+                ("post", "/api/tables", {"name": "other", "columns": "a"}),
+            ]:
+                r = getattr(c, method)(url, **({"json": body} if body is not None else {}))
+                assert r.status_code == 503, (method, url, r.status_code, r.text)
+                assert "No space left" in r.json()["detail"]
+                assert json.dumps(t) == before, f"{method} {url} was undone in memory"
+            pv = c.post("/api/tables/import/preview", json={"table": "jobs", "csv": "title\nZ\n"}).json()
+            assert c.post("/api/tables/import/confirm", json={"token": pv["token"]}).status_code == 503
+            assert json.dumps(t) == before
+        assert tables.find(org, "other") is None
+        assert c.get("/api/tables/jobs").json()["rows"] == 1
+
+
+def test_tool_call_logs_mask_private_values(tmp_path):
+    from workforce.providers.base import ToolCall
+
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Clerk", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[w.id].pause()
+        _orders(org)
+        r1 = await org.runtimes[w.id].exec_tool(ToolCall("c1", "table_add_row", {
+            "table": "orders", "fields": {"customer": "Dee", "EMAIL": "dee.secret@example.com"}}))
+        r2 = await org.runtimes[ceo.id].exec_tool(ToolCall("c2", "table_update_row", {
+            "table": "orders", "row_id": tables.get(org, "orders")["rows"][0]["id"],
+            "fields": '{"email": "ann.new.secret@example.com"}'}))
+        r3 = await org.runtimes[ceo.id].exec_tool(ToolCall("c3", "table_query", {"table": "orders"}))
+        assert "ann.new.secret" in json.dumps(r3), "the leader itself still sees the value"
+        logs = json.dumps([e.to_dict() for a in (w, ceo) for e in a.log])
+        for secret in ("dee.secret", "ann.new.secret", SECRET_EMAIL):
+            assert secret not in logs, secret
+        assert "Dee" in logs and tables.MASK in logs
+        org.save_state()
+        assert "ann.new.secret" not in (org.meta / "state.json").read_text(encoding="utf-8")
+        assert "ann.new.secret" not in (org.meta / "events.jsonl").read_text(encoding="utf-8")
+        assert r1 and r2
+        await org.stop()
+    run(go())
+
+
+def test_name_lookup_prefers_the_exact_name(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        a = tables.create(org, "Leads", "name")
+        b = tables.create(org, "leads!", "name")        # a different name with the same slug
+        assert (a["slug"], b["slug"]) == ("leads", "leads-2")
+        assert tables.get(org, "leads!") is b and tables.get(org, "Leads") is a and tables.get(org, "leads") is a
+        c = tables.create(org, "leads-2", "name")       # its name is b's slug: the name wins
+        assert tables.get(org, "leads-2") is c and tables.get(org, b["id"]) is b
+        with pytest.raises(OrgError, match="already a table"):
+            tables.create(org, "LEADS!", "name")
+        with pytest.raises(OrgError, match="already a table"):
+            tables.update(org, "Leads", name="LEADS-2")
+        await org.stop()
+    run(go())
+
+
+def test_where_quotes_and_thousands(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        tables.create(org, "people", "customer, price:number, note")
+        tables.add_row(org, "people", {"customer": "Smith, Jones", "price": 1500, "note": "Ann's pick"})
+        tables.add_row(org, "people", {"customer": "Smith", "price": 900, "note": "a and b"})
+
+        def names(where):
+            return [r["values"]["customer"] for r in tables.query(org, "people", where)[1]]
+        assert tables.split_where('customer="Smith, Jones", price>1,000') == ['customer="Smith, Jones"', "price>1,000"]
+        assert names('customer="Smith, Jones"') == ["Smith, Jones"]
+        assert names("customer='Smith, Jones' and price>1,000") == ["Smith, Jones"]
+        assert names("price>1,000") == ["Smith, Jones"] and names("price<1,000") == ["Smith"]
+        assert names("price>=900,customer=Smith") == ["Smith"]
+        assert names("note~Ann's") == ["Smith, Jones"], "an apostrophe inside a value isn't a quote"
+        assert names('note="a and b"') == ["Smith"]
+        await org.stop()
+    run(go())
+
+
+def test_float_precision_in_export_and_type_changes(tmp_path):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        tables.create(org, "m", "x:number")
+        tables.add_row(org, "m", {"x": "1234567.123456789"})
+        assert "1234567.123456789" in tables.export_csv(org, "m")
+        tables.edit_column(org, "m", "x", type="text")
+        assert tables.get(org, "m")["rows"][0]["values"]["x"] == "1234567.123456789"
+        await org.stop()
+    run(go())
+
+
+def test_delete_and_save_take_locks_in_one_order(tmp_path):
+    import threading
+    import time as _time
+
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        tables.create(org, "a", "x")
+        st = tables.store(org)
+        done = []
+        orig = st.save
+
+        def slow_save(t):
+            _time.sleep(0.05)      # a save holding the table's lock while another thread deletes the table
+            orig(t)
+        st.save = slow_save
+        th = threading.Thread(target=lambda: (tables.add_row(org, "a", {"x": "1"}), done.append("add")))
+        th.start()
+        _time.sleep(0.01)
+        tables.delete(org, "a")
+        th.join(5)
+        assert not th.is_alive() and done == ["add"], "no deadlock"
+        await org.stop()
     run(go())

@@ -763,6 +763,9 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .trowcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; gap: 4px; margin-bottom: 8px; }
 .trowcard .tkv { display: grid; grid-template-columns: minmax(90px, 35%) 1fr; gap: 8px; align-items: center; min-height: 30px; }
 .trowcard .tcell { cursor: text; word-break: break-word; }
+.timptypes { display: flex; flex-wrap: wrap; gap: 8px; }
+.timptypes label { display: grid; gap: 3px; font-size: 11.5px; }
+.timptypes select { width: auto; }
 .evres { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 4px; }
 .evres pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 6px 8px; max-height: 220px; overflow: auto; }
 .evst { font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 1px 6px; border-radius: 99px; background: var(--panel2); }

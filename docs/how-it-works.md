@@ -494,8 +494,13 @@ Business records (orders, leads, a page manifest) live in tables instead of mark
 ([dashboard](features.md#tables)).
 
 - **Storage.** Each table is one JSON file, `.workforce/tables/<slug>.json`, kept out of `state.json` (which is
-  rewritten often). Every change rewrites that table's file through a temporary file and `os.replace`, under a lock per
-  table, so a crash never leaves half a file. Tables are read from disk once, when the business first needs them.
+  rewritten often). Private columns' values go to `~/.workforce/private/<business>/<slug>.json` instead (the table
+  file keeps `(private)` in their place). Every change rewrites those files through a temporary file and
+  `os.replace`, under a lock per table, so a crash never leaves half a file; if the write fails the change is undone
+  in memory too, and the API answers 503. Tables are read from disk once, when the business first needs them.
+- **Numbers** are stored without losing digits: an integer, a decimal that a float holds exactly, or else the digits
+  themselves (a 19-digit order number, `0.12345678901234567891`), still compared and sorted as numbers. A comma is
+  read only as a thousands separator between groups of three digits; `1,5` is refused with "use a dot for decimals".
 - **Rows.** A row is `{id, values, created_ts, updated_ts, created_by, updated_by}`. Every value is checked against
   its column's type when it's written; a bad one is refused with a message that says what's wrong and how to write it
   (`price is a number column: 'cheap' isn't a number.`). Caps: 50 tables, 5,000 rows each, 30 columns, 2,000
@@ -505,14 +510,23 @@ Business records (orders, leads, a page manifest) live in tables instead of mark
   business has a table, and a worker never gets `table_create`: about 450 tokens a small local model doesn't carry
   for nothing. Once tables exist, every leader's briefing gets one line with their names and row counts.
 - **Queries.** `table_query` takes filters (`col=value`, `!=`, `>`, `>=`, `<`, `<=`, `~` for "contains"; numbers
-  and dates compare as numbers and dates, text ignores case; `col=` finds empty cells), a sort (`-col` for descending;
+  and dates compare as numbers and dates, text ignores case; `col=` finds empty cells; separated by `,`, `;` or
+  ` and `, except inside a quoted value such as `customer="Smith, Jones"` or a number such as `price>1,000`), a sort (`-col` for descending;
   empty cells always last) and a limit of at most 50 rows. The answer is a compact text table, each cell cut to 60
   characters and the whole thing to about 4,000, so it fits beside a 16k-context local model's briefing.
 - **Private columns.** A column marked private is masked as `(private)` for workers, who also can't filter or sort by
-  it; leaders see it. Private values are never written to the feed, the audit log (`(private)` stands in),
-  `events.jsonl` (dashboard events name the table and its row count, nothing else) or company search, which reads
-  only the other columns. A row's name in the audit log comes from its first non-private value.
+  it; leaders see it. Private values are never written to the feed, the audit log (`(private)` stands in), the agents'
+  activity logs (a `table_add_row` or `table_update_row` call is logged with private fields masked, and a leader's
+  table results are logged masked too, so they don't reach `state.json` or handoff notes), `events.jsonl` (dashboard
+  events name the table and its row count, nothing else) or company search, which reads only the other columns. A
+  row's name in the audit log comes from its first non-private value. Claude Code workers started in the workspace get
+  `--disallowedTools Read(./.workforce/**),Edit(./.workforce/**),Write(./.workforce/**)`, so their file tools can't
+  open Workforce's own files.
+- **The limit of that.** Masking stops casual exposure: a worker isn't shown the values and doesn't find them in the
+  files it normally reads. It is not a sandbox. An agent with a shell (`run_command`, Claude Code's Bash) runs as your
+  Windows user and can read anything that user can, including `~/.workforce/private`.
 - **CSV.** Export quotes text that starts with `=`, `+`, `-` or `@` with a leading `'`, the same way wide research
   does, so a cell can't run as a spreadsheet formula. Import is two steps: a preview (nothing changes; bad rows are
   listed) and a confirm with the preview's token, which expires after 30 minutes. A leading `'` before a formula
-  character is removed again on import.
+  character is removed again on import. For a new table the types are guessed (numbers with a leading `+` or `0`, or
+  over 15 digits, stay text), and the preview can be run again with `types` to change any of them.

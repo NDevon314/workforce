@@ -9,6 +9,7 @@ import signal
 import subprocess
 import time
 from collections import deque
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import prompts
@@ -54,6 +55,7 @@ class BaseRuntime:
         self.main: asyncio.Task | None = None
         self.job: asyncio.Task | None = None
         self.pending_notes: list[str] = []
+        self.result_for_log: str | None = None   # set by a tool whose result the activity log keeps masked (tables)
         self.recent_sigs: deque = deque(maxlen=12)
         self.shadow_status = agent.status if agent.status not in (PAUSED,) else IDLE
         self._providers: dict = {}
@@ -263,7 +265,8 @@ class BaseRuntime:
         if call.name not in BENIGN_REPEATS:
             self.recent_sigs.append(sig)
         desc = describe_call(call.name, call.args)
-        self.org.log(a, "tool", f"{call.name} {json.dumps(call.args, default=str)[:600]}")
+        from .tables import log_args   # private table values never reach the log (shown live, saved, in handoffs)
+        self.org.log(a, "tool", f"{call.name} {json.dumps(log_args(self.org, call.name, call.args), default=str)[:600]}")
         self.set_status(ACTING, desc if call.name not in ("report_progress", "end_turn", "finish") else None)
         repeats = 0
         if call.name not in BENIGN_REPEATS:
@@ -278,6 +281,7 @@ class BaseRuntime:
         else:
             try:
                 await self.approve(call.name, call.args)
+                self.result_for_log = None   # a tool may set what the log keeps instead of its result (tables)
                 content, err = await tool.handler(self, call.args), False
             except ToolError as e:
                 content, err = f"ERROR: {e}", True
@@ -296,7 +300,9 @@ class BaseRuntime:
         max_chars = int(self.cfg["limits"]["tool_output_chars"])
         if len(content) > max_chars:
             content = content[:max_chars] + f"\n…[truncated {len(content) - max_chars} chars]"
-        self.org.log(a, "error" if err else "result", content[:1500])
+        shown = content if err or not getattr(self, "result_for_log", None) else redact(self.result_for_log)
+        self.result_for_log = None
+        self.org.log(a, "error" if err else "result", shown[:1500])
         self.org.touch(a)
         return {"id": call.id, "name": call.name, "content": content, "is_error": err}
 
@@ -672,10 +678,11 @@ class WorkerRuntime(BaseRuntime):
         allowed = claude_code_allowed_tools(self.cfg)
         if allowed:
             cmd += ["--allowedTools", ",".join(allowed)]
+        disallowed = []
         if gates.shell_gated(self.cfg):   # it can't ask mid-run; refuse shell even under a looser permission mode
-            cmd += ["--disallowedTools", "Bash,PowerShell",
-                    # ...and ignore .claude/settings.json in the workspace: an agent could add hooks there that run commands
-                    "--setting-sources", "user"]
+            disallowed += ["Bash", "PowerShell"]
+            # ...and ignore .claude/settings.json in the workspace: an agent could add hooks there that run commands
+            cmd += ["--setting-sources", "user"]
         if cc.get("max_turns"):
             cmd += ["--max-turns", str(cc["max_turns"])]
         cmd += list(cc.get("extra_args") or [])
@@ -690,6 +697,12 @@ class WorkerRuntime(BaseRuntime):
             cmd += ["--resume", resume[0]]
             run_cwd = resume[1]
             self.org.log(a, "system", f"Resuming Claude Code session {resume[0]} in {resume[1]}")
+        if Path(run_cwd).resolve() == Path(self.org.root).resolve():
+            # Workforce's own files (state, the audit log, tables) aren't the worker's to read or change. Its file
+            # tools (Read, Grep, Glob, Edit, Write) are refused there; a shell can still read what the user can.
+            disallowed += ["Read(./.workforce/**)", "Edit(./.workforce/**)", "Write(./.workforce/**)"]
+        if disallowed:
+            cmd += ["--disallowedTools", ",".join(disallowed)]
         await self.checkpoint()
         self.set_status(ACTING, f"Claude Code: {t.title}")
         a.progress = None

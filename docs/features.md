@@ -680,43 +680,53 @@ due date), a colouring book's page manifest and listings, leads and contacts. Ag
 so they stop keeping lists in markdown files. Each business has its own tables.
 
 - **+ New table**: a name, what it's for, and the columns, one per line as `name:type`. Types:
-  - `text`, `number` (`$1,200` and `45.5` both work), `date` (`YYYY-MM-DD`), `bool` (yes / no)
+  - `text`, `number` (`$1,200` and `45.5` both work; a comma only between groups of three digits, so `1,5` is
+    refused: use `1.5`), `date` (`YYYY-MM-DD`), `bool` (yes / no). Long numbers keep every digit.
   - `choice(open|in progress|done)`: one of a list
   - `link`: a workspace file path (checked: inside the workspace, never `.workforce`). Click it to open the file.
   - Add `:private` to a column (`email:text:private`) to keep it from workers. See **Private columns** below.
+  - Column names can't contain `/` or the characters filters use (`= < > ! ~ , ; : | ( ) "`).
 - **The grid**: click a cell to edit it (Enter or leaving the cell saves, Escape cancels; a yes/no cell flips on
   click), click a header to sort (again for descending, a third time for the order rows were added), and type in
   **Filter rows…** to show only rows with that text. **×** deletes a row. **⋯** on a header renames a column, changes
   its type or options, marks it private, or deletes it. Changing a type converts every value; if one can't be
   converted nothing changes and you're told which row.
 - **+ Add row** and **+ Column** open a short form. **Rename** and **Delete table** are at the top. A deleted table's
-  file moves to `.workforce/tables/deleted/`, so it can be put back by hand.
+  files move to a `deleted/` folder (`.workforce/tables/deleted/`, and the same next to its private values), so it can
+  be put back by hand. When a change can't be saved (a full disk), it's undone and you get an error saying so.
 - **Export CSV** downloads the whole table, private columns included (it's your copy). Text that a spreadsheet would
   run as a formula (starting with `=`, `+`, `-` or `@`) is written with a leading `'`.
 - **Import CSV**: pick a file or paste one, and name the table: an existing one (CSV columns are matched by name; the
-  others are listed as skipped) or a new one (its columns and their types come from the CSV). You see a **preview**
-  first: how many rows are ready, every row with a bad value (skipped, with the line and the reason), and the first
-  rows. Nothing changes until you press **Import N rows**. A preview expires after 30 minutes. Importing adds rows; it
+  others are listed as skipped) or a new one (its columns and their types are guessed from the CSV: numbers with a
+  leading `+` or `0`, or more than 15 digits, such as phone numbers, zip codes and order ids, stay text). You see a
+  **preview** first: how many rows are ready, every row with a bad value (skipped, with the line and the reason), and
+  the first rows. For a new table, each column has a type picker: change a guess and the preview updates (a choice
+  column takes its options from the values). Nothing changes until you press **Import N rows**. A preview expires after 30 minutes. Importing adds rows; it
   never overwrites existing ones.
 - **Limits**: 50 tables per business, 5,000 rows per table, 30 columns, 2,000 characters per cell.
 - **What agents can do**: every leader and worker can list tables (`table_list`), read rows with filters
-  (`table_query`: `status=open`, `price>100`, `due<2026-12-31`, `name~smith`; a sort such as `-price`; at most 50
-  rows), add rows (`table_add_row`) and change them (`table_update_row`). Only leaders make tables (`table_create`);
+  (`table_query`: `status=open`, `price>1,000`, `due<2026-12-31`, `name~smith`, `customer="Smith, Jones"`; a sort
+  such as `-price`; at most 50 rows), add rows (`table_add_row`) and change them (`table_update_row`). Only leaders make tables (`table_create`);
   workers ask their manager. The Chief of Staff reads tables but doesn't change them. Only you rename or delete tables,
   change columns, delete rows and import or export CSV. Results are short text tables, cut to about 4,000 characters so
   they fit a small local model.
 - **Private columns**: a worker sees `(private)` instead of the value, and can't filter or sort by that column (it
   can still fill it in, say an email from an order form). Leaders see the values. Private values never go into the
-  feed, the [Audit](#audit) log, dashboard events or [Search](#search), whoever wrote them. You see them in this tab and
-  in the CSV export.
+  feed, the [Audit](#audit) log, the agents' activity logs, dashboard events or [Search](#search), whoever wrote them.
+  You see them in this tab and in the CSV export. They're stored outside the workspace, in
+  `~/.workforce/private/<business>/<table>.json`, and Claude Code workers' file tools are refused in `.workforce`.
+  **What this is and isn't**: it keeps private values out of what agents are shown and out of the files they
+  normally read. It isn't a security boundary: an agent with a shell (`run_command`, or Claude Code's Bash) runs as
+  your Windows user and can read anything you can, including that folder. Don't put passwords or card numbers in a
+  table.
 - **In briefings**: once there is a table, every leader's briefing has one line naming the tables and their row
   counts, e.g. "Tables (records; read with table_query): orders (12 rows), leads (40 rows)." Workers get no extra
   prompt text, and the table tools other than `table_create` are only offered once the business has a table.
 - When an agent makes a table, the feed says so. Every change is in the [Audit](#audit) log (`table_create`,
   `table_edit`, `table_delete`, `table_column_add`, `table_column_edit`, `table_column_delete`, `table_row_add`,
   `table_row_edit`, `table_row_delete`, `table_import`, `table_export`).
-- Tables are saved one file each as `.workforce/tables/<name>.json`, apart from the business state, and survive
-  restarts.
+- Tables are saved one file each as `.workforce/tables/<name>.json` (private values apart, see above), outside the
+  business state, and survive restarts.
 
 ## Guardrails
 

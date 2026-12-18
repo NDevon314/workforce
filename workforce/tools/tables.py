@@ -28,6 +28,13 @@ def _reveal(rt) -> bool:
     return rt.agent.kind != "worker"
 
 
+def _log_masked(rt, text: str) -> None:
+    """What the activity log keeps instead of a leader's result: the same answer with private values masked (the log
+    is shown live, saved in state.json and quoted in handoff notes)."""
+    if _reveal(rt):
+        rt.result_for_log = text
+
+
 @tool("table_list", "List the business's record tables: columns, types and row counts.", tags=NEEDS)
 @_org_err
 async def table_list(rt, args):
@@ -54,7 +61,9 @@ async def table_query(rt, args):
     reveal = _reveal(rt)
     t, rows, matched = tables.query(rt.org, args.get("table"), where=args.get("where") or None,
                                     sort=args.get("sort") or None, limit=limit, reveal=reveal)
-    return tables.render(t, rows, matched, reveal, columns=args.get("columns") or None)
+    cols = args.get("columns") or None
+    _log_masked(rt, tables.render(t, rows, matched, False, columns=cols))
+    return tables.render(t, rows, matched, reveal, columns=cols)
 
 
 @tool("table_add_row", "Add a record to a table.", {"table": TABLE, "fields": FIELDS}, ["table", "fields"], tags=NEEDS)
@@ -63,6 +72,7 @@ async def table_add_row(rt, args):
     from .. import tables
     r = tables.add_row(rt.org, args.get("table"), args.get("fields"), by=rt.agent.id)
     t = tables.get(rt.org, args.get("table"))
+    _log_masked(rt, f"Added row {r['id']} to {t['name']}: {tables.row_text(t, r, False)}")
     return f"Added row {r['id']} to {t['name']}: {tables.row_text(t, r, _reveal(rt))}"
 
 
@@ -74,6 +84,7 @@ async def table_update_row(rt, args):
     from .. import tables
     r = tables.update_row(rt.org, args.get("table"), args.get("row_id"), args.get("fields"), by=rt.agent.id)
     t = tables.get(rt.org, args.get("table"))
+    _log_masked(rt, f"Updated row {r['id']} in {t['name']}: {tables.row_text(t, r, False)}")
     return f"Updated row {r['id']} in {t['name']}: {tables.row_text(t, r, _reveal(rt))}"
 
 
