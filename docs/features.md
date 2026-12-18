@@ -18,6 +18,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Insights](#insights)
 - [Files](#files)
 - [Brain](#brain)
+- [Guardrails](#guardrails)
 - [Gallery](#gallery)
 - [Playbook](#playbook)
 - [Import](#import)
@@ -428,6 +429,7 @@ Recorded:
 - your answers to questions
 - cancelled and reassigned tasks
 - team token budgets, the daily Claude budget and brain mode changes
+- guardrail changes: rules added, changed or deleted, the built-in rules on or off, words allowed or removed
 
 **Filters:** pick a person (shows what they did and what was done to them) and an action. **⬇ CSV** downloads what the
 filters show as a spreadsheet. The tab refreshes every 10 seconds.
@@ -509,6 +511,61 @@ has its own Brain. (Not the same thing as Brain mode in the header, which picks 
   line becomes a fact in the right category. Turn it off with `brain: {gap_questions: false}` in the config.
 - Facts are saved with the business and listed in the [Audit](#audit) log (`brain_add`, `brain_edit`,
   `brain_approve`, `brain_delete`).
+
+## Guardrails
+
+Catches risky words in what your team writes for customers, before it ships. Find it at the bottom of the **Brain**
+tab. Each business has its own settings, saved in `.workforce/guardrails.yaml` in its workspace.
+
+The built-in rules:
+
+| Rule | Catches | Default |
+|---|---|---|
+| Trademarked characters and toys | Disney, Pixar, Marvel, Paw Patrol, Thomas the Tank Engine, LEGO, Hot Wheels, Bluey, Peppa Pig, John Deere, CAT® and Caterpillar machines, and more | block |
+| Other companies' brands | Nvidia, Topaz, Adobe, iPhone, Crayola, Cricut and similar; Caterpillar with a capital C | warn |
+| Claims that need proof | "guaranteed", "100% satisfaction", "best in the world", "#1", "risk-free" | warn |
+| Medical claims | "FDA", "clinically proven", "cures", "therapeutic" | warn |
+| Personal data | phone numbers, email addresses, street addresses | warn |
+| Placeholders left in | `[PHONE NUMBER]`, `TODO`, `TBD`, lorem ipsum, `XXX`, "insert your name here", `you@example.com` | warn |
+
+Matching is whole words, any case, so "cat" never matches "Caterpillar" and "Disneyland" isn't "Disney". A few brands
+that are also ordinary words only count in their brand form: the topaz gem and the caterpillar insect (lower case)
+are fine, "marvel at" is fine, and CAT counts only as "CAT®".
+
+**Which files.** Customer-facing files only: `site/`, `website/`, `storefront/`, `shop/`, `etsy/`, `listings/`, any file
+whose name starts with `listing`, and any `.html` page. PDFs are checked too when pypdf is installed. Code files (`.py`,
+`.js`, `.ps1`, `.css` and so on) are never checked unless a rule of your own names that extension
+(`site/**/*.js`). Notes, briefs and plans elsewhere in the workspace aren't checked.
+
+**What happens:**
+- **Warn**: when an agent saves the file with `write_file` or `edit_file`, the save goes through and the agent gets a
+  note: the words, the line, why, and "rewrite unless the boss allowed it".
+- **Block**: the save is refused with the same explanation. An edit is only refused for words it adds, so an old
+  file can still be fixed.
+- **When a task finishes**: if files it touched have findings (warn or block), the task goes back to the worker
+  once, with the findings listed, like a failed [done check](#done-checks-definition-of-done). The second time it
+  finishes it's done, and the findings that are left go to their leader with the result. Files written by Claude
+  Code workers or shell commands count too: any customer-facing file changed since the task was made, unless
+  another task's output claims it.
+- **Gallery**: an output with findings shows ⚠ and a list of them. **Approve** and **Approve all shown** ask
+  "Approve anyway?".
+
+**Your controls:**
+- Switch each rule on or off, and set it to **warn** or **block**.
+- **Use the built-in rules** switches all the built-in rules off or on at once.
+- **Add a rule**: a name, words or phrases (one per line) and/or a regex, warn or block, why (the agent sees it), and
+  optionally which files (globs). Your rules can be deleted; built-in ones can only be switched off.
+- **Allowed words** are never flagged in this business, for example a brand you're licensed to use. The business's
+  own name is always allowed, and so are the email addresses and phone numbers in its Brain facts (put your contact
+  details there).
+- **Try some text** checks a listing or page before anyone writes it.
+
+**Exceptions.** A leader can ask you for one with `ask_boss` and `guardrail_exception` (the exact words). It shows in
+Questions as "Guardrail exception: ..." with **A) Allow** and **B) Keep blocked**. Allow adds the words to the allowed
+list; either way the leader is told. Workers ask their manager.
+
+Changes are in the [Audit](#audit) log: `guardrail_add`, `guardrail_edit`, `guardrail_delete`,
+`guardrail_defaults`, `guardrail_allow`, `guardrail_unallow`.
 ## Gallery
 
 Everything your team made, newest first, for you to approve or reject. Every file an agent creates or overwrites with
@@ -521,6 +578,8 @@ Workforce's tools shows up here: pictures from ComfyUI, pages, PDFs, documents. 
   frame (its scripts don't run); a document shows its text. The preview has **Approve** and **Reject** too.
 - **Filters**: status (To review, Approved, Rejected), who made it, which task, and **Images only**.
 - **Approve all shown** approves every output on screen that is still waiting for review.
+- **⚠** marks an output with [guardrail](#guardrails) findings (a trademark, a claim, personal data, a placeholder).
+  The tile and the preview list them, and Approve asks "Approve anyway?" first.
 - Each tile has **Approve** and **Reject**.
 
 **Approve** marks it approved. The leader of whoever made it sees "Boss approved: art/x.png" in their next briefing,

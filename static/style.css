@@ -748,3 +748,21 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
   #lightbox.acting figure { padding-bottom: 110px; }
   #lightbox.acting img { height: calc(100vh - 260px); }
 }
+
+/* Output guardrails: findings on tasks and gallery outputs, and the rules panel in the Brain tab */
+.gwarn { color: var(--amber); font-weight: 600; }
+.gfind { font-size: 12px; }
+.gfind summary { color: var(--amber); cursor: pointer; }
+.gfind ul { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 4px; }
+.gfind li.blk b { color: var(--red); }
+.guard { display: grid; gap: 8px; margin-top: 18px; }
+.grule { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 8px; padding: 8px 12px; display: grid; gap: 4px; }
+.grule.blk { border-left-color: var(--red); }
+.grule.off { opacity: .55; }
+.grule .grh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.grule .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grule .grwhy { font-size: 11.5px; }
+.gallow { display: flex; flex-wrap: wrap; gap: 6px; }
+.gallow .x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 2px; }
+.gform { grid-template-columns: 1fr auto; max-width: 520px; }
+.gtry textarea { width: 100%; min-height: 80px; margin: 6px 0; }

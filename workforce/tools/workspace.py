@@ -98,17 +98,38 @@ def _refuse_claude_settings(rt, p) -> None:
         raise ToolError("Files under .claude/ can't be written while shell commands need the boss's approval.")
 
 
+def _guardrails(rt, p, text: str, before: str | None = None) -> str:
+    """Output guardrails on a customer-facing file: a block finding refuses the write (ToolError), warn findings come
+    back as a note for the tool result. An edit is only answerable for what it adds."""
+    from .. import guardrails
+    try:
+        rel = p.resolve().relative_to(rt.org.root.resolve()).as_posix()
+        s = guardrails.load(rt.org)
+        if not guardrails.applies(rt.org, rel, s):
+            return ""
+        found = guardrails.scan_text(rt.org, rel, text, s)
+        if before is not None and found:
+            found = guardrails.new_findings(guardrails.scan_text(rt.org, rel, before, s), found)
+    except (ValueError, OSError, AttributeError):
+        return ""
+    blocks = [f for f in found if f["severity"] == "block"]
+    if blocks:
+        raise ToolError(guardrails.note(blocks, blocked=True))
+    return ("\n\n" + guardrails.note(found)) if found else ""
+
+
 @wtool("write_file", "Create or overwrite a file in the workspace. Parent folders are created.",
        {"path": S("File path relative to the workspace root."), "content": S("Full file content.")}, ["path", "content"])
 async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     _refuse_claude_settings(rt, p)
-    p.parent.mkdir(parents=True, exist_ok=True)
     content = redact(args["content"])
+    guard = _guardrails(rt, p, content)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
     record_from_tool(rt, p)
     note = " (secret values were redacted; never write credentials into files)" if content != args["content"] else ""
-    return f"Wrote {len(content)} chars to {args['path']}.{note}"
+    return f"Wrote {len(content)} chars to {args['path']}.{note}" + guard
 
 
 @wtool("edit_file", "Replace one exact occurrence of old_text with new_text in a file.",
@@ -124,9 +145,12 @@ async def edit_file(rt, args):
     if n != 1:
         raise ToolError(f"old_text found {n} times; it must match exactly once. Include more context.")
     new_text = redact(args["new_text"])
-    p.write_text(text.replace(args["old_text"], new_text), encoding="utf-8")
+    after = text.replace(args["old_text"], new_text)
+    guard = _guardrails(rt, p, after, before=text)
+    p.write_text(after, encoding="utf-8")
     record_from_tool(rt, p)
-    return f"Edited {args['path']}." + (" (secret values were redacted)" if new_text != args["new_text"] else "")
+    return (f"Edited {args['path']}." + (" (secret values were redacted)" if new_text != args["new_text"] else "")
+            + guard)
 
 
 @stool("run_command", "Run a shell command in the workspace (or a subfolder). Returns exit code and output.",

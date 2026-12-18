@@ -174,9 +174,18 @@ async def send_message(rt, args):
 
 @tool("ask_boss", "Ask your own boss a question. Their answer arrives as an event in a later turn; keep working meanwhile.",
       {"question": S("Specific question with options."), "replaces": REPLACES, "images": IMAGES, "pairs": PAIRS,
-       "approval_of_images": APPROVAL}, ["question"])
+       "approval_of_images": APPROVAL,
+       "guardrail_exception": S("Only to ask the human boss for an exception to an output guardrail: the exact words "
+                                "that were blocked or flagged (e.g. 'Paw Patrol', when the business licensed it). "
+                                "The question then goes to the boss with A) Allow / B) Keep blocked; put your reason in "
+                                "question.")}, ["question"])
 @_org_err
 async def ask_boss(rt, args):
+    if str(args.get("guardrail_exception") or "").strip():
+        from .. import guardrails
+        q = guardrails.ask_exception(rt.org, rt.agent.id, args["guardrail_exception"], args.get("question", ""))
+        return (f"Asked the boss for an exception ({q.id}). If they allow it, the words go on this business's "
+                "allow-list; you'll get their answer as an event.")
     images, pairs, approval, visual = carry_pictures(rt, args, args["question"])
     q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=images, pairs=pairs, approval=approval)
     return (f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")

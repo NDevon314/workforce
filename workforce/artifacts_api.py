@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import artifacts
+from . import artifacts, guardrails
 from .org import OrgError
 
 
@@ -32,7 +32,14 @@ def artifacts_router(cur_org, same_site) -> APIRouter:
         if status and status not in artifacts.STATUSES:
             raise HTTPException(400, f"status is one of: {', '.join(artifacts.STATUSES)}.")
         rows = artifacts.query(org, status=status, agent=agent, task=task, kind=kind, limit=limit)
-        return {"artifacts": [artifacts.view(org, a) for a in rows], **artifacts.facets(org)}
+        rules = guardrails.load(org)
+
+        def findings(a):   # guardrail findings in the file as it is now (cached by size and time)
+            try:
+                return guardrails.file_findings(org, a["path"], rules) if a["kind"] != "image" else []
+            except Exception:   # noqa: BLE001 - the gallery still lists it
+                return []
+        return {"artifacts": [{**artifacts.view(org, a), "findings": findings(a)} for a in rows], **artifacts.facets(org)}
 
     @r.post("/api/artifacts/approve", dependencies=[Depends(same_site)])
     async def approve(body: ApproveIn):

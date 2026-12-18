@@ -243,17 +243,23 @@ def run_all(root: Path, checks: list[dict]) -> list[dict]:
 
 
 def task_note(t) -> str:
-    """What the assignee is told: the checks that decide 'done', and why it was sent back, if it was."""
-    if not getattr(t, "done_checks", None):
-        return ""
-    lines = ["## Definition of done (checked automatically when you finish)"]
-    lines += [f"- {describe(c)}" for c in t.done_checks]
+    """What the assignee is told: the checks that decide 'done', and why it was sent back, if it was (failed done
+    checks, or guardrail findings in the customer-facing files it touched)."""
     failed = [r for r in (t.check_results or []) if not r["ok"]]
+    if not getattr(t, "done_checks", None) and not (t.bounces and failed):
+        return ""
+    lines = []
+    if t.done_checks:
+        lines = ["## Definition of done (checked automatically when you finish)"]
+        lines += [f"- {describe(c)}" for c in t.done_checks]
     if t.bounces and failed:
         lines.append(f"\nSENT BACK ({t.bounces}x): you reported success but these checks failed:")
         lines += [f"- {r['label']}: {r['detail']}" for r in failed]
         if t.result:
             from .models import quoted
             lines.append("Your report was:\n" + quoted(t.result, 600))
+        if any(r.get("guardrail") for r in failed):
+            lines.append("Guardrail findings: rewrite that text in the files. If one is a false alarm (the insect, not "
+                         "the brand) or the boss allowed it, say so in your report and finish again.")
         lines.append("Fix them (the files must really exist in the workspace), then finish again.")
-    return "\n".join(lines)
+    return "\n".join(lines).strip()
