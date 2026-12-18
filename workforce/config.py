@@ -112,7 +112,8 @@ DEFAULTS: dict = {
         "runaway_steps": 40,              # model calls on a task without reporting progress: flagged as a runaway
         "runaway_token_factor": 5,        # a task using this many times the median task's tokens: flagged as a runaway
     },
-    "tools": {"allow_shell": True, "shell_timeout_s": 180},
+    # require_approval: tool names or categories (shell, delete, web_post, hire, fire, spend) that wait for the boss's yes.
+    "tools": {"allow_shell": True, "shell_timeout_s": 180, "require_approval": []},
     # Demo brain settings (only used with --mock)
     "mock": {"think_min_s": 1.0, "think_max_s": 3.0, "hang_chance": 0.12, "hang_first_n": 0, "stuck_after_s": 20},
 }
@@ -144,6 +145,10 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     # Agents added from the Setup page live in custom_agents.yaml next to the config.
     from .installer import merge_custom_agents, read_custom_agents
     merge_custom_agents(cfg, read_custom_agents(candidate.parent / "custom_agents.yaml"))
+    # Approval gates chosen on the Setup page live in approvals.yaml next to the config and win over config.yaml.
+    saved_gates = read_approvals(candidate.parent / APPROVALS_FILE)
+    if saved_gates is not None:
+        cfg["tools"]["require_approval"] = saved_gates
     cfg["mock_mode"] = bool(mock)
     # Remote access switched on or off from the Setup page overrides config.yaml (saved in ~/.workforce/auth.json).
     from .auth import STORE
@@ -164,6 +169,31 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     cfg["comfyui"]["workflows_dir"] = _abs(cfg["comfyui"]["workflows_dir"])
     validate(cfg)
     return cfg
+
+
+APPROVALS_FILE = "approvals.yaml"
+
+
+def approvals_path(cfg: dict) -> Path:
+    p = cfg.get("config_path")
+    return (Path(p).parent if p else ROOT) / APPROVALS_FILE
+
+
+def read_approvals(path: Path) -> list[str] | None:
+    """The approval gates saved from the Setup page, or None when there's no such file (config.yaml decides)."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+    got = data.get("require_approval") if isinstance(data, dict) else None
+    return [str(x) for x in got] if isinstance(got, list) else None
+
+
+def write_approvals(cfg: dict, items: list[str]) -> Path:
+    path = approvals_path(cfg)
+    path.write_text("# Saved from the Setup page: actions that wait for the boss's approval. Overrides config.yaml.\n"
+                    + yaml.safe_dump({"require_approval": list(items)}), encoding="utf-8")
+    return path
 
 
 def detect_agents(cfg: dict) -> dict:
@@ -253,6 +283,14 @@ def resolve_cloud(cfg: dict, tier: str) -> str | None:
 
 
 def validate(cfg: dict) -> None:
+    from .tools.approval import known_names
+    gates = cfg.get("tools", {}).get("require_approval") or []
+    if not isinstance(gates, list):
+        raise ValueError("tools.require_approval must be a list, e.g. [shell, fire]")
+    unknown = [str(x) for x in gates if str(x).strip().lower() not in known_names()]
+    if unknown:
+        raise ValueError(f"tools.require_approval: unknown tool or category {', '.join(unknown)}. Categories: "
+                         "shell, delete, web_post, hire, fire, spend; or a tool name such as write_file.")
     tiers = cfg["tiers"]
     h = cfg["hiring"]
     for name in [h["top_tier"], *h["leader_tiers"], *h["worker_tiers"]]:

@@ -148,7 +148,8 @@ class Question:
     withdraw_reason: str = ""
     images: list = field(default_factory=list)     # workspace paths of pictures to look at before answering
     pairs: list = field(default_factory=list)      # [[before, after], ...] shown side by side
-    approval: bool = False                         # asks the boss to approve image work
+    approval: bool = False                         # asks the boss to approve image work, or a gated action
+    gated_tool: str = ""                           # set when a tool call waits on this approval (tools.require_approval)
     future: Any = None
 
     def to_dict(self) -> dict:

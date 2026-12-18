@@ -234,6 +234,29 @@ $("#caAdd").onclick = async () => {
   } catch (e) { msg($("#caMsg"), e.message, false); }
 };
 
-loadStatus(); loadConfig(); loadCatalog();
+// Approvals: which risky actions wait for the boss. Guarded: an old cached setup.html has no such section.
+function renderApprovals(a) {
+  const list = $("#apprList");
+  if (!list) return;
+  const on = new Set(a.selected || []);
+  list.innerHTML = (a.categories || []).map((c) => `<label><input type="checkbox" data-appr="${esc(c.key)}"${on.has(c.key) ? " checked" : ""}>
+    <span>${esc(c.label)} <span class="hint">${c.tools.length ? esc(c.tools.join(", ")) : "no tool does this yet"}</span></span></label>`).join("");
+  const n = (a.categories || []).filter((c) => on.has(c.key)).length;
+  if ($("#apprBadge")) { $("#apprBadge").textContent = n ? `${n} on` : "off"; $("#apprBadge").className = "badge" + (n ? " ok" : ""); }
+}
+async function loadApprovals() {
+  if (!$("#apprList")) return;
+  try { renderApprovals(await call("GET", "/api/setup/approvals")); } catch (e) { msg($("#apprMsg"), e.message, false); }
+}
+if ($("#apprList")) $("#apprList").addEventListener("change", async () => {
+  const categories = [...document.querySelectorAll("[data-appr]")].filter((x) => x.checked).map((x) => x.dataset.appr);
+  try {
+    const a = await call("POST", "/api/setup/approvals", { categories });
+    renderApprovals(a);
+    msg($("#apprMsg"), categories.length ? "Saved. These now wait for your approval." : "Saved. Nothing waits for approval.", true);
+  } catch (e) { msg($("#apprMsg"), e.message, false); }
+});
+
+loadStatus(); loadConfig(); loadCatalog(); loadApprovals();
 setInterval(loadStatus, 10000);
 setInterval(() => { if (!polling) loadCatalog(); }, 10000);

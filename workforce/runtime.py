@@ -17,6 +17,7 @@ from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
 from .secrets import redact, scrubbed_env
 from .tools import ToolError, tools_for
+from .tools import approval as gates
 
 IS_WINDOWS = os.name == "nt"
 
@@ -265,6 +266,7 @@ class BaseRuntime:
             content, err = f"ERROR: unknown tool '{call.name}'. Available: {', '.join(self.tools)}", True
         else:
             try:
+                await self.approve(call.name, call.args)
                 content, err = await tool.handler(self, call.args), False
             except ToolError as e:
                 content, err = f"ERROR: {e}", True
@@ -286,6 +288,35 @@ class BaseRuntime:
         self.org.log(a, "error" if err else "result", content[:1500])
         self.org.touch(a)
         return {"id": call.id, "name": call.name, "content": content, "is_error": err}
+
+    async def approve(self, name: str, args: dict) -> None:
+        """The approval gate (tools.require_approval): a risky call waits for the boss's yes. Waiting shows as BLOCKED,
+        which the stuck watchdog leaves alone, so it never counts against the agent. Raises ToolError on no."""
+        why = gates.needs_approval(self.cfg, name, args)
+        if not why:
+            return
+        key = gates.action_key(name, args)
+        if self.org.is_always_allowed(name, key):
+            self.org.log(self.agent, "system", f"{name}: allowed without asking (the boss said always for this one).")
+            return
+        q = self.org.ask(self.agent.id, gates.question_text(self.agent.name, name, args, why), to_id="human",
+                         blocking=True, approval=True, gated_tool=name)
+        prev = self.shadow_status
+        self.set_status(BLOCKED, f"Waiting for the boss to approve {describe_call(name, args)}")
+        try:
+            ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
+        except asyncio.TimeoutError:
+            self.org.expire_question(q.id)
+            raise ToolError(f"The boss didn't answer in time, so {name} was not run. Carry on without it, or ask "
+                            "again later if it's really needed.")
+        finally:
+            self.set_status(prev if prev != BLOCKED else ACTING)
+        v = gates.verdict(ans)
+        if v == "deny":
+            raise ToolError(f"The boss said no: {ans}")
+        if v == "always":
+            self.org.allow_always(name, key)
+        self.org.log(self.agent, "system", f"The boss approved {name}" + (" (always)." if v == "always" else "."))
 
     async def _main_guarded(self) -> None:
         while not self.stopped:
@@ -408,11 +439,18 @@ def claude_code_allowed_tools(cfg: dict) -> list[str]:
 
     Headless (`-p`) runs can't answer permission prompts, so with only `acceptEdits` every shell command is refused and
     a coder can't run its own scripts or tests. Other workers get `run_command` when `tools.allow_shell` is on; Claude
-    Code workers get the same here. `claude_code.allowed_tools` overrides the list ([] for none)."""
+    Code workers get the same here. `claude_code.allowed_tools` overrides the list ([] for none).
+
+    When `tools.require_approval` gates shell, Bash and PowerShell are left out (even from the override): a headless
+    run can't stop mid-task to ask the boss, so gated shell means no shell for Claude Code workers."""
     cc = cfg.get("claude_code", {})
     if cc.get("allowed_tools") is not None:
-        return [str(x) for x in cc["allowed_tools"]]
-    return ["Bash", "PowerShell"] if cfg.get("tools", {}).get("allow_shell", True) else []
+        tools = [str(x) for x in cc["allowed_tools"]]
+    else:
+        tools = ["Bash", "PowerShell"] if cfg.get("tools", {}).get("allow_shell", True) else []
+    if gates.shell_gated(cfg):
+        tools = [x for x in tools if x.split("(")[0].strip() not in ("Bash", "PowerShell")]
+    return tools
 
 class WorkerRuntime(BaseRuntime):
     """Takes queued tasks one at a time and runs a tool loop until finish()."""
@@ -600,6 +638,8 @@ class WorkerRuntime(BaseRuntime):
         allowed = claude_code_allowed_tools(self.cfg)
         if allowed:
             cmd += ["--allowedTools", ",".join(allowed)]
+        if gates.shell_gated(self.cfg):   # it can't ask mid-run; refuse shell even under a looser permission mode
+            cmd += ["--disallowedTools", "Bash,PowerShell"]
         if cc.get("max_turns"):
             cmd += ["--max-turns", str(cc["max_turns"])]
         cmd += list(cc.get("extra_args") or [])
