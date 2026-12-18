@@ -42,6 +42,39 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
 | GET | `/api/audit.csv?agent=&action=&since=&limit=` | the same, as a CSV download |
 | GET | `/api/directives/{id}/tree` | every task done for a directive, nested by delegation (see below) |
+| GET | `/api/companies/{id}/export?include_files=1` | the business as a template `.zip` (see below). `include_files` is optional |
+| POST | `/api/companies/import` | multipart form: `file` (the template `.zip`), `name?`. Starts a new business from it (see below) |
+
+## Company templates
+
+`GET /api/companies/{id}/export` returns a `.zip` with `company.json`:
+
+- `format`: `workforce-company-template`, `version`: 1, `name`, `exported_at`.
+- `agents`: everyone on the payroll, top-down. Each has `key` (`a1`, `a2`… used for links inside the file), `name`,
+  `title`, `kind`, `tier`, `specialty`, `role_tag`, `guidance` (coaching notes), `notebook`, `parent` (a key or
+  null) and `token_budget` (the team budget, or null).
+- `routines`: `{title, brief, assignee, schedule, enabled, created_by}`. `assignee` and `created_by` are agent keys
+  (or `human`).
+- `playbook`: `{topic, text, ts, author}`.
+- `settings`: `{brain_mode}`.
+
+It has no tasks, inbox, logs, token counts, costs or keys. Every text goes through the same secret redaction as the
+saved state, so a key pasted into coaching notes comes out as `[REDACTED]`.
+
+With `include_files=1`, workspace files go under `files/`. Left out: Workforce's own `.workforce` folder, `.git`,
+`node_modules` and virtual environments, secret-looking names (`.env`, `secrets.env`, `*.pem`, `*.key`, `id_rsa`,
+`credentials…`), and files over 20 MB. Text files are redacted; a binary file holding a key on this computer is left
+out. `company.json` then lists what was left out, and why, in `skipped_files`.
+
+`POST /api/companies/import` takes the `.zip` as the multipart field `file` (or as the raw request body, with
+`?name=`). It makes a new business with a fresh id and folder, named `name`, or "<template name> (copy)" if no name is
+given (then "(copy) 2" and so on if that's taken). It recreates the org chart, coaching notes, notebooks, team
+budgets, routines and playbook, with new ids. Every agent starts paused, and the feed says "Imported from template;
+press Resume to start". A tier this computer doesn't have becomes the usual tier for that job.
+
+It refuses (400, nothing created) a zip with a path that could land outside the business folder (`..`, an absolute
+path, a drive letter), a link, more than 20,000 entries, more than 200 MB unpacked, or no valid `company.json`.
+The reply is the new business, plus `imported: {agents, routines, lessons, files}`.
 
 ## Audit log
 
@@ -56,7 +89,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 - `actor.id` is an agent id, `human` (you) or `system` (automatic, like a context compaction).
 - `action` is one of: `hire`, `fire`, `move`, `promote`, `insert_layer`, `coach`, `tier`, `restart`, `compact`,
   `pause`, `resume`, `retry`, `directive`, `brief`, `directive_closed`, `answer`, `cancel_task`, `reassign_task`,
-  `budget`, `claude_budget`, `brain_mode`.
+  `budget`, `claude_budget`, `brain_mode`, `import_template` (a business started from a template).
 - `detail` has `before` and `after` where a value changed, and reasons where there is one.
 
 Filters: `agent` matches who acted or who it was done to; `action` takes one action or a comma-separated list;
