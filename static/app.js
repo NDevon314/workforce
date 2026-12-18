@@ -101,6 +101,7 @@ function apply(ev) {
     case "routines": S.routines = d.list || []; break;
     case "brain": S.brain = d.list || []; if (UI.view === "brain") renderBrain(); break;
     case "goals": S.goals = d.list || []; break;   // render() redraws the view and the header chip
+    case "evals": if (UI.view === "evals") { clearTimeout(UI.evalT); UI.evalT = setTimeout(() => renderEvals(), 300); } break;
     case "feed":
       S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
       if (!UI.seenFeed.has(d.id)) {
@@ -1204,11 +1205,12 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "evals", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
+    else if (UI.view === "evals") renderEvals();
     else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
     return;
   }
@@ -1301,6 +1303,7 @@ function switchCompany(id) {
   if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
   else if (UI.view === "brain") renderBrain();
   else if (UI.view === "goals") renderGoals();
+  else if (UI.view === "evals") { UI.evalSet = null; renderEvals(); }
   else if (UI.view === "gallery") renderGallery(true);
   connect();
 }
@@ -1905,6 +1908,175 @@ document.addEventListener("click", (e) => {
     api("DELETE", "/api/goals?id=" + encodeURIComponent(g.id)).catch(() => {});
 });
 
+// ---------------------------------------------------------------- Evals tab: saved test cases, re-run to compare
+// A set is a few test cases for one role. Run it on a tier; each run is compared with the one before it, so a change
+// (a tier moved to a local model, an edited lesson) shows up as a pass-rate change and a list of newly failing cases.
+const EVAL_GRADERS = { contains: "Contains all of these", not_contains: "Contains none of these", regex: "Matches a regex",
+  max_words: "At most N words", json_keys: "Is JSON with these keys", judge: "Judged by a model (a rubric)" };
+const EVAL_STATUS = { pass: "pass", fail: "FAIL", skipped: "skipped", error: "error" };
+const pctTxt = (x) => (x === null || x === undefined ? "n/a" : Math.round(100 * x) + "%");
+function evalChange(ch) {
+  if (ch === null || ch === undefined) return "";
+  const pts = Math.round(100 * ch);
+  return `<span class="${pts < 0 ? "red" : pts > 0 ? "up" : "muted"}">${pts > 0 ? "+" : ""}${pts} pts</span>`;
+}
+function graderValue(g) {
+  if (!g) return "";
+  if (g.type === "contains" || g.type === "not_contains") return (g.values || []).join("\n");
+  if (g.type === "json_keys") return (g.keys || []).join("\n");
+  if (g.type === "regex") return g.pattern || "";
+  if (g.type === "max_words") return String(g.max ?? "");
+  return g.rubric || "";
+}
+function graderText(g) {
+  if (!g) return "";
+  if (g.type === "max_words") return `at most ${g.max} words`;
+  return `${(EVAL_GRADERS[g.type] || g.type).toLowerCase()}: ${graderValue(g).split("\n").join(", ")}`;
+}
+function evalRunning(run) {
+  if (!run) return "";
+  return `<div class="evbusy">Running <b>${esc(run.name)}</b> on ${esc(run.tier)}: case ${Math.min(run.done + 1, run.total)} of ${run.total}${run.case ? ` · ${esc(run.case)}` : ""}${run.activity ? ` · ${esc(run.activity)}` : ""}</div>`;
+}
+function evalSetCard(s) {
+  const l = s.last;
+  const last = l ? `<span class="gprog">last run ${esc(pctTxt(l.pass_rate))} (${l.passed}/${l.passed + l.failed}) on ${esc(l.tier)}, ${esc(ago(l.ts))} ago</span> ${evalChange(s.change)}`
+    : `<span>never run</span>`;
+  return `<div class="evset" data-evset="${esc(s.id)}">
+    <div class="gt">${esc(s.name)}</div>
+    <div class="gm"><span>as ${esc(s.role)}</span>${s.target ? `<span>on ${esc(s.target)}</span>` : ""}<span>${s.cases} case${s.cases === 1 ? "" : "s"}</span>
+      ${last}${s.newly_failing ? ` <span class="red">${s.newly_failing} newly failing</span>` : ""}
+      <span class="bacts"><button class="chip" data-eact="open">Open</button></span></div></div>`;
+}
+async function renderEvals() {
+  const el = $("#view-evals");
+  if (!el) return;
+  if (UI.evalSet) return renderEvalSet(el, UI.evalSet);
+  let d;
+  try { d = await api("GET", "/api/evals"); } catch { return; }
+  if (UI.view !== "evals" || UI.evalSet) return;
+  UI.evalTiers = d.tiers || [];
+  const sets = d.sets || [];
+  el.innerHTML = `<div class="evals"><p class="muted">Saved test cases for a role, re-run on demand. Before you trust a change (a tier moved from Claude to a local model, an edited playbook lesson, a new GPU driver), run the set and compare: each run shows its pass rate against the run before, and the cases that newly fail. Runs are one model call per case, with no tools: no tasks are made and nobody is disturbed.</p>
+    <div><button class="btn primary" data-eact="newset">+ New eval set</button></div>${evalRunning(d.running)}
+    ${sets.length ? sets.map(evalSetCard).join("") : `<div class="empty">No eval sets yet. Make one for a role you care about (say, Copywriter), add three or four typical tasks with a check each, and run it on the tier that role uses.</div>`}</div>`;
+}
+function evalCaseCard(c, last) {
+  const r = last && (last.results || []).find((x) => x.case_id === c.id);
+  return `<div class="evcase" data-evcase="${esc(c.id)}">
+    <div class="gt">${r ? `<span class="evst ${esc(r.status)}">${esc(EVAL_STATUS[r.status] || r.status)}</span> ` : ""}${esc(c.input.title)}</div>
+    ${c.input.instructions ? `<details class="gnotes"><summary>Instructions</summary><div>${esc(c.input.instructions)}</div></details>` : ""}
+    <div class="gm"><span>check: ${esc(graderText(c.grader))}</span>${c.suggested ? `<span class="amber">suggested from the task's result: check it</span>` : ""}${c.source ? `<span>from ${esc(c.source)}</span>` : ""}
+      <span class="bacts"><button class="chip" data-eact="editcase">Edit</button><button class="chip" data-eact="delcase">Delete</button></span></div></div>`;
+}
+function evalFlips(cmp) {
+  if (!cmp) return "";
+  const li = (x) => `<li><b>${esc(x.title)}</b>${x.reason ? ` · ${esc(x.reason)}` : ""}</li>`;
+  return `${cmp.newly_failing.length ? `<div class="evreg red"><b>Newly failing (regressions)</b><ul>${cmp.newly_failing.map(li).join("")}</ul></div>` : ""}
+    ${cmp.newly_passing.length ? `<div class="evfix up"><b>Newly passing</b><ul>${cmp.newly_passing.map(li).join("")}</ul></div>` : ""}`;
+}
+function evalRun(r, open) {
+  const graded = r.passed + r.failed, cmp = r.vs_prev;
+  const extra = [r.skipped ? `${r.skipped} skipped` : "", r.errors ? `${r.errors} errors` : "", r.status !== "done" ? r.status : ""].filter(Boolean).join(", ");
+  const rows = (r.results || []).map((x) => `<div class="evres ${esc(x.status)}"><div><span class="evst ${esc(x.status)}">${esc(EVAL_STATUS[x.status] || x.status)}</span> <b>${esc(x.title)}</b> <span class="muted">${esc(x.reason || "")} · ${esc(String(x.duration_s))} s · ${fmtTok(x.tokens)} tok</span></div>
+    ${x.output ? `<pre>${esc(x.output)}</pre>` : ""}</div>`).join("");
+  return `<details class="evrun"${open ? " open" : ""}><summary><b>${esc(pctTxt(r.pass_rate))}</b> (${r.passed}/${graded}) ${evalChange(cmp && cmp.change)}
+    <span class="muted">· ${esc(new Date(r.ts * 1000).toLocaleString())} · ${esc(r.tier)}${r.model ? ` (${esc(r.model)})` : ""} · ${esc(String(r.duration_s))} s · ${fmtTok(r.tokens)} tok${extra ? ` · ${esc(extra)}` : ""}${cmp ? ` · vs ${esc(cmp.prev_tier)}` : ""}</span>
+    ${cmp && cmp.newly_failing.length ? `<span class="red">· ${cmp.newly_failing.length} newly failing</span>` : ""}</summary>
+    ${evalFlips(cmp)}${rows}</details>`;
+}
+async function renderEvalSet(el, id) {
+  let d;
+  try { d = await api("GET", "/api/evals/" + encodeURIComponent(id)); } catch { UI.evalSet = null; return; }
+  if (UI.view !== "evals" || UI.evalSet !== id) return;
+  UI.evalDetail = d;
+  const s = d.set, runs = d.runs || [], last = runs[0], busy = d.running;
+  const tiers = UI.evalTiers || [];
+  const pick = UI.evalTier || (tiers.includes(s.target) ? s.target : "");
+  const opts = [`<option value="">Default${s.target ? " (" + esc(s.target) + ")" : ""}</option>`,
+    ...tiers.map((t) => `<option value="${esc(t)}" ${t === pick ? "selected" : ""}>${esc(t)}${S.config.tiers[t] ? " · " + esc(S.config.tiers[t].label || "") : ""}</option>`)].join("");
+  const cmp = d.comparison;
+  el.innerHTML = `<div class="evals">
+    <div><button class="chip" data-eact="back">← All eval sets</button></div>
+    <div class="evhead"><div class="gt">${esc(s.name)}</div>
+      <div class="gm"><span>answers as ${esc(s.role)}</span>${s.target ? `<span>target ${esc(s.target)}</span>` : ""}<span>${s.cases.length} case${s.cases.length === 1 ? "" : "s"}</span>
+        <span class="bacts"><button class="chip" data-eact="editset">Edit</button><button class="chip" data-eact="delset">Delete</button></span></div></div>
+    <div class="evrunbar"><label>Run on <select id="evTier">${opts}</select></label>
+      <button class="btn primary" data-eact="run" ${busy || !s.cases.length ? "disabled" : ""}>Run</button>
+      <span class="hint">Claude tiers count against your budgets. Judge checks use the junior tier, and are skipped when Claude has no room.</span></div>
+    ${evalRunning(busy)}
+    ${last ? `<div class="evlast">Last run: <b>${esc(pctTxt(last.pass_rate))}</b> on ${esc(last.tier)}${cmp ? ` · was ${esc(pctTxt(cmp.prev_pass_rate))} on ${esc(cmp.prev_tier)} ${evalChange(cmp.change)}` : ""}</div>${evalFlips(cmp)}` : ""}
+    <section><h3 class="section-h">Cases <span class="muted">· ${s.cases.length}</span></h3>
+      <div><button class="btn" data-eact="addcase">+ Add case</button> <button class="btn" data-eact="fromtask">+ From a finished task</button></div>
+      ${s.cases.length ? s.cases.map((c) => evalCaseCard(c, last)).join("") : `<div class="empty">No cases yet. Add a typical task and a check for its answer.</div>`}</section>
+    <section><h3 class="section-h">Run history <span class="muted">· ${runs.length}</span></h3>
+      ${runs.length ? runs.map((r, i) => evalRun(r, i === 0)).join("") : `<div class="empty">Not run yet.</div>`}</section></div>`;
+  const sel = $("#evTier", el); if (sel) sel.onchange = () => { UI.evalTier = sel.value; };
+}
+function evalSetForm(s = null) {
+  form({ title: s ? "Edit eval set" : "New eval set", submit: s ? "Save" : "Create", fields: [
+    { name: "name", label: "Name", value: s ? s.name : "", placeholder: "e.g. copywriter-basics" },
+    { name: "role", label: "Answers as (a job title)", value: s ? s.role : "", placeholder: "e.g. Copywriter" },
+    { type: "info", text: "Target: a tier (" + (UI.evalTiers || []).join(", ") + ") or a staff member's title, whose tier, specialty and coaching notes are used. You can pick another tier for each run." },
+    { name: "target", label: "Target", value: s ? s.target : "", placeholder: "e.g. local, or Copywriter" }],
+    onSubmit: async (v) => {
+      if (!v.name) { toast("Name the set first.", "error"); throw new Error("empty"); }
+      if (s) { await api("PATCH", "/api/evals/" + encodeURIComponent(s.id), v); }
+      else { const r = await post("/api/evals", v); UI.evalSet = r.id; UI.evalTier = ""; }
+      renderEvals();
+    } });
+}
+function evalCaseForm(c = null) {
+  const s = UI.evalDetail && UI.evalDetail.set; if (!s) return;
+  form({ title: c ? "Edit case" : "Add a case", submit: c ? "Save" : "Add case", fields: [
+    { name: "title", label: "Task title", value: c ? c.input.title : "", placeholder: "e.g. Holiday sale announcement" },
+    { name: "instructions", type: "textarea", label: "Instructions (the brief)", value: c ? c.input.instructions : "" },
+    { name: "type", type: "select", label: "Check", value: c ? c.grader.type : "contains", options: Object.entries(EVAL_GRADERS).map(([value, label]) => ({ value, label })) },
+    { type: "info", text: "Value: words or phrases one per line (contains / contains none), a regex (case-insensitive), a word limit, JSON keys one per line, or the judge's rubric." },
+    { name: "value", type: "textarea", label: "Value", value: c ? graderValue(c.grader) : "" }],
+    onSubmit: async (v) => {
+      if (!v.title) { toast("Give the case a title.", "error"); throw new Error("empty"); }
+      const body = { title: v.title, instructions: v.instructions, grader: { type: v.type, value: v.value } };
+      const base = "/api/evals/" + encodeURIComponent(s.id) + "/cases";
+      if (c) await api("PATCH", base + "/" + encodeURIComponent(c.id), body); else await post(base, body);
+      renderEvals();
+    } });
+}
+function evalFromTask() {
+  const s = UI.evalDetail && UI.evalDetail.set; if (!s) return;
+  const done = Object.values(S.tasks).filter((t) => t.status === "done" || t.status === "failed")
+    .sort((a, b) => (b.created_ts || 0) - (a.created_ts || 0)).slice(0, 100);
+  if (!done.length) { toast("No finished tasks yet.", "error"); return; }
+  form({ title: "Case from a finished task", submit: "Add case", fields: [
+    { type: "info", text: "The task's title and instructions become the case. A check is guessed from its result: edit it after." },
+    { name: "task", type: "select", label: "Task", value: done[0].id, options: done.map((t) => ({ value: t.id, label: `${t.title.slice(0, 80)} (${t.status})` })) }],
+    onSubmit: async (v) => {
+      await post(`/api/evals/${encodeURIComponent(s.id)}/cases/from_task/${encodeURIComponent(v.task)}`);
+      renderEvals();
+    } });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-eact]"); if (!b) return;
+  const kind = b.dataset.eact, d = UI.evalDetail, s = d && d.set;
+  const card = b.closest("[data-evset]"), ccard = b.closest("[data-evcase]");
+  const c = ccard && s && s.cases.find((x) => x.id === ccard.dataset.evcase);
+  if (kind === "newset") evalSetForm();
+  else if (kind === "open" && card) { UI.evalSet = card.dataset.evset; UI.evalTier = ""; renderEvals(); }
+  else if (kind === "back") { UI.evalSet = null; UI.evalDetail = null; renderEvals(); }
+  else if (kind === "editset" && s) evalSetForm(s);
+  else if (kind === "delset" && s && confirm(`Delete the eval set "${s.name}", its ${s.cases.length} cases and its run history?`))
+    api("DELETE", "/api/evals/" + encodeURIComponent(s.id)).then(() => { UI.evalSet = null; renderEvals(); }).catch(() => {});
+  else if (kind === "addcase") evalCaseForm();
+  else if (kind === "editcase" && c) evalCaseForm(c);
+  else if (kind === "delcase" && c && confirm(`Delete the case "${c.input.title}"?`))
+    api("DELETE", `/api/evals/${encodeURIComponent(s.id)}/cases/${encodeURIComponent(c.id)}`).then(() => renderEvals()).catch(() => {});
+  else if (kind === "fromtask") evalFromTask();
+  else if (kind === "run" && s) {
+    const sel = $("#evTier"), tier = sel ? sel.value : "";
+    b.disabled = true;
+    post(`/api/evals/${encodeURIComponent(s.id)}/run`, { tier: tier || null }).then(() => renderEvals()).catch(() => { b.disabled = false; });
+  }
+});
+
 // ------------------------------------------------------------------ Quit: save everything and close Workforce
 async function quitWorkforce() {
   if (!confirm("Quit Workforce?\n\nEverything is saved. Agents stop, and pick up where they left off next time you start Workforce.")) return;
@@ -1955,7 +2127,9 @@ const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reser
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
   approve_output: "Output approved", reject_output: "Output rejected",
   guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
-  plan_submit: "Plan submitted", plan_answer: "Plan answered" };
+  plan_submit: "Plan submitted", plan_answer: "Plan answered",
+  eval_set_add: "Eval set added", eval_set_edit: "Eval set edited", eval_set_delete: "Eval set deleted", eval_case_add: "Eval case added",
+  eval_case_edit: "Eval case edited", eval_case_delete: "Eval case deleted", eval_run: "Eval run" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
@@ -1967,6 +2141,11 @@ function auditDetail(e) {
   const who = (id) => id ? (id === "human" ? "you" : nameOf(id)) : "top level";
   const cut = (v) => { const t = typeof v === "string" ? v : JSON.stringify(v); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
   if (String(e.action || "").startsWith("goal_")) return goalAuditDetail(x);
+  if (e.action === "eval_run") {
+    const pts = x.change === null || x.change === undefined ? "" : ` (${x.change > 0 ? "+" : ""}${Math.round(100 * x.change)} pts)`;
+    const nf = (x.newly_failing || []).length ? ` · newly failing: ${x.newly_failing.join(", ")}` : "";
+    return esc(`${x.passed}/${x.graded} passed on ${x.tier}${pts}${nf}`);
+  }
   if ("before" in x && "after" in x) {
     const b = e.action === "move" || e.action === "reassign_task" ? who(x.before) : cut(x.before ?? "—");
     const a = e.action === "move" || e.action === "reassign_task" ? who(x.after) : cut(x.after ?? "—");

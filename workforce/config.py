@@ -52,6 +52,8 @@ DEFAULTS: dict = {
     "comms": {"enabled": True, "tier": "manager", "title": "Chief of Staff"},
     # Self-improvement: performance reviews, retrospectives and a shared playbook of lessons.
     "improvement": {"review_every_tasks": 8, "retrospectives": True, "max_lessons_in_prompt": 8},
+    # Eval sets (evals.py): seed_example adds one example set to a business that has none (off: live businesses untouched).
+    "evals": {"seed_example": False},
     "tiers": {
         "executive": {"provider": "anthropic", "model": "claude-opus-5-5", "max_tokens": 8000, "label": "Executive (Opus)",
                       "use_for": "Top-level leadership: strategy, org design, final review.", "local_fallback": ["local_lead"]},

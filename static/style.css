@@ -718,6 +718,33 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .goal .gnotes { font-size: 12px; color: var(--muted); }
 .goal .gnotes div { white-space: pre-wrap; padding-top: 4px; }
 .stat.goalchip { cursor: pointer; font: inherit; }
+.evals { display: grid; gap: 12px; max-width: 980px; }
+.evals section { display: grid; gap: 8px; margin-top: 6px; }
+.evals .up { color: var(--green); }
+.evals .amber { color: var(--amber); }
+.evset, .evcase, .evhead, .evrun { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 8px; padding: 9px 12px; display: grid; gap: 6px; }
+.evhead { border-left-color: var(--purple); }
+.evset .gt, .evcase .gt, .evhead .gt { font-weight: 600; line-height: 1.4; word-break: break-word; }
+.evset .gm, .evcase .gm, .evhead .gm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
+.evset .gprog { color: var(--text); font-variant-numeric: tabular-nums; }
+.evals .bacts { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.evals .gnotes { font-size: 12px; color: var(--muted); }
+.evals .gnotes div { white-space: pre-wrap; padding-top: 4px; }
+.evrunbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.evrunbar label { display: inline-flex; align-items: center; gap: 6px; }
+.evrunbar select { width: auto; }
+.evbusy { color: var(--amber); }
+.evreg, .evfix { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+.evreg { border-color: #5a2a2a; background: #2a1518; }
+.evreg ul, .evfix ul { margin: 4px 0 0; padding-left: 18px; }
+.evrun summary { cursor: pointer; }
+.evres { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 4px; }
+.evres pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 6px 8px; max-height: 220px; overflow: auto; }
+.evst { font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 1px 6px; border-radius: 99px; background: var(--panel2); }
+.evst.pass { color: var(--green); }
+.evst.fail { color: var(--red); }
+.evst.skipped, .evst.error { color: var(--amber); }
+.evres.fail b { color: #ff9c9c; }
 @media (hover: none) { .fi .brainadd { min-width: 36px; min-height: 32px; } }
 @media (hover: hover) { .fi .brainadd { opacity: 0; } .fi:hover .brainadd, .fi .brainadd:focus { opacity: 1; } }
 .fi .fans { font-size: 13px; color: var(--muted); padding-left: 26px; }

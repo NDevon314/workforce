@@ -366,6 +366,27 @@ async def propose_goal(rt, args):
     return f"Asked the boss ({q.id}). You'll hear whether it was added."
 
 
+@tool("propose_eval_case",
+      "Suggest a saved test case for an eval set: the boss re-runs eval sets to check a tier or lesson change. The "
+      "boss gets A) Add / B) Don't.",
+      {"set_name": S("Eval set name (a new name starts a new set)."), "title": S("Task title."),
+       "instructions": S("The task brief."),
+       "grader": S("How to check the answer: 'contains: a, b', 'not_contains: x', 'max_words: 60', "
+                   "'json_keys: title, tags', 'regex: ...' or 'judge: <rubric>'.")},
+      ["set_name", "title", "instructions", "grader"])
+@_org_err
+async def propose_eval_case(rt, args):
+    import asyncio
+
+    from .. import evals
+    g = evals.clean_grader(args.get("grader") or "")
+    if g["type"] == "regex":
+        await asyncio.to_thread(evals.probe_regex, g["pattern"])
+    q = evals.propose(rt.org, rt.agent.id, args.get("set_name") or "", args.get("title") or "",
+                      args.get("instructions") or "", g)
+    return f"Asked the boss ({q.id}). You'll hear whether it was added."
+
+
 @tool("team_status", "Live view of your whole organization below you: who's doing what, who's stuck, task states.")
 async def team_status(rt, args):
     return rt.org.render_subtree(rt.agent.id)

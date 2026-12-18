@@ -15,6 +15,7 @@ how they think, how they're supervised, and what happens when something goes wro
 - [Running several businesses](#running-several-businesses)
 - [Internet research](#internet-research)
 - [Self-improvement](#self-improvement)
+- [Eval sets](#eval-sets)
 
 ## Leaders
 
@@ -406,6 +407,32 @@ sites", "trademark conflicts for each of these 20 names". It calls
   in the file.
 - **Guards.** One running fan-out per leader. Cancelling the parent cancels every row and lets the temporary staff
   go. The CSV quotes cells that start with `=`, `+`, `-` or `@`, so web text can't run as a spreadsheet formula.
+
+## Eval sets
+
+An eval set is a few saved test cases for one role ([dashboard](features.md#evals)). Running it tells you whether a
+change helped or hurt, before you trust it.
+
+- **One call per case, outside the company.** A run doesn't create tasks or wake anyone. For each case Workforce
+  builds the system prompt a worker in that role would get (who they are, the Brain, the staff member's coaching notes
+  when the target is a person, and the playbook lessons that match the task), adds the case's title and instructions,
+  and asks the tier's brain for one reply with no tools. Nothing is written to the workspace. Claude Code, OpenClaw and
+  Hermes tiers can't be evaluated this way (they work in the files); the chat tiers can.
+- **The GPU.** A local model call goes through the same GPU queue as every other local call, so a run waits its turn
+  and never collides with image work.
+- **Grading.** Contains / contains none, regex, word limit and JSON keys are checked by Workforce itself. A judge check
+  asks the `junior` tier to grade the answer against your rubric and reply pass or fail with a reason; it's skipped
+  (not failed) when Claude has no room, by the same rule that decides when work may spill to Claude. Regexes are
+  checked for catastrophic backtracking when saved, and only the first 10,000 characters of an answer are searched.
+- **One at a time.** A business runs one eval at a time; starting another while one runs is refused.
+- **Budgets.** Claude tokens count toward the daily Claude budget and the company budget (no agent or team is
+  charged). A Claude run is refused in local mode or when the company budget is used up, and stops mid-way if that
+  happens during the run (the remaining cases are marked skipped).
+- **Comparison.** Each run is compared with the previous run of the same set, whatever tier that was: the change in
+  pass rate, the cases that passed before and fail now (regressions), and the ones that newly pass. Cases skipped or
+  errored in either run, or added since, aren't counted as flips.
+- **Saved.** Sets and cases are saved with the business state. The last 20 runs per set are in
+  `.workforce/eval_runs.json`.
 
 ## Self-improvement
 

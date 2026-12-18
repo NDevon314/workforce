@@ -21,6 +21,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Files](#files)
 - [Brain](#brain)
 - [Goals](#goals)
+- [Evals](#evals)
 - [Guardrails](#guardrails)
 - [Gallery](#gallery)
 - [Playbook](#playbook)
@@ -509,6 +510,7 @@ Recorded:
 - team token budgets, the daily Claude budget and brain mode changes
 - business goals added, edited, updated or deleted, by you or a leader
 - [plans](#plan-approval) a leader sent you, and your answer to each (Go, change with your note, or Stop)
+- eval sets and cases added, edited or deleted, and every [eval run](#evals) with its pass rate
 - guardrail changes: rules added, changed or deleted, the built-in rules on or off, words allowed or removed
 
 **Filters:** pick a person (shows what they did and what was done to them) and an action. **⬇ CSV** downloads what the
@@ -621,6 +623,44 @@ own goals.
 - A [template](#business-menu) carries the goals as targets: progress starts again at 0 and every goal is open.
   Dropped goals stay behind.
 
+
+## Evals
+
+Saved test cases for a role, re-run whenever you like, with each run's score compared to the run before. Use them
+before you trust a change: moving a tier from Claude to a local model, editing a playbook lesson, a new GPU driver.
+Each business has its own eval sets.
+
+- **+ New eval set**: a name, the job title the answers are written as (**Answers as**, e.g. `Copywriter`) and a
+  **Target**: a tier (`local`, `junior`...) or a staff member's title. With a staff member's title, the run uses their
+  tier, specialty and coaching notes.
+- **Cases**: each is a task title, its instructions, and one **check**:
+  - **Contains all of these** / **Contains none of these**: words or phrases, one per line, case-insensitive.
+  - **Matches a regex** (case-insensitive). A regex that repeats a repeat, like `(a+)+`, is refused, and every new
+    regex is first tried on long text, the same way [guardrails](#guardrails) are.
+  - **At most N words**.
+  - **Is JSON with these keys**: the whole answer is a JSON object (one ```` ```json ```` block is fine) with every key.
+  - **Judged by a model**: a rubric in your words. A model on the `junior` tier says pass or fail, with a reason. It
+    is skipped, with a note saying why, when Claude has no room (local mode, a budget at 80% or more, Claude not
+    connected, or the plan nearly used).
+- **+ From a finished task** turns a done or failed task into a case: its title and instructions, and a "contains"
+  check guessed from its result, marked **suggested** until you edit it.
+- **Run**: pick a tier (or keep the default: the target) and press Run. It runs in the background; the progress shows
+  above the cases. Only one eval run goes at a time per business. Each case is **one model call with no tools**, using
+  the same kind of system prompt a worker in that role gets (the Brain, coaching notes and the playbook lessons that
+  match the task). No task is made, nobody is woken and nothing is written to the workspace. Local models still wait
+  their turn for the GPU.
+- **Run history** (newest first, the last 20 runs): pass rate (passed out of the cases that were checked), the change
+  in points against the run before, tier and model, time, tokens. Open a run to see every case's answer (the first
+  2,000 characters), the reason it passed or failed, and **Newly failing (regressions)** in red. Newly passing cases
+  are listed too. Skipped and errored cases (a model that couldn't be reached) don't count as passes or fails.
+- **Budgets**: Claude tokens used by a run count toward the daily Claude budget and the company budget. A run on a
+  Claude tier is refused while the business is in local mode or the company budget is used up; local tiers still run.
+- **Leaders can suggest cases** with `propose_eval_case`: you get a question starting "Eval case proposal:" with
+  **A) Add it** and **B) Don't add it**. Only A (or a plain "yes") adds it, creating the set if it's new.
+- The feed gets one line per finished run. The [Audit](#audit) log records `eval_set_add`, `eval_set_edit`,
+  `eval_set_delete`, `eval_case_add`, `eval_case_edit`, `eval_case_delete` and `eval_run`.
+- **An example set**: with `evals: {seed_example: true}` in the config, a business with no eval sets gets
+  `example-copy-basics` (three copywriting cases). It's off by default, so live businesses aren't touched.
 
 ## Guardrails
 
@@ -856,7 +896,7 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **🔍** (top bar): [Search](#search) across the business.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Gallery (approve outputs), Brain, Goals, Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
+- **More**: Gallery (approve outputs), Brain, Goals, Evals, Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
   **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.
 

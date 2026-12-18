@@ -156,6 +156,10 @@ class Org:
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
         self.goal_proposals: dict = {}       # question id -> a goal a leader proposed, waiting for the boss
+        self.eval_sets: list[dict] = []      # saved test cases per role, re-run on demand (evals.py)
+        self.eval_proposals: dict = {}       # question id -> an eval case a leader proposed, waiting for the boss
+        self.eval_runs: dict = {}            # set id -> its last runs (.workforce/eval_runs.json)
+        self.eval_running: dict | None = None   # the one eval run going now, if any (not saved)
         self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
         self._review_counts: dict[str, int] = {}
         self.company_budget: dict = {}       # tokens, cost_usd, period, state (budgets.py)
@@ -182,6 +186,8 @@ class Org:
             self.hire(kind="leader", tier=self.cfg["hiring"]["top_tier"], title="CEO",
                       specialty="Run the company: turn the boss's directives into departments and teams that deliver.",
                       parent_id=None, by="system")
+        from .evals import seed_example
+        seed_example(self)                   # only with evals.seed_example on and no eval sets yet
         cc = self.cfg.get("comms", {})
         if cc.get("enabled") and not self.comms_agent():
             self.hire(kind="leader", tier=cc.get("tier") or self.cfg["hiring"]["leader_tiers"][0], title=cc.get("title", "Chief of Staff"),
@@ -367,6 +373,18 @@ class Org:
         cur_task = self.tasks.get(a.current_task_id or "")
         if cur_task:
             cur_task.tokens += tin + tout
+        self._claude_usage(tin, tout, cost, paid, subscription)
+        # team and company budgets: warn at 80%, pause the team and ask the boss at 100%
+        budgets.note_usage(self, a, tin + tout, cost, paid)
+
+    def add_claude_usage(self, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
+                         subscription: bool = False) -> None:
+        """A model call made for nobody in particular (an eval run): Claude's daily use, the subscription log and the
+        company budget, but no agent's or team's counts."""
+        self._claude_usage(tin, tout, cost, paid, subscription)
+        budgets.note_company_usage(self, tin + tout, cost, paid)
+
+    def _claude_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool) -> None:
         if subscription:
             self.ledger.log_sub(tin + tout)
         if paid:
@@ -380,8 +398,6 @@ class Org:
                 if budget and self.claude_usage["tokens"] >= budget and not o.local_only:
                     o.set_local_only(True, reason=f"Daily Claude budget of {budget:,} tokens reached")
                 o.bus.emit("settings", o.settings())
-        # team and company budgets: warn at 80%, pause the team and ask the boss at 100%
-        budgets.note_usage(self, a, tin + tout, cost, paid)
 
     def _over_budget(self, agent_id: str | None):
         return budgets.over_budget(self, agent_id)
@@ -409,6 +425,13 @@ class Org:
         goal = next((g for g in self.goals if g.get("id") == ref_id), None) if str(ref_id).startswith("gl_") else None
         if goal:
             return {"id": ref_id, "name": " ".join(str(goal.get("text") or ref_id).split())[:120]}
+        if str(ref_id).startswith(("ev_", "ec_")):   # an eval set, or one of its cases
+            for s in self.eval_sets:
+                if s["id"] == ref_id:
+                    return {"id": ref_id, "name": s["name"][:120]}
+                c = next((c for c in s["cases"] if c["id"] == ref_id), None)
+                if c:
+                    return {"id": ref_id, "name": f"{s['name']}: {c['input']['title']}"[:120]}
         label = getattr(thing, "title", None) or getattr(thing, "text", None) or ref_id
         return {"id": ref_id, "name": " ".join(str(label).split())[:120]}
 
@@ -1488,6 +1511,9 @@ class Org:
             from .goals import on_answer as goal_answer
             if goal_answer(self, q):   # A) Add / B) Don't on a leader's proposed goal
                 return q
+            from .evals import on_answer as eval_answer
+            if eval_answer(self, q):   # A) Add / B) Don't on a leader's proposed eval case
+                return q
             if plans.on_answer(self, q):   # A) Go / B) Change it / C) Stop on a leader's plan
                 return q
         if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
@@ -2302,6 +2328,8 @@ class Org:
             "brain": self.brain,
             "goals": self.goals,
             "goal_proposals": self.goal_proposals,
+            "eval_sets": self.eval_sets,
+            "eval_proposals": self.eval_proposals,
             "routines": [r.to_state() for r in self.routines.values()],
             "artifacts": self.artifacts,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
@@ -2343,6 +2371,10 @@ class Org:
         from . import goals as _goals
         self.goals = _goals.load(data.get("goals"))
         self.goal_proposals = _goals.load_proposals(data.get("goal_proposals"))
+        from . import evals as _evals
+        self.eval_sets = _evals.load(data.get("eval_sets"))
+        self.eval_proposals = _evals.load_proposals(data.get("eval_proposals"))
+        self.eval_runs = _evals.load_runs(self.meta)
         from .routines import load as load_routines
         self.routines = load_routines(data.get("routines"))
         from .artifacts import load as load_artifacts

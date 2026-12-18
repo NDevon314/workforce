@@ -343,6 +343,24 @@ Rules:
 {chr(10).join(extras)}{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty + ' ' + _current_task_text(org, a), _task_trigger_text(org, a))}"""
 
 
+def eval_system(org: "Org", title: str, specialty: str, task_title: str, instructions: str, a: "Agent | None" = None) -> str:
+    """An eval run's system prompt (evals.py): the shape a worker of this role gets (who they are, the Brain, coaching
+    notes, the playbook lessons that match the task) but for one reply with no tools and no files."""
+    boss = org.agents.get(a.parent_id) if a and a.parent_id else None
+    name = a.name if a else title
+    task = f"{task_title}\n{instructions}"
+    return f"""You are {name}, {title}: a hands-on WORKER in {_company(org)}.
+Your manager: {boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. {('Their charter: ' + boss.specialty) if boss and boss.specialty else ''}
+Your specialty: {specialty or title}
+{_brain_block(org)}
+Rules:
+- This task is answered in ONE reply. You have no tools and no files: write the finished work itself in your reply,
+  not a plan and not a description of what you would do.
+- If the task asks for a format (JSON only, a word limit, one line), reply in exactly that format and nothing else.
+- Make reasonable decisions yourself; don't ask questions.
+{_guidance_block(a) if a else ''}{_lessons_block(org, title + ' ' + specialty + ' ' + task[:500], task)}"""
+
+
 def _current_task_text(org: "Org", a: "Agent") -> str:
     t = org.tasks.get(a.current_task_id or "")
     return f"{t.title} {t.instructions[:500]}" if t else ""

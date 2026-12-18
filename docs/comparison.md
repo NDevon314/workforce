@@ -59,5 +59,9 @@ and OpenClaw.
 11. ✅ **Definition-of-done checks** on tasks, and keyword-triggered lessons (CrewAI's expected outputs).
 12. ✅ **Memory clean-up** on a free local model (Letta).
 13. ✅ **Webhooks and a watched email inbox** as triggers (Lindy, Relevance AI), with every reply approved by the boss.
-14. 🔜 Business goals and KPIs, company-wide search, output guardrails (for example trademark checks), plan approval,
-    wide-research fan-out, and eval sets.
+14. ✅ **Plan approval** (Devin): for a big directive the leader sends a plan first, and work waits for
+    your Go.
+15. ✅ **Wide-research fan-out** (Manus): one question asked about many items at once, merged into one table.
+16. ✅ **Eval sets** (LangSmith, OpenAI Evals, Braintrust): saved test cases per role with graders, re-run on demand,
+    each run compared with the last so a regression shows before you trust a change.
+17. 🔜 Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
