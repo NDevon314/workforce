@@ -406,7 +406,7 @@ function renderFeed() {
 
 // ---------------------------------------------------------------- render: org chart
 function card(a) {
-  const t = S.tasks[a.current_task_id] || (a.kind === "leader" ? Object.values(S.tasks).find((x) => x.assignee_id === a.id && ["in_progress", "queued"].includes(x.status)) : null);
+  const t = S.tasks[a.current_task_id] || (a.kind === "leader" ? Object.values(S.tasks).find((x) => x.assignee_id === a.id && ["in_progress", "queued", "blocked"].includes(x.status)) : null);
   const n = kids(a.id).length;
   const collapsed = UI.collapsed.has(a.id);
   const m = S.metrics.agents[a.id] || {};
@@ -454,15 +454,16 @@ function renderOrg() {
 
 // ---------------------------------------------------------------- render: tasks
 function renderTasks() {
-  const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
+  const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Blocked (not their fault)", ["blocked"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
   const ts = Object.values(S.tasks).sort((a, b) => b.updated_ts - a.updated_ts);
   const html = `<div class="board">${cols.map(([name, st]) => {
     const list = ts.filter((t) => st.includes(t.status));
     return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${list.slice(0, 80).map((t) => `
       <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)}</div>
       <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
+      ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
       ${UI.openTask === t.id ? `<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
-        ${["pending", "queued", "in_progress"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
+        ${["pending", "queued", "in_progress", "blocked"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
       </div>`).join("")}</div>`;
   }).join("")}</div>`;
   const el = $("#view-tasks");
@@ -616,8 +617,8 @@ function renderDrawer() {
   const tier = S.config.tiers[a.tier] || {};
   const boss = a.parent_id ? S.agents[a.parent_id] : null;
   const isAlive = alive(a);
-  const myTasks = Object.values(S.tasks).filter((t) => t.assignee_id === a.id && ["pending", "queued", "in_progress"].includes(t.status));
-  const delegated = Object.values(S.tasks).filter((t) => t.assigned_by === a.id && ["pending", "queued", "in_progress"].includes(t.status));
+  const myTasks = Object.values(S.tasks).filter((t) => t.assignee_id === a.id && ["pending", "queued", "in_progress", "blocked"].includes(t.status));
+  const delegated = Object.values(S.tasks).filter((t) => t.assigned_by === a.id && ["pending", "queued", "in_progress", "blocked"].includes(t.status));
   const history = (a.task_history || []).slice(-10).reverse().map((id) => S.tasks[id]).filter(Boolean);
   const actions = !isAlive ? "" : `<div class="actions">
       ${a.status === "paused" ? `<button class="btn small" data-act="resume">▶ Resume</button>` : `<button class="btn small" data-act="pause">⏸ Pause</button>`}
