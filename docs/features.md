@@ -214,6 +214,10 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 
 An answered or withdrawn question leaves the list.
 
+Your answers don't get forgotten. Every leader and the Chief of Staff see your last 15 answers in every turn, under
+"What the boss has already decided", read from the company's record rather than their memory. That list survives
+compaction and restarts, so nobody asks you the same thing twice.
+
 **Feed.** Everything that happens, newest first, one line each: time, who, and an icon for the kind.
 
 | Icon | Kind |

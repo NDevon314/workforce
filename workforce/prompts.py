@@ -215,6 +215,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     if qs:
         parts.append("## Questions waiting for your answer\n" + "\n".join(
             f"- {q.id} from {org.name_of(q.from_id)}: {_clip(q.text, 2000)}" for q in qs[-n:]))
+    decided = boss_decisions(org)
+    if decided:
+        parts.append(decided)
     mine = my_open_questions(org, a)
     if mine:
         parts.append(mine)
@@ -347,6 +350,23 @@ def _ago(ts: float) -> str:
     return f"{int(s // 60)} min ago" if s < 3600 else f"{s / 3600:.1f} h ago" if s < 86400 else f"{s / 86400:.1f} days ago"
 
 
+def boss_decisions(org: "Org", n: int = 15) -> str:
+    """What the boss has already answered, newest first. It comes from the company's record, not the agent's memory,
+    so it survives compaction and restarts and nobody asks the boss the same thing twice."""
+    done = sorted((q for q in org.questions.values() if q.status == "answered" and q.answered_by == "human" and q.answer),
+                  key=lambda q: q.ts, reverse=True)
+    if not done:
+        return ""
+    lines = []
+    for q in done[:n]:
+        first = next((ln.strip() for ln in q.text.strip().splitlines() if ln.strip()), "")
+        lines.append(f"- {_ago(q.ts)}, {org.name_of(q.from_id)} asked: {_clip(first, 200)}\n  Boss: {_clip(q.answer, 400)}")
+    more = f"\n({len(done) - n} older answers not listed.)" if len(done) > n else ""
+    return ("## What the boss has already decided (newest first)\n" + "\n".join(lines) + more + "\n"
+            "These are settled. Build on them and pass them on to whoever needs them; never ask the boss about them again. "
+            "A newer answer overrides an older one on the same topic.")
+
+
 def my_open_questions(org: "Org", a: "Agent", comms: bool = False) -> str:
     """The agent's own unanswered questions, so it withdraws or replaces stale ones instead of piling up new ones."""
     qs = org.open_questions_from(a.id)
@@ -407,6 +427,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
     if qs:
         parts.append("## Questions waiting for you\n" + "\n".join(f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+    decided = boss_decisions(org)
+    if decided:
+        parts.append(decided)
     mine = my_open_questions(org, a, comms=True)
     if mine:
         parts.append(mine)

@@ -100,3 +100,22 @@ def test_questions_to_the_boss_are_short_and_plain(tmp_path):
         assert r == "Reported to the boss."
         await org.stop()
     run(go())
+
+
+def test_leaders_see_what_the_boss_already_decided(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        assert "already decided" not in prompts.briefing(org, ceo, [])
+        r = await _call(org, zoe, "report_to_boss", {"message": "Excavator: arms or no arms?\nA) none B) one", "needs_reply": True})
+        q = r.split("(")[1].split(")")[0]
+        org.answer(q, by="human", answer="One boom arm, no hands.")
+        withdrawn = await _call(org, zoe, "report_to_boss", {"message": "Brand name?", "needs_reply": True})
+        await _call(org, zoe, "withdraw_question", {"question_ids": [withdrawn.split("(")[1].split(")")[0]],
+                                                     "reason": "later"})
+        for text in (prompts.briefing(org, ceo, []), prompts.comms_briefing(org, zoe, [])):
+            assert "What the boss has already decided" in text
+            assert "Excavator: arms or no arms?" in text and "One boom arm, no hands." in text
+            assert "A) none" not in text            # only the question's first line
+            assert "Brand name?" not in text.split("already decided")[1].split("##")[0]   # unanswered ones aren't decisions
+        await org.stop()
+    run(go())
