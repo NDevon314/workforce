@@ -2254,6 +2254,7 @@ function ibxAccept(list, left = []) {
 const ibxOdd = (e, fill) => e.items.map((it) => ({ title: it.title, text: fill[it.n] || "" })).filter((x) => looksAsked(x.text));
 const ibxOddText = (items) => items.map((x) => `${x.title}: ${x.text}`).join("\n");
 // typed: what to clear from the card's boxes once it's sent.
+const ibxKept = {};   // question id -> the text a prompt left in its answer box (a newer one replaces it)
 function ibxAsk(e, text, typed = [text]) {
   return askBack(e.id, e.business_id, text, () => {
     const card = ibxCardEl(e);
@@ -2284,7 +2285,7 @@ document.addEventListener("click", (ev) => {
       const v = prompt(`${o.key}) ${o.label}`);
       if (v === null || !v.trim()) return;
       const full = `${o.key}: ${v.trim()}`, box = card.querySelector("[data-ibtext]");
-      if (!box.value.trim()) box.value = full;   // kept on the card if it isn't sent after all
+      if (!box.value.trim() || box.value === ibxKept[e.id]) box.value = ibxKept[e.id] = full;   // kept on the card if it isn't sent after all
       // A reply to a customer may well hold a "?"; a note to the team that reads like a question is checked.
       if (/: type your /i.test(o.label)) ibxAnswer(e, full); else askOrAnswer(v.trim(), () => ibxAsk(e, v.trim(), [full]), () => ibxAnswer(e, full));
       return;
