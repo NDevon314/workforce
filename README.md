@@ -119,6 +119,13 @@ The alert goes to its direct leader's inbox (or to you, for a top-level agent). 
 
 **Budgets.** You can set a token budget on any leader. When its whole subtree goes over budget, the leader gets an alert and hiring under it freezes. Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost.
 
+## Stopping Workforce
+
+Click **⏻ Quit** in the dashboard header (on a phone: **More → Quit Workforce**). Everything is saved, every business stops,
+and the window closes; next time you start Workforce, agents pick up where they left off. Closing the window with its X
+does the same, and Workforce also saves every few seconds, so a crash or power cut loses at most a few seconds of work
+(a reply a model was halfway through writing is redone).
+
 ## Running several businesses
 
 The business menu at the top left (next to the Workforce logo) switches between businesses and starts new ones:

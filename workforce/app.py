@@ -33,6 +33,7 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
     # Listening on every network (remote access) still opens this computer's own window on 127.0.0.1.
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}"
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    app.state.request_exit = lambda: _quit(server)   # the dashboard's Quit button
     thread = threading.Thread(target=server.run, name="workforce-server", daemon=True)
     thread.start()
     if not wait_ready(url):
@@ -68,6 +69,17 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
     except KeyboardInterrupt:
         pass
     _shutdown(server, thread)
+
+
+def _quit(server: uvicorn.Server) -> None:
+    """Quit from the dashboard: close the window (which shuts the server down), or stop the server directly."""
+    try:
+        import webview
+        for w in list(webview.windows):
+            w.destroy()
+    except Exception:  # no native window: the browser loop below notices the server stopping
+        pass
+    server.should_exit = True
 
 
 def _shutdown(server: uvicorn.Server, thread: threading.Thread) -> None:

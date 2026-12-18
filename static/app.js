@@ -919,3 +919,22 @@ async function renderPlaybook() {
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
 }
+
+// ------------------------------------------------------------------ Quit: save everything and close Workforce
+async function quitWorkforce() {
+  if (!confirm("Quit Workforce?\n\nEverything is saved. Agents stop, and pick up where they left off next time you start Workforce.")) return;
+  try {
+    const r = await fetch("/api/quit", { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) { alert(d.error || d.detail || "Workforce couldn't quit."); return; }
+  } catch (e) { /* the server may already be gone */ }
+  UI.wsGen++;                                   // stop reconnecting to a server that has shut down
+  if (UI.ws) { try { UI.ws.close(); } catch {} }
+  const cover = document.createElement("div");
+  cover.style.cssText = "position:fixed;inset:0;z-index:99999;display:grid;place-items:center;text-align:center;" +
+    "font:16px system-ui;color:#cbd5e1;background:#0b1020";
+  cover.innerHTML = `<div><div style="font-size:22px;font-weight:700;margin-bottom:8px">Workforce is closed</div>
+    Everything was saved. Start it again with the Workforce shortcut.<br>You can close this tab.</div>`;
+  document.body.appendChild(cover);
+}
+for (const id of ["quitBtn", "mQuit"]) { const b = document.getElementById(id); if (b) b.addEventListener("click", quitWorkforce); }

@@ -196,6 +196,17 @@ def create_app(cfg: dict) -> FastAPI:
             raise HTTPException(400, str(e))
 
     # ------------------------------------------------------------------ businesses
+    @app.post("/api/quit", dependencies=[Depends(same_site)])
+    async def quit_workforce():
+        """The dashboard's Quit button: save everything, stop every business, close the app."""
+        stop = getattr(app.state, "request_exit", None)
+        if stop is None:
+            return {"ok": False, "error": "Workforce was started in a way it can't stop itself: press Ctrl+C in its window."}
+        for o in companies.active_orgs():
+            o.save_state()
+        asyncio.get_running_loop().call_later(0.5, stop)   # let this reply reach the page first
+        return {"ok": True}
+
     @app.get("/api/companies")
     async def list_companies():
         return {"current": cur_id(), "companies": companies.list()}

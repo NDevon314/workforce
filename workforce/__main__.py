@@ -58,7 +58,11 @@ def main() -> None:
     cfg["server"]["bound_port"] = port
     shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     print(f"Workforce {'(MOCK MODE) ' if args.mock else ''}dashboard: http://{shown}:{port}   workspace: {cfg['workspace_root']}")
-    uvicorn.run(create_app(cfg), host=host, port=port, log_level="warning")
+    app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    app.state.request_exit = lambda: setattr(server, "should_exit", True)   # the dashboard's Quit button
+    print("To stop Workforce: click Quit in the dashboard, or press Ctrl+C here.")
+    server.run()
 
 
 if __name__ == "__main__":

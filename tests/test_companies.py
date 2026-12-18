@@ -122,3 +122,20 @@ def test_fresh_start_only_resets_the_first_business(tmp_path, monkeypatch):
     with TestClient(create_app(cfg)) as c2:
         keep = c2.app.state.companies.orgs["keep-me"]
         assert any(d.text == "Remember this directive" for d in keep.directives.values())
+
+
+def test_quit_saves_and_stops(tmp_path):
+    from fastapi.testclient import TestClient
+    from conftest import make_cfg
+    from workforce.server import create_app
+    import time
+    app = create_app(make_cfg(tmp_path))
+    with TestClient(app) as c:
+        assert c.post("/api/quit").json()["ok"] is False          # no way to stop: says so, does nothing
+        stopped = []
+        app.state.request_exit = lambda: stopped.append(1)
+        assert c.post("/api/quit", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert c.post("/api/quit").json()["ok"]
+        time.sleep(0.8)
+        assert stopped == [1]
+        assert (tmp_path / "ws" / ".workforce" / "state.json").exists() or any((tmp_path / "ws").rglob("state.json"))
