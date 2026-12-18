@@ -93,7 +93,13 @@ def normalize(raw) -> list[dict]:
         if len(kinds) != 1:
             raise CheckError(f"Each check needs exactly one of {', '.join(KINDS)}: {c!r}.")
         kind = kinds[0]
-        path = str(c[kind] or "").strip()
+        val = c[kind]
+        if isinstance(val, dict):   # {"text_contains": {"path": "x", "text": "y"}}: models nest the fields; unwrap them
+            c = {**{k: v for k, v in val.items() if k not in ("path", "file")}, **{k: v for k, v in c.items() if k != kind}}
+            val = val.get("path") or val.get("file") or ""
+        if not isinstance(val, str):
+            raise CheckError(f"Check '{kind}' needs a path as text, got {val!r}.")
+        path = val.strip()
         if not path:
             raise CheckError(f"Check '{kind}' needs a path.")
         if Path(path).is_absolute() or ".." in Path(path.replace("\\", "/")).parts:

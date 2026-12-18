@@ -83,6 +83,17 @@ def test_paths_stay_in_the_workspace(tmp_path):
     assert not r["ok"] and "reserved" in r["detail"]
 
 
+def test_nested_check_fields_are_unwrapped_not_stringified(tmp_path):
+    # A leader wrote {"text_contains": {"path": ...}, "text": ...}; it used to check a file named "{'path': ...}".
+    got = donechecks.normalize([{"text_contains": {"path": "art/book1_manifest.txt"}, "text": "fire_truck_v5.png"},
+                                {"text_contains": {"path": "a.md", "text": "Hello"}},
+                                {"exists": {"file": "b.pdf"}}])
+    assert got == [{"text_contains": "art/book1_manifest.txt", "text": "fire_truck_v5.png"},
+                   {"text_contains": "a.md", "text": "Hello"}, {"exists": "b.pdf"}]
+    with pytest.raises(donechecks.CheckError, match="path as text"):
+        donechecks.normalize([{"exists": ["x"]}])
+
+
 def test_normalize_accepts_lines_and_json(tmp_path):
     lines = "exists site/index.html\nglob art/*.png 18\nimage_min art/*.png 2400x3000\npdf_pages_min b.pdf 30\ntext_contains R.md ## Install"
     assert donechecks.normalize(lines) == [
