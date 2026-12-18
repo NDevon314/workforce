@@ -31,7 +31,7 @@ macOS / Linux:
 ./scripts/run.sh
 ```
 
-Windows: run `scripts\install.ps1`, then double-click `scripts\Workforce.bat`.
+Windows: double-click `scripts\Workforce.bat`. Each time it runs, it fetches updates, installs anything new, and opens the dashboard. The first run also puts a **Workforce** shortcut on your Desktop and in the Start menu, so after that you only need the shortcut.
 
 This opens Workforce in its own window, or in your browser if the native window library isn't available. Open **⚙ Setup** to:
 - paste your Claude API key, which is stored in `~/.workforce/secrets.env`

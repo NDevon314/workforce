@@ -30,3 +30,6 @@ Write-Host "Then open Setup in the dashboard to add your Claude API key and GPU 
 
 # Block commits/pushes that contain API keys
 if (Test-Path .git) { git config core.hooksPath .githooks; Write-Host "Secret-scan git hooks enabled." }
+
+# Desktop + Start menu shortcut
+try { & (Join-Path $PSScriptRoot "make_shortcut.ps1") } catch { Write-Host "Couldn't create the shortcut: $_" }
