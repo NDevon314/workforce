@@ -66,8 +66,9 @@ def load(raw) -> list[dict]:
 
 def record(org, path, agent_id: str = "", task_id: str | None = None) -> dict | None:
     """Note a file an agent just created or overwrote. The latest write of a path wins and is "new" again."""
+    from .decisions import in_records
     rel = _rel(org, path)
-    if not rel:
+    if not rel or in_records(org, Path(org.root) / rel):     # the boss's own saved answers aren't the team's output
         return None
     arts = org.artifacts
     for i in range(len(arts) - 1, -1, -1):

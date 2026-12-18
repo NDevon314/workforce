@@ -984,7 +984,7 @@ def ask_exception(org, from_id: str, word: str, question: str = ""):
     text = "\n".join([f"Guardrail exception: {who} asks to use \"{w}\" in this business's customer-facing files{why}.",
                       *([f"Why: {reason}"] if reason else []),
                       "A) Allow (adds it to this business's allow-list)", "B) Keep blocked"])
-    q = org.ask(from_id, text, to_id="human")
+    q = org.ask(from_id, text, to_id="human", fixed=True)
     s = load(org)
     s["pending"] = {k: v for k, v in s["pending"].items()
                     if (x := org.questions.get(k)) is not None and x.status == "open"}   # drop stale ones

@@ -13,7 +13,7 @@ import httpx
 
 from ..artifacts import record_from_tool
 from ..compute import comfyui_restart_msg
-from .base import I, S, ToolError, make_registry, safe_path
+from .base import I, S, ToolError, make_registry, refuse_boss_answers, safe_path
 
 OLLAMA_TOOLS, otool = make_registry()
 COMFY_TOOLS, ctool = make_registry()
@@ -327,6 +327,7 @@ async def generate_image(rt, args):
     if not wf_path.is_file():
         raise ToolError(f"Workflow {wf_path.name} not found. Use list_workflows.")
     out = safe_path(rt.org.root, args["output_path"])
+    refuse_boss_answers(rt, out)
     values = {
         "prompt": args["prompt"], "negative": args.get("negative_prompt", "blurry, low quality, watermark, text"),
         "width": int(args.get("width", 1024)), "height": int(args.get("height", 1024)),

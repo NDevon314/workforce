@@ -371,7 +371,7 @@ def propose(org, by: str, text: str, metric: str = "", due: str = "", why: str =
     if why:
         lines.append(f"Why: {why}")
     lines += ["A) Add it to the business goals", "B) Don't add it"]
-    q = org.ask(by, "\n".join(lines), to_id="human")
+    q = org.ask(by, "\n".join(lines), to_id="human", fixed=True)
     org.goal_proposals[q.id] = {"text": text, "metric": unit, "target": target, "due": due, "by": by, "ts": time.time()}
     org._dirty = True
     return q

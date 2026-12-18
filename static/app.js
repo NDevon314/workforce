@@ -320,7 +320,7 @@ const firstLine = (t) => String(t || "").trim().split("\n").find((l) => l.trim()
 // One-tap replies: "A) ...", "B: ...", "1. ..." option lines (two or more), and phrases like Reply "approve all".
 // A question with several decisions (q.multi, decided on the server) gets none: one tap would answer one item and
 // close them all. It's answered in the Inbox form, or by number when the form can't be built (q.ambiguous).
-const BY_NUMBER = "Several decisions in one question. Answer by number, for example: 1A, 2B, 3: your own words.";
+const BY_NUMBER = "Several decisions in one question. Answer by number (1A, 2B, 3: your own words), or by name if they have no numbers.";
 function quickReplies(q) {
   if (q.multi) return [];
   const text = q.text;
@@ -2109,7 +2109,7 @@ function ibxKeep(body) {
 const ibxEntry = (card) => ((UI.ibx || {}).questions || []).find((e) => e.id === card.dataset.ibq && e.business_id === card.dataset.ibco);
 const ibxCardEl = (e) => [...document.querySelectorAll("#view-inbox [data-ibq]")].find((c) => c.dataset.ibq === e.id && c.dataset.ibco === e.business_id);
 // The asker marked an answer for everything that has options (typed items are asked for).
-const ibxCan = (e) => !!e.recommended_answer || (e.items.length > 0 && e.missing.length > 0 && e.missing.every((m) => m.type === "text"));
+const ibxCan = (e) => !!e.recommended_answer || (e.recommended.length > 0 && e.missing.length > 0 && e.missing.every((m) => m.type === "text"));
 // What a card would send, read from the screen: your picks and typed text, not the original recommendation.
 // {rows, picks, fill, need: [typed items still empty]}, or {why} when it can't be sent.
 function ibxPlan(e) {

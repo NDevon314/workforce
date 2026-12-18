@@ -1093,7 +1093,7 @@ def propose(org, by: str, set_name: str, title: str, instructions: str, grader):
              f"Instructions: {shown[:300] + ('…' if len(shown) > 300 else '') if shown else '(none)'}",
              f"Grader: {describe(g)}",
              "A) Add it to the eval set", "B) Don't add it"]
-    q = org.ask(by, "\n".join(lines), to_id="human")
+    q = org.ask(by, "\n".join(lines), to_id="human", fixed=True)
     org.eval_proposals[q.id] = {"set_name": s["name"] if s else name, "title": inp["title"], "instructions": instr,
                                 "grader": g, "by": by, "ts": time.time()}
     org._dirty = True

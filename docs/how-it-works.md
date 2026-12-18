@@ -362,15 +362,17 @@ Inside one business, **+ New division** still adds another top-level leader (a d
 The [Inbox](features.md#inbox) collects the open questions to you from every running business (`decisions.py`).
 
 - **Reading the options**: lines like `A) …`, `B: …` or `A · …`, and several on one line. An option is recommended only
-  when the text says "(recommended" or "recommended:". "B) CAD - recommended: A" marks A, the letter it names. If it's
-  unclear ("recommended: A or B"), nothing is marked, because accepting acts on it.
-- **Several decisions**: numbered lines that have their own options are items. An item without options needs typed
-  input. Numbered lines followed by one set of options are just context. If it's unclear whose options they are, or the
-  numbering restarts, there's no form. The server decides this once, for the Inbox, the question cards and phone
+  when it opens the label or a remark in it, such as "(recommended" or "- recommended: …". "No longer recommended"
+  doesn't count. "B) CAD - recommended: A" marks A, the letter it names. If it's unclear ("recommended: A or B"),
+  nothing is marked, because accepting acts on it.
+- **Several decisions**: numbered lines (`1)`, `1.`, `1:`, `Q1.`, `#1`, `### 1.`) that have their own options are items. An
+  item without options needs typed input. Numbered lines followed by one set of options are just context. If there's a
+  second set of options that no number accounts for, or the numbering restarts, there's no form and no buttons. The server decides this once, for the Inbox, the question cards and phone
   notifications.
 - **What the asker gets**: codes such as "1A 2B" mean nothing to an agent later, so each answer is spelled out, one line
   per item. The question and the full answer are saved in `docs/decisions/<question id>.md`, and the message to the asker
-  and later briefings give that path. Briefings show 400 characters of each past answer. A higher limit would repeat
+  and later briefings give that path. Agents' file tools refuse to write there. If a shell command changes the file, it's
+  put back from the stored answer before anyone is pointed to it. Briefings show 400 characters of each past answer. A higher limit would repeat
   long answers every turn, too much for a local model with a 16k context. A path is one line, and nothing is lost.
 - **Dismissing** always moves the work on: the asker is told, a plan needs a new version, and proposals count as declined.
 - **Questions Workforce writes itself** (plans, proposals, exceptions, approvals, budgets, email drafts) end with their

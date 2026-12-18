@@ -5,8 +5,9 @@ import os
 import re
 
 from ..artifacts import record_from_tool
+from ..decisions import refresh
 from ..secrets import redact, scrubbed_env
-from .base import B, I, S, ToolError, make_registry, safe_path
+from .base import B, I, S, ToolError, make_registry, refuse_boss_answers, safe_path
 
 READ_TOOLS, tool = make_registry()
 WRITE_TOOLS, wtool = make_registry()
@@ -46,6 +47,7 @@ async def list_files(rt, args):
        "max_lines": I("Max lines to return. Default 400.")}, ["path"])
 async def read_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
+    refresh(rt.org, p)      # a saved answer of the boss always reads as they gave it
     if not p.is_file():
         raise ToolError(f"{args['path']} is not a file.")
     if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
@@ -136,6 +138,7 @@ def _guardrails(rt, p, text: str, before: str | None = None, read_before: bool =
 async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     _refuse_claude_settings(rt, p)
+    refuse_boss_answers(rt, p)
     content = redact(args["content"])
     guard = _guardrails(rt, p, content, read_before=True)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -151,6 +154,7 @@ async def write_file(rt, args):
 async def edit_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     _refuse_claude_settings(rt, p)
+    refuse_boss_answers(rt, p)
     if not p.is_file():
         raise ToolError(f"{args['path']} does not exist.")
     text = p.read_text(encoding="utf-8", errors="replace")

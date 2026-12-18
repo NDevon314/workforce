@@ -186,6 +186,7 @@ class Question:
     approval: bool = False                         # asks the boss to approve image work, or a gated action
     gated_tool: str = ""                           # set when a tool call waits on this approval (tools.require_approval)
     plan_for: str = ""                             # a leader's plan for this directive, waiting for Go (plans.py)
+    fixed: bool = False                            # Workforce wrote the options (a proposal, an email draft): one choice
     future: Any = None
 
     def to_dict(self) -> dict:

@@ -442,7 +442,7 @@ def _question_text(org, d: dict, data: dict, note: str = "") -> str:
 
 
 def _ask_boss(org, from_id: str, text: str) -> Question:
-    q = Question(new_id("q"), from_id, "human", text)
+    q = Question(new_id("q"), from_id, "human", text, fixed=True)
     org.questions[q.id] = q
     org.bus.emit("question", q.to_dict())
     org._dirty = True

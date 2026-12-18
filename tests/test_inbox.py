@@ -1,15 +1,17 @@
 """The decision inbox (decisions.py): reading options out of question texts, the cross-business list, stale
 detection, "accept recommended" through Org.answer and its hooks, skips with reasons, the audit trail and the API."""
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run
 
-from workforce import decisions, evals, goals, guardrails, inbox as email_inbox, plans, prompts, push
+from workforce import artifacts, decisions, evals, goals, guardrails, inbox as email_inbox, plans, prompts, push
 from workforce.decisions import options, parse
 from workforce.org import Org, OrgError
+from workforce.tools import ToolError
 
 MULTI = ("29 open site decisions, reply '1A 2A…'\n"
          "1) Currency: A) USD (recommended, most buyers pay in USD) B) CAD\n"
@@ -78,16 +80,91 @@ def test_a_recommendation_that_names_a_letter_marks_that_letter():
     assert _recs("Currency?\nA) USD\nB) CAD (recommended: A)") == ["A"]
     assert _recs("Currency?\nA) USD B) CAD, recommended: A) because buyers pay in it") == ["A"]
     assert _recs("Currency?\nA) USD\nB) CAD\nRecommended: B") == ["B"]
-    p = parse("Two\n1) Currency: A) USD B) CAD recommended: A\n2) Host (recommended: B): A) Netlify B) Vercel")
+    p = parse("Two\n1) Currency: A) USD B) CAD - recommended: A\n2) Host (recommended: B): A) Netlify B) Vercel")
     assert decisions.recommended(p) == ["1A", "2B"]
     p = parse("Two\n1) Size: A) S B) M\n2) Ink: A) Red B) Blue\nRecommended: 1B 2A")
     assert decisions.recommended(p) == ["1B", "2A"]
     for unclear in ("A) USD B) CAD - recommended: A or B", "A) USD B) CAD - recommended: USD",
                     "A) USD B) CAD. Recommended: the first one", "A) USD, recommended: B) CAD",
                     "A) USD\nB) CAD (recommended: A good match)", "A) USD (recommended)\nB) CAD - recommended: B",
-                    "A) USD\nB) CAD (recommended: D)", "A) S C) L (recommended)\nB) M", "A) USD B) CAD recommended: 1A"):
+                    "A) USD\nB) CAD (recommended: D)", "A) S C) L (recommended)\nB) M", "A) USD B) CAD - recommended: 1A",
+                    "A) USD B) CAD recommended: A"):
         assert _recs("Which?\n" + unclear) == [], unclear
     assert _recs("Domain?\nA) mugs.com\nB) mugs.shop (recommended: .com is taken)") == ["B"]
+
+
+def test_negated_recommendations_dont_count():
+    for label in ("CAD (no longer recommended)", "CAD - no longer recommended: A", "CAD, least recommended",
+                  "CAD (previously recommended)", "CAD - previously recommended: A", "CAD, formerly recommended",
+                  "CAD (not recommended)", "CAD, not recommended: risky", "CAD - un-recommended", "CAD, not my recommended pick",
+                  "CAD isn't recommended: A", "CAD (recommended against)", "CAD - recommended?", "Recommended settings"):
+        assert _recs(f"Which?\nA) USD\nB) {label}") == [], label
+    for label in ("CAD (recommended)", "CAD, recommended", "CAD; recommended: cheaper", "CAD \u2014 recommended",
+                  "CAD - recommended", "CAD - my recommended pick", "Recommended: CAD", "No (recommended)",
+                  "Do not (recommended, it's risky)", "**CAD** (**recommended**)"):
+        assert _recs(f"Which?\nA) USD\nB) {label}") == ["B"], label
+    assert decisions.plain_label("CAD \u2014 recommended: cheaper") == "CAD"
+    assert decisions.plain_label("CAD (recommended) by post") == "CAD by post"
+
+
+SET1, SET2 = "A) USD (recommended) B) CAD", "A) shop.com B) shop.io"
+BELOW1, BELOW2 = "A) USD (recommended)\nB) CAD", "A) shop.com\nB) shop.io"
+FORM, UNCLEAR, ONE, NONE = "form", "unclear", "one choice", "no options"
+
+
+@pytest.mark.parametrize("text, want", [
+    # Numbered in any usual way: a form, with the options on the line or beneath it.
+    *[(f"Set up\n{a}Currency: {SET1}\n{b}Domain: {SET2}", FORM) for a, b in (
+        ("1: ", "2: "), ("1. ", "2. "), ("1) ", "2) "), ("(1) ", "(2) "), ("Q1. ", "Q2. "), ("Q1: ", "Q2: "), ("#1 ", "#2 "),
+        ("#1: ", "#2: "), ("### 1. ", "### 2. "), ("**1.** ", "**2.** "), ("- 1) ", "- 2) "), ("Question 1: ", "Question 2: "),
+        ("Decision 1 - ", "Decision 2 - "))],
+    *[(f"Set up\n{a}Currency\n{BELOW1}\n{b}Domain\n{BELOW2}", FORM) for a, b in (
+        ("1: ", "2: "), ("Q1. ", "Q2. "), ("#1 ", "#2 "), ("### 1. ", "### 2. "), ("## Q1 ", "## Q2 "), ("**1. ", "**2. "))],
+    ("Set up\nQ1.\nCurrency\n" + BELOW1 + "\nQ2.\nDomain\n" + BELOW2, FORM),
+    ("Need from you\n1) Type in: legal name\n2) Your email (type in)", FORM),
+    ("Need from you\n1) Type in: legal name", FORM),
+    # Several decisions that can't be numbered: no buttons, no form.
+    (f"Currency: {SET1}\nDomain: {SET2}", UNCLEAR),
+    (f"- Currency: {SET1}\n- Domain: {SET2}", UNCLEAR),
+    (f"Currency\n{BELOW1}\n\nDomain\n{BELOW2}", UNCLEAR),
+    (f"### Currency\n{BELOW1}\n### Domain\n{BELOW2}", UNCLEAR),
+    (f"1) Currency: {SET1} 2) Domain: {SET2}", UNCLEAR),
+    (f"i) Currency: {SET1}\nii) Domain: {SET2}", UNCLEAR),
+    (f"1) Currency: {SET1}\nDomain: {SET2}", UNCLEAR),
+    (f"1) Currency: {SET1}\n2) Domain: A. shop.com B. shop.io", UNCLEAR),
+    ("Currency: [A] USD [B] CAD\nDomain: [A] shop.com [B] shop.io", UNCLEAR),
+    ("Currency: A: USD, B: CAD\nDomain: A: shop.com, B: shop.io", UNCLEAR),
+    (f"{SET1} {SET2}", UNCLEAR),
+    (f"1) Currency\n{BELOW1}\n1) Domain\n{BELOW2}", UNCLEAR),
+    ("1) Type in: legal name\n2) Cover\nA) Matte\nB) Gloss", UNCLEAR),
+    # One choice.
+    (f"Currency?\n{BELOW1}", ONE),
+    (f"Currency? {SET1}", ONE),
+    (f"### 1. Currency\n{BELOW1}", ONE),
+    (f"We finished:\n1. Cover\n2. Interior\n{BELOW1}", ONE),
+    (f"Reply A) or B) please.\n{BELOW1}", ONE),
+    ("Which plan?\nA) Plan A: the cheap one (recommended)\nB) Plan B: the fast one", ONE),
+    ("Currency?\nA) USD (recommended, see B) below)\nB) CAD", ONE),
+    ("Currency?\nA) USD\nB) CAD\nRecommended: A", ONE),
+    ("Ship?\n- Option A (recommended): now\n- Option B: later", ONE),
+    ("Ship?\nB) Later", NONE),
+    ("Meeting\n10: 30 works for me\nCan you come?", NONE),
+    ("Which of the 2.5 kg and 3.5 kg boxes?", NONE),
+])
+def test_layouts(text, want):
+    p = parse(text)
+    got = (UNCLEAR if p["ambiguous"] else FORM) if p["multi"] else ONE if p["options"] else NONE
+    assert got == want, p
+    if want == FORM and "Currency" in text:
+        assert [(i["n"], i["title"], [o["key"] for o in i["options"]]) for i in p["items"]] == [
+            (1, "Currency", ["A", "B"]), (2, "Domain", ["A", "B"])]
+        assert decisions.recommended(p) == ["1A"]
+    if want == UNCLEAR:
+        assert p["options"] == p["items"] == [] and "answer" not in decisions.plan_answer(False, p)
+    if want == ONE:
+        assert decisions.recommended(p) == ["A"]
+    if want in (FORM, UNCLEAR):
+        assert push.quick_answers(text) == []
 
 
 def test_one_rule_for_multi_item_questions():
@@ -367,6 +444,66 @@ async def _read(org, agent, path):
     return str(await rt.tools["read_file"].handler(rt, {"path": path}))
 
 
+def test_agents_cant_change_the_bosss_saved_answers(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        worker = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        rt = org.runtimes[worker.id]
+        rt.pause()
+        q = org.ask(cos.id, MULTI_FREE, to_id="human")
+        org.answer(q.id, by="human", answer="1A 2B 3A\n4: Mug Shop Ltd")
+        rel = f"docs/decisions/{q.id}.md"
+        path = org.root / rel
+        real = path.read_text(encoding="utf-8")
+        write, edit = rt.tools["write_file"].handler, rt.tools["edit_file"].handler
+        for p in (rel, f"./docs/../{rel}", f"Docs/Decisions/{q.id}.md" if os.name == "nt" else rel, "docs/decisions/new.md"):
+            with pytest.raises(ToolError, match="read-only"):
+                await write(rt, {"path": p, "content": "1B Currency: CAD"})
+        with pytest.raises(ToolError, match="read-only"):
+            await edit(rt, {"path": rel, "old_text": "USD", "new_text": "EUR"})
+        await write(rt, {"path": "docs/notes.md", "content": "fine"})
+        assert path.read_text(encoding="utf-8") == real
+        # A shell command can still reach it: every way of pointing at the file, or reading it, puts the answer back.
+        for damage in (lambda: path.write_text("- 1B Currency: CAD", encoding="utf-8"),
+                       lambda: path.write_text(real.replace("USD", "EUR"), encoding="utf-8"), path.unlink):
+            damage()
+            assert rel in prompts.boss_decisions(org) and path.read_text(encoding="utf-8") == real
+            damage()
+            assert "1A Currency: USD" in await _read(org, cos, rel) and path.read_text(encoding="utf-8") == real
+        # When it can't be put back, nobody is pointed at it.
+        path.unlink()
+        path.mkdir()
+        assert decisions.saved(org, q) == "" and rel not in prompts.boss_decisions(org)
+        # The Gallery never lists these files.
+        assert artifacts.record(org, org.root / rel, worker.id) is None
+        assert [a["path"] for a in org.artifacts] == ["docs/notes.md"]
+        assert not list(path.parent.glob("*.tmp")) and not list(path.parent.glob(".*.tmp"))
+        await org.stop()
+    run(go())
+
+
+def test_the_answer_goes_through_when_it_cant_be_saved(tmp_path, monkeypatch):
+    async def go():
+        org, _, cos = await _org(tmp_path)
+        odd = org.ask(cos.id, MULTI_FREE, to_id="human")
+        org.answer(odd.id, by="human", answer="1A 2B 3A\n4: Mug \ud83d Ltd")       # half an emoji: not valid UTF-8
+        assert odd.status == "answered" and "4 Legal name: Mug ? Ltd" in (org.root / decisions.saved(org, odd)).read_text("utf-8")
+        for err in (UnicodeEncodeError("utf-8", "x", 0, 1, "no"), ValueError("no"), OSError("disk full")):
+            def fail(*_a, err=err):
+                raise err
+            q = org.ask(cos.id, MULTI_FREE, to_id="human")
+            with monkeypatch.context() as m:
+                m.setattr(decisions.os, "replace", fail)
+                org.answer(q.id, by="human", answer="1A 2B 3A\n4: Mug Shop Ltd")
+                assert decisions.saved(org, q) == ""
+            assert (q.status, q.answer) == ("answered", SPELLED + "\n4 Legal name: Mug Shop Ltd")
+            ev = next(e["text"] for e in cos.inbox if e.get("ref") == q.id and e["kind"] == "answer")
+            assert "1A Currency: USD" in ev and "docs/decisions" not in ev
+        assert not list((org.root / "docs" / "decisions").glob(".*.tmp"))
+        await org.stop()
+    run(go())
+
+
 def test_accept_sends_what_is_on_the_bosss_screen(tmp_path):
     async def go():
         org, _, cos = await _org(tmp_path)
@@ -398,7 +535,7 @@ def test_dismiss_moves_the_work_on(tmp_path):
         assert plans.submit(org, ceo.id, d.id, steps=STEPS).status == "open"
         # Proposals and exceptions count as declined.
         goal = goals.propose(org, ceo.id, "10 sales in January")
-        case = evals.propose(org, ceo.id, "Copy", "Short blurb", "Write\n1) Size: A) S B) M", {"type": "max_words", "value": 50})
+        case = evals.propose(org, ceo.id, "Copy", "Short blurb", "Write\n1) Size: A) S B) M\n2) Ink: A) Red B) Blue", {"type": "max_words", "value": 50})
         exc = guardrails.ask_exception(org, ceo.id, "Peppa Pig", "the licensed range")
         for q in (goal, case, exc):
             assert not q.to_dict()["multi"]

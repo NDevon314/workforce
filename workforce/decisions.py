@@ -2,15 +2,17 @@
 (inbox.py is something else: the watched email inbox, which owns /api/inbox.)
 
 - `options(text)` reads the answer choices out of a question: "A) ...", "B: ..." or "A · Go". An option is recommended
-  only when the text says "(recommended" or "recommended:". A recommendation that names a letter ("B) CAD -
-  recommended: A") marks that letter. Anything unclear marks nothing, because accepting acts on it.
+  only when its remark says so: "(recommended", "- recommended: ..." ("no longer recommended" doesn't count). A remark
+  that names a letter ("B) CAD - recommended: A") marks that letter. Anything unclear marks nothing, because accepting
+  acts on it.
 - `parse(text)` is the one rule, for the Inbox, the question cards and phone notifications, for whether a question
   holds several decisions ("29 open site decisions, reply '1A 2A…'"): `multi`, with `items: [{n, title, options}]`. An
-  item with no options needs typed input. `ambiguous` means no reliable form can be built (the numbering restarts, or
-  it's unclear whose options they are): no buttons and no form, the boss answers in words.
+  item with no options needs typed input. `ambiguous` means no reliable form can be built (the numbering restarts
+  or is missing, or it's unclear whose options they are): no buttons and no form, the boss answers in words.
 - `settle` runs on every answer from the boss to such a question. Codes ("1A 2B") mean nothing to an agent reading
   them later, so they're spelled out ("1A Currency: USD"), and the question with its answer is saved in
-  docs/decisions/<question id>.md. The asker's event and later briefings give that path. Raising the briefing's clip
+  docs/decisions/<question id>.md. Agents can't edit it with their file tools, and `saved` puts it back if a command
+  changed it: the answer on the question is the truth, the file a copy. The asker's event and later briefings give that path. Raising the briefing's clip
   instead would repeat up to 15 long answers in every turn of a local model with a 16k context; a file costs one line
   and loses nothing.
 - Questions Workforce writes itself (plans, goal and eval proposals, guardrail exceptions, budgets, approvals, email
@@ -25,22 +27,33 @@ import os
 import re
 import time
 from functools import lru_cache
+from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 STALE_AFTER_S = 24 * 3600
 MAX_ACCEPT = 200
 FILL_MAX = 2000
 BOSS = (None, "", "human")
 
-# "A) Go", "B: Change it", "- C) Stop", "**A)** Matte", "Option B - Gloss", "A · Go", "A. Matte". Keys A to H.
+# "A) Go", "B: Change it", "- C) Stop", "**A)** Matte", "Option B - Gloss", "A · Go", "A. Matte", "Option A (recommended): now".
+# Keys A to H.
 _OPT_LINE = re.compile(r"^(?P<ind>\s*)(?P<bul>[-*\u2022]\s+)?(?:\*\*)?(?:(?i:option)\s+)?\(?(?P<key>[A-Ha-h])(?:\*\*)?"
-                       r"(?:\s*(?:\)|:|\u00b7)|\.(?=\s)|\s+[-\u2013\u2014](?=\s))\s*(?:\*\*)?\s*(?P<label>\S.*)$")
-# "1) Currency: ...", "2. Domain", "- **3)** Legal name"; not "2.5 kg".
-_ITEM_LINE = re.compile(r"^\s*(?:[-*\u2022]\s+)?(?:\*\*)?(?P<n>\d{1,3})(?:\*\*)?(?:\)|\.(?=[\s*]))\s*(?:\*\*)?\s*(?P<body>\S.*)$")
+                       r"(?:\s*(?:\)|:|\u00b7)|\.(?=\s)|\s+[-\u2013\u2014](?=\s)"
+                       r"|(?=\s*\(\s*(?i:recommended)[^()]*\)\s*:))\s*(?:\*\*)?\s*(?P<label>\S.*)$")
+# "1) Currency", "2. Domain", "3: Host", "- **3)** Legal name", "(4) Ink"; not "2.5 kg".
+# With a prefix the mark after the number is optional: "Q1. Currency", "#1 Currency", "### 1. Currency".
+_ITEM_LINE = re.compile(r"^\s*(?:[-*\u2022]\s+)?(?:\*\*)?(?:(?:\#{1,6}\s+(?:\*\*)?|\#\s?|(?:\#{1,6}\s+)?(?:\*\*)?(?i:question|item|decision|q)\s*\#?)"
+                        r"(?P<p>\d{1,3})(?![\w.]*\d)(?:\*\*)?\s*[).:]?|\(?(?P<b>\d{1,3})(?:\*\*)?(?:\)|[.:](?=[\s*]|$)))"
+                        r"(?:\s|\*\*|$)\s*(?:\*\*)?\s*(?P<body>.*)$")
 # A further option on the same line: "A) USD B) CAD", "(A) USD (B) CAD".
 _INLINE = re.compile(r"(?:^|(?<=[\s:;,/|]))\(?(?:\*\*)?(?P<key>[A-Ha-h])\)(?:\*\*)?\s*")
-_REC = re.compile(r"\(\s*recommended\b(?!\s+against)|(?<!not )(?<!n't )(?<!n\u2019t )\brecommended\s*:", re.I)
-_REC_TAIL = re.compile(r"recommend\w*\W*(?:option\s+)?$", re.I)          # ends with "... recommended: "
+# A recommendation opens the label or a remark: "(recommended", ", recommended", "- recommended: ...", "my recommended".
+_REC = re.compile(r"(?P<pre>^\W*|\(\s*|[,;\u2013\u2014]\s*|(?:^|(?<=\s))-\s*|\b(?=my\s))[*_]*(?P<my>my\s+)?recommended\b"
+                  r"(?!\s+against\b)(?!\s*\?)(?P<colon>[*_]*\s*:)?", re.I)
+_REC_END = re.compile(r"\s*(?:[*_,;.!)\]\u2013\u2014-]|$)")                  # what may follow one with no colon or bracket
+_NEGATED = re.compile(r"\b(?:not|never|least|less|no\s+longer|previously|formerly|once|un|non)\s*$|n['\u2019]t\s*$", re.I)
+_REC_TAIL = re.compile(r"recommend\w*[^\w)]*(?:option\s+)?$", re.I)          # ends with "... recommended: "
 _REC_LINE = re.compile(r"^\W*(?:my\s+)?(?:recommended|recommendations?)\s*:\s*(?P<rest>\S.*)$", re.I)
 _LETTER = re.compile(r"(?:(?i:option|choice)\s+)?\(?\**(?P<key>[A-H])(?![\w'\u2019]|-\w)\**\)?\s*(?P<after>.*)", re.S)
 _MORE = re.compile(r"(?:[/,&+]|or\b|and\b)\s*\(?[A-H](?![\w'\u2019])")   # "A or B"
@@ -49,15 +62,27 @@ _CODES = re.compile(r"(?:\d{1,3}\s*[A-Ha-h]\b[\s,;.]*)+")
 _TYPE_IN = re.compile(r"^\W*type\s+in\b\W*", re.I)
 
 
+def _remarks(text: str):
+    """The recommendation remarks in a label or title: (where it starts, where it ends, in brackets or not, colon)."""
+    for m in _REC.finditer(text):
+        paren = m["pre"].startswith("(")
+        if not paren and _NEGATED.search(text[:m.start()]):      # "Do not (recommended)" recommends "Do not"
+            continue            # "not my recommended", "previously - recommended"
+        if not (paren or m["my"] or m["colon"] or _REC_END.match(text, m.end())):
+            continue            # "Recommended settings" is a name, not a remark
+        yield m.start(), m.end(), paren, bool(m["colon"])
+
+
 def _clean(label: str) -> str:
     return re.sub(r"[\s/|;,\u00b7\u2013\u2014-]+$", "", label.replace("**", "").strip())
 
 
 def plain_label(label: str) -> str:
     """The choice without its recommendation remark: "USD (recommended, most buyers)" -> "USD"."""
-    s = re.sub(r"\s*\(\s*recommended[^()]*\)", "", label, flags=re.I)
-    s = re.sub(r"[\s,.;(\u2013\u2014-]*(?<!not )(?<!n't )(?<!n\u2019t )\brecommended\s*:.*$", "", s, flags=re.I | re.S)
-    return _clean(s) or _clean(label)
+    for start, _, paren, _ in _remarks(label):
+        rest = re.sub(r"^\([^()]*\)?", "", label[start:]) if paren else ""
+        return _clean(label[:start].rstrip() + rest).lstrip(" :") or _clean(label)
+    return _clean(label)
 
 
 def _named(rest: str) -> str:
@@ -99,18 +124,18 @@ def _split(text: str, first: str = "") -> tuple[str, list[dict], bool]:
 def _mark(raws: list[dict], said: list[str] = (), title: str = "", unclear: bool = False) -> list[dict]:
     """The finished options, with the recommended one marked. said: letters named elsewhere ("Recommended: B")."""
     own, named = set(), set(said)
-    for m in _REC.finditer(title):
-        named.add(_named(title[m.end():].lstrip(" \t:=*-\u2013\u2014")))
+    for _, end, _, _ in _remarks(title):
+        named.add(_named(title[end:].lstrip(" \t:=*-\u2013\u2014")))
     for i, o in enumerate(raws):
         others = [plain_label(x["raw"]).lower() for x in raws if x is not o]
-        for m in _REC.finditer(o["raw"]):
-            rest = o["raw"][m.end():].lstrip(" \t:=*-\u2013\u2014")
+        for _, end, paren, colon in _remarks(o["raw"]):
+            rest = o["raw"][end:].lstrip(" \t:=*-\u2013\u2014")
             name = _named(rest)
             if name:
                 named.add(name)
             elif any(len(x) > 1 and re.match(re.escape(x) + r"(?!\w)", rest.lower()) for x in others):
                 named.add("?")      # it names another option by its words
-            elif m.group().startswith("(") or (rest and not (o["shared"] and i == len(raws) - 1)):
+            elif paren or not colon or (rest and not (o["shared"] and i == len(raws) - 1)):
                 own.add(o["key"])
             else:
                 named.add("?")      # "A) USD B) CAD. Recommended: the first one": about the line, not about B
@@ -131,23 +156,59 @@ def _add(opts: list[dict], new: list[dict]) -> bool:
     return twice
 
 
+def _is_set(opts: list[dict]) -> bool:
+    """Two or more choices from A, not just the letters in a sentence ("reply A) or B) please")."""
+    return len(opts) > 1 and opts[0]["key"] == "A" and not re.fullmatch(r"\W*(?:or|and)?\W*", opts[0]["raw"], re.I)
+
+
+# Anything that looks like an option marker, in more spellings than the form can read: "A)", "[A]", "A.", "A:", "A - ".
+_MARKER = re.compile(r"(?:^|(?<=[\s:;,/|\[(]))[(\[]?\**(?P<key>[A-Ha-h])\**(?P<sep>[)\]]|\s?[.:=\u00b7](?=\s)|\s[-\u2013\u2014](?=\s))")
+
+
+def _sets_seen(text: str) -> int:
+    """How many lists of options the text seems to hold: how often both "A" and "B" turn up as markers. Used only to
+    notice a list the rules above missed, so it errs towards seeing more."""
+    count = {"A": 0, "B": 0}
+    for line in text.splitlines():
+        if _REC_LINE.match(line):
+            continue
+        om, start = _OPT_LINE.match(line), 0
+        line = re.sub(r"\bA\)?\s*(?:,|/|or|and)\s*\(?B\b\)?", " ", line)       # "Reply A) or B)"
+        own = om["key"].upper() if om else ""
+        for m in _MARKER.finditer(line):
+            key, before = m["key"].upper(), line[start:m.start()]
+            if before.count("(") > before.count(")") or _REC_TAIL.search(before):
+                continue
+            hard = m["sep"] in (")", "]")
+            if not hard and (m["key"].islower() or (key == own and start)):
+                continue        # "a - b"; "A) Plan A: the cheap one"
+            start = m.end()
+            if key in count:
+                count[key] += 1
+    return min(count.values())
+
+
 def parse(text: str) -> dict:
     """{"options": [{key, label, recommended}], "items": [{n, title, options}], "multi": bool, "ambiguous": bool}.
-    multi: numbered lines have their own options. Numbered lines that don't are context ("We finished: 1. Cover
-    2. Interior" and then "A) Ship  B) Wait" is one choice), or typed-input items of a multi question."""
+    multi: the question holds more than one list of options, or a numbered line has its own ("1) Currency: A) USD B)
+    CAD") or says "type in". `items` is filled only when every list belongs to a number; otherwise it's ambiguous.
+    Numbered lines without options are context ("We finished: 1. Cover 2. Interior" and then "A) Ship  B) Wait" is one
+    choice), or typed-input items of a multi question."""
+    text = str(text or "")
     top: list[dict] = []
     items: list[dict] = []
     said: list[str] = []
     codes: dict[int, str] = {}
-    spare: tuple = ("", [], False)      # options inside a sentence, used when there are no option lines at all
+    prose: list[tuple] = []             # lists inside a line that's neither an option nor numbered: "Currency: A) USD B) CAD"
     odd = doubled = False
-    for line in str(text or "").splitlines():
+    for line in text.splitlines():
         om = _OPT_LINE.match(line)
         im = None if om else _ITEM_LINE.match(line)
         if om:
             _, opts, skipped = _split(om["label"], om["key"])
             if not items:
-                odd |= _add(top, opts) or skipped
+                doubled |= _add(top, opts)
+                odd |= skipped
             else:
                 it = items[-1]
                 doubled |= _add(it["after"], opts)
@@ -157,7 +218,7 @@ def parse(text: str) -> dict:
             title, opts, skipped = _split(im["body"])
             if _TYPE_IN.match(title):
                 title, opts, skipped = im["body"], [], False      # "29) Type in: a) legal name b) email"
-            items.append({"n": int(im["n"]), "title": title, "inline": opts, "after": [], "odd": skipped,
+            items.append({"n": int(im["p"] or im["b"]), "title": title, "inline": opts, "after": [], "odd": skipped,
                           "indented": False, "said": []})
         elif rm := _REC_LINE.match(line):
             if _CODES.fullmatch(rm["rest"]):
@@ -166,28 +227,39 @@ def parse(text: str) -> dict:
                 items[-1]["said"].append(_named(rm["rest"]))
             else:
                 said.append(_named(rm["rest"]))
-        elif not spare[1] and re.search(r"\bA\)", line):
+        else:
             found = _split(line)
-            if len(found[1]) > 1:
-                spare = found
+            if _is_set(found[1]):
+                prose.append(found)
+            elif items and not items[-1]["title"].strip():
+                items[-1]["title"] = line.strip()                  # "Q1." with its title on the next line
     plain = {"options": [], "items": [], "multi": False, "ambiguous": False}
+    unclear = {**plain, "multi": True, "ambiguous": True}
     inline = [it for it in items if it["inline"]]
     after = [it for it in items if it["after"]]
+    typed = [it for it in items if not it["inline"] and re.search(r"\btype\s+in\b", it["title"], re.I)]
     last_only = not inline and bool(after) and after[0] is items[-1]     # only the last numbered line has options under it
-    if not inline and (not after or (last_only and (len(items) == 1 or not items[-1]["indented"]))):
+    lists = [*(x[1] for x in prose), top, *(it["inline"] or it["after"] for it in items)]
+    if doubled or (prose and sum(map(bool, lists)) > 1) or _sets_seen(text) > sum(_is_set(x) for x in lists):
+        return unclear                  # more lists of options than the numbers account for
+    if not inline and not typed and (not after or (last_only and (len(items) == 1 or not items[-1]["indented"]))):
         raws = list(top)
         for it in after:        # they're the question's own
-            odd |= _add(raws, it["after"]) or it["odd"]
+            if _add(raws, it["after"]):
+                return unclear
+            odd |= it["odd"]
             said += it["said"]
-        if not raws:
-            _, raws, odd = spare
-        return {**plain, "options": _mark(raws, said, unclear=odd or doubled)}
+        if not raws and prose:
+            _, raws, odd = prose[0]
+        if len(raws) < 2 or "A" not in {o["key"] for o in raws}:
+            raws = []               # a stray "B) ..." isn't a choice; buttons would hide the others
+        return {**plain, "options": _mark(raws, said, unclear=odd)}
     chosen = [it["inline"] or it["after"] for it in items]
-    if (top or doubled or last_only or (inline and after) or len({it["n"] for it in items}) < len(items)
-            or any(len(c) == 1 for c in chosen)):
-        return {**plain, "multi": True, "ambiguous": True}
+    if (top or prose or last_only or (inline and after) or len({it["n"] for it in items}) < len(items)
+            or any(len(c) == 1 for c in chosen) or not all(_clean(it["title"]) for it in items)):
+        return unclear
     return {**plain, "multi": True, "items": [
-        {"n": it["n"], "title": re.sub(r"[\s:\-\u2013\u2014]+$", "", _clean(it["title"])),
+        {"n": it["n"], "title": re.sub(r"^[\s:\-\u2013\u2014]+|[\s:\-\u2013\u2014]+$", "", _clean(it["title"])),
          "options": _mark(raws, it["said"] + [codes.get(it["n"], "")], it["title"], it["odd"])}
         for it, raws in zip(items, chosen)]}
 
@@ -217,7 +289,7 @@ def _flags(text: str) -> tuple[bool, bool]:
 
 def flags(q) -> dict:
     """{"multi", "ambiguous"} for a question as the dashboard sees it. Questions Workforce writes are one choice."""
-    own = q.plan_for or q.gated_tool or q.from_id == "system"
+    own = q.fixed or q.plan_for or q.gated_tool or q.from_id == "system"
     multi, ambiguous = (False, False) if own else _flags(q.text or "")
     return {"multi": multi, "ambiguous": ambiguous}
 
@@ -325,10 +397,59 @@ def record_path(qid: str) -> str:
     return f"docs/decisions/{qid}.md"
 
 
+def in_records(org, path) -> bool:
+    """Is this path in docs/decisions/, the boss's saved answers? Agents read them and never write them."""
+    try:
+        parts = Path(path).resolve().relative_to(Path(org.root).resolve()).parts
+    except (OSError, ValueError):
+        return False
+    return [x.lower().rstrip(". ") for x in parts[:2]] == ["docs", "decisions"]
+
+
+def _store(org, q, answer: str) -> str:
+    """Make docs/decisions/<question id>.md say exactly what the boss answered. Returns its path, or "" when it can't
+    be written (the answer itself never depends on it)."""
+    from .secrets import redact
+    body = (f"# The boss's decisions ({q.id})\n\nThese are settled. Workforce keeps this file: changes to it are undone.\n\n"
+            "## Answers\n\n" + "\n".join(f"- {x}" for x in answer.splitlines() if x.strip())
+            + f"\n\n## The question\n\n{q.text.strip()}\n")
+    rel, tmp = record_path(q.id), None
+    try:
+        data = redact(body).encode("utf-8", "replace")
+        root = Path(org.root).resolve()
+        folder = root / "docs" / "decisions"
+        path = folder / f"{q.id}.md"
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.resolve() != folder:
+            return ""               # a link to somewhere else, maybe a published folder: don't write there
+        if not path.is_symlink() and path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+            return rel
+        tmp = folder / f".{q.id}.{uuid4().hex[:8]}.tmp"
+        with open(tmp, "xb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        return rel
+    except (OSError, ValueError):
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return ""
+
+
 def saved(org, q) -> str:
-    """The workspace path of this question's saved answer, or "" when there is none."""
-    rel = record_path(q.id)
-    return rel if q.status == "answered" and flags(q)["multi"] and (org.root / rel).is_file() else ""
+    """The workspace path of the boss's saved answer to this question, or "". The answer on the question is the truth:
+    a file that was changed or deleted is put back first, so nobody is ever pointed at words the boss didn't say."""
+    if q.status != "answered" or q.answered_by != "human" or q.to_id not in BOSS or not flags(q)["multi"]:
+        return ""
+    return _store(org, q, q.answer)
+
+
+def refresh(org, path) -> None:
+    """Before an agent reads a saved answer: put back the boss's words if something changed them."""
+    if in_records(org, path) and (q := org.questions.get(Path(path).stem)) is not None:
+        saved(org, q)
 
 
 def settle(org, q, answer: str) -> tuple[str, str]:
@@ -336,22 +457,8 @@ def settle(org, q, answer: str) -> tuple[str, str]:
     question: (answer, ""). A failed save never stops the answer."""
     if q.to_id not in BOSS or not flags(q)["multi"] or not read(org, q)[2]["multi"]:
         return answer, ""
-    from .secrets import redact
-    from .tools.base import ToolError, safe_path
     answer = explain(q.text, answer)
-    rel = record_path(q.id)
-    body = (f"# The boss's decisions ({q.id})\n\nAsked by {org.name_of(q.from_id)}, answered "
-            f"{time.strftime('%Y-%m-%d %H:%M')}. These are settled.\n\n## Answers\n\n"
-            + "\n".join(f"- {x}" for x in answer.splitlines() if x.strip()) + f"\n\n## The question\n\n{q.text.strip()}\n")
-    try:
-        path = safe_path(org.root, rel)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(redact(body), encoding="utf-8")
-        os.replace(tmp, path)
-    except (OSError, ToolError):
-        return answer, ""
-    return answer, rel
+    return answer, _store(org, q, answer)
 
 
 def answer_event(q, who: str, path: str) -> str:
@@ -384,7 +491,7 @@ def read(org, q, handled: dict | None = None) -> tuple[str, bool, dict]:
             "goal" if q.id in (org.goal_proposals or {}) else
             "eval" if q.id in (org.eval_proposals or {}) else
             "exception" if q.id in handled["exception"] else "")
-    if kind or q.gated_tool or q.from_id == "system" or q.id in handled["email"]:
+    if kind or q.fixed or q.gated_tool or q.from_id == "system" or q.id in handled["email"]:
         return kind or "plain", True, closing_options(q.text)
     parsed = parse(q.text)
     return "multi" if parsed["multi"] else "plain", False, parsed

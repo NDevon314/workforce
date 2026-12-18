@@ -1491,7 +1491,8 @@ class Org:
         return seen[:24], good_pairs
 
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
-            images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "") -> Question:
+            images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "",
+            fixed: bool = False) -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
@@ -1499,7 +1500,7 @@ class Org:
         if approval and not imgs and not gated_tool:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
-                     plan_for=plan_for)
+                     plan_for=plan_for, fixed=fixed)
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q

@@ -114,6 +114,14 @@ def picture_warning(visual: bool, images) -> str:
     return NO_PICTURES if visual and not images else ""
 
 
+def refuse_boss_answers(rt, p: Path) -> None:
+    """docs/decisions/ holds the boss's saved answers (decisions.py): agents read them, never write them."""
+    from ..decisions import in_records
+    if in_records(rt.org, p):
+        raise ToolError("docs/decisions/ holds the boss's own answers, so it's read-only. Write your notes in another file, "
+                        "and ask the boss if a decision needs to change.")
+
+
 def safe_path(root: Path, rel: str) -> Path:
     rel = (rel or ".").strip()
     p = (root / rel.lstrip("/")).resolve() if not Path(rel).is_absolute() else Path(rel).resolve()
