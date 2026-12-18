@@ -73,7 +73,7 @@ def load_file(meta) -> dict:
     raw, err = None, None
     for i in range(READ_TRIES):
         try:
-            raw = p.read_text(encoding="utf-8")
+            raw = p.read_bytes()      # decoded below, so a bad byte is "damaged" (set aside), not a crash
             break
         except FileNotFoundError:
             return {}
@@ -83,7 +83,7 @@ def load_file(meta) -> dict:
     if raw is None:
         raise Unreadable(str(err))
     try:
-        data = json.loads(raw)
+        data = json.loads(raw.decode("utf-8"))   # UnicodeDecodeError is a ValueError
         lessons = data.get("lessons") if isinstance(data, dict) else None
         if not isinstance(lessons, dict):
             raise ValueError("no lessons")

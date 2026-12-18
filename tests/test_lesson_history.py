@@ -245,6 +245,10 @@ def test_writes_are_atomic_and_a_broken_file_is_set_aside(tmp_path, monkeypatch)
         lh.path(org).write_text('{"lessons": {"ls_x": [', encoding="utf-8")     # cut short by a crash
         book = lh.load_file(org.meta)
         assert book == {} and len(list(org.meta.glob("lesson_history.json.bad-*"))) == 1
+        for f in org.meta.glob("lesson_history.json.bad-*"):
+            f.unlink()
+        lh.path(org).write_bytes(b'{"lessons": {"ls_x": "\xff"}}')            # a bad byte (sync conflict, disk)
+        assert lh.load_file(org.meta) == {} and len(list(org.meta.glob("lesson_history.json.bad-*"))) == 1
         await org.stop()
     run(go())
 
