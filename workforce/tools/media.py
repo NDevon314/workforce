@@ -88,7 +88,7 @@ async def generate_image(rt, args):
         "steps": int(args.get("steps", 25)), "seed": int(args.get("seed", random.randint(1, 2**31 - 1))),
         "checkpoint": cc["checkpoint"],
     }
-    workflow = render_workflow(wf_path.read_text(), values)
+    workflow = render_workflow(wf_path.read_text(encoding="utf-8"), values)
     try:
         async with rt.org.compute.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait) as host:
             base = host.url

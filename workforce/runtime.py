@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
+import subprocess
 import time
 from collections import deque
 from typing import TYPE_CHECKING
@@ -15,6 +17,13 @@ from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
 from .secrets import redact, scrubbed_env
 from .tools import ToolError, tools_for
+
+IS_WINDOWS = os.name == "nt"
+
+
+def resolve_bin(name: str) -> str:
+    """Full path of a program (on Windows this finds npm's .cmd shims, e.g. claude.cmd)."""
+    return shutil.which(name) or name
 
 if TYPE_CHECKING:
     from .models import Agent, Task
@@ -70,11 +79,11 @@ class BaseRuntime:
         self.paused = True
         self.resume_evt.clear()
         self.agent.status = PAUSED
-        self._signal_proc(signal.SIGSTOP)
+        self._signal_proc(getattr(signal, "SIGSTOP", None))
         self.org.emit_agent(self.agent)
 
     def resume(self) -> None:
-        self._signal_proc(signal.SIGCONT)
+        self._signal_proc(getattr(signal, "SIGCONT", None))
         self.paused = False
         self.resume_evt.set()
         self.agent.status = self.shadow_status
@@ -82,6 +91,9 @@ class BaseRuntime:
         self.wake()
 
     def _signal_proc(self, sig) -> None:
+        # Windows has no SIGSTOP/SIGCONT: the agent still pauses at its next step, the subprocess keeps running.
+        if sig is None or IS_WINDOWS:
+            return
         if self._proc and self._proc.returncode is None:
             try:
                 os.killpg(self._proc.pid, sig)
@@ -143,6 +155,13 @@ class BaseRuntime:
     def kill_process(self) -> None:
         p = self._proc
         if p and p.returncode is None:
+            if IS_WINDOWS:  # kill the whole process tree (cmd.exe shims spawn children)
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+                try:
+                    p.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+                return
             try:
                 os.killpg(p.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError, OSError):
@@ -452,7 +471,9 @@ class WorkerRuntime(BaseRuntime):
         tier = self.cfg["tiers"][tier_name]
         notes, self.pending_notes = self.pending_notes, []
         prompt = prompts.claude_code_prompt(self.org, a, t, notes)
-        cmd = [cc.get("bin", "claude"), "-p", prompt, "--output-format", "stream-json", "--verbose",
+        # On Windows, long multi-line prompts don't survive cmd.exe quoting, so pipe the prompt in instead.
+        prompt_arg = [] if IS_WINDOWS else [prompt]
+        cmd = [resolve_bin(cc.get("bin", "claude")), "-p", *prompt_arg, "--output-format", "stream-json", "--verbose",
                "--permission-mode", cc.get("permission_mode", "acceptEdits")]
         if tier.get("model"):
             cmd += ["--model", str(tier["model"])]
@@ -470,12 +491,17 @@ class WorkerRuntime(BaseRuntime):
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=str(self.org.root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.PIPE if IS_WINDOWS else asyncio.subprocess.DEVNULL,
                 start_new_session=True, limit=2 ** 24, env=env)
         except FileNotFoundError:
             self.org.flag_stuck(a, "Claude Code CLI not found")
             self.org.complete(t.id, by=a.id, result=f"Claude Code CLI '{cmd[0]}' is not installed or not on PATH.", ok=False)
             return
         self.attach_process(proc)
+        if IS_WINDOWS and proc.stdin:
+            proc.stdin.write(prompt.encode())
+            await proc.stdin.drain()
+            proc.stdin.close()
         result_text, ok = None, False
         assert proc.stdout is not None
         async for raw in proc.stdout:
@@ -544,7 +570,7 @@ class WorkerRuntime(BaseRuntime):
         if tier.get("model"):
             args += [sub(x) for x in spec.get("model_args", [])]
         args += [sub(x) for x in tier.get("extra_args", [])]
-        cmd = [spec.get("bin", tier["agent"]), *args]
+        cmd = [resolve_bin(spec.get("bin", tier["agent"])), *args]
         via_stdin = spec.get("prompt_via") == "stdin"
         await self.checkpoint()
         self.set_status(ACTING, f"{tier.get('label', tier_name)}: {t.title}")

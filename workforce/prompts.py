@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from typing import TYPE_CHECKING
 
@@ -164,6 +165,9 @@ def worker_system(org: "Org", a: "Agent") -> str:
     if org.cfg.get("web", {}).get("enabled", True):
         extras.append("- For research, use web_search then fetch_url to read sources. Cite URLs, prefer primary/recent "
                       "sources, and save notes to files as you go.")
+    if os.name == "nt":
+        extras.append("- This computer runs Windows: run_command uses cmd.exe, so use Windows commands "
+                      "(dir, type, copy, python, git), not bash.")
     if org.cfg["comfyui"].get("enabled"):
         extras.append("- For images, use generate_image (ComfyUI). Write rich visual prompts and save under your department's folder.")
     return f"""You are {a.name}, {a.title}: a hands-on WORKER in an AI-run company.

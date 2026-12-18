@@ -49,7 +49,7 @@ async def read_file(rt, args):
         raise ToolError(f"{args['path']} is not a file.")
     if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
         return f"{args['path']} is an image ({p.stat().st_size} bytes); it can't be read as text."
-    text = p.read_text(errors="replace")
+    text = p.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
     start = max(1, int(args.get("start_line", 1)))
     n = max(1, int(args.get("max_lines", 400)))
@@ -75,7 +75,7 @@ async def search_files(rt, args):
             try:
                 if os.path.getsize(fp) > 2_000_000:
                     continue
-                with open(fp, errors="ignore") as fh:
+                with open(fp, encoding="utf-8", errors="ignore") as fh:
                     for i, line in enumerate(fh, 1):
                         if rx.search(line):
                             hits.append(f"{os.path.relpath(fp, rt.org.root)}:{i}: {line.rstrip()[:200]}")
@@ -92,7 +92,7 @@ async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     p.parent.mkdir(parents=True, exist_ok=True)
     content = redact(args["content"])
-    p.write_text(content)
+    p.write_text(content, encoding="utf-8")
     note = " (secret values were redacted; never write credentials into files)" if content != args["content"] else ""
     return f"Wrote {len(content)} chars to {args['path']}.{note}"
 
@@ -104,12 +104,12 @@ async def edit_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     if not p.is_file():
         raise ToolError(f"{args['path']} does not exist.")
-    text = p.read_text()
+    text = p.read_text(encoding="utf-8", errors="replace")
     n = text.count(args["old_text"])
     if n != 1:
         raise ToolError(f"old_text found {n} times; it must match exactly once. Include more context.")
     new_text = redact(args["new_text"])
-    p.write_text(text.replace(args["old_text"], new_text))
+    p.write_text(text.replace(args["old_text"], new_text), encoding="utf-8")
     return f"Edited {args['path']}." + (" (secret values were redacted)" if new_text != args["new_text"] else "")
 
 

@@ -131,9 +131,9 @@ def setup_router(get_org) -> APIRouter:
         org = get_org()
         p = _config_path(org)
         if p.exists():
-            return {"path": str(p), "exists": True, "text": p.read_text()}
+            return {"path": str(p), "exists": True, "text": p.read_text(encoding="utf-8")}
         example = ROOT / "config.example.yaml"
-        return {"path": str(p), "exists": False, "text": example.read_text() if example.exists() else ""}
+        return {"path": str(p), "exists": False, "text": example.read_text(encoding="utf-8") if example.exists() else ""}
 
     @r.post("/api/setup/config")
     async def put_config(body: ConfigIn):
@@ -146,7 +146,7 @@ def setup_router(get_org) -> APIRouter:
             return {"ok": False, "error": f"YAML error: {e}"}
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td) / "config.yaml"
-            tmp.write_text(body.text)
+            tmp.write_text(body.text, encoding="utf-8")
             try:
                 load_config(str(tmp))
             except Exception as e:  # validation errors from load_config/validate
@@ -156,7 +156,7 @@ def setup_router(get_org) -> APIRouter:
         p = _config_path(org)
         if p.exists():
             shutil.copy2(p, p.with_suffix(".yaml.bak"))
-        p.write_text(body.text)
+        p.write_text(body.text, encoding="utf-8")
         return {"ok": True, "saved": True, "path": str(p), "message": "Saved. Restart Workforce to apply."}
 
     @r.post("/api/setup/restart_hint")

@@ -109,7 +109,7 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     cfg = copy.deepcopy(DEFAULTS)
     candidate = Path(path) if path else ROOT / "config.yaml"
     if candidate.exists():
-        with open(candidate) as f:
+        with open(candidate, encoding="utf-8") as f:
             cfg = _merge(cfg, yaml.safe_load(f) or {})
     if overrides:
         cfg = _merge(cfg, overrides)

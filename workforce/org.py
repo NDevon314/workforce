@@ -1002,7 +1002,7 @@ class Org:
                     for l in by_topic[topic]]
             out.append("")
         try:
-            (self.root / "PLAYBOOK.md").write_text("\n".join(out))
+            (self.root / "PLAYBOOK.md").write_text("\n".join(out), encoding="utf-8")
         except OSError:
             pass
 
@@ -1117,14 +1117,14 @@ class Org:
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0)},
         }
         tmp = self.meta / "state.json.tmp"
-        tmp.write_text(redact(json.dumps(data, default=str)))
+        tmp.write_text(redact(json.dumps(data, default=str)), encoding="utf-8")
         os.replace(tmp, self.meta / "state.json")
 
     def load_state(self) -> bool:
         path = self.meta / "state.json"
         if not path.exists():
             return False
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         for d in data.get("agents", []):
             log = d.pop("log", [])
             a = Agent(**d)

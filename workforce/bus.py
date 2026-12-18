@@ -31,7 +31,7 @@ class EventBus:
         if self.logfile and type_ != "log":
             try:
                 from .secrets import redact
-                with open(self.logfile, "a") as f:
+                with open(self.logfile, "a", encoding="utf-8") as f:
                     f.write(redact(json.dumps(event, default=str)) + "\n")
             except OSError:
                 pass

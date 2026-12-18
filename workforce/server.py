@@ -223,7 +223,7 @@ def create_app(cfg: dict) -> FastAPI:
     @app.get("/api/playbook")
     async def playbook():
         p = org.root / "PLAYBOOK.md"
-        return {"text": p.read_text() if p.exists() else "", "lessons": org.lessons}
+        return {"text": p.read_text(encoding="utf-8") if p.exists() else "", "lessons": org.lessons}
 
     @app.post("/api/lessons")
     async def add_lesson(body: LessonIn):
