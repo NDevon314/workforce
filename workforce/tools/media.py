@@ -288,9 +288,9 @@ async def check_image_args(hosts: list, args: dict) -> tuple[list, list[dict]]:
                 if loras:
                     resolved = fixed
     if not ok:
-        raise ToolError(" ".join(dict.fromkeys(why)) + (" Use list_image_models to see what's installed. To use a LoRA "
-                        "that isn't installed, ask your boss to approve downloading it (name the exact file and where "
-                        "it comes from)." if loras else ""))
+        raise ToolError(" ".join(dict.fromkeys(why)) + (" Use list_image_models to see what's installed. Don't download "
+                        "a LoRA yourself: try without it, or if you really need it, ask your boss once, naming the exact "
+                        "file, where it comes from and its size." if loras else ""))
     return ok, resolved
 
 

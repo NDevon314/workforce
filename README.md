@@ -337,7 +337,9 @@ OpenClaw and Hermes use their own model settings. Point their Ollama provider at
 
 `list_image_models` shows what each ComfyUI machine has: LoRAs, diffusion models, checkpoints, text encoders, VAEs,
 samplers and schedulers. It only reads. Agents are told to check it before planning art that needs a particular LoRA or
-model, and to ask their boss to approve a download (naming the exact file and where it comes from) when it isn't installed.
+model. Agents never download LoRAs or models themselves, and there's no download tool for them. When one they need
+isn't installed, they ask their boss once, naming the exact file, where it comes from and its size. They suggest only a
+LoRA they'll actually use, so your disk doesn't fill with unused ones, and when unsure they try without it first.
 
 `generate_image` takes these optional settings on top of the prompt, size, steps and seed:
 - `sampler`, `scheduler`, `cfg`: set on the workflow's sampler nodes (`KSampler`, `KSamplerAdvanced`, `KSamplerSelect`,

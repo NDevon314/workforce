@@ -369,7 +369,7 @@ def test_missing_lora_or_sampler_is_a_clear_error(tmp_path, comfy):
             await media.generate_image(rt, {"prompt": "x", "output_path": "x.png", "loras": [{"name": "colouring-book-lora"}]})
         msg = str(e.value)
         assert "colouring-book-lora" in msg and "styles/coloring_book.safetensors" in msg and "pixel_art_v2" in msg
-        assert "approve" in msg
+        assert "Don't download" in msg and "size" in msg
         with pytest.raises(ToolError, match="Samplers: euler, er_sde, dpmpp_2m"):
             await media.generate_image(rt, {"prompt": "x", "output_path": "x.png", "sampler": "magic"})
         assert "/prompt" not in comfy.paths, "nothing is rendered when the arguments are wrong"
