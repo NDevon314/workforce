@@ -261,7 +261,7 @@ def test_a_file_that_cant_be_read_is_never_overwritten(tmp_path, monkeypatch):
         lh.edit(org, x["id"], text="Three.")
         good = lh.path(org).read_text(encoding="utf-8")
         org.lesson_history = None                          # as on the next start
-        real = type(lh.path(org)).read_text
+        real = type(lh.path(org)).read_bytes
         calls = []
 
         def locked(self, *a, **k):
@@ -270,7 +270,7 @@ def test_a_file_that_cant_be_read_is_never_overwritten(tmp_path, monkeypatch):
                 raise PermissionError("locked by another program")
             return real(self, *a, **k)
         with monkeypatch.context() as m:
-            m.setattr(type(lh.path(org)), "read_text", locked)
+            m.setattr(type(lh.path(org)), "read_bytes", locked)
             m.setattr(lh.time, "sleep", lambda s: None)
             assert lh.migrate(org) == 1                    # history starts in memory...
             lh.edit(org, x["id"], text="Four.")
