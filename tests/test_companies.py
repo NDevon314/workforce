@@ -10,6 +10,7 @@ from workforce.server import create_app
 
 def _app(tmp_path, monkeypatch, **kw):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     cfg = make_cfg(tmp_path, **kw)
     cfg["config_path"] = str(tmp_path / "config.yaml")

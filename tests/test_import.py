@@ -57,6 +57,7 @@ def home(tmp_path, monkeypatch):
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     imp._scan_cache.clear()
     return h

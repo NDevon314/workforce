@@ -1,12 +1,11 @@
 """Real-provider code paths, exercised offline with stand-ins for Claude API, Ollama and the Claude Code CLI."""
 import json
 import os
-import stat
 from types import SimpleNamespace
 
 import httpx
 
-from conftest import make_cfg, run, wait_for
+from conftest import fake_program, make_cfg, run, wait_for
 
 from workforce.models import FIRED
 from workforce.org import Org
@@ -117,7 +116,8 @@ def test_ollama_worker_via_http(tmp_path, monkeypatch):
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, sys, time
-prompt = sys.argv[sys.argv.index("-p") + 1]
+i = sys.argv.index("-p") + 1
+prompt = sys.argv[i] if i < len(sys.argv) and not sys.argv[i].startswith("--") else sys.stdin.read()  # Windows pipes it in
 def out(o): print(json.dumps(o), flush=True)
 out({"type": "system", "subtype": "init", "model": "fake-sonnet"})
 out({"type": "assistant", "message": {"content": [{"type": "text", "text": "On it."},
@@ -133,11 +133,9 @@ out({"type": "result", "subtype": "success", "is_error": False, "result": "Built
 def test_claude_code_worker_subprocess(tmp_path):
     async def go():
         cfg = make_cfg(tmp_path)
-        fake = tmp_path / "claude"
-        fake.write_text(FAKE_CLAUDE)
-        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        fake = fake_program(tmp_path / "claude", FAKE_CLAUDE)
         cfg["tiers"]["coder"]["provider"] = "claude_code"
-        cfg["claude_code"]["bin"] = str(fake)
+        cfg["claude_code"]["bin"] = fake
         org = Org(cfg)
         await org.start(load=False)
         ceo = org.top_leaders()[0]

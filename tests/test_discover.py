@@ -138,6 +138,7 @@ def home(tmp_path, monkeypatch):
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
     for v in ("OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "HERMES_HOME", "LOCALAPPDATA"):
         monkeypatch.delenv(v, raising=False)
     return h

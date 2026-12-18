@@ -1,11 +1,10 @@
 """Local-first features: local-only mode, Claude budget, CLI agents (OpenClaw/Hermes), GPU machine pool, ComfyUI."""
 import asyncio
 import json
-import stat
 
 import httpx
 
-from conftest import make_cfg, run, wait_for
+from conftest import fake_program, make_cfg, run, wait_for
 
 from workforce.compute import ComputePool
 from workforce.config import resolve_local
@@ -75,17 +74,13 @@ open("notes.md", "w").write("hermes notes")
 '''
 
 
-def _exe(path, text):
-    path.write_text(text)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    return str(path)
 
 
 def test_cli_agents_as_workers(tmp_path):
     async def go():
         cfg = make_cfg(tmp_path, mock=False)
-        cfg["cli_agents"]["openclaw"]["bin"] = _exe(tmp_path / "openclaw", FAKE_OPENCLAW)
-        cfg["cli_agents"]["hermes"]["bin"] = _exe(tmp_path / "hermes", FAKE_HERMES)
+        cfg["cli_agents"]["openclaw"]["bin"] = fake_program(tmp_path / "openclaw", FAKE_OPENCLAW)
+        cfg["cli_agents"]["hermes"]["bin"] = fake_program(tmp_path / "hermes", FAKE_HERMES)
         cfg["detected_agents"] = {"openclaw": "x", "hermes": "x"}
         org = Org(cfg)
         await org.start(load=False)

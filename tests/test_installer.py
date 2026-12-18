@@ -18,6 +18,7 @@ from workforce.server import create_app
 
 def _client(tmp_path, monkeypatch, mock=True, overrides=None):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     if overrides:
         from workforce.config import load_config
@@ -113,7 +114,12 @@ def test_model_download_through_ollama_api(tmp_path, monkeypatch):
             assert done["progress"] == 100 and "success" in done["log"]
             assert "qwen2.5-coder:7b" in _FakeOllama.models
             org = c.app.state.org
-            assert any("downloaded" in f.text for f in org.feed)
+            # The message is posted after the job finishes and the machines are re-checked, so give it a moment.
+            for _ in range(100):
+                if any("downloaded" in f.text for f in org.feed):
+                    break
+                time.sleep(0.05)
+            assert any("downloaded" in f.text for f in org.feed), [f.text[:120] for f in org.feed]
             cat = c.get("/api/install/catalog").json()
             assert next(r for r in cat["models"]["recommended"] if r["model"] == "qwen2.5-coder:7b")["present"]
     finally:

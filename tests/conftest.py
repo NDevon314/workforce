@@ -1,12 +1,39 @@
 import asyncio
+import os
+import stat
 import sys
 import time
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from workforce.config import load_config  # noqa: E402
 from workforce.org import Org  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _private_home(tmp_path_factory, monkeypatch):
+    """Every test gets its own home folder, so nothing is written to the real ~/.workforce.
+    On Windows Python finds home from USERPROFILE, not HOME, so set both."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
+def fake_program(path: Path, source: str) -> str:
+    """A stand-in for a CLI program, written in Python. Returns the command to run.
+    POSIX: an executable script with a shebang. Windows: a .cmd launcher, like npm's shims (claude.cmd)."""
+    if os.name != "nt":
+        path.write_text(source)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        return str(path)
+    script = path.with_suffix(".py")
+    script.write_text(source)
+    shim = path.with_suffix(".cmd")
+    shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+    return str(shim)
 
 
 def make_cfg(tmp_path, mock=True, **mock_over):

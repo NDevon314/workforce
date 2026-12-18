@@ -11,6 +11,7 @@ from workforce.server import create_app
 
 def _client(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     cfg = make_cfg(tmp_path)
     return TestClient(create_app(cfg))
 

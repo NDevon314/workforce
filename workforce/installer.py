@@ -341,7 +341,8 @@ def normalize_agent(name: str, body: dict, builtin: set[str]) -> dict:
     if name in builtin:
         raise ValueError(f"'{name}' is already a built-in tier or agent. Choose another name.")
     binary = (body.get("bin") or "").strip()
-    if not binary or any(c.isspace() for c in binary):
+    # A full path to a program may contain spaces (C:\Users\First Last\...); a bare name may not.
+    if not binary or (any(c.isspace() for c in binary) and not Path(binary).is_file()):
         raise ValueError("Command must be the program's name, such as aider (no spaces; put options under Arguments).")
     args = body.get("args")
     if isinstance(args, str):

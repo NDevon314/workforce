@@ -125,7 +125,7 @@ async def generate_image(rt, args):
                     target = out if i == 0 else out.with_name(f"{out.stem}_{i}{out.suffix or '.png'}")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(v.content)
-                    saved.append(str(target.relative_to(rt.org.root)))
+                    saved.append(target.relative_to(rt.org.root).as_posix())
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise ToolError(f"ComfyUI unreachable: {e}")
     except (httpx.HTTPError, RuntimeError) as e:

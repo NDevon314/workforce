@@ -11,6 +11,7 @@ from workforce.server import create_app
 
 def _client(tmp_path, monkeypatch, mock=True):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     cfg = make_cfg(tmp_path, mock=mock)
     cfg["config_path"] = str(tmp_path / "config.yaml")
@@ -37,7 +38,8 @@ def test_api_key_saved_privately_and_never_echoed(tmp_path, monkeypatch):
         assert r.json()["ok"] and key not in r.text
         path = tmp_path / "home" / ".workforce" / "secrets.env"
         assert path.exists() and f"ANTHROPIC_API_KEY={key}" in path.read_text()
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        if os.name != "nt":   # Windows has no Unix permission bits
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert os.environ["ANTHROPIC_API_KEY"] == key
         assert not org.local_only, "adding the key turns local-only off"
         s = c.get("/api/setup/status")
@@ -69,6 +71,7 @@ def test_machine_probes_report_unreachable(tmp_path, monkeypatch):
 
 def test_secrets_load_without_overriding(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from workforce.secrets import load_secrets_into_env, write_secret
     write_secret("WF_TEST_A", "from-file")
     write_secret("WF_TEST_B", "from-file")

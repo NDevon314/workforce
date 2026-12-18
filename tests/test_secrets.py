@@ -17,6 +17,7 @@ def test_agents_cannot_see_or_write_keys(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE)
     monkeypatch.setenv("MY_SERVICE_TOKEN", "tok_" + "q" * 20)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     secrets.forget_cache()
 
     async def go():

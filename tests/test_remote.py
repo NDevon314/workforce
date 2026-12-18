@@ -20,6 +20,7 @@ PHONE = ("192.168.1.20", 50000)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     auth.STORE.__init__()          # forget anything cached from other tests
     return tmp_path / "home"
 
