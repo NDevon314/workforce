@@ -104,6 +104,7 @@ def create_app(cfg: dict) -> FastAPI:
     app.state.org = org
     from .setup_api import same_site, setup_router; app.include_router(setup_router(lambda: org))  # noqa: E702
     from .files_api import files_router; app.include_router(files_router(lambda: org, same_site))  # noqa: E702
+    from .import_api import import_router; app.include_router(import_router(lambda: org, same_site))  # noqa: E702
     app.state.metrics = metrics
 
     def guard(fn):

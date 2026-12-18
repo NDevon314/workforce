@@ -272,6 +272,27 @@ Setup → **Agents and models** installs and manages everything without a termin
 Installs only ever run the fixed official commands, or commands you typed for your own agents. Install requests from other
 websites open in your browser are refused.
 
+## Importing Claude Code, Nimbalyst and claude.ai sessions
+
+The **Import** tab brings earlier work into the company.
+
+- **Claude Code sessions** are read from the transcripts Claude Code saves on the computer running Workforce
+  (`~/.claude/projects`, or `%USERPROFILE%\.claude\projects` on Windows; `CLAUDE_CONFIG_DIR` moves it). Nimbalyst runs
+  Claude Code underneath, so Claude sessions started in Nimbalyst appear in the same list (its own board data isn't imported).
+  Sessions are grouped by project folder, newest first, with a search box. For each one:
+  - **Continue as a task** sends it to the company as a directive: the original goal, where it left off, the files it
+    touched and the project folder. It includes a `[resume-claude-session: <id> cwd: <folder>]` line. A Claude Code (coder)
+    worker whose task carries that line runs `claude --resume <id>` in that folder, so it continues the exact session with
+    its history. Only the first coding task of that directive resumes it.
+  - **Lessons…** suggests lessons from the corrections you made in the session (and how it ended). Tick and edit them, then
+    save them to the playbook.
+  - **Copy transcript** saves a readable Markdown copy under `imports/claude-code/` in the workspace.
+- **claude.ai conversations:** on claude.ai, open Settings, then Privacy, and choose Export data. Upload the `.zip` you're
+  emailed (or the `conversations.json` inside it). Each conversation can be copied to `imports/claude-ai/` or mined for lessons.
+
+Everything shown or saved passes through secret redaction, session ids are checked before any file is read, and only
+files inside the Claude projects folder are opened.
+
 ## OpenClaw and Hermes Agent
 
 Install either one from Setup (above) or normally. If its binary is on your `PATH`, Workforce detects it and adds its tier (`openclaw` or `hermes`) to the hireable worker tiers.

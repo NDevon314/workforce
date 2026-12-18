@@ -480,6 +480,13 @@ class WorkerRuntime(BaseRuntime):
         if cc.get("max_turns"):
             cmd += ["--max-turns", str(cc["max_turns"])]
         cmd += list(cc.get("extra_args") or [])
+        run_cwd = str(self.org.root)
+        from .importer import resume_marker
+        resume = resume_marker(self.org, t)
+        if resume:  # continue an imported Claude Code session, with its history, in its own project folder
+            cmd += ["--resume", resume[0]]
+            run_cwd = resume[1]
+            self.org.log(a, "system", f"Resuming Claude Code session {resume[0]} in {resume[1]}")
         await self.checkpoint()
         self.set_status(ACTING, f"Claude Code: {t.title}")
         a.progress = None
@@ -490,7 +497,7 @@ class WorkerRuntime(BaseRuntime):
             env.pop("ANTHROPIC_API_KEY", None)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, cwd=str(self.org.root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                *cmd, cwd=run_cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.PIPE if IS_WINDOWS else asyncio.subprocess.DEVNULL,
                 start_new_session=True, limit=2 ** 24, env=env)
         except FileNotFoundError:
