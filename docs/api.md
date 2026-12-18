@@ -18,7 +18,8 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/restart` | `{reason?}` restarts the current task with a fresh context and handoff notes (not a firing) |
 | POST | `/api/agents/{id}/move` | `{new_parent_id}` (null = top level) |
 | POST | `/api/agents/{id}/promote` | `{title, tier?}` |
-| POST | `/api/agents/{id}/budget` | `{tokens}` |
+| POST | `/api/agents/{id}/budget` | `{tokens, cost_usd?, period?: day/week/month/total}` team budget (them and everyone below); blank tokens and cost removes it |
+| POST | `/api/budget` | same body: the company budget |
 | GET | `/api/agents/{id}/log` | full activity log |
 | POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?}` |
 | GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |

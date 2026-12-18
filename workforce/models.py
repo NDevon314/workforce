@@ -85,7 +85,10 @@ class Agent:
     progress_seen: int | None = None
     restarts: int = 0         # restarted with a fresh context
     stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
-    token_budget: int | None = None      # leaders: cap on tokens used by their whole subtree
+    token_budget: int | None = None      # cap on tokens their whole team (them and everyone below) uses per period
+    budget_cost_usd: float | None = None # optional dollar cap (only an API key costs dollars)
+    budget_period: str = "total"         # day | week | month | total
+    budget_state: dict = field(default_factory=dict)   # this period's spend and stop state (budgets.py)
     budget_alerted: bool = False
     tokens_in: int = 0
     tokens_out: int = 0

@@ -67,6 +67,8 @@ class PromoteIn(BaseModel):
 
 class BudgetIn(BaseModel):
     tokens: int | None = None
+    cost_usd: float | None = None
+    period: str | None = None      # day | week | month | total (blank keeps the current one)
 
 
 class SettingsIn(BaseModel):
@@ -359,8 +361,13 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/agents/{agent_id}/budget")
     async def budget(agent_id: str, body: BudgetIn):
-        guard(lambda: org.set_budget(agent_id, body.tokens))
-        return {"ok": True}
+        view = guard(lambda: org.set_budget(agent_id, body.tokens, cost_usd=body.cost_usd, period=body.period or None))
+        return {"ok": True, "budget": view}
+
+    @app.post("/api/budget")
+    async def company_budget(body: BudgetIn):
+        view = guard(lambda: org.set_budget(None, body.tokens, cost_usd=body.cost_usd, period=body.period or None))
+        return {"ok": True, "budget": view}
 
     @app.post("/api/insert_layer")
     async def insert_layer(body: LayerIn):

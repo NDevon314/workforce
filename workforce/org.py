@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import infra
+from . import budgets, infra
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -147,6 +147,7 @@ class Org:
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
         self._review_counts: dict[str, int] = {}
+        self.company_budget: dict = {}       # tokens, cost_usd, period, state (budgets.py)
 
     @property
     def claude_usage(self) -> dict:
@@ -361,26 +362,11 @@ class Org:
                 if budget and self.claude_usage["tokens"] >= budget and not o.local_only:
                     o.set_local_only(True, reason=f"Daily Claude budget of {budget:,} tokens reached")
                 o.bus.emit("settings", o.settings())
-        # budgets: alert the first over-budget leader up the chain
-        cur = a
-        while cur:
-            if cur.kind == "leader" and cur.token_budget and not cur.budget_alerted:
-                used = self.subtree_tokens(cur.id)
-                if used > cur.token_budget:
-                    cur.budget_alerted = True
-                    msg = (f"BUDGET: {cur.name}'s organization has used {used:,} tokens, over its budget of "
-                           f"{cur.token_budget:,}. Hiring under {cur.name} is frozen.")
-                    self.notify(cur.id, {"kind": "alert", "text": msg + " Wrap up or simplify."})
-                    self._feed("alert", msg, from_id="system")
-            cur = self.agents.get(cur.parent_id) if cur.parent_id else None
+        # team and company budgets: warn at 80%, pause the team and ask the boss at 100%
+        budgets.note_usage(self, a, tin + tout, cost, paid)
 
-    def _over_budget(self, agent_id: str | None) -> Agent | None:
-        cur = self.agents.get(agent_id or "")
-        while cur:
-            if cur.token_budget and self.subtree_tokens(cur.id) > cur.token_budget:
-                return cur
-            cur = self.agents.get(cur.parent_id) if cur.parent_id else None
-        return None
+    def _over_budget(self, agent_id: str | None):
+        return budgets.over_budget(self, agent_id)
 
     def _feed(self, kind: str, text: str, from_id: str = "human", directive_id: str | None = None,
               question_id: str | None = None, images: list | None = None, pairs: list | None = None) -> FeedItem:
@@ -519,7 +505,7 @@ class Org:
                 raise OrgError(f"{parent.name} already has {h['max_reports']} direct reports. Use insert_layer, or fire someone.")
             over = self._over_budget(parent_id)
             if over:
-                raise OrgError(f"Hiring frozen: {over.name}'s organization is over its token budget.")
+                raise OrgError(f"Hiring frozen: {over.who()} is over its budget.")
         a = Agent(id=new_id("ag"), name=self._pick_name(name, title[:60]), kind=kind, title=title[:60], tier=tier,
                   provider=tcfg["provider"], model=str(tcfg.get("model", "")), specialty=specialty,
                   parent_id=parent_id, hired_by=by, replaces=replaces, role_tag=role_tag)
@@ -528,6 +514,7 @@ class Org:
                               f"{('Charter: ' if kind == 'leader' else 'Specialty: ') + specialty}")
         self._spawn(a)
         self.runtimes[a.id].effective_tier()
+        budgets.hold_if_stopped(self, a)
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier})"
                          + (f" under {parent.name}" if parent else " at the top level") + ".", from_id=by)
@@ -840,7 +827,9 @@ class Org:
                              parent_id=a.parent_id, by=by, replaces=a.id, enforce=False, role_tag=a.role_tag)
             repl.notebook = a.notebook
             repl.guidance = a.guidance
-            repl.token_budget = a.token_budget
+            repl.token_budget, repl.budget_cost_usd, repl.budget_period = a.token_budget, a.budget_cost_usd, a.budget_period
+            repl.budget_state, repl.budget_alerted, a.budget_state = a.budget_state, a.budget_alerted, {}
+            budgets.hold_if_stopped(self, repl)
             a.replaced_by = repl.id
         heir = repl.id if repl else a.parent_id   # None means the top level
 
@@ -1003,12 +992,10 @@ class Org:
         self.audit(by, "promote", a.id, {"before": before, "after": {"kind": "leader", "title": title, "tier": tier}})
         return a
 
-    def set_budget(self, agent_id: str, tokens: int | None, by: str = "human") -> None:
-        a = self.live(agent_id)
-        self.audit(by, "budget", a.id, {"before": a.token_budget, "after": tokens or None})
-        a.token_budget = tokens or None
-        a.budget_alerted = False
-        self.emit_agent(a)
+    def set_budget(self, agent_id: str | None, tokens: int | None, by: str = "human", *,
+                   cost_usd: float | None = None, period: str | None = None) -> dict:
+        """A team budget (agent_id) or the company's (agent_id None). See budgets.py."""
+        return budgets.set_budget(self, self.live(agent_id) if agent_id else None, tokens, cost_usd, period, by)
 
     def _check_claude_access(self) -> None:
         """How the Claude API tiers reach Claude: an API key, else your Claude subscription through a signed-in
@@ -1084,6 +1071,8 @@ class Org:
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
                 "claude_plan": self.ledger.plan_view(),
                 "claude_plan_local_pct": float(self.cfg["limits"].get("claude_plan_local_pct") or 0),
+                "company_budget": budgets.Budget(self, None).view() if budgets.Budget(self, None).active else None,
+                "budget_counts_local": bool(self.cfg["limits"].get("budget_counts_local", False)),
                 "detected_agents": self.cfg.get("detected_agents", {})}
 
     def set_local_only(self, on: bool, reason: str = "Set by the boss") -> None:
@@ -1123,23 +1112,27 @@ class Org:
         self._dirty = True
 
     # ------------------------------------------------------------------ control
-    def pause(self, agent_id: str) -> None:
+    def pause(self, agent_id: str, by: str = "human", reason: str = "") -> None:
         a = self.live(agent_id)
         rt = self.runtimes.get(a.id)
+        if by == "human":
+            budgets.forget_pause(self, a.id)
         if rt and not rt.paused:
             rt.pause()
-            self.log(a, "system", "Paused by the boss.")
-            self.audit("human", "pause", a.id)
+            self.log(a, "system", "Paused by the boss." if by == "human" else f"Paused: {reason}.")
+            self.audit(by, "pause", a.id, {"reason": reason} if reason else None)
 
-    def resume(self, agent_id: str) -> None:
+    def resume(self, agent_id: str, by: str = "human", reason: str = "") -> None:
         a = self.live(agent_id)
         rt = self.runtimes.get(a.id)
         if not rt:
             return
+        if by == "human":
+            budgets.forget_pause(self, a.id)
         if rt.paused:
             rt.resume()
-            self.log(a, "system", "Resumed by the boss.")
-            self.audit("human", "resume", a.id)
+            self.log(a, "system", "Resumed by the boss." if by == "human" else f"Resumed: {reason}.")
+            self.audit(by, "resume", a.id, {"reason": reason} if reason else None)
         else:
             # also acts as "retry" for an agent in error state
             if a.status == ERROR:
@@ -1290,6 +1283,8 @@ class Org:
         self._dirty = True
         if by == "human":
             self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
+        if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
+            return q
         if q.future and not q.future.done():
             q.future.set_result(answer)
         else:
@@ -1784,6 +1779,7 @@ class Org:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
             self.check_idle_directives(now)
             self.retry_blocked(now)
+            budgets.tick(self, now)
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
     def directive_moving(self, d: Directive) -> bool:
@@ -1918,6 +1914,7 @@ class Org:
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "always_allowed": sorted([t, k] for t, k in self.always_allowed)},
+            "company_budget": self.company_budget,
         }
         tmp = self.meta / "state.json.tmp"
         tmp.write_text(redact(json.dumps(data, default=str)), encoding="utf-8")
@@ -1944,6 +1941,8 @@ class Org:
         for d in data.get("feed", []):
             self.feed.append(FeedItem(**d))
         self.lessons = data.get("lessons", [])
+        self.company_budget = dict(data.get("company_budget") or {})
+        budgets.migrate(self)
         from .routines import load as load_routines
         self.routines = load_routines(data.get("routines"))
         st = data.get("settings") or {}

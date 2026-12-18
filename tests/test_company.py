@@ -147,7 +147,7 @@ def test_budget_freezes_hiring(tmp_path):
         await org.start(load=False)
         ceo = org.top_leaders()[0]
         org.set_budget(ceo.id, 10)
-        org.add_usage(ceo, 50, 50)
+        org.add_usage(ceo, 50, 50, paid=True)   # only paid (Claude) tokens count against budgets by default
         assert ceo.budget_alerted
         try:
             org.hire(kind="leader", tier="manager", title="X", specialty="", parent_id=ceo.id, by=ceo.id)
