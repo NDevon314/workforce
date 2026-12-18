@@ -1234,7 +1234,8 @@ class Org:
             self.bus.emit("question", q.to_dict())
 
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
-                       needs_reply: bool = False, images=None, pairs=None, approval: bool = False) -> None:
+                       needs_reply: bool = False, images=None, pairs=None, approval: bool = False) -> list[str]:
+        """Returns the pictures attached."""
         a = self.live(by)
         imgs, prs = self.check_images(text, images, pairs)
         if approval and not imgs:
@@ -1261,7 +1262,7 @@ class Org:
                 self._close_directive(d)
                 self._retro(a, d)
             self.log(a, "system", f"Reported on {d.id} to {comms.name}.")
-            return
+            return imgs
         qid = None
         if needs_reply:
             q = Question(new_id("q"), by, "human", text, images=imgs, pairs=prs, approval=approval)
@@ -1275,6 +1276,7 @@ class Org:
             if a.role_tag != "comms":
                 self._retro(a, d)
         self.log(a, "system", f"Reported to the boss{' (directive ' + d.id + ' closed)' if close and d else ''}.")
+        return imgs
 
     def _close_directive(self, d: Directive) -> None:
         if d.status != "closed":

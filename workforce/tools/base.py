@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -62,7 +63,8 @@ def id_list(raw) -> list[str]:
     return [str(x).strip() for x in items if str(x).strip()]
 
 
-REPLACES = A("Ids of your own earlier open questions that this one replaces; they're withdrawn in the same step.")
+REPLACES = A("Ids of your own earlier open questions that this one replaces; they're withdrawn in the same step. "
+             "If you attach no images, theirs (and approval_of_images) carry over.")
 
 
 def withdraw_replaced(rt, raw, why: str) -> str:
@@ -76,6 +78,40 @@ def withdraw_replaced(rt, raw, why: str) -> str:
         except OrgError as e:
             errs.append(str(e))
     return (f" Withdrew {', '.join(done)}." if done else "") + (f" Not withdrawn: {'; '.join(errs)}" if errs else "")
+
+
+IMAGE_NAME = re.compile(r"[\w./\\-]+\.(?:png|jpe?g|webp|gif|bmp)\b", re.I)
+NO_PICTURES = (" WARNING: No pictures attached; the boss can't see what you mean. Ask again with images=[workspace "
+               "paths] (and replaces=[this question's id]).")
+
+
+def carry_pictures(rt, args: dict, text: str) -> tuple[Any, Any, bool, bool]:
+    """Pictures for a question that replaces older ones. With no images/pairs of its own it keeps the pictures (and the
+    approval flag) of the questions it replaces, so the boss doesn't lose them. Returns (images, pairs, approval,
+    visual): visual says the question is about pictures (it names an image file, or what it replaces had some)."""
+    from ..org import OrgError
+    images, pairs = args.get("images"), args.get("pairs")
+    approval = bool(args.get("approval_of_images"))
+    old = [q for q in (rt.org.questions.get(x) for x in id_list(args.get("replaces")))
+           if q and q.from_id == rt.agent.id and q.status == "open"]
+    had = [q for q in old if q.images or q.pairs]
+    visual = bool(had) or bool(IMAGE_NAME.search(text or ""))
+
+    def ok(path: str) -> bool:   # a carried file may have been moved or deleted since
+        try:
+            return bool(rt.org.check_images("", [path])[0])
+        except OrgError:
+            return False
+    if not images and not pairs and had:
+        pairs = [list(p) for q in had for p in q.pairs if all(ok(x) for x in p)]
+        images = [x for q in had for x in q.images if ok(x)]
+    if not approval and any(q.approval for q in old) and (images or pairs):
+        approval = True
+    return images, pairs, approval, visual
+
+
+def picture_warning(visual: bool, images) -> str:
+    return NO_PICTURES if visual and not images else ""
 
 
 def safe_path(root: Path, rel: str) -> Path:

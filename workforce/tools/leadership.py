@@ -1,7 +1,8 @@
 """Tools for leaders (any level): staffing, delegation, restructuring, reporting."""
 from __future__ import annotations
 
-from .base import REPLACES, A, B, S, ToolError, id_list, make_registry, withdraw_replaced
+from .base import (IMAGE_NAME, REPLACES, A, B, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
+                   withdraw_replaced)
 
 LEADER_TOOLS, tool = make_registry()
 QUESTION_MAX_WORDS = 120   # a question to the boss longer than this is sent back to be shortened
@@ -152,9 +153,10 @@ async def send_message(rt, args):
        "approval_of_images": APPROVAL}, ["question"])
 @_org_err
 async def ask_boss(rt, args):
-    q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=args.get("images"), pairs=args.get("pairs"),
-                   approval=bool(args.get("approval_of_images")))
-    return f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")
+    images, pairs, approval, visual = carry_pictures(rt, args, args["question"])
+    q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=images, pairs=pairs, approval=approval)
+    return (f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")
+            + picture_warning(visual, q.images))
 
 
 @tool("withdraw_question",
@@ -186,7 +188,8 @@ async def answer_question(rt, args):
       {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
        "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
        "needs_reply": B("True if you need a decision from the boss."),
-       "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn."),
+       "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn. "
+                     "If you attach no images, theirs (and approval_of_images) carry over."),
        "images": IMAGES, "pairs": PAIRS, "approval_of_images": APPROVAL},
       ["message"])
 @_org_err
@@ -197,15 +200,18 @@ async def report_to_boss(rt, args):
                         f"the decision first, then options A/B/C with your recommendation. Put the details in a workspace "
                         f"file (write it, or ask your team to) and give its path.")
     before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
-    rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
-                          close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),
-                          images=args.get("images"), pairs=args.get("pairs"),
-                          approval=bool(args.get("approval_of_images")))
+    images, pairs, approval, visual = (carry_pictures(rt, args, args["message"]) if args.get("needs_reply") else
+                                       (args.get("images"), args.get("pairs"), bool(args.get("approval_of_images")),
+                                        bool(IMAGE_NAME.search(args["message"]))))
+    shown = rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
+                                  close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),
+                                  images=images, pairs=pairs, approval=approval)
+    warn = picture_warning(visual, shown)
     new = [q.id for q in rt.org.open_questions_from(rt.agent.id) if q.id not in before]
     if not new:
-        return "Reported to the boss."
+        return "Reported to the boss." + warn
     replaced = [x for x in id_list(args.get("replaces")) if x not in new]
-    return f"Asked the boss ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}")
+    return f"Asked the boss ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}") + warn
 
 
 @tool("team_status", "Live view of your whole organization below you: who's doing what, who's stuck, task states.")
