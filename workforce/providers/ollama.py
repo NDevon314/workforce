@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import json
+import re
+import uuid
+
+import httpx
+
+from .base import Provider, ProviderError, Reply, ToolCall
+
+
+def to_ollama(system: str, messages: list[dict]) -> list[dict]:
+    out = [{"role": "system", "content": system}]
+    for m in messages:
+        if m["role"] == "user":
+            out.append({"role": "user", "content": m["content"]})
+        elif m["role"] == "assistant":
+            msg = {"role": "assistant", "content": m.get("text", "")}
+            if m.get("tool_calls"):
+                msg["tool_calls"] = [{"function": {"name": c["name"], "arguments": c["args"]}} for c in m["tool_calls"]]
+            out.append(msg)
+        elif m["role"] == "tool":
+            for r in m["results"]:
+                out.append({"role": "tool", "content": r["content"], "tool_name": r["name"]})
+    return out
+
+
+def parse_text_tool_calls(text: str, tool_names: set[str]) -> list[ToolCall]:
+    """Fallback for local models that write tool calls as JSON in their reply instead of using the tools API."""
+    calls: list[ToolCall] = []
+    candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S) or [text.strip()]
+    for raw in candidates:
+        try:
+            obj = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        for item in obj if isinstance(obj, list) else [obj]:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name") or item.get("tool") or (item.get("function") or {}).get("name")
+            args = item.get("arguments") or item.get("parameters") or item.get("args") or (item.get("function") or {}).get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            if name in tool_names and isinstance(args, dict):
+                calls.append(ToolCall(f"call_{uuid.uuid4().hex[:8]}", name, args))
+    return calls
+
+
+class OllamaProvider(Provider):
+    name = "ollama"
+    supports_tools_well = False
+
+    def __init__(self, tier_cfg: dict, ollama_cfg: dict, runtime=None):
+        super().__init__(tier_cfg)
+        self.url = tier_cfg.get("url") or ollama_cfg["url"]
+        self.pin = tier_cfg.get("host") or tier_cfg.get("url")   # optionally pin this tier to one machine
+        self.num_ctx = int(tier_cfg.get("num_ctx") or ollama_cfg.get("num_ctx", 16384))
+        self.rt = runtime
+
+    def _on_wait(self, text: str) -> None:
+        if self.rt:
+            self.rt.agent.activity = text
+            self.rt.touch()
+
+    async def _post(self, payload: dict) -> dict:
+        pool = getattr(getattr(self.rt, "org", None), "compute", None)
+        if pool is None:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=10)) as client:
+                r = await client.post(f"{self.url}/api/chat", json=payload)
+                r.raise_for_status()
+                return r.json()
+        tried: set[str] = set()
+        last: Exception | None = None
+        for _ in range(3):
+            try:
+                async with pool.use("ollama", self.model, pin=self.pin, on_wait=self._on_wait, exclude=tried) as host:
+                    if self.rt:
+                        self.rt.agent.activity = f"Thinking on {host.name}"
+                    try:
+                        async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=10)) as client:
+                            r = await client.post(f"{host.url}/api/chat", json=payload)
+                            r.raise_for_status()
+                            return r.json()
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                        pool.mark_down(host, str(e))
+                        tried.add(host.name)
+                        last = e
+            except RuntimeError as e:  # no machines left to try
+                last = e
+                break
+        raise httpx.ConnectError(f"no Ollama machine reachable: {last}")
+
+    async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        payload = {
+            "model": self.model,
+            "messages": to_ollama(system, messages),
+            "stream": False,
+            "options": {"num_ctx": self.num_ctx},
+        }
+        if tools:
+            payload["tools"] = [
+                {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
+                for t in tools
+            ]
+        try:
+            data = await self._post(payload)
+        except httpx.HTTPError as e:
+            raise ProviderError(f"Ollama error ({self.url}, model {self.model}): {e}") from e
+        msg = data.get("message") or {}
+        reply = Reply(text=(msg.get("content") or "").strip(),
+                      tokens_in=int(data.get("prompt_eval_count") or 0),
+                      tokens_out=int(data.get("eval_count") or 0))
+        for c in msg.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            reply.tool_calls.append(ToolCall(f"call_{uuid.uuid4().hex[:8]}", fn.get("name", ""), args))
+        if not reply.tool_calls and reply.text and tools:
+            reply.tool_calls = parse_text_tool_calls(reply.text, {t["name"] for t in tools})
+            if reply.tool_calls:
+                reply.text = ""
+        return reply

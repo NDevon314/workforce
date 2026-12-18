@@ -1,0 +1,165 @@
+# Workforce configuration. Copy to config.yaml and edit.
+# Anything you leave out uses the defaults in workforce/config.py.
+# Note: if you define `tiers:` here it REPLACES the default tier list entirely, so keep every tier you use.
+
+server:
+  host: 127.0.0.1          # keep it on localhost unless you put auth in front of it
+  port: 8765
+
+workspace_root: ./workspaces/company   # the company's shared folder; state lives in .workforce/ inside it
+
+# Brain mode (also switchable live in the dashboard header):
+#   auto  = each person runs on their own tier; leaders pick free local brains when they're ready and good enough
+#   local = every paid Claude tier runs on its local_fallback (saves Claude tokens; same as --local)
+#   cloud = everything on Claude for speed; local tiers run on their cloud_upgrade (same as --cloud)
+brain_mode: auto
+local_only: false     # legacy: true forces brain_mode local
+
+# The boss's Chief of Staff: turns rough requests into clear briefs and summarizes reports back to you.
+comms:
+  enabled: true
+  tier: manager
+  title: Chief of Staff
+
+# Self-improvement: performance reviews every N finished tasks per team, retrospectives after each directive,
+# and how many playbook lessons get injected into each prompt.
+improvement:
+  review_every_tasks: 8
+  retrospectives: true
+  max_lessons_in_prompt: 8
+
+# Internet research for workers (web_search, fetch_url).
+# search: duckduckgo (free, no key) | searxng (self-hosted: docker run -p 8080:8080 searxng/searxng) | brave (BRAVE_API_KEY)
+web:
+  enabled: true
+  search: duckduckgo
+  searxng_url: http://localhost:8080
+  brave_api_key_env: BRAVE_API_KEY
+  allow_private: false          # block fetching LAN/localhost addresses
+  max_fetch_chars: 12000
+
+# Claude API: billed per token, separately from a Claude Pro/Max subscription. Paste the key in Setup or export it.
+anthropic:
+  api_key_env: ANTHROPIC_API_KEY
+  max_concurrent: 4             # simultaneous Claude calls (avoids rate limits with big orgs)
+
+# ---------------------------------------------------------------- local models (Ollama)
+ollama:
+  enabled: true
+  url: http://localhost:11434          # used when `hosts` is empty
+  default_model: qwen2.5-coder:14b     # model for the ask_local_model tool
+  num_ctx: 16384
+  # Every machine running Ollama. Requests go to a machine that has the model and a free slot;
+  # when all are busy, agents queue; unreachable machines are skipped until they come back.
+  hosts:
+    - {name: main, url: http://localhost:11434, max_concurrent: 1}
+    # Second machine on your LAN (e.g. an RTX 2070 Super, 8 GB: good for 7-8B Q4 models).
+    # On that box run:  OLLAMA_HOST=0.0.0.0 ollama serve
+    # - {name: gpu-box, url: http://192.168.1.50:11434, max_concurrent: 1}
+
+# ---------------------------------------------------------------- image generation (ComfyUI)
+comfyui:
+  enabled: true
+  url: http://127.0.0.1:8188           # used when `hosts` is empty
+  workflows_dir: ./workforce/workflows # API-format workflow JSON with {{prompt}} {{negative}} {{seed}} {{width}} {{height}} {{steps}} {{checkpoint}}
+  default_workflow: txt2img.json
+  checkpoint: sd_xl_base_1.0.safetensors
+  timeout_s: 300
+  # host: gpu-box                      # optional: always render on this machine
+  hosts:
+    - {name: main, url: http://127.0.0.1:8188, max_concurrent: 1}
+    # On the GPU box run ComfyUI with:  python main.py --listen 0.0.0.0
+    # - {name: gpu-box, url: http://192.168.1.50:8188, max_concurrent: 1}
+
+# ---------------------------------------------------------------- Claude Code workers (tier provider: claude_code)
+claude_code:
+  bin: claude                          # Claude Code CLI; must be installed and logged in
+  permission_mode: acceptEdits         # bypassPermissions lets it run any shell command unattended
+  max_turns: 80
+  extra_args: []
+  use_subscription: true               # hide ANTHROPIC_API_KEY from Claude Code so it bills your Pro/Max login, not the API
+
+# ---------------------------------------------------------------- whole local agents (tier provider: cli_agent)
+# {prompt} {workspace} {model} are filled in per task. With auto_enable, a tier using the agent is
+# added to hiring.worker_tiers automatically when its binary is found on PATH.
+cli_agents:
+  openclaw:
+    bin: openclaw
+    args: [agent, exec, --message-file, "-", --cwd, "{workspace}", --json]   # headless one-shot run
+    model_args: [--model, "{model}"]
+    prompt_via: stdin
+    output: json
+    auto_enable: true
+  hermes:
+    bin: hermes
+    # One-shot mode: prints only the final answer. Pick its model with `hermes model` (point it at an Ollama model).
+    # If Hermes workers stall waiting for command approvals, add "--yolo" here (it then runs commands unattended).
+    args: [-z, "{prompt}"]
+    model_args: [-m, "{model}"]
+    prompt_via: arg
+    output: text
+    auto_enable: true
+
+# ---------------------------------------------------------------- tiers (job grades)
+# provider: anthropic | ollama | claude_code | cli_agent | mock
+# use_for:         shown to leaders so they hire the right brain for the job
+# local_fallback:  used in local mode (or when Claude errors); first one that's installed wins
+# cloud_upgrade:   used in cloud mode for local tiers; first Claude tier that's ready wins
+# host:            (ollama tiers) optional pin to one machine from ollama.hosts
+# stuck_after_s:   per-tier override of the stuck threshold (long-running agents need more)
+tiers:
+  executive:
+    {provider: anthropic, model: claude-opus-5-5, max_tokens: 8000, label: "Executive (Opus)",
+     use_for: "Top-level leadership: strategy, org design, final review.", local_fallback: [local_lead]}
+  manager:
+    {provider: anthropic, model: claude-sonnet-5-5, max_tokens: 8000, label: "Manager (Sonnet)",
+     use_for: "Leading a department or team; planning, delegating, reviewing.", local_fallback: [local_lead]}
+  local_lead:
+    {provider: ollama, model: "qwen2.5:32b", label: "Local lead (Ollama)",
+     use_for: "Free leader for small, low-stakes teams. Weaker judgment.", cloud_upgrade: [manager]}
+  senior:
+    {provider: anthropic, model: claude-sonnet-5-5, max_tokens: 8000, label: "Senior (Sonnet)",
+     use_for: "Hard reasoning, writing, research, design, tricky debugging.", local_fallback: [hermes, local]}
+  junior:
+    {provider: anthropic, model: claude-haiku-5-5, max_tokens: 4096, label: "Junior (Haiku)",
+     use_for: "Fast, cheap, well-specified tasks: formatting, summarizing, small edits.", local_fallback: [local]}
+  local:
+    {provider: ollama, model: "qwen2.5-coder:14b", label: "Local (Ollama)",
+     use_for: "Free bulk work: drafts, variations, data munging, image-prompt writing. Weak at long multi-step tool use.",
+     cloud_upgrade: [junior]}
+  # Example: a small-model tier pinned to the 2070 Super box
+  # local_small:
+  #   {provider: ollama, model: "qwen2.5-coder:7b", host: gpu-box, label: "Local small (GPU box)",
+  #    use_for: "Free quick drafts and simple edits."}
+  coder:
+    {provider: claude_code, model: sonnet, label: "Engineer (Claude Code)",
+     use_for: "Multi-file software work: build features, run tests, fix bugs.", local_fallback: [openclaw, hermes, local]}
+  openclaw:
+    {provider: cli_agent, agent: openclaw, model: "ollama/qwen3.5:9b", extra_args: [--local-model-lean],
+     label: "OpenClaw agent (local)", stuck_after_s: 900, cloud_upgrade: [coder, senior],
+     use_for: "Free autonomous local agent for multi-step coding and ops tasks in the workspace."}
+  hermes:
+    {provider: cli_agent, agent: hermes, model: "", label: "Hermes agent (local)", stuck_after_s: 900, cloud_upgrade: [senior],
+     use_for: "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."}
+
+hiring:
+  top_tier: executive                      # tier for top-level leaders (CEO, divisions)
+  leader_tiers: [manager, local_lead]      # tiers leaders may use for sub-leaders
+  worker_tiers: [senior, junior, local, coder]   # openclaw/hermes are added automatically if installed
+  max_depth: 5                             # CEO = level 0 ... deepest allowed level
+  max_reports: 6                           # direct reports per leader
+
+limits:
+  max_steps_per_task: 60          # worker LLM turns before a task fails
+  max_steps_per_turn: 25          # leader LLM calls per turn
+  stuck_after_s: 180              # no activity this long while thinking/acting => stuck
+  repeat_call_limit: 3            # identical tool call this many times in a row => stuck
+  tool_output_chars: 12000        # truncate tool output fed back to models
+  question_timeout_s: 900         # how long a worker waits for its manager's answer
+  auto_replace_stuck: false       # true = stuck agents are fired and replaced automatically
+  claude_daily_token_budget: 0    # 0 = unlimited; when reached, the company switches to local-only
+  fallback_on_error: true         # if Claude errors out, run that step on the local fallback
+
+tools:
+  allow_shell: true               # workers may run shell commands inside the workspace
+  shell_timeout_s: 180

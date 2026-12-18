@@ -1,0 +1,241 @@
+"""A scripted brain for demos and tests. It drives the real tools (hire, assign, fire, report...), so everything
+except the language model itself is exercised. It reads org state directly to decide what to do."""
+from __future__ import annotations
+
+import asyncio
+import random
+import re
+import uuid
+
+from .base import Provider, Reply, ToolCall
+
+DEPT_PAIRS = [
+    (("VP Research", "Research the problem space, users and competitors."), ("VP Production", "Produce the deliverables.")),
+    (("Head of Design", "Visual identity, layouts and imagery."), ("Head of Engineering", "Build and test the software.")),
+    (("Head of Content", "Copy, docs and messaging."), ("Head of Operations", "Processes, checklists and tooling.")),
+]
+LEAD_TITLES = ["Team Lead", "Project Manager", "Studio Lead", "Squad Lead"]
+WORKER_TITLES = ["Analyst", "Writer", "Designer", "Engineer", "Researcher", "Illustrator", "QA Specialist"]
+
+
+def slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (s or "work").lower()).strip("-")[:32] or "work"
+
+
+class MockProvider(Provider):
+    name = "mock"
+
+    def __init__(self, tier_cfg: dict, cfg: dict, runtime):
+        super().__init__(tier_cfg)
+        self.cfg = cfg
+        self.m = cfg["mock"]
+        self.rt = runtime
+        self.st: dict = {}
+
+    async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        await asyncio.sleep(random.uniform(float(self.m["think_min_s"]), float(self.m["think_max_s"])))
+        if self.rt.agent.kind == "leader":
+            text, calls = self._leader(messages)
+        else:
+            text, calls = await self._worker(messages)
+        tin = (len(system) + sum(len(str(m)) for m in messages)) // 4
+        return Reply(text=text, tool_calls=[ToolCall(f"mock_{uuid.uuid4().hex[:8]}", n, a) for n, a in calls],
+                     tokens_in=tin, tokens_out=40 + random.randint(0, 200))
+
+    # ---------------------------------------------------------------- leaders
+    def _comms(self, messages):
+        org, a = self.rt.org, self.rt.agent
+        if any(m["role"] == "tool" for m in messages):
+            return "", [("end_turn", {"summary": "Briefs and reports handled."})]
+        calls = []
+        for ev in self.rt.current_events:
+            k, ref = ev.get("kind"), ev.get("ref")
+            if k == "directive" and ref in org.directives:
+                raw = org.directives[ref].text.strip()
+                calls.append(("forward_directive", {"origin_directive_id": ref, "brief":
+                    f"Objective: {raw[0].upper() + raw[1:]}.\nDeliverables: a short plan plus the first version of the work, "
+                    f"in each department's folder.\nConstraints & preferences: keep it simple; prefer free local tiers.\n"
+                    f"Success criteria: the boss can review the result in one sitting.\nPriority: normal.\n"
+                    f"Assumptions: none beyond the above."}))
+            elif k == "report" and ref in org.directives:
+                origin = org.directives[ref].origin_id
+                briefs = [b for b in org.directives.values() if b.origin_id == origin]
+                if origin and all(b.status == "closed" for b in briefs) and org.directives[origin].status == "open":
+                    calls.append(("report_to_boss", {"directive_id": origin, "close_directive": True, "message":
+                                  f"Done: \"{org.directives[origin].text[:80]}\". Summary: " + ev.get("text", "").split(":", 1)[-1].strip()[:300]}))
+            elif k == "question" and ref in org.questions and org.questions[ref].status == "open":
+                calls.append(("answer_question", {"question_id": ref, "answer": "The boss prefers the simplest option; go ahead."}))
+        if a.turns <= 1:
+            calls.append(("update_notebook", {"content": "Boss preferences: short summaries, outcome first, keep things simple."}))
+        return "Interpreting the boss's request.", calls or [("end_turn", {"summary": "Nothing to do."})]
+
+    def _leader(self, messages):
+        org, a = self.rt.org, self.rt.agent
+        if a.role_tag == "comms":
+            return self._comms(messages)
+        if len(messages) == 1:
+            self.st = {"phase": "plan", "work": [], "targets": []}
+        st = self.st
+        last = messages[-1].get("results", []) if messages[-1]["role"] == "tool" else []
+
+        if st["phase"] == "plan":
+            calls = []
+            for ev in self.rt.current_events:
+                k = ev.get("kind")
+                if k in ("directive", "assignment"):
+                    st["work"].append(ev)
+                elif k == "alert" and ev.get("ref"):
+                    tgt = org.agents.get(ev["ref"])
+                    if tgt and tgt.alive and tgt.stuck and org.is_above(a.id, tgt.id):
+                        calls.append(("fire", {"agent_id": tgt.id, "replace": True,
+                                               "reason": f"Unresponsive ({tgt.stuck_reason}); bringing in a replacement."}))
+                elif k == "retro":
+                    calls.append(("record_lesson", {"topic": "delivery", "lesson":
+                                  f"Splitting work into parallel tracks per department kept {a.title}'s directive moving; "
+                                  f"brief each track with an explicit output file."}))
+                elif k == "review":
+                    team = [r for r in org.reports(a.id)]
+                    worst = max(team, key=lambda r: (r.tasks_failed + r.times_stuck, -r.tasks_done), default=None)
+                    if worst:
+                        calls.append(("coach", {"agent_id": worst.id, "guidance":
+                                      "- Re-read the brief before starting.\n- Report progress at each milestone.\n- Name output files explicitly."}))
+                elif k == "question" and ev.get("ref") in org.questions and org.questions[ev["ref"]].status == "open":
+                    calls.append(("answer_question", {"question_id": ev["ref"],
+                                                      "answer": "Keep it simple, ship a first version and note your assumptions."}))
+            if st["work"]:
+                reports = [r for r in org.reports(a.id)]
+                if len(reports) >= 2:
+                    st["targets"] = [r.id for r in reports[:2]]
+                    calls += self._assign_calls(st)
+                    st["phase"] = "wrap"
+                else:
+                    calls += self._hire_calls(st)
+                    st["phase"] = "assign"
+            else:
+                st["phase"] = "wrap"
+            if calls:
+                return self._plan_text(st), calls
+
+        if st["phase"] == "assign":
+            ids = re.findall(r"Hired [^()]+\(id=(ag_[0-9a-f]+)\)", " ".join(r["content"] for r in last))
+            st["targets"] = ids or [r.id for r in org.reports(a.id)][:2]
+            st["phase"] = "wrap"
+            calls = self._assign_calls(st)
+            if calls:
+                return "Briefing my team.", calls
+
+        if st["phase"] == "wrap":
+            st["phase"] = "end"
+            calls = []
+            for t in [t for t in org.tasks.values() if t.assignee_id == a.id and t.open]:
+                subs = [s for s in org.tasks.values() if s.parent_task_id == t.id]
+                if subs and all(not s.open for s in subs):
+                    done = [s for s in subs if s.status == "done"]
+                    calls.append(("complete_task", {"task_id": t.id, "success": bool(done), "result":
+                                  f"My team delivered {len(done)}/{len(subs)} parts:\n" +
+                                  "\n".join(f"- {s.title}: {s.result[:160]}" for s in subs)}))
+            for d in [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]:
+                dts = [t for t in org.tasks.values() if t.directive_id == d.id and t.assigned_by == a.id]
+                if dts and all(not t.open for t in dts):
+                    calls.append(("report_to_boss", {"directive_id": d.id, "close_directive": True, "message":
+                                  f"Delivered \"{d.text[:80]}\". " + " ".join(f"{t.title}: {'done' if t.status == 'done' else t.status}."
+                                                                             for t in dts)}))
+            reports = [r for r in org.reports(a.id)]
+            for t in [t for t in org.tasks.values() if t.assigned_by == a.id and t.status == "pending" and not t.assignee_id]:
+                pool = [r for r in reports if r.kind == "worker"] or reports
+                if pool:
+                    calls.append(("reassign_task", {"task_id": t.id, "agent_id": random.choice(pool).id}))
+            if a.turns <= 1 or random.random() < 0.3:
+                calls.append(("update_notebook", {"content": f"{a.title} notes. Team: "
+                              + ", ".join(f"{r.name} ({r.title})" for r in reports) + ". Keep work moving; review results."}))
+            if calls:
+                return "Reviewing results.", calls
+
+        open_n = len([t for t in org.tasks.values() if t.assigned_by == a.id and t.open])
+        return "", [("end_turn", {"summary": f"Waiting on {open_n} open task(s)." if open_n else "All clear."})]
+
+    def _plan_text(self, st):
+        return "Planning: " + "; ".join(w.get("text", "")[:80].replace("\n", " ") for w in st["work"])
+
+    def _hire_calls(self, st):
+        org, a = self.rt.org, self.rt.agent
+        h = self.cfg["hiring"]
+        depth = org.depth(a)
+        room = h["max_reports"] - len(org.reports(a.id))
+        can_lead = depth + 2 < h["max_depth"]
+        calls = []
+        if depth == 0 and can_lead:
+            for title, desc in random.choice(DEPT_PAIRS)[:room]:
+                calls.append(("hire", {"kind": "leader", "title": title, "tier": h["leader_tiers"][0],
+                                       "description": f"{desc} Work under `{slug(title)}/`."}))
+        elif depth == 1 and can_lead:
+            calls.append(("hire", {"kind": "leader", "title": random.choice(LEAD_TITLES), "tier": h["leader_tiers"][0],
+                                   "description": f"Run a small team for {a.title}. Work under `{slug(a.title)}/`."}))
+            calls.append(("hire", {"kind": "worker", "title": random.choice(WORKER_TITLES), "tier": h["worker_tiers"][0],
+                                   "description": "Generalist."}))
+        else:
+            for _ in range(min(2, room)):
+                calls.append(("hire", {"kind": "worker", "title": random.choice(WORKER_TITLES),
+                                       "tier": random.choice(h["worker_tiers"]), "description": "Hands-on contributor."}))
+        return calls
+
+    def _topic(self, w) -> str:
+        org = self.rt.org
+        ref = w.get("ref")
+        if w.get("kind") == "directive" and ref in org.directives:
+            return org.directives[ref].text
+        t = org.tasks.get(ref or "")
+        if t and t.directive_id in org.directives:
+            return org.directives[t.directive_id].text
+        return t.title if t else w.get("text", "work")
+
+    def _assign_calls(self, st):
+        calls = []
+        for w in st["work"]:
+            topic = self._topic(w).replace("\n", " ")
+            short = topic if len(topic) <= 48 else topic[:46].rsplit(" ", 1)[0] + "…"
+            for tid in st["targets"]:
+                tgt = self.rt.org.agents.get(tid)
+                if not tgt:
+                    continue
+                args = {"agent_id": tid, "title": f"{tgt.title} track: {short}",
+                        "instructions": f"Own the {tgt.title} part of: {topic[:400]}. Put deliverables in your department's folder."}
+                if w.get("kind") == "directive":
+                    args["directive_id"] = w.get("ref")
+                else:
+                    args["for_task_id"] = w.get("ref")
+                calls.append(("assign_task", args))
+        return calls
+
+    # ---------------------------------------------------------------- workers
+    async def _worker(self, messages):
+        org, a = self.rt.org, self.rt.agent
+        t = self.rt.current_task
+        step = sum(1 for m in messages if m["role"] == "assistant")
+        boss = org.agents.get(a.parent_id or "")
+        folder = slug(boss.title) if boss else "misc"
+        path = f"{folder}/{slug(a.title)}-{slug(a.name)}-{t.id if t else 'task'}.md"
+        if step == 0:
+            return "Reading the brief.", [("report_progress", {"message": "Reviewing the brief and workspace", "percent": 10}),
+                                          ("list_files", {"path": ".", "depth": 1})]
+        if step == 1:
+            if t and not t.handoff_notes and self._should_hang(org):
+                await asyncio.sleep(10 ** 6)  # simulate a hung model call; the watchdog will flag it
+            body = (f"# {t.title if t else 'Work'}\n\nBy {a.name}, {a.title} ({a.tier}).\n\n"
+                    f"## Brief\n{(t.instructions if t else '')[:500]}\n\n## Output\n- Point one\n- Point two\n- Point three\n")
+            return "Drafting.", [("write_file", {"path": path, "content": body}),
+                                 ("report_progress", {"message": f"Drafted {path}", "percent": 60})]
+        if step == 2:
+            return "Checking my work.", [("read_file", {"path": path, "max_lines": 20}),
+                                         ("report_progress", {"message": "Reviewed draft", "percent": 90})]
+        fin = {"result": f"Wrote {path} with the requested content.", "success": True}
+        if random.random() < 0.25:
+            fin["lesson"] = f"For {a.title.lower()} work, outline first, then fill in; it halves rework."
+        return "Done.", [("finish", fin)]
+
+    def _should_hang(self, org) -> bool:
+        n = getattr(org, "_mock_hangs", 0)
+        if n < int(self.m.get("hang_first_n", 0)):
+            org._mock_hangs = n + 1
+            return True
+        return random.random() < float(self.m.get("hang_chance", 0))

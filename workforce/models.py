@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:6]}"
+
+
+# Agent statuses
+IDLE = "idle"            # nothing assigned
+THINKING = "thinking"    # waiting on its LLM
+ACTING = "acting"        # running a tool
+WAITING = "waiting"      # leader between turns, with work out on its team
+BLOCKED = "blocked"      # waiting for an answer to a question
+PAUSED = "paused"        # paused by the human
+ERROR = "error"          # its LLM/provider keeps failing
+FIRED = "fired"
+ACTIVE_STATES = {THINKING, ACTING}
+
+OPEN_TASK_STATES = {"pending", "queued", "in_progress"}
+
+
+@dataclass
+class LogEntry:
+    ts: float
+    kind: str   # thought | tool | result | system | note | error
+    text: str
+
+    def to_dict(self) -> dict:
+        return {"ts": self.ts, "kind": self.kind, "text": self.text}
+
+
+@dataclass
+class Agent:
+    id: str
+    name: str
+    kind: str                 # leader | worker
+    title: str                # CEO, VP Engineering, Manager, Illustrator ...
+    tier: str
+    provider: str
+    model: str
+    specialty: str = ""       # leaders: department charter; workers: job description
+    role_tag: str = ""        # "comms" for the Chief of Staff
+    guidance: str = ""        # coaching notes from management, injected into their prompt
+    parent_id: str | None = None
+    effective_tier: str | None = None    # set when running on a local fallback (local-only mode)
+    status: str = IDLE
+    stuck: bool = False
+    stuck_reason: str = ""
+    current_task_id: str | None = None
+    queue: list[str] = field(default_factory=list)       # workers: queued task ids
+    inbox: list[dict] = field(default_factory=list)      # leaders: unprocessed events
+    notebook: str = ""                                   # leaders: memory between turns
+    last_turn_summary: str = ""
+    activity: str = "Just hired"
+    progress: int | None = None
+    hired_ts: float = field(default_factory=time.time)
+    hired_by: str = ""
+    last_activity_ts: float = field(default_factory=time.time)
+    fired_ts: float | None = None
+    fire_reason: str = ""
+    fired_by: str = ""
+    replaces: str | None = None
+    replaced_by: str | None = None
+    steps: int = 0
+    turns: int = 0
+    tasks_done: int = 0
+    tasks_failed: int = 0
+    times_stuck: int = 0
+    token_budget: int | None = None      # leaders: cap on tokens used by their whole subtree
+    budget_alerted: bool = False
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    task_history: list[str] = field(default_factory=list)
+    log: deque = field(default_factory=lambda: deque(maxlen=2000))
+
+    @property
+    def alive(self) -> bool:
+        return self.status != FIRED
+
+    def to_dict(self) -> dict:
+        d = {k: v for k, v in self.__dict__.items() if k != "log"}
+        d["queue"] = list(self.queue)
+        d["inbox"] = list(self.inbox)
+        d["task_history"] = list(self.task_history)
+        return d
+
+
+@dataclass
+class Task:
+    id: str
+    title: str
+    instructions: str
+    assigned_by: str          # agent id, or "human"
+    assignee_id: str | None = None
+    parent_task_id: str | None = None   # the manager assignment this subtask serves
+    directive_id: str | None = None     # the boss directive this ultimately serves
+    status: str = "pending"   # pending | queued | in_progress | done | failed | cancelled
+    result: str = ""
+    handoff_notes: str = ""
+    attempts: list[str] = field(default_factory=list)
+    created_ts: float = field(default_factory=time.time)
+    updated_ts: float = field(default_factory=time.time)
+
+    @property
+    def open(self) -> bool:
+        return self.status in OPEN_TASK_STATES
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+
+@dataclass
+class Question:
+    id: str
+    from_id: str
+    to_id: str                # agent id or "human"
+    text: str
+    answer: str = ""
+    answered_by: str = ""
+    status: str = "open"      # open | answered | cancelled | expired
+    ts: float = field(default_factory=time.time)
+    future: Any = None
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if k != "future"}
+
+
+@dataclass
+class Directive:
+    """Something the human told the company to do."""
+    id: str
+    text: str
+    to_id: str                # usually the executive; can be a manager (direct order)
+    from_id: str = "human"    # "human", or the Chief of Staff when it forwards a refined brief
+    origin_id: str | None = None   # the raw boss directive this brief was written from
+    status: str = "open"      # open | closed
+    ts: float = field(default_factory=time.time)
+    closed_ts: float | None = None
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+
+@dataclass
+class FeedItem:
+    """The human-facing timeline: directives in, reports and alerts out."""
+    id: str
+    kind: str                 # directive | report | question | alert | hr | system
+    text: str
+    from_id: str = "human"
+    directive_id: str | None = None
+    question_id: str | None = None
+    ts: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)

@@ -1,0 +1,720 @@
+// Workforce dashboard: live org chart, task board, files, directives and HR controls.
+const S = { agents: {}, tasks: {}, questions: {}, directives: {}, feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+            settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
+            metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } };
+const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "all", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
+             logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false };
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const now = () => Date.now() / 1000;
+function ago(ts) {
+  const s = Math.max(0, Math.round(now() - ts));
+  if (s < 60) return s + "s"; if (s < 3600) return Math.floor(s / 60) + "m"; if (s < 86400) return Math.floor(s / 3600) + "h";
+  return Math.floor(s / 86400) + "d";
+}
+const fmtTok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const alive = (a) => a && a.status !== "fired";
+const nameOf = (id) => id === "human" ? "you" : id === "system" ? "system" : (S.agents[id] ? S.agents[id].name : (id || "—"));
+const kids = (id) => Object.values(S.agents).filter((a) => alive(a) && a.parent_id === id).sort((a, b) => a.hired_ts - b.hired_ts);
+const provOf = (a) => (S.config.tiers[a.tier] || {}).provider || a.provider;
+
+// ---------------------------------------------------------------- API
+async function api(method, url, body) {
+  try {
+    const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    return data;
+  } catch (e) { toast(e.message, "error"); throw e; }
+}
+const post = (u, b) => api("POST", u, b || {});
+
+// ---------------------------------------------------------------- live updates
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => { $("#conn").textContent = "● live"; $("#conn").className = "conn on"; };
+  ws.onclose = () => { $("#conn").textContent = "● reconnecting…"; $("#conn").className = "conn"; setTimeout(connect, 1500); };
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.type === "snapshot") loadSnapshot(msg.data);
+    else if (msg.type === "batch") msg.data.forEach(apply);
+    schedule();
+  };
+}
+function loadSnapshot(d) {
+  S.agents = Object.fromEntries(d.agents.map((a) => [a.id, a]));
+  S.tasks = Object.fromEntries(d.tasks.map((t) => [t.id, t]));
+  S.questions = Object.fromEntries(d.questions.map((q) => [q.id, q]));
+  S.directives = Object.fromEntries(d.directives.map((x) => [x.id, x]));
+  S.feed = d.feed; S.logs = d.logs; S.config = d.config;
+  if (d.settings) S.settings = d.settings;
+  S.compute = d.compute || [];
+  if (d.metrics) S.metrics = d.metrics;
+  S.feed.forEach((f) => UI.seenFeed.add(f.id));
+  UI.logRendered = { id: null, n: 0 };
+  $("#mockBadge").hidden = !S.config.mock;
+  UI.ready = true;
+}
+function apply(ev) {
+  const d = ev.data;
+  switch (ev.type) {
+    case "agent": S.agents[d.id] = d; break;
+    case "task": S.tasks[d.id] = d; break;
+    case "question": S.questions[d.id] = d; break;
+    case "directive": S.directives[d.id] = d; break;
+    case "feed":
+      S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
+      if (!UI.seenFeed.has(d.id)) {
+        UI.seenFeed.add(d.id);
+        if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + d.text.slice(0, 160), "report");
+        if (d.kind === "alert" || d.kind === "question") toast(d.text.slice(0, 180), "alert");
+      }
+      break;
+    case "settings": S.settings = d; break;
+    case "compute": S.compute = d.hosts || []; break;
+    case "metrics": S.metrics = d; break;
+    case "lesson":
+      toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
+      if (UI.view === "playbook") renderPlaybook();
+      break;
+    case "log": (S.logs[d.agent_id] ||= []).push(d); if (S.logs[d.agent_id].length > 600) S.logs[d.agent_id].shift(); break;
+  }
+}
+let pending = false;
+function schedule() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; render(); }); } }
+
+// ---------------------------------------------------------------- render: shell
+function render() {
+  if (!UI.ready) return;
+  renderStats(); renderSettings(); renderTargets(); renderQuestions(); renderFeed();
+  if (UI.view === "org") renderOrg();
+  if (UI.view === "tasks") renderTasks();
+  if (UI.view === "insights") renderInsights();
+  renderDrawer();
+}
+const PAID = new Set(["anthropic", "claude_code"]);
+const isFree = (n) => !PAID.has((S.config.tiers[n] || {}).provider);
+function tierChip(a) {
+  const tier = S.config.tiers[a.tier] || {};
+  if (!a.effective_tier) return `<span class="prov ${provOf(a)}" title="${esc(tier.label || a.tier)}: ${esc(a.model)}">${esc(a.tier)}</span>`;
+  const eff = S.config.tiers[a.effective_tier] || {};
+  const up = isPaidTier(a.effective_tier);
+  return `<span class="prov ${up ? "upgrade" : "fallback"}" title="${esc(tier.label || a.tier)} is running on ${up ? "cloud upgrade" : "local fallback"} ${esc(eff.label || a.effective_tier)} (${up ? "cloud" : "local"} mode)"><s>${esc(a.tier)}</s> → ${esc(a.effective_tier)}</span>`;
+}
+function isPaidTier(n) { const p = (S.config.tiers[n] || {}).provider; return p === "anthropic" || p === "claude_code"; }
+function brainMode() { const st = S.settings || {}; return st.brain_mode || (st.local_only ? "local" : "auto"); }
+function effNote(a) {
+  if (!a.effective_tier) return "";
+  const up = isPaidTier(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
+  return `<br><span class="fbnote ${up ? "up" : ""}">Running on ${up ? "cloud upgrade" : "local fallback"} ${lbl} (${up ? "cloud" : "local-only"} mode)</span>`;
+}
+function renderSettings() {
+  const st = S.settings, u = st.claude_usage || {}, budget = st.claude_daily_token_budget || 0;
+  const tok = u.tokens || 0, pct = budget ? Math.min(100, (tok / budget) * 100) : 0;
+  const mode = brainMode();
+  document.querySelectorAll("#brainMode button").forEach((b) => { const on = b.dataset.mode === mode; b.classList.toggle("on", on); b.setAttribute("aria-checked", on ? "true" : "false"); });
+  const over = budget && tok >= budget;
+  $("#claudeMeter").className = "stat meter" + (over ? " alert" : "");
+  $("#claudeMeter").innerHTML = `Claude today <b>${fmtTok(tok)}</b>${budget ? " / " + fmtTok(budget) : ""}${u.cost_usd ? ` · $${u.cost_usd.toFixed(2)}` : ""}` +
+    (budget ? `<span class="mbar"><i style="width:${pct}%"></i></span>` : "");
+  // compute hosts
+  const mock = S.config.mock;
+  const chips = (S.compute || []).map((h) => {
+    const state = mock || h.up == null ? "unk" : h.up ? "up" : "down";
+    const busy = mock ? "not checked (demo)" : h.up === false ? "offline" : `${h.inflight}/${h.max_concurrent} busy${h.queued ? ` (+${h.queued} queued)` : ""}`;
+    const tip = [h.url, h.gpu && "GPU: " + h.gpu, h.vram_free_gb != null && `VRAM free: ${h.vram_free_gb} GB`,
+      h.models && h.models.length && "Models: " + h.models.join(", "), h.served && `Served: ${h.served}`, h.error && "Error: " + h.error].filter(Boolean).join("\n");
+    return `<span class="host ${state}" title="${esc(tip)}"><span class="hdot"></span>${esc(h.name)} · ${esc(h.kind)} · ${esc(busy)}</span>`;
+  }).join("");
+  const el = $("#computeStrip");
+  const html = chips ? `<span class="section-h">Compute</span>${chips}` : "";
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.hidden = !chips; }
+}
+function renderStats() {
+  const as = Object.values(S.agents), live = as.filter(alive);
+  const c = (f) => live.filter(f).length;
+  const tok = as.reduce((s, a) => s + a.tokens_in + a.tokens_out, 0);
+  const cost = as.reduce((s, a) => s + (a.cost_usd || 0), 0);
+  const stuck = c((a) => a.stuck);
+  const openQ = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").length;
+  $("#stats").innerHTML = [
+    `<span class="stat">Staff <b>${live.length}</b></span>`,
+    `<span class="stat"><span class="dot s-thinking"></span>Working <b>${c((a) => a.status === "thinking" || a.status === "acting")}</b></span>`,
+    `<span class="stat"><span class="dot s-waiting"></span>Waiting <b>${c((a) => a.status === "waiting" || a.status === "blocked")}</b></span>`,
+    `<span class="stat ${stuck ? "alert" : ""}">Stuck <b>${stuck}</b></span>`,
+    `<span class="stat">Fired <b>${as.length - live.length}</b></span>`,
+    `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
+    cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
+    openQ ? `<span class="stat alert">Questions for you <b>${openQ}</b></span>` : "",
+  ].join("");
+}
+function leaders() { return Object.values(S.agents).filter((a) => alive(a) && a.kind === "leader"); }
+function renderTargets() {
+  const sel = $("#dirTarget"), cur = sel.value;
+  const ls = leaders();
+  const label = (a) => (a.parent_id ? "Direct order → " : "→ ") + a.name + " (" + a.title + ")";
+  const html = ls.sort((a, b) => (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0) || a.hired_ts - b.hired_ts)
+    .map((a) => `<option value="${a.id}">${esc(label(a))}</option>`).join("");
+  if (sel.dataset.h !== html) { sel.innerHTML = html; sel.dataset.h = html; if (cur && ls.some((a) => a.id === cur)) sel.value = cur; }
+}
+function renderQuestions() {
+  const qs = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human");
+  const el = $("#questions");
+  const key = qs.map((q) => q.id).join(",");
+  if (el.dataset.k === key) return;
+  el.dataset.k = key;
+  el.innerHTML = qs.map((q) => `<div class="q"><div class="who">${esc(nameOf(q.from_id))} asks you</div>
+    <div class="txt">${esc(q.text)}</div>
+    <div class="row"><input placeholder="Your answer…" data-q="${q.id}"><button class="btn small primary" data-answer="${q.id}">Answer</button></div></div>`).join("");
+}
+function renderFeed() {
+  const el = $("#feed");
+  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
+  const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
+  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id;
+  if (el.dataset.k === key) return;
+  el.dataset.k = key;
+  const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
+  el.innerHTML = items.length ? items.map((f) => `<div class="fi ${f.kind}">
+      <div class="h"><span class="k">${label[f.kind] || f.kind}</span>${f.kind !== "directive" && f.from_id && f.from_id !== "human" ? "· " + esc(nameOf(f.from_id)) : ""}
+      ${f.directive_id && S.directives[f.directive_id] ? `<span class="badge">${S.directives[f.directive_id].status === "closed" ? "✓ closed" : "open"}</span>` : ""}
+      <span style="margin-left:auto">${clock(f.ts)}</span></div>
+      <div class="t">${esc(f.text)}</div></div>`).join("")
+    : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
+}
+
+// ---------------------------------------------------------------- render: org chart
+function card(a) {
+  const t = S.tasks[a.current_task_id] || (a.kind === "leader" ? Object.values(S.tasks).find((x) => x.assignee_id === a.id && ["in_progress", "queued"].includes(x.status)) : null);
+  const n = kids(a.id).length;
+  const collapsed = UI.collapsed.has(a.id);
+  const m = S.metrics.agents[a.id] || {};
+  const dep = a.kind === "leader" ? S.metrics.departments.find((d) => d.id === a.id) : null;
+  const cc = colorFor(a, m);
+  const comms = a.role_tag === "comms";
+  return `<div class="card cb s-${a.status} ${a.kind} ${comms ? "comms" : ""} ${a.stuck ? "stuck" : ""} ${UI.sel === a.id ? "sel" : ""}" data-agent="${a.id}" style="--cc:${cc}">
+    <div class="r1"><span class="dot" title="${a.status}"></span>${comms ? `<span class="cicon" title="Chief of Staff: your communications office">📣</span>` : ""}<span class="nm">${esc(a.name)}</span>
+      ${tierChip(a)}</div>
+    <div class="ttl">${esc(a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
+    <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : a.activity)}</div>
+    ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
+    ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
+    ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_reason)}</div>` : ""}
+    ${kpiRow(m)}
+    ${dep ? rollup(dep) : ""}
+    <div class="meta"><span>${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span><span>${fmtTok(a.tokens_in + a.tokens_out)} tok</span>
+      <span>✓${a.tasks_done}${a.tasks_failed ? " ✗" + a.tasks_failed : ""}</span><span class="ago" data-ago="${a.last_activity_ts}">${ago(a.last_activity_ts)}</span></div>
+    ${n ? `<button class="collapse" data-collapse="${a.id}">${collapsed ? "▸ " + n + " hidden" : "▾"}</button>` : ""}
+  </div>`;
+}
+function branch(a) {
+  let ks = kids(a.id);
+  if (UI.hideWorkers) ks = ks.filter((k) => k.kind === "leader");
+  const inner = !UI.collapsed.has(a.id) && ks.length ? `<ul>${ks.map(branch).join("")}</ul>` : "";
+  return `<li>${card(a)}${inner}</li>`;
+}
+function renderOrg() {
+  const el = $("#view-org");
+  const tops = Object.values(S.agents).filter((a) => alive(a) && !a.parent_id)
+    .sort((a, b) => (b.role_tag === "comms") - (a.role_tag === "comms") || a.hired_ts - b.hired_ts);
+  const unassigned = Object.values(S.tasks).filter((t) => t.status === "pending" && !t.assignee_id);
+  const fired = Object.values(S.agents).filter((a) => !alive(a)).sort((a, b) => b.fired_ts - a.fired_ts);
+  const banner = unassigned.length ? `<div class="banner">⚠ ${unassigned.length} unassigned task(s) waiting for a manager to reassign: ${unassigned.map((t) => esc(t.title)).join(", ")}</div>` : "";
+  const html = banner + legend() + (tops.length ? (() => {
+      const staff = tops.filter((a) => a.role_tag === "comms"), rest = tops.filter((a) => a.role_tag !== "comms");
+      const tree = rest.length ? `<ul class="tree">${rest.map(branch).join("")}</ul>` : "";
+      return staff.length ? `<div class="toprow"><div class="staffcol">${staff.map(card).join("")}<div class="stafflink">→ briefs the CEO</div></div>${tree}</div>` : tree;
+    })() : `<div class="empty">No one hired yet.</div>`) +
+    (fired.length ? `<details class="alumni" ${UI.alumniOpen ? "open" : ""}><summary>Former staff (${fired.length})</summary><div class="list">${fired.map((a) =>
+      `<div class="alum" data-agent="${a.id}"><b>${esc(a.name)}</b><span>${esc(a.title)} · ${esc(a.tier)}</span><span>fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}</span>
+      ${a.replaced_by ? `<span>→ ${esc(nameOf(a.replaced_by))}</span>` : ""}</div>`).join("")}</div></details>` : "");
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+}
+
+// ---------------------------------------------------------------- render: tasks
+function renderTasks() {
+  const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
+  const ts = Object.values(S.tasks).sort((a, b) => b.updated_ts - a.updated_ts);
+  const html = `<div class="board">${cols.map(([name, st]) => {
+    const list = ts.filter((t) => st.includes(t.status));
+    return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${list.slice(0, 80).map((t) => `
+      <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)}</div>
+      <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
+      ${UI.openTask === t.id ? `<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
+        ${["pending", "queued", "in_progress"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
+      </div>`).join("")}</div>`;
+  }).join("")}</div>`;
+  const el = $("#view-tasks");
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+}
+
+// ---------------------------------------------------------------- render: files
+async function renderFiles() {
+  const el = $("#view-files");
+  let items = [];
+  try { items = await api("GET", "/api/files?path=" + encodeURIComponent(UI.filesPath)); } catch { UI.filesPath = "."; }
+  const parts = UI.filesPath === "." ? [] : UI.filesPath.split("/");
+  const crumb = [`<a data-dir=".">workspace</a>`].concat(parts.map((p, i) => `/ <a data-dir="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`)).join(" ");
+  let prev = `<div class="hint">Select a file to preview it. Everything your company produces lands here.</div>`;
+  const f = UI.filePreview;
+  if (f) {
+    const url = "/api/file?path=" + encodeURIComponent(f);
+    if (/\.(png|jpe?g|webp|gif)$/i.test(f)) prev = `<div class="hint">${esc(f)}</div><img src="${url}&t=${Date.now()}">`;
+    else {
+      const txt = await fetch(url).then((r) => r.ok ? r.text() : "(cannot read)");
+      prev = `<div class="hint" style="margin-bottom:8px">${esc(f)} · <a href="${url}" target="_blank">open raw</a></div><pre>${esc(txt.slice(0, 200000))}</pre>`;
+    }
+  }
+  el.innerHTML = `<div class="files"><div class="flist"><div class="crumb">${crumb} <a style="margin-left:auto" data-dir="${esc(UI.filesPath)}">↻</a></div>
+    ${items.length ? items.map((i) => `<div class="fitem" ${i.dir ? `data-dir="${esc(i.path)}"` : `data-file="${esc(i.path)}"`}>${i.dir ? "📁" : "📄"} ${esc(i.name)}
+      <span class="sz">${i.dir ? "" : (i.size > 1024 ? (i.size / 1024).toFixed(1) + " KB" : i.size + " B")}</span></div>`).join("") : `<div class="fitem">(empty)</div>`}
+    </div><div class="fprev">${prev}</div></div>`;
+}
+
+// ---------------------------------------------------------------- drawer
+function renderDrawer() {
+  const dr = $("#drawer");
+  const a = S.agents[UI.sel];
+  if (!a) { dr.classList.remove("open"); return; }
+  dr.classList.add("open");
+  const tier = S.config.tiers[a.tier] || {};
+  const boss = a.parent_id ? S.agents[a.parent_id] : null;
+  const isAlive = alive(a);
+  const myTasks = Object.values(S.tasks).filter((t) => t.assignee_id === a.id && ["pending", "queued", "in_progress"].includes(t.status));
+  const delegated = Object.values(S.tasks).filter((t) => t.assigned_by === a.id && ["pending", "queued", "in_progress"].includes(t.status));
+  const history = (a.task_history || []).slice(-10).reverse().map((id) => S.tasks[id]).filter(Boolean);
+  const actions = !isAlive ? "" : `<div class="actions">
+      ${a.status === "paused" ? `<button class="btn small" data-act="resume">▶ Resume</button>` : `<button class="btn small" data-act="pause">⏸ Pause</button>`}
+      ${a.status === "error" ? `<button class="btn small" data-act="resume">↻ Retry</button>` : ""}
+      <button class="btn small" data-act="message">✉ Message</button>
+      ${a.kind === "leader" ? `<button class="btn small" data-act="directive">➜ Give directive</button><button class="btn small" data-act="hire">+ Hire report</button>
+        <button class="btn small" data-act="layer">⧉ Insert layer above team</button><button class="btn small" data-act="budget">Budget</button>` : ""}
+      ${a.kind === "worker" && !myTasks.length ? `<button class="btn small" data-act="promote">⇧ Promote</button>` : ""}
+      <button class="btn small" data-act="coach">🎯 Coach</button>
+      <button class="btn small" data-act="retier">⇅ Change tier</button>
+      <button class="btn small" data-act="move">⇄ Move</button>
+      <button class="btn small danger" data-act="replace">♻ Fire &amp; replace</button>
+      <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
+  const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
+      ${tierChip(a)}<button class="x" data-act="close">×</button></div>
+      <div style="color:var(--muted)">${esc(a.title)} · ${a.kind}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}</div>
+      ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ Stuck: ${esc(a.stuck_reason)}</div>` : ""}
+      ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
+      ${actions}</div>`;
+  const body = `<div class="kv">
+      <span class="k">Brain</span><span>${esc(tier.label || a.tier)} · ${esc(provOf(a))}:${esc(a.model)}${effNote(a)}</span>
+      <span class="k">${a.kind === "leader" ? "Charter" : "Specialty"}</span><span>${esc(a.specialty || "—")}</span>
+      <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
+      <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>
+      <span class="k">Tokens</span><span>${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}${a.token_budget ? " · team budget " + fmtTok(a.token_budget) : ""}</span>
+      <span class="k">Hired</span><span>${clock(a.hired_ts)} by ${esc(nameOf(a.hired_by))}${a.replaces ? " · replaced " + esc(nameOf(a.replaces)) : ""}</span>
+    </div>
+    ${perfBlock(a)}
+    ${a.role_tag ? `<div><div class="section-h">Role</div><div class="box" style="margin-top:6px">${esc(a.role_tag)}</div></div>` : ""}
+    ${a.guidance ? `<div><div class="section-h">Coaching notes from management</div><div class="box guidance" style="margin-top:6px">${esc(a.guidance)}</div></div>` : ""}
+    ${myTasks.length ? `<div><div class="section-h">${a.kind === "leader" ? "Assignments" : "Current & queued"}</div>${myTasks.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${esc(t.instructions)}</div>`).join("")}</div>` : ""}
+    ${a.kind === "leader" && delegated.length ? `<div><div class="section-h">Delegated, still open</div><div class="box" style="margin-top:6px">${delegated.map((t) => `• ${esc(t.title)} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "UNASSIGNED")} [${t.status}]`).join("\n")}</div></div>` : ""}
+    ${a.kind === "leader" ? `<div><div class="section-h">Notebook</div><div class="box" style="margin-top:6px">${esc(a.notebook || "(empty)")}</div></div>` : ""}
+    ${a.kind === "leader" && a.last_turn_summary ? `<div><div class="section-h">Last turn</div><div class="box" style="margin-top:6px">${esc(a.last_turn_summary)}</div></div>` : ""}
+    <div><div class="section-h">Activity log</div><div class="log" id="dlog" style="margin-top:6px"></div></div>
+    ${history.length ? `<div><div class="section-h">Task history</div>${history.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${esc(t.result)}</div>`).join("")}</div>` : ""}`;
+  const key = JSON.stringify([a, S.metrics.agents[a.id], myTasks.map((t) => t.status), delegated.map((t) => t.status + t.assignee_id), history.length, Math.floor(now() / 5)]);
+  if (dr.dataset.k !== key) {
+    const logEl = $("#dlog");
+    const keepScroll = logEl && UI.logRendered.id === a.id ? logEl.scrollTop : null;
+    const stick = logEl ? logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 30 : true;
+    dr.innerHTML = head + `<div class="dbody">${body}</div>`;
+    dr.dataset.k = key;
+    UI.logRendered = { id: null, n: 0 };
+    renderLog(a.id, keepScroll, stick);
+  } else renderLog(a.id);
+}
+function logLine(e) {
+  return `<div class="le ${e.kind}"><span class="ts">${clock(e.ts)}</span><span class="kd">${e.kind}</span><span class="tx">${esc(e.text)}</span></div>`;
+}
+function renderLog(id, keepScroll = null, stick = true) {
+  const el = $("#dlog"); if (!el) return;
+  const logs = S.logs[id] || [];
+  if (UI.logRendered.id !== id) { el.innerHTML = logs.map(logLine).join(""); UI.logRendered = { id, n: logs.length, last: logs[logs.length - 1] };
+    el.scrollTop = keepScroll != null && !stick ? keepScroll : el.scrollHeight; return; }
+  const idx = logs.indexOf(UI.logRendered.last);
+  const fresh = idx >= 0 ? logs.slice(idx + 1) : logs.slice(-5);
+  if (!fresh.length) return;
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+  el.insertAdjacentHTML("beforeend", fresh.map(logLine).join(""));
+  UI.logRendered.last = logs[logs.length - 1];
+  if (nearBottom) el.scrollTop = el.scrollHeight;
+}
+async function selectAgent(id) {
+  UI.sel = id; $("#drawer").dataset.k = "";
+  render();
+  try { const full = await api("GET", `/api/agents/${id}/log`); S.logs[id] = full.map((e) => ({ ...e, agent_id: id })); UI.logRendered = { id: null }; $("#drawer").dataset.k = ""; render(); } catch {}
+}
+
+// ---------------------------------------------------------------- modal forms
+function tierOptions(kind, includeTop) {
+  const h = S.config.hiring;
+  let names = kind === "leader" ? [...(includeTop ? [h.top_tier] : []), ...h.leader_tiers] : h.worker_tiers;
+  return [...new Set(names)].map((n) => {
+    const t = S.config.tiers[n] || {};
+    const na = t.available === false;
+    return { value: n, disabled: na, label: `${n}: ${t.label || ""}${isFree(n) ? " · free" : ""}${na ? " (not installed)" : ""}` };
+  });
+}
+function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
+  const m = $("#modal");
+  m.innerHTML = `<form class="mbox"><h3>${esc(title)}</h3>${fields.map((f) => {
+    if (f.type === "info") return `<div class="hint">${esc(f.text)}</div>`;
+    if (f.type === "checkbox") return `<label class="cb"><input type="checkbox" name="${f.name}" ${f.value ? "checked" : ""}> ${esc(f.label)}</label>`;
+    if (f.type === "checks") return `<label>${esc(f.label)}<div class="checks">${f.options.map((o) => `<label class="cb"><input type="checkbox" name="${f.name}" value="${esc(o.value)}"> ${esc(o.label)}</label>`).join("")}</div></label>`;
+    if (f.type === "select") return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === f.value ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
+    if (f.type === "textarea") return `<label>${esc(f.label)}<textarea name="${f.name}" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea></label>`;
+    return `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder || "")}"></label>`;
+  }).join("")}<div class="foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}">${esc(submit)}</button></div></form>`;
+  m.classList.add("open");
+  const fm = $("form", m);
+  const first = fm.querySelector("input:not([type=checkbox]),textarea"); if (first) first.focus();
+  fm.onsubmit = async (e) => {
+    e.preventDefault();
+    const v = {};
+    fields.forEach((f) => {
+      if (f.type === "checkbox") v[f.name] = fm.elements[f.name].checked;
+      else if (f.type === "checks") v[f.name] = [...fm.querySelectorAll(`input[name="${f.name}"]:checked`)].map((i) => i.value);
+      else if (f.name) v[f.name] = fm.elements[f.name].value.trim();
+    });
+    try { await onSubmit(v); closeModal(); } catch {}
+  };
+}
+function closeModal() { $("#modal").classList.remove("open"); $("#modal").innerHTML = ""; }
+
+function act(kind) {
+  const a = S.agents[UI.sel]; if (!a) return;
+  const id = a.id;
+  const allLeaders = leaders().filter((l) => l.id !== id);
+  const A = {
+    close: () => { UI.sel = null; render(); },
+    pause: () => post(`/api/agents/${id}/pause`),
+    resume: () => post(`/api/agents/${id}/resume`),
+    message: () => form({ title: `Message ${a.name}`, submit: "Send", fields: [{ name: "text", type: "textarea", label: a.kind === "worker" ? "Delivered at their next step" : "Delivered at their next turn" }],
+      onSubmit: (v) => post(`/api/agents/${id}/message`, { text: v.text }) }),
+    directive: () => form({ title: `Directive to ${a.name} (${a.title})`, submit: "Send", fields: [
+      { type: "info", text: a.parent_id ? "A direct order skips the chain of command. Their top executive is told for awareness." : "" },
+      { name: "text", type: "textarea", label: "What should they make happen?" }],
+      onSubmit: (v) => post("/api/directives", { text: v.text, to_id: id }) }),
+    hire: () => form({ title: `Hire under ${a.name}`, submit: "Hire", fields: [
+      { name: "kind", type: "select", label: "Kind", value: "worker", options: [{ value: "worker", label: "Worker (hands-on)" }, { value: "leader", label: "Leader (builds their own team)" }] },
+      { name: "title", label: "Title", placeholder: "e.g. Illustrator, Head of QA" },
+      { name: "tier", type: "select", label: "Tier", options: [...tierOptions("worker"), ...tierOptions("leader")] },
+      { name: "specialty", type: "textarea", label: "Specialty / charter" },
+      { name: "first_task", type: "textarea", label: "First task (optional)", placeholder: "Leave blank and their boss assigns work." }],
+      onSubmit: (v) => post("/api/hire", { ...v, parent_id: id }) }),
+    layer: () => form({ title: `Insert a new leader under ${a.name}, over some of their team`, submit: "Create layer", fields: [
+      { name: "over", type: "checks", label: "Move these direct reports under the new leader", options: kids(id).map((k) => ({ value: k.id, label: `${k.name} (${k.title})` })) },
+      { name: "title", label: "New leader's title", placeholder: "e.g. VP Product" },
+      { name: "tier", type: "select", label: "Tier", options: tierOptions("leader", true) },
+      { name: "specialty", type: "textarea", label: "Charter" }],
+      onSubmit: (v) => post("/api/insert_layer", v) }),
+    move: () => form({ title: `Move ${a.name} (and their team)`, submit: "Move", fields: [
+      { name: "new_parent_id", type: "select", label: "New boss", options: [{ value: "", label: "(top level: report to you)" }, ...allLeaders.map((l) => ({ value: l.id, label: `${l.name} (${l.title})` }))] }],
+      onSubmit: (v) => post(`/api/agents/${id}/move`, v) }),
+    promote: () => form({ title: `Promote ${a.name} to leader`, submit: "Promote", fields: [
+      { name: "title", label: "New title", value: "Lead " + a.title }, { name: "tier", type: "select", label: "Leader tier", options: tierOptions("leader") }],
+      onSubmit: (v) => post(`/api/agents/${id}/promote`, v) }),
+    budget: () => form({ title: `Token budget for ${a.name}'s organization`, submit: "Set", fields: [
+      { type: "info", text: "When their whole subtree passes this many tokens, they're alerted and hiring under them freezes. Blank = no budget." },
+      { name: "tokens", type: "number", label: "Tokens", value: a.token_budget || "" }],
+      onSubmit: (v) => post(`/api/agents/${id}/budget`, { tokens: v.tokens ? parseInt(v.tokens) : null }) }),
+    coach: () => form({ title: `Coach ${a.name}`, submit: "Save coaching notes", fields: [
+      { type: "info", text: "Standing instructions they'll see in every task (replaces their current notes). Replacements inherit them." },
+      { name: "text", type: "textarea", label: "Coaching notes", value: a.guidance || "", placeholder: "- Re-read the brief before starting\n- Name output files explicitly" }],
+      onSubmit: (v) => post(`/api/agents/${id}/guidance`, { text: v.text }) }),
+    retier: () => form({ title: `Change ${a.name}'s tier`, submit: "Change tier", fields: [
+      { type: "info", text: "Same person, notes and work; a different brain from their next turn or task. Free tiers save Claude tokens." },
+      { name: "tier", type: "select", label: "New tier", value: a.tier, options: tierOptions(a.kind, a.kind === "leader") },
+      { name: "reason", label: "Reason", placeholder: "e.g. reliable enough for a free tier" }],
+      onSubmit: (v) => post(`/api/agents/${id}/tier`, { tier: v.tier, reason: v.reason || "Set by the boss" }) }),
+    replace: () => form({ title: `Fire & replace ${a.name}`, submit: "Fire and replace", danger: true, fields: [
+      { type: "info", text: "The replacement inherits their open work, notes" + (a.kind === "leader" ? ", notebook and team." : ".") },
+      { name: "reason", label: "Reason (shown to the replacement)", value: a.stuck ? a.stuck_reason : "" },
+      { name: "tier", type: "select", label: "Replacement tier", value: a.tier, options: tierOptions(a.kind, a.kind === "leader" && !a.parent_id) }],
+      onSubmit: (v) => post(`/api/agents/${id}/fire`, { reason: v.reason || "Replaced by the boss", replace: true, tier: v.tier }) }),
+    fire: () => form({ title: `Fire ${a.name}`, submit: "Fire", danger: true, fields: [
+      { type: "info", text: a.kind === "leader" ? "Their team moves up to their boss; their open work becomes unassigned." : "Their open tasks become unassigned for their manager to reassign." },
+      { name: "reason", label: "Reason" }],
+      onSubmit: (v) => post(`/api/agents/${id}/fire`, { reason: v.reason || "Fired by the boss", replace: false }) }),
+  };
+  A[kind] && A[kind]();
+}
+
+// ---------------------------------------------------------------- toasts
+function toast(text, kind = "") {
+  const t = document.createElement("div");
+  t.className = "toast " + kind; t.textContent = text;
+  $("#toasts").appendChild(t);
+  setTimeout(() => t.remove(), kind === "error" ? 6000 : 4500);
+}
+
+// ---------------------------------------------------------------- events
+document.addEventListener("click", (e) => {
+  const sk = e.target.closest("[data-sort]");
+  if (sk) { const k = sk.dataset.sort; UI.deptSort = { key: k, dir: UI.deptSort.key === k ? -UI.deptSort.dir : -1 }; render(); return; }
+  const t = e.target.closest("[data-ff],[data-collapse],[data-agent],[data-act],[data-view],[data-answer],[data-task],[data-cancel],[data-dir],[data-file],[data-close]");
+  if (!t) return;
+  if (t.dataset.ff) { UI.feedFilter = t.dataset.ff; document.querySelectorAll("[data-ff]").forEach((b) => b.classList.toggle("on", b === t)); render(); return; }
+  if (t.dataset.collapse) { e.stopPropagation(); const id = t.dataset.collapse; UI.collapsed.has(id) ? UI.collapsed.delete(id) : UI.collapsed.add(id); render(); return; }
+  if (t.dataset.close !== undefined) return closeModal();
+  if (t.dataset.agent) return selectAgent(t.dataset.agent);
+  if (t.dataset.act) return act(t.dataset.act);
+  if (t.dataset.view) {
+    UI.view = t.dataset.view;
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
+    ["org", "tasks", "files", "insights", "playbook"].forEach((v) => ($("#view-" + v).hidden = v !== UI.view));
+    $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
+    if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else render();
+    return;
+  }
+  if (t.dataset.answer) { const inp = $(`input[data-q="${t.dataset.answer}"]`); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
+  if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
+  if (t.dataset.task) { UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task; render(); return; }
+  if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; renderFiles(); return; }
+  if (t.dataset.file) { UI.filePreview = t.dataset.file; renderFiles(); return; }
+});
+document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("alumni")) UI.alumniOpen = e.target.open; }, true);
+$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
+async function sendDirective() {
+  const text = $("#dirText").value.trim(); if (!text) return;
+  await post("/api/directives", { text, to_id: $("#dirTarget").value || null });
+  $("#dirText").value = "";
+}
+$("#dirSend").onclick = sendDirective;
+$("#dirText").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendDirective(); });
+$("#questions").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.dataset.q) $(`[data-answer="${e.target.dataset.q}"]`).click(); });
+$("#expandAll").onclick = () => { UI.collapsed.clear(); UI.hideWorkers = false; $("#collapseWorkers").textContent = "Hide workers"; render(); };
+$("#collapseWorkers").onclick = (e) => { UI.hideWorkers = !UI.hideWorkers; e.target.textContent = UI.hideWorkers ? "Show workers" : "Hide workers"; render(); };
+$("#brainMode").onclick = async (e) => {
+  const b = e.target.closest("[data-mode]"); if (!b || b.dataset.mode === brainMode()) return;
+  try { const st = await post("/api/settings", { brain_mode: b.dataset.mode }); if (st && typeof st === "object" && "local_only" in st) { S.settings = { ...S.settings, ...st }; renderSettings(); } } catch {}
+};
+$("#claudeMeter").onclick = () => form({ title: "Daily Claude token budget", submit: "Save", fields: [
+  { type: "info", text: "When today's Claude usage (API + Claude Code) reaches this, the company switches to local-only mode automatically. 0 = unlimited." },
+  { name: "tokens", type: "number", label: "Tokens per day", value: S.settings.claude_daily_token_budget || 0 }],
+  onSubmit: (v) => post("/api/settings", { claude_daily_token_budget: parseInt(v.tokens || "0") || 0 }) });
+$("#newDivision").onclick = () => form({ title: "New top-level leader", submit: "Hire", fields: [
+  { type: "info", text: "Start a new division with its own head, or create a layer above your existing executives (hire here, then Move them under this leader)." },
+  { name: "title", label: "Title", placeholder: "e.g. CEO, Chairman, Head of R&D Division" },
+  { name: "tier", type: "select", label: "Tier", options: tierOptions("leader", true) },
+  { name: "specialty", type: "textarea", label: "Mandate / charter" },
+  { name: "first_task", type: "textarea", label: "First directive (optional)" }],
+  onSubmit: (v) => post("/api/hire", { ...v, kind: "leader", parent_id: null }) });
+
+setInterval(() => { document.querySelectorAll("[data-ago]").forEach((el) => (el.textContent = ago(+el.dataset.ago))); }, 1000);
+setInterval(() => { if (UI.view === "files" && !UI.filePreview) renderFiles(); }, 5000);
+setInterval(() => { if (UI.view === "playbook") renderPlaybook(); }, 10000);
+$("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
+connect();
+
+
+// ---------------------------------------------------------------- metrics & colour coding
+const BAND = { green: "#2fbf71", amber: "#f2a93b", red: "#f05252", none: "#3b4558" };
+const STATUS_C = { idle: "#64748b", thinking: "#4c8dff", acting: "#2fbf71", waiting: "#f2a93b", blocked: "#a77bf3", paused: "#94a3b8", error: "#f05252", fired: "#3b4250" };
+const fmtPct = (v) => v == null ? "—" : Math.round(v) + "%";
+const fmtDur = (s) => s == null ? "—" : s < 60 ? Math.round(s) + "s" : s < 3600 ? Math.round(s / 60) + "m" : (s / 3600).toFixed(1) + "h";
+const successBand = (v) => v == null ? "none" : v >= 90 ? "green" : v >= 70 ? "amber" : "red";
+function seq(v) { // 0..1 -> dim slate to bright blue (sequential, one hue)
+  const t = Math.max(0, Math.min(1, v || 0));
+  const l = 28 + t * 34, s = 25 + t * 65;
+  return `hsl(218 ${s}% ${l}%)`;
+}
+function maxTokens() { return Math.max(1, ...Object.values(S.agents).filter(alive).map((a) => a.tokens_in + a.tokens_out)); }
+function colorFor(a, m) {
+  switch (UI.colorBy) {
+    case "health": return BAND[m.health_band || "none"];
+    case "utilization": return m.utilization_pct == null ? BAND.none : seq(m.utilization_pct / 100);
+    case "success": return BAND[successBand(m.success_pct)];
+    case "cost": { const t = (a.tokens_in + a.tokens_out) / maxTokens(); return `hsl(36 ${30 + t * 60}% ${26 + t * 34}%)`; }
+    default: return a.stuck ? "#f05252" : STATUS_C[a.status] || "#64748b";
+  }
+}
+function legend() {
+  const items = {
+    status: [["thinking", STATUS_C.thinking], ["acting", STATUS_C.acting], ["waiting", STATUS_C.waiting], ["blocked", STATUS_C.blocked], ["idle", STATUS_C.idle], ["error / stuck", STATUS_C.error]],
+    health: [["healthy ≥75", BAND.green], ["watch 50–74", BAND.amber], ["at risk <50", BAND.red]],
+    utilization: [["0%", seq(0)], ["50%", seq(0.5)], ["100% busy (last 10 min)", seq(1)]],
+    success: [["≥90% tasks ok", BAND.green], ["70–89%", BAND.amber], ["<70%", BAND.red], ["no finished tasks", BAND.none]],
+    cost: [["few tokens", "hsl(36 30% 26%)"], ["most tokens", "hsl(36 90% 60%)"]],
+  }[UI.colorBy];
+  return `<div class="legend"><span class="section-h">Colour = ${esc($("#colorBy").selectedOptions[0].textContent)}</span>${items.map(([l, c]) => `<span class="lg"><i style="background:${c}"></i>${esc(l)}</span>`).join("")}</div>`;
+}
+function kpiRow(m) {
+  if (!m || m.health == null) return "";
+  return `<div class="kpis">
+    <span class="kpi b-${m.health_band}" title="Health score (0–100): drops when stuck, failing or erroring">♥ ${m.health}</span>
+    <span class="kpi" title="Busy share of the last 10 minutes">⚡ ${fmtPct(m.utilization_pct)}</span>
+    <span class="kpi b-${successBand(m.success_pct)}" title="Tasks succeeded / finished">✓ ${fmtPct(m.success_pct)}</span>
+    ${m.avg_task_s != null ? `<span class="kpi" title="Average task time">⏱ ${fmtDur(m.avg_task_s)}</span>` : ""}
+  </div><div class="ubar" title="Utilization ${fmtPct(m.utilization_pct)}"><i style="width:${m.utilization_pct || 0}%"></i></div>`;
+}
+function rollup(d) {
+  return `<div class="rollup" title="Whole department (everyone below, incl. this leader)"><i class="bd" style="background:${BAND[d.band]}"></i>
+    ${d.headcount} staff · ${fmtPct(d.busy_pct)} busy · ${fmtPct(d.success_pct)} ok · ${d.open} open${d.stuck ? ` · <b class="red">${d.stuck} stuck</b>` : ""}</div>`;
+}
+function perfBlock(a) {
+  const m = S.metrics.agents[a.id]; if (!m) return "";
+  const d = a.kind === "leader" ? S.metrics.departments.find((x) => x.id === a.id) : null;
+  const tile = (label, val, bandName, sub) => `<div class="tile b-${bandName || "none"}"><div class="tv">${val}</div><div class="tl">${label}</div>${sub ? `<div class="ts">${sub}</div>` : ""}</div>`;
+  return `<div><div class="section-h">Performance</div><div class="tiles sm" style="margin-top:6px">
+    ${tile("Health", m.health == null ? "—" : m.health, m.health_band)}
+    ${tile("Busy (10 min)", fmtPct(m.utilization_pct), null, "lifetime " + fmtPct(m.lifetime_busy_pct))}
+    ${tile("Success", fmtPct(m.success_pct), successBand(m.success_pct), `${m.tasks_done} ok · ${m.tasks_failed} failed`)}
+    ${tile("Avg task", fmtDur(m.avg_task_s))}
+  </div>
+  ${d ? `<div class="tiles sm" style="margin-top:6px">
+    ${tile("Dept health", d.health == null ? "—" : d.health, d.band, d.headcount + " staff")}
+    ${tile("Dept busy", fmtPct(d.busy_pct))}
+    ${tile("Dept success", fmtPct(d.success_pct), successBand(d.success_pct), `${d.done} done · ${d.failed} failed`)}
+    ${tile("Open / per hr", d.open + " / " + d.throughput_per_hr)}
+  </div>` : ""}</div>`;
+}
+
+// ---------------------------------------------------------------- insights tab
+function bar(p, color) { return `<span class="hbar"><i style="width:${Math.max(0, Math.min(100, p || 0))}%;${color ? "background:" + color : ""}"></i></span>`; }
+function splitBar(paid, local) {
+  const t = paid + local; if (!t) return `<span class="hbar"></span>`;
+  return `<span class="hbar split" title="${fmtTok(paid)} paid · ${fmtTok(local)} local"><i class="paid" style="width:${100 * paid / t}%"></i><i class="local" style="width:${100 * local / t}%"></i></span>`;
+}
+function renderInsights() {
+  const M = S.metrics, c = M.company || {};
+  const kpi = (label, val, bandName, sub) => `<div class="tile b-${bandName || "none"}"><div class="tv">${val}</div><div class="tl">${label}</div>${sub ? `<div class="ts">${sub}</div>` : ""}</div>`;
+  const budget = c.claude_budget;
+  const tiles = `<div class="tiles">
+    ${kpi("Company health", c.health == null ? "—" : c.health, c.band)}
+    ${kpi("Staff", c.staff ?? 0, null, `${c.leaders || 0} leaders · ${c.workers || 0} workers · ${c.fired || 0} fired`)}
+    ${kpi("Busy (10 min)", fmtPct(c.busy_pct))}
+    ${kpi("Task success", fmtPct(c.success_pct), successBand(c.success_pct), `${c.done_tasks || 0} done · ${c.failed_tasks || 0} failed`)}
+    ${kpi("Open tasks", c.open_tasks ?? 0, null, `${c.open_directives || 0} open directives`)}
+    ${kpi("Stuck", c.stuck ?? 0, c.stuck ? "red" : "green")}
+    ${kpi("Claude today", fmtTok(c.claude_tokens_today || 0), budget && c.claude_tokens_today >= budget ? "red" : budget && c.claude_tokens_today >= budget * 0.8 ? "amber" : null,
+          budget ? `of ${fmtTok(budget)} budget ${bar(100 * c.claude_tokens_today / budget, c.claude_tokens_today >= budget * 0.8 ? BAND.amber : null)}` : "no daily budget")}
+    ${kpi("Local share", fmtPct(c.local_share_pct), c.local_share_pct >= 50 ? "green" : null, "of all tokens run free/local")}
+  </div>`;
+
+  let deps = [...(M.departments || [])];
+  const sk = UI.deptSort.key;
+  if (sk) deps.sort((a, b) => ((a[sk] ?? -1) > (b[sk] ?? -1) ? 1 : (a[sk] ?? -1) < (b[sk] ?? -1) ? -1 : 0) * UI.deptSort.dir);
+  const th = (k, l) => `<th data-sort="${k}" class="${UI.deptSort.key === k ? "sorted" : ""}">${l}${UI.deptSort.key === k ? (UI.deptSort.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
+  const depTable = `<table class="grid"><thead><tr>${th("name", "Department")}${th("health", "Health")}${th("headcount", "Staff")}${th("busy_pct", "Busy")}${th("success_pct", "Success")}${th("open", "Open")}${th("done", "Done")}${th("failed", "Failed")}${th("throughput_per_hr", "Done/hr")}${th("tokens", "Tokens (paid | local)")}${th("stuck", "Stuck")}</tr></thead><tbody>
+    ${deps.map((d) => `<tr data-agent="${d.id}">
+      <td><span style="padding-left:${sk ? 0 : d.depth * 16}px"></span><i class="bd" style="background:${BAND[d.band]}"></i><b>${esc(d.title)}</b> <span class="muted">${esc(d.name)}</span></td>
+      <td><span class="kpi b-${d.band}">${d.health ?? "—"}</span></td>
+      <td>${d.headcount} <span class="muted">(${d.leaders}L/${d.workers}W)</span></td>
+      <td>${bar(d.busy_pct)} ${fmtPct(d.busy_pct)}</td>
+      <td><span class="kpi b-${successBand(d.success_pct)}">${fmtPct(d.success_pct)}</span></td>
+      <td>${d.open}</td><td>${d.done}</td><td class="${d.failed ? "red" : ""}">${d.failed}</td><td>${d.throughput_per_hr}</td>
+      <td>${splitBar(d.tokens_paid, d.tokens_local)} ${fmtTok(d.tokens)}</td>
+      <td class="${d.stuck ? "red" : ""}">${d.stuck}</td></tr>`).join("") || `<tr><td colspan="11" class="muted">No departments yet.</td></tr>`}
+  </tbody></table>`;
+
+  const dirs = (M.directives || []).map((d) => `<div class="dirrow">
+      <div class="dt"><span class="badge ${d.status === "closed" ? "ok" : ""}">${d.status === "closed" ? "✓ closed" : "open"}</span> ${esc(d.text.length > 140 ? d.text.slice(0, 140) + "…" : d.text)}</div>
+      <div class="dm">${bar(d.progress_pct, d.status === "closed" ? BAND.green : null)} <b>${Math.round(d.progress_pct)}%</b>
+        <span class="muted">${d.done}/${d.tasks} tasks${d.failed ? ` · <span class="red">${d.failed} failed</span>` : ""}${d.open ? ` · ${d.open} open` : ""} · ${fmtDur(d.age_s)} · owner ${esc(nameOf(d.owner))}${d.origin_id ? (String(d.origin_id).startsWith("dr_") ? " · refined from your request" : " · via " + esc(nameOf(d.origin_id))) : ""}</span></div></div>`).join("")
+    || `<div class="muted">No directives yet.</div>`;
+
+  const tiers = `<table class="grid"><thead><tr><th>Tier</th><th>Cost</th><th>Staff</th><th>Tokens</th><th>Done</th><th>Failed</th><th>Success</th></tr></thead><tbody>
+    ${(M.tiers || []).filter((t) => t.headcount || t.tokens || t.done || t.failed).map((t) => `<tr><td><b>${esc(t.tier)}</b> <span class="muted">${esc(t.label)}</span></td>
+      <td><span class="badge ${t.paid ? "paid" : "free"}">${t.paid ? "paid" : "free"}</span></td><td>${t.headcount}</td><td>${fmtTok(t.tokens)}</td><td>${t.done}</td><td>${t.failed}</td>
+      <td><span class="kpi b-${successBand(t.success_pct)}">${fmtPct(t.success_pct)}</span></td></tr>`).join("") || `<tr><td colspan="7" class="muted">No activity yet.</td></tr>`}
+  </tbody></table>`;
+
+  const am = Object.values(M.agents || {}).filter((m) => m.alive);
+  const row = (m, extra) => `<tr data-agent="${m.id}"><td><i class="bd" style="background:${BAND[m.health_band]}"></i>${esc(m.name)} <span class="muted">${esc((S.agents[m.id] || {}).title || "")}</span></td><td>${esc(m.tier)}</td>${extra}</tr>`;
+  const top = [...am].sort((a, b) => b.tasks_done - a.tasks_done).slice(0, 8);
+  const worst = [...am].filter((m) => m.health != null).sort((a, b) => a.health - b.health).slice(0, 8);
+  const boards = `<div class="two">
+    <div><h4 class="section-h">Top performers (tasks done)</h4><table class="grid"><thead><tr><th>Agent</th><th>Tier</th><th>Done</th><th>Success</th><th>Avg</th></tr></thead><tbody>
+      ${top.map((m) => row(m, `<td>${m.tasks_done}</td><td>${fmtPct(m.success_pct)}</td><td>${fmtDur(m.avg_task_s)}</td>`)).join("")}</tbody></table></div>
+    <div><h4 class="section-h">Needs attention (lowest health)</h4><table class="grid"><thead><tr><th>Agent</th><th>Tier</th><th>Health</th><th>Stuck×</th><th>Failed</th></tr></thead><tbody>
+      ${worst.map((m) => row(m, `<td><span class="kpi b-${m.health_band}">${m.health}</span></td><td>${m.times_stuck}</td><td>${m.tasks_failed}</td>`)).join("")}</tbody></table></div>
+  </div>`;
+
+  const html = `<div class="insights">${tiles}
+    <section><h3 class="section-h">Departments <span class="muted">· click a column to sort, a row to open the leader</span></h3>${depTable}</section>
+    <section><h3 class="section-h">Directives</h3>${dirs}</section>
+    ${boards}
+    <section><h3 class="section-h">Tiers</h3>${tiers}</section></div>`;
+  const view = $("#view-insights");
+  if (!$("#advisor", view)) {
+    view.innerHTML = `<section class="advisor" id="advisor"><h3 class="section-h">Brain advisor <span class="muted">· which local agents and models can do this, and when Claude is worth it</span></h3>
+      <div class="arow"><input id="advTask" placeholder="What do you want done? e.g. build a landing page with a hero image"><button class="btn primary" id="advAsk">Ask</button></div>
+      <div id="advOut"><div class="muted">Checking capacity…</div></div></section><div id="insightsBody"></div>`;
+    $("#advAsk").onclick = () => askAdvisor($("#advTask").value.trim());
+    $("#advTask").addEventListener("keydown", (e) => { if (e.key === "Enter") askAdvisor($("#advTask").value.trim()); });
+    askAdvisor("");
+  }
+  const el = $("#insightsBody");
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+}
+async function askAdvisor(task) {
+  const out = $("#advOut"); if (!out) return;
+  if (task) out.innerHTML = `<div class="muted">Thinking about "${esc(task)}"…</div>`;
+  let r;
+  try {
+    const res = await fetch("/api/recommend?task=" + encodeURIComponent(task || ""));
+    if (!res.ok) { out.innerHTML = `<div class="muted">Advisor not available yet (${res.status}).</div>`; return; }
+    r = await res.json();
+  } catch (e) { out.innerHTML = `<div class="muted">Advisor unreachable.</div>`; return; }
+  const cap = r.capacity || {};
+  const dot = (up) => `<span class="hdot ${up === true ? "up" : up === false ? "down" : "unk"}"></span>`;
+  const machines = [...(cap.ollama || []).map((h) => `<span class="capchip">${dot(h.up)}${esc(h.name)} · Ollama · ${(h.models || []).length} model${(h.models || []).length === 1 ? "" : "s"}</span>`),
+    ...(cap.comfyui || []).map((h) => `<span class="capchip">${dot(h.up)}${esc(h.name)} · ComfyUI${h.gpu ? " · " + esc(h.gpu) : ""}</span>`)];
+  const agents = Object.entries(cap.agents || {}).map(([n, ok]) => `<span class="capchip ${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(n)}</span>`);
+  const ready = [`<span class="capchip ${cap.claude_api ? "ok" : "no"}">${cap.claude_api ? "✓" : "✗"} Claude API</span>`,
+    `<span class="capchip ${cap.claude_code ? "ok" : "no"}">${cap.claude_code ? "✓" : "✗"} Claude Code</span>`];
+  const tierCell = (t, cloud) => t ? `<span class="prov ${cloud ? "anthropic" : "ollama"}">${esc(t)}</span>` : `<span class="muted">—</span>`;
+  const recs = (r.recommendations || []).length ? `<table class="grid"><thead><tr><th>Work</th><th>Local pick</th><th>Cloud pick</th><th>Advice</th></tr></thead><tbody>
+    ${r.recommendations.map((x) => `<tr><td><b>${esc(x.category)}</b></td><td>${tierCell(x.local, false)}</td><td>${tierCell(x.cloud, true)}</td><td>${esc(x.advice)}</td></tr>`).join("")}</tbody></table>` : "";
+  const tiers = (r.tiers || []).length ? `<details class="tierready"><summary>Tier readiness (${r.tiers.filter((t) => t.ready).length}/${r.tiers.length} ready)</summary>
+    <table class="grid"><thead><tr><th>Tier</th><th>Label</th><th>Cost</th><th>Ready</th><th>Why</th></tr></thead><tbody>
+    ${r.tiers.map((t) => `<tr><td><b>${esc(t.tier)}</b></td><td>${esc(t.label || "")}</td><td><span class="badge ${t.paid ? "paid" : "free"}">${t.paid ? "paid" : "free"}</span></td>
+      <td class="${t.ready ? "" : "red"}">${t.ready ? "✓" : "✗"}</td><td class="muted">${esc(t.why || "")}</td></tr>`).join("")}</tbody></table></details>` : "";
+  out.innerHTML = `${r.summary ? `<div class="advsum"><span class="badge">${esc(r.mode || brainMode())} mode</span> ${esc(r.summary)}</div>` : ""}
+    <div class="capstrip"><span class="section-h">Capacity</span>${machines.join("") || `<span class="muted">no GPU machines configured</span>`}${agents.join("")}${ready.join("")}</div>
+    ${recs}${tiers}`;
+}
+
+// ---------------------------------------------------------------- playbook tab
+async function renderPlaybook() {
+  const el = $("#view-playbook");
+  let pb = null;
+  try {
+    const r = await fetch("/api/playbook");
+    if (r.ok) pb = await r.json();
+  } catch {}
+  if (!pb) { el.innerHTML = `<div class="empty">Playbook not available yet.</div>`; return; }
+  if (!$("#pbForm", el)) {
+    el.innerHTML = `<form class="pbform" id="pbForm"><span class="section-h">Add a lesson</span>
+      <input id="pbTopic" placeholder="Topic, e.g. boss preferences"><input id="pbText" placeholder="What should everyone know?">
+      <button class="btn primary">Add</button></form><div id="pbBody"></div>`;
+    $("#pbForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const topic = $("#pbTopic").value.trim() || "general", text = $("#pbText").value.trim();
+      if (!text) return;
+      try { await post("/api/lessons", { topic, text }); $("#pbText").value = ""; renderPlaybook(); } catch {}
+    };
+  }
+  const lessons = [...(pb.lessons || [])].sort((a, b) => b.ts - a.ts);
+  const groups = {};
+  lessons.forEach((l) => (groups[l.topic || "General"] ||= []).push(l));
+  const html = `<div class="playbook">
+    <p class="muted">What the company has learned: lessons recorded by agents and curated by management. New hires get the relevant ones in their briefings.</p>
+    ${pb.text ? `<section><h3 class="section-h">Company playbook</h3><div class="box pbtext">${esc(pb.text)}</div></section>` : ""}
+    ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
+      ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(nameOf(l.author_id))} · ${clock(l.ts)} · ${ago(l.ts)} ago</div></div>`).join("")}</section>`).join("")
+      : `<div class="empty">No lessons recorded yet. They appear as agents finish work and leaders run retrospectives.</div>`}
+  </div>`;
+  const body = $("#pbBody");
+  if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
+}

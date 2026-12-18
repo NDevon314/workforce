@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workforce</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand"><span class="logo"></span>Workforce <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
+    <div class="stats" id="stats"></div>
+    <div class="spacer"></div>
+    <button class="stat meter" id="claudeMeter" title="Click to set a daily Claude token budget">Claude today</button>
+    <div class="seg" id="brainMode" role="radiogroup" aria-label="Brain mode">
+      <button data-mode="auto" role="radio" title="Auto: leadership picks local agents and models when they're good enough, and Claude when it matters">Auto</button>
+      <button data-mode="local" role="radio" title="Local: everything runs on local agents and models. Saves Claude tokens">Local</button>
+      <button data-mode="cloud" role="radio" title="Cloud: fastest. Everything runs on Claude">Cloud ⚡</button>
+    </div>
+    <button class="btn" id="newDivision" title="Hire a new top-level leader (a new division, or a layer above existing leaders)">+ New division</button>
+    <a class="btn" href="/setup" title="API key, GPU machines, local agents, config">⚙ Setup</a>
+    <span class="conn" id="conn">● offline</span>
+  </header>
+  <main>
+    <section id="left">
+      <nav class="tabs">
+        <button class="tab on" data-view="org">Org chart</button>
+        <button class="tab" data-view="tasks">Tasks</button>
+        <button class="tab" data-view="insights">Insights</button>
+        <button class="tab" data-view="files">Files</button>
+        <button class="tab" data-view="playbook">Playbook</button>
+        <div class="tools" id="orgTools">
+          <label class="colorby">Colour by <select id="colorBy"><option value="status">Status</option><option value="health">Health</option><option value="utilization">Utilization</option><option value="success">Success rate</option><option value="cost">Token cost</option></select></label>
+          <button class="btn small" id="expandAll">Expand all</button>
+          <button class="btn small" id="collapseWorkers">Hide workers</button>
+        </div>
+      </nav>
+      <div class="compute" id="computeStrip" hidden></div>
+      <div class="view" id="view-org"></div>
+      <div class="view" id="view-tasks" hidden></div>
+      <div class="view" id="view-insights" hidden></div>
+      <div class="view" id="view-files" hidden></div>
+      <div class="view" id="view-playbook" hidden></div>
+    </section>
+    <aside id="right">
+      <div class="cmd">
+        <h3>Directive</h3>
+        <textarea id="dirText" rows="3" placeholder="Tell upper management what you want: a project, a process to run, an idea to explore…"></textarea>
+        <div class="row">
+          <select id="dirTarget"></select>
+          <button class="btn primary" id="dirSend">Send</button>
+        </div>
+        <div class="hint">Ctrl/⌘+Enter to send. Leadership decides who does it, and hires if needed.</div>
+      </div>
+      <div id="questions"></div>
+      <div class="ffilter"><span class="section-h">Feed</span><button class="chip on" data-ff="all">All</button><button class="chip" data-ff="reports">Directives &amp; reports</button><button class="chip" data-ff="hr">HR &amp; alerts</button></div>
+      <div id="feed"></div>
+    </aside>
+  </main>
+</div>
+<div id="drawer"></div>
+<div id="modal"></div>
+<div id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

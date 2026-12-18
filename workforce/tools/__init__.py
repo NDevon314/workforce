@@ -1,0 +1,31 @@
+from __future__ import annotations
+
+from .base import Tool, ToolError
+from .comms import WORKER_COMMS
+from .improve import COACH_TOOLS, COMMS_TOOLS, LESSON_TOOLS
+from .leadership import LEADER_TOOLS
+from .media import COMFY_TOOLS, OLLAMA_TOOLS
+from .web import WEB_TOOLS
+from .workspace import READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS
+
+
+def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
+    if role_tag == "comms":
+        keep = {"report_to_boss", "answer_question", "update_notebook", "end_turn", "send_message"}
+        return [*COMMS_TOOLS, *[t for t in LEADER_TOOLS if t.name in keep], *LESSON_TOOLS, *READ_TOOLS]
+    lessons_only = [t for t in LESSON_TOOLS if t.name == "record_lesson"]
+    if kind == "worker":
+        tools = [*READ_TOOLS, *WRITE_TOOLS]
+        if cfg["tools"].get("allow_shell"):
+            tools += SHELL_TOOLS
+        if cfg["ollama"].get("enabled"):
+            tools += OLLAMA_TOOLS
+        if cfg["comfyui"].get("enabled"):
+            tools += COMFY_TOOLS
+        if cfg.get("web", {}).get("enabled", True):
+            tools += WEB_TOOLS
+        return tools + WORKER_COMMS + lessons_only
+    return [*LEADER_TOOLS, *COACH_TOOLS, *LESSON_TOOLS, *READ_TOOLS]
+
+
+__all__ = ["tools_for", "Tool", "ToolError"]

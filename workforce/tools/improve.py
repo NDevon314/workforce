@@ -1,0 +1,76 @@
+"""Self-improvement tools: lessons, coaching, re-tiering, and the Chief of Staff's forwarding."""
+from __future__ import annotations
+
+from .base import S, ToolError, make_registry
+
+LESSON_TOOLS, ltool = make_registry()
+COACH_TOOLS, ctool = make_registry()
+COMMS_TOOLS, mtool = make_registry()
+
+
+def _org_err(fn):
+    async def wrapped(rt, args):
+        from ..org import OrgError
+        try:
+            return await fn(rt, args)
+        except OrgError as e:
+            raise ToolError(str(e))
+    wrapped.__name__ = fn.__name__
+    return wrapped
+
+
+@ltool("record_lesson",
+       "Add a reusable lesson to the company playbook, so everyone does better next time "
+       "(a pitfall, a technique that worked, a preference of the boss). One or two sentences, concrete.",
+       {"topic": S("Short topic, e.g. 'image prompts', 'python tests', 'boss preferences'."), "lesson": S("The lesson.")},
+       ["topic", "lesson"])
+@_org_err
+async def record_lesson(rt, args):
+    l = rt.org.record_lesson(rt.agent.id, args["topic"], args["lesson"])
+    return f"Recorded lesson {l['id']}."
+
+
+@ctool("coach",
+       "Give someone in your organization standing coaching notes (replaces their previous notes). They see them in every "
+       "task. Use this after reviews or failures: concrete do/don't instructions that fix the pattern you saw.",
+       {"agent_id": S("Who."), "guidance": S("The coaching notes (bullet points).")}, ["agent_id", "guidance"])
+@_org_err
+async def coach(rt, args):
+    rt.org.coach(rt.agent.id, args["agent_id"], args["guidance"])
+    return "Coaching notes updated."
+
+
+@ctool("set_tier",
+       "Move someone in your organization to a different tier without firing them: upgrade a struggling worker to a stronger "
+       "brain, or downgrade a reliable one to a cheaper/free tier to save Claude tokens.",
+       {"agent_id": S("Who."), "tier": S("New tier."), "reason": S("Why.")}, ["agent_id", "tier", "reason"])
+@_org_err
+async def set_tier(rt, args):
+    a = rt.org.set_tier(rt.agent.id, args["agent_id"], args["tier"], args["reason"])
+    return f"{a.name} now runs on {a.tier}."
+
+
+@mtool("forward_directive",
+       "Send a clear brief to the CEO (default) or a specific leader, written from the boss's raw message. "
+       "Structure it: Objective, Context, Deliverables, Constraints & preferences, Success criteria, Priority, Assumptions.",
+       {"brief": S("The full brief."), "origin_directive_id": S("The boss's raw directive id (auto-filled if only one is open)."),
+        "to_id": S("Optional: a specific leader instead of the CEO.")}, ["brief"])
+@_org_err
+async def forward_directive(rt, args):
+    d = rt.org.forward_directive(rt.agent.id, args["brief"], origin_id=args.get("origin_directive_id"), to_id=args.get("to_id"))
+    return f"Forwarded as {d.id} to {rt.org.name_of(d.to_id)}."
+
+
+@mtool("company_overview", "The whole organization: every department, who's in it, status and open work.")
+async def company_overview(rt, args):
+    return "\n".join(f"{t.name} ({t.id}) {t.title}\n{rt.org.render_subtree(t.id, 1)}" for t in rt.org.top_leaders()) or "(empty)"
+
+
+@ltool("recommend_brains",
+       "See which local and cloud brains are ready right now (Ollama machines and models, OpenClaw/Hermes, Claude API, "
+       "Claude Code) and get a recommendation of which tiers to use for a piece of work. Use it before hiring, and when the "
+       "boss asks which agents or models to use.",
+       {"task": S("What the work is, in a sentence.")}, [])
+async def recommend_brains(rt, args):
+    from ..recommend import recommend, render
+    return render(recommend(rt.org, args.get("task", "")))

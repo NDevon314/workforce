@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workforce"
+version = "0.1.0"
+description = "A self-managing AI company: a CEO you prompt, managers that hire and fire, workers on Claude, Ollama, Claude Code, OpenClaw and Hermes, with a live dashboard."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "anthropic>=0.40",
+  "httpx>=0.27",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+desktop = ["pywebview>=5"]
+dev = ["pytest>=8"]
+build = ["pyinstaller>=6"]
+
+[project.scripts]
+workforce = "workforce.__main__:main"
+
+# Install from the cloned repo with `pip install -e .`: the dashboard (static/) and config.example.yaml
+# are read from the repo root, next to the workforce/ package.
+[tool.setuptools]
+packages = ["workforce", "workforce.providers", "workforce.tools"]
+
+[tool.setuptools.package-data]
+workforce = ["workflows/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,73 @@
+"""Standalone desktop mode: the server runs in the background and the dashboard opens in its own window."""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+import webbrowser
+
+import httpx
+import uvicorn
+
+
+def free_port(host: str = "127.0.0.1") -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return s.getsockname()[1]
+
+
+def wait_ready(url: str, timeout: float = 30.0) -> bool:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            if httpx.get(f"{url}/api/state", timeout=2).status_code == 200:
+                return True
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = "Workforce") -> None:
+    port = port or free_port(host)
+    url = f"http://{host}:{port}"
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="workforce-server", daemon=True)
+    thread.start()
+    if not wait_ready(url):
+        server.should_exit = True
+        raise SystemExit(f"Workforce server didn't start on {url}")
+
+    try:
+        import webview  # pywebview: optional native window
+    except ImportError:
+        webview = None
+
+    if webview is not None:
+        try:
+            webview.create_window(title, url, width=1500, height=950, min_size=(1000, 650))
+            webview.start()  # blocks until the window is closed
+        except Exception as e:  # no GUI backend available (e.g. headless): fall back to the browser
+            print(f"Native window unavailable ({e}); opening in your browser instead.")
+            webview = None
+        else:
+            _shutdown(server, thread)
+            return
+
+    print(f"Workforce is running at {url}  (install the desktop extra for a native window: pip install -e '.[desktop]')")
+    print("Press Ctrl+C to quit.")
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+    try:
+        while thread.is_alive():
+            thread.join(0.5)
+    except KeyboardInterrupt:
+        pass
+    _shutdown(server, thread)
+
+
+def _shutdown(server: uvicorn.Server, thread: threading.Thread) -> None:
+    server.should_exit = True
+    thread.join(timeout=15)

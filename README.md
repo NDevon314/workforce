@@ -1,1 +1,351 @@
-# workforce
+# Workforce
+
+A self-managing AI company you run on your own machine. You give directives to a CEO agent. Leaders design the org (hire, fire, restructure, to any depth), delegate, review and report back. Workers do the hands-on work on whichever brain fits:
+
+- **Claude API**: Opus, Sonnet and Haiku
+- **Ollama**: free local models, on one or more machines
+- **Claude Code**: headless engineers
+- **OpenClaw** and **Hermes Agent**: free local agents
+
+They can also generate images through **ComfyUI**. A live dashboard shows every agent: what it's doing, whether it's stuck, and what it costs. You can fire or replace anyone.
+
+```
+You ──rough request──▶ Chief of Staff ──clear brief──▶ CEO ──▶ VP / Head of … ──▶ Team lead ──▶ Workers
+   ◀──plain summary───                ◀──report──          ◀── complete_task ◀──             ◀── finish
+```
+
+Workers run on Claude, Ollama, Claude Code, OpenClaw or Hermes. It runs as its own application: a desktop window or a
+browser tab, with a Setup screen, and no dependency on Claude Desktop.
+
+## Quick start
+
+### Easiest: the installer and the desktop app
+
+macOS / Linux:
+
+```bash
+./scripts/install.sh
+```
+
+```bash
+./scripts/run.sh
+```
+
+Windows: run `scripts\install.ps1`, then double-click `scripts\Workforce.bat`.
+
+This opens Workforce in its own window, or in your browser if the native window library isn't available. Open **⚙ Setup** to:
+- paste your Claude API key, which is stored in `~/.workforce/secrets.env`
+- add GPU machines
+- check which local agents were found
+- edit the config with validation
+
+### Manual
+
+```bash
+pip install -r requirements.txt
+```
+
+Demo mode uses scripted brains, so it needs no keys, GPU or network:
+
+```bash
+python -m workforce --mock
+```
+
+Open http://127.0.0.1:8765 and send a directive.
+
+A real run:
+
+```bash
+cp config.example.yaml config.yaml
+```
+
+```bash
+export ANTHROPIC_API_KEY=...
+```
+
+```bash
+python -m workforce
+```
+
+| Flag | Effect |
+|---|---|
+| `--app` | Desktop app: a native window, or the browser if pywebview isn't installed. |
+| `--local` | Local brain mode: every paid Claude tier runs on its local fallback. |
+| `--cloud` | Cloud brain mode: everything runs on Claude for speed, and local tiers are upgraded. |
+| `--fresh` | Ignore saved state and start a new company. |
+| `--config PATH` | Use a config file other than `./config.yaml`. |
+| `--workspace DIR` | Override the company's workspace folder. |
+| `--host`, `--port` | Change where the dashboard is served. |
+
+State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A restart resumes where the company left off: interrupted worker tasks are re-queued with handoff notes.
+
+## How it works
+
+**Leaders** (CEO, VPs, managers) are event-driven:
+- Each event wakes the leader for a bounded *turn*. Events include a directive, an assignment, a report from below, a question, or a stuck alert.
+- Every turn starts from a fresh **briefing**: its charter, its **notebook** (its memory between turns), its live subtree, its open assignments, and the work it has delegated.
+- The leader acts with tools, then calls `end_turn`. Because context never grows without bound, a leader can run for days.
+- Leaders don't do hands-on work. Their tools:
+  - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
+  - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`
+  - oversight: `team_status`, `read_file`, `list_files`, `update_notebook`, `end_turn`
+  - reporting to you: `report_to_boss`
+- **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
+  - `insert_layer` puts a new head over existing teams.
+  - To add a level above the CEO, hire a new top-level leader from the dashboard and **Move** the CEO under it.
+- **Directives** go to the CEO by default. You can also give a *direct order* to any leader; the top executive is told for awareness.
+
+**Workers** take tasks one at a time and run a tool loop until they call `finish`. Their tools:
+- files: `list_files`, `read_file`, `write_file`, `edit_file`, `search_files`
+- shell: `run_command`, run inside the workspace
+- local models: `ask_local_model`, `list_local_models` (Ollama)
+- images: `generate_image`, `list_workflows` (ComfyUI)
+- communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout)
+
+Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their output streams into the dashboard, and they're killed when fired. Pause sends SIGSTOP/SIGCONT.
+
+**Supervision.** An agent is flagged *stuck* when any of these happens:
+- no activity for `stuck_after_s` while thinking or acting
+- the same tool call `repeat_call_limit` times in a row
+- persistent provider errors
+- hitting its step cap
+
+The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. With `auto_replace_stuck: true` the system replaces stuck agents itself.
+
+**Firing:**
+- A replacement inherits the fired agent's open work (with handoff notes from its last actions), its notebook and its team.
+- Firing without a replacement returns the work, unassigned, to the boss, and moves the team up a level.
+
+**Budgets.** You can set a token budget on any leader. When its whole subtree goes over budget, the leader gets an alert and hiring under it freezes. Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost.
+
+## Talking to the company: the Chief of Staff
+
+You don't need to write good prompts. Your directives go to the **Chief of Staff**, a communications office beside the
+CEO. It:
+- interprets what you meant, using its notebook of your preferences
+- writes a structured brief (objective, deliverables, constraints, success criteria, assumptions) and sends it to the CEO
+  or to the department that owns the work
+- asks you one short question, with a proposed default, only when an ambiguity would really change the outcome
+- turns the CEO's reports back into plain summaries: outcome first, where the files are, what needs your decision
+
+You can see each brief in the feed. You can still give a direct order to any leader from the directive box or the drawer.
+To turn the Chief of Staff off, set `comms.enabled: false`.
+
+## Brain modes: local, cloud, or let the company decide
+
+A switch in the header (or `--local` / `--cloud`) sets how the whole company thinks:
+
+| Mode | What happens |
+|---|---|
+| **Auto** (default) | Everyone runs on their own tier. Leaders are shown what's ready *right now* (machines, pulled models, installed agents) and pick free local brains when they're good enough, Claude when quality or judgment matters. |
+| **Local** | Every paid tier runs on its local fallback (below). Saves Claude tokens. |
+| **Cloud ⚡** | Fastest. Local tiers are upgraded to Claude (`local` → Haiku, `local_lead` → Sonnet manager, OpenClaw/Hermes → Claude Code or Sonnet). Needs an API key. |
+
+**Brain advisor.** Ask "which agents or models should I use for X?":
+- through the Chief of Staff in the directive box
+- in the Insights tab's advisor panel
+- with `GET /api/recommend?task=...`
+
+It checks your actual capacity (Ollama machines and the models they have pulled, ComfyUI machines, OpenClaw, Hermes, Claude Code, your API key), then recommends a free local option and a Claude option for each kind of work: code, images, research, writing, bulk work, leadership. It also says what isn't ready and how to fix it, e.g. `ollama pull qwen2.5:32b`. Leaders have the same advisor as a tool (`recommend_brains`).
+
+## Saving Claude tokens
+
+Free tiers are `local`, `local_lead`, `openclaw` and `hermes`. Paid tiers are `executive`, `manager`, `senior`, `junior` and `coder`. Leaders see which is which and are told to prefer local tiers where quality allows.
+
+- **Local mode:** use the header switch, `--local`, or `brain_mode: local`. Every paid tier runs on the first *installed* entry of its `local_fallback` list:
+
+  | Tier | Falls back to |
+  |---|---|
+  | `executive`, `manager` | `local_lead` |
+  | `senior` | `hermes`, then `local` |
+  | `junior` | `local` |
+  | `coder` | `openclaw`, then `hermes`, then `local` |
+
+  Agents keep their job grade, so switching back restores Claude. Cards show the brain each agent is actually running on.
+- **Daily Claude budget:** set `limits.claude_daily_token_budget` (or set it from the dashboard). When the day's Claude tokens reach it, the company switches to local-only automatically and posts an alert.
+- **Fallback on error:** with `limits.fallback_on_error: true`, a Claude call that keeps failing (rate limit, no credit) runs that step on the local fallback instead of stalling.
+- **Hand bulk work to local models:** Claude workers can call `ask_local_model` to push drafting and variations to Ollama.
+
+- **No API key?** The company starts in Local mode and tells you so. Claude Code workers still run on your logged-in
+  `claude` subscription. With `claude_code.use_subscription: true` (the default), the API key is hidden from Claude Code, so
+  it bills your Pro or Max plan rather than the API.
+
+## Internet research
+
+Workers have `web_search` and `fetch_url`. Fetched pages are cleaned to readable text, and long pages can be read in chunks.
+
+| Search backend (`web.search`) | Notes |
+|---|---|
+| `duckduckgo` (default) | Free, no key. Can be rate-limited. |
+| `searxng` | Self-hosted, private, unthrottled: `docker run -p 8080:8080 searxng/searxng`. Set `web.searxng_url` and enable the JSON format in its settings. |
+| `brave` | Needs `BRAVE_API_KEY`. |
+
+Fetching private or LAN addresses is blocked unless `web.allow_private: true`. OpenClaw and Hermes workers use their own web tools.
+
+## Seeing what's going on
+
+- **Org chart.** Choose what the card colours show with *Colour by*: status, health, utilization, success rate or cost. Every card
+  shows a health score, how busy the agent is, and its success rate. Leader cards also roll up their department: staff,
+  busy %, success %, open work, stuck count.
+- **Insights tab.** Company KPIs, and a sortable departments table: health, utilization, success, throughput per hour,
+  paid vs local tokens, stuck count. Also directive progress bars, tier economics, an agent leaderboard, and the brain advisor.
+- **Feed.** Briefs, reports, alerts and HR events, with filters.
+
+## Self-improvement
+
+- **Performance reviews.** Every `improvement.review_every_tasks` completed tasks, a leader gets a scorecard of their
+  team, with suggestions:
+  - coach people who fail often
+  - move reliable people from paid to free tiers
+  - upgrade or replace people who keep getting stuck
+
+  Leaders act with `coach`, `set_tier`, `fire` and restructuring.
+- **Retrospectives.** When a directive is delivered, the owning leader records lessons and adjusts the org.
+- **Playbook.** Lessons from workers (`finish(lesson=...)`), leaders and you are stored in the company playbook, which is
+  also saved as `PLAYBOOK.md` in the workspace. The most relevant lessons are injected into each agent's prompt for every
+  task, so the company gets better at the kinds of work it does often.
+- **Coaching notes.** Standing instructions a manager (or you, from the drawer) gives someone. They persist, and a
+  replacement inherits them.
+
+## Adding a second GPU machine (e.g. an RTX 2070 Super)
+
+An RTX 2070 Super has 8 GB of VRAM:
+- **Ollama:** 7–8B models at Q4 quantization, such as `qwen2.5-coder:7b`, `llama3.1:8b` or `qwen3:8b`.
+- **ComfyUI:** SD 1.5 runs fast. SDXL works; try `--lowvram` if you hit out-of-memory errors.
+
+Keep larger models on your main machine.
+
+1. On the box, make Ollama listen on the network:
+
+   ```bash
+   OLLAMA_HOST=0.0.0.0 ollama serve
+   ```
+
+   Then pull the models you want:
+
+   ```bash
+   ollama pull qwen2.5-coder:7b
+   ```
+
+2. Start ComfyUI listening on the network (from its install folder):
+
+   ```bash
+   python main.py --listen 0.0.0.0
+   ```
+
+3. Open ports 11434 and 8188 to your LAN only. Neither service has authentication.
+4. In `config.yaml`, list both machines:
+
+   ```yaml
+   ollama:
+     hosts:
+       - {name: main,    url: http://localhost:11434,    max_concurrent: 1}
+       - {name: gpu-box, url: http://192.168.1.50:11434, max_concurrent: 1}
+   comfyui:
+     hosts:
+       - {name: gpu-box, url: http://192.168.1.50:8188, max_concurrent: 1}
+   ```
+
+How requests are routed:
+- Each request goes to a machine that has the model, preferring the least busy one.
+- When every slot is full, agents queue. They show "Waiting for a free GPU", which doesn't count as stuck.
+- An unreachable machine is marked down and the request fails over to another machine. Machines are health-checked every 20 seconds, and the dashboard header shows their status.
+- To pin a tier to one machine, set `host: gpu-box` on it. For ComfyUI, set `comfyui.host`.
+
+OpenClaw and Hermes use their own model settings. Point their Ollama provider at the box, `http://192.168.1.50:11434`, so they use its GPU too.
+
+## OpenClaw and Hermes Agent
+
+Install either one normally. If its binary is on your `PATH`, Workforce detects it at startup and adds its tier (`openclaw` or `hermes`) to the hireable worker tiers.
+
+- **OpenClaw:** run `openclaw onboard` once, then configure an Ollama model. Workforce runs it headless:
+
+  ```bash
+  openclaw agent exec --message-file - --cwd <workspace> --model ollama/qwen3.5:9b --local-model-lean --json
+  ```
+
+  The prompt goes in on stdin, and the final answer is extracted from the JSON.
+- **Hermes Agent:** run `hermes setup` once, then use `hermes model` to choose an Ollama model. Workforce runs:
+
+  ```bash
+  hermes -z "<prompt>"
+  ```
+
+  This is one-shot mode, and stdout is the final answer. If it stalls waiting for command approval, add `--yolo` to `cli_agents.hermes.args`. Hermes then runs commands unattended.
+
+Any other CLI agent can be added the same way under `cli_agents:` (`bin`, `args` with `{prompt}`/`{workspace}`/`{model}`, `prompt_via: stdin|arg`, `output: json|text`) plus a tier with `provider: cli_agent`.
+
+## Nimbalyst?
+
+Nimbalyst is a desktop app for running and steering Claude Code and Codex sessions side by side. It complements Workforce rather than replacing it: it's a cockpit for a human, not an orchestrator where agents hire and manage agents. Open the company workspace folder in it to read, edit and review what your agents produce.
+
+## Dashboard
+
+- **Header:**
+  - staff, working, waiting, stuck and fired counts
+  - tokens and Claude Code cost
+  - questions waiting for you
+  - the local-only toggle and the Claude usage meter
+  - GPU machine status
+  - **+ New division**, to hire a top-level leader
+- **Org chart:** a collapsible tree of any depth. Each card shows status, tier and brain, current activity and task, progress, tokens, and time since last activity. Stuck cards pulse red. Fired agents are listed under *Former staff*.
+- **Agent drawer** (click a card): live activity log, assignments, notebook and task history. Actions:
+  - pause/resume, message
+  - give a directive (leaders only), hire report, insert a layer above the team, budget
+  - move, promote
+  - fire, or fire & replace with a choice of tier
+- **Tasks:** a board of unassigned, queued, in-progress, done and failed tasks. Click a task to see its brief, result and handoff notes, or cancel it.
+- **Files:** browse the workspace, with inline previews of text and images (ComfyUI output).
+- **Right panel:**
+  - the directive box, with a choice of target (the CEO or a direct order to any leader)
+  - questions for you, each with an answer box
+  - the feed of directives, reports, alerts and HR events, with filters
+
+## API
+
+| Method | Path | Body / notes |
+|---|---|---|
+| GET | `/api/state` | full snapshot |
+| WS | `/ws` | snapshot, then batched live events |
+| POST | `/api/directives` | `{text, to_id?}` |
+| POST | `/api/hire` | `{kind, tier?, title, specialty, name?, parent_id?, first_task?}` |
+| POST | `/api/insert_layer` | `{over: [ids], title, specialty, tier?}` |
+| POST | `/api/agents/{id}/message` | `{text}` |
+| POST | `/api/agents/{id}/fire` | `{reason, replace, tier?}` |
+| POST | `/api/agents/{id}/pause` · `/resume` | resume also retries an agent in error |
+| POST | `/api/agents/{id}/move` | `{new_parent_id}` (null = top level) |
+| POST | `/api/agents/{id}/promote` | `{title, tier?}` |
+| POST | `/api/agents/{id}/budget` | `{tokens}` |
+| GET | `/api/agents/{id}/log` | full activity log |
+| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?}` |
+| GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |
+| GET | `/api/metrics` | agent, department, directive, tier and company metrics |
+| GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text}` adds a lesson |
+| POST | `/api/agents/{id}/guidance` | `{text}` sets coaching notes |
+| POST | `/api/agents/{id}/tier` | `{tier, reason}` changes the tier without firing |
+| GET/POST | `/api/setup/...`, `/setup` | setup: API key, machines, config editor |
+| POST | `/api/questions/{id}/answer` | `{answer}` |
+| POST | `/api/tasks/{id}/cancel` | `{text}` (reason) |
+| GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
+
+## Security notes
+
+- Workers run real shell commands (`run_command`) and edit files inside the workspace, on your machine. Set `tools.allow_shell: false` to disable this.
+- The dashboard has no authentication. Keep `server.host: 127.0.0.1`, or put a proxy with authentication in front of it.
+- `claude_code.permission_mode: acceptEdits` is the conservative setting. `bypassPermissions` lets Claude Code run any command unattended. Hermes with `--yolo` is similar.
+- Ollama and ComfyUI on a second machine are unauthenticated. Expose them to your LAN only.
+
+## Tests
+
+```bash
+python -m pytest tests
+```
+
+The tests run offline. They cover mock companies end to end (nesting, stuck → fire → replace, HR actions, restarts), plus the Claude API, Ollama, Claude Code, OpenClaw, Hermes, GPU-pool and ComfyUI code paths, using stub clients, fake binaries and mock HTTP servers.
+
+## Roadmap
+
+- A git worktree per `coder` worker, with the manager merging the work back
+- The Claude Agent SDK as an alternative to the Claude Code CLI
+- Remote orgs: one Workforce server acting as a department inside another, for nesting across machines
+- Per-department budgets in dollars

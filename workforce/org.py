@@ -1,0 +1,1197 @@
+"""The organization: who exists, who reports to whom, what work is where, and every HR action."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import time
+from collections import deque
+from pathlib import Path
+
+from .bus import EventBus
+from .compute import ComputePool
+from .models import (ACTIVE_STATES, ERROR, FIRED, IDLE, PAUSED, Agent, Directive, FeedItem, LogEntry,
+                     Question, Task, new_id)
+
+NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jade", "Kai", "Lena", "Milo", "Nia",
+         "Omar", "Pia", "Quinn", "Rosa", "Sami", "Tess", "Uma", "Vik", "Wren", "Xena", "Yusuf", "Zoe", "Arlo", "Bea",
+         "Cyrus", "Dana", "Ezra", "Flor", "Gale", "Hugo", "Iris", "Joel", "Kira", "Leo", "Maya", "Nico", "Odette",
+         "Pax", "Rhea", "Soren", "Tara", "Vera", "Wade", "Yara", "Zane", "Alma", "Bruno", "Cora", "Dmitri", "Esme"]
+
+
+WORKER_ONLY = {"claude_code", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
+
+
+class OrgError(Exception):
+    pass
+
+
+class Org:
+    def __init__(self, cfg: dict, bus: EventBus | None = None):
+        self.cfg = cfg
+        self.root = Path(cfg["workspace_root"])
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.meta = self.root / ".workforce"
+        self.meta.mkdir(exist_ok=True)
+        self.bus = bus or EventBus(self.meta / "events.jsonl")
+        if self.bus.logfile is None:
+            self.bus.logfile = self.meta / "events.jsonl"
+        self.agents: dict[str, Agent] = {}
+        self.runtimes: dict = {}
+        self.tasks: dict[str, Task] = {}
+        self.questions: dict[str, Question] = {}
+        self.directives: dict[str, Directive] = {}
+        self.feed: deque[FeedItem] = deque(maxlen=1000)
+        self._dirty = False
+        self._bg: list[asyncio.Task] = []
+        self.started = False
+        self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
+        self.compute = ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
+        self.claude_usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
+        self.lessons: list[dict] = []
+        self._review_counts: dict[str, int] = {}
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self, load: bool = True) -> None:
+        if load:
+            self.load_state()
+        for a in self.agents.values():
+            if a.alive:
+                self._spawn(a)
+        self._check_claude_access()
+        if not self.top_leaders():
+            self.hire(kind="leader", tier=self.cfg["hiring"]["top_tier"], title="CEO",
+                      specialty="Run the company: turn the boss's directives into departments and teams that deliver.",
+                      parent_id=None, by="system")
+        cc = self.cfg.get("comms", {})
+        if cc.get("enabled") and not self.comms_agent():
+            self.hire(kind="leader", tier=cc.get("tier") or self.cfg["hiring"]["leader_tiers"][0], title=cc.get("title", "Chief of Staff"),
+                      specialty="The boss's communications office: turn loose requests into clear briefs, route them, "
+                                "and translate results back into plain, decision-ready summaries.",
+                      parent_id=None, by="system", role_tag="comms")
+        loop = asyncio.get_running_loop()
+        self._bg = [loop.create_task(self._watchdog()), loop.create_task(self._saver())]
+        if not self.cfg.get("mock_mode"):
+            self._bg.append(loop.create_task(self.compute.run_forever()))
+        self.started = True
+
+    async def stop(self) -> None:
+        for t in self._bg:
+            t.cancel()
+        for rt in list(self.runtimes.values()):
+            rt.stop()
+        await asyncio.sleep(0)
+        self.save_state()
+
+    def _spawn(self, a: Agent) -> None:
+        from .runtime import make_runtime
+        rt = make_runtime(self, a)
+        self.runtimes[a.id] = rt
+        rt.start()
+        if a.status == PAUSED:
+            rt.pause()
+
+    # ------------------------------------------------------------------ queries
+    def live(self, agent_id: str | None) -> Agent:
+        a = self.agents.get(agent_id or "")
+        if not a:
+            raise OrgError(f"No such person: {agent_id}")
+        if not a.alive:
+            raise OrgError(f"{a.name} ({a.id}) has been fired.")
+        return a
+
+    def name_of(self, agent_id: str | None) -> str:
+        if agent_id in (None, "", "human"):
+            return "the boss"
+        if agent_id == "system":
+            return "the system"
+        a = self.agents.get(agent_id)
+        return f"{a.name} ({a.title})" if a else agent_id
+
+    def top_leaders(self) -> list[Agent]:
+        return [a for a in self.agents.values() if a.alive and a.parent_id is None and a.kind == "leader" and a.role_tag != "comms"]
+
+    def comms_agent(self) -> Agent | None:
+        return next((a for a in self.agents.values() if a.alive and a.role_tag == "comms"), None)
+
+    def reports(self, agent_id: str | None) -> list[Agent]:
+        return [a for a in self.agents.values() if a.alive and a.parent_id == agent_id]
+
+    def subtree(self, agent_id: str) -> list[Agent]:
+        out, stack = [], [agent_id]
+        while stack:
+            for r in self.reports(stack.pop()):
+                out.append(r)
+                stack.append(r.id)
+        return out
+
+    def depth(self, a: Agent) -> int:
+        d, cur, seen = 0, a, set()
+        while cur.parent_id and cur.parent_id not in seen:
+            seen.add(cur.parent_id)
+            cur = self.agents[cur.parent_id]
+            d += 1
+        return d
+
+    def subtree_height(self, agent_id: str) -> int:
+        kids = self.reports(agent_id)
+        return 0 if not kids else 1 + max(self.subtree_height(k.id) for k in kids)
+
+    def is_above(self, boss_id: str, agent_id: str) -> bool:
+        cur = self.agents.get(agent_id)
+        seen = set()
+        while cur and cur.parent_id and cur.parent_id not in seen:
+            if cur.parent_id == boss_id:
+                return True
+            seen.add(cur.parent_id)
+            cur = self.agents.get(cur.parent_id)
+        return False
+
+    def _authorize(self, by: str, target_id: str, direct: bool = False) -> None:
+        if by in ("human", "system"):
+            return
+        t = self.agents.get(target_id)
+        if direct:
+            if not t or t.parent_id != by:
+                raise OrgError(f"{self.name_of(target_id)} is not your direct report.")
+        elif not self.is_above(by, target_id):
+            raise OrgError(f"{self.name_of(target_id)} is not in your organization.")
+
+    def has_open_work(self, a: Agent) -> bool:
+        return any(t.open and (t.assignee_id == a.id or t.assigned_by == a.id) for t in self.tasks.values())
+
+    def subtree_tokens(self, agent_id: str) -> int:
+        a = self.agents[agent_id]
+        return a.tokens_in + a.tokens_out + sum(x.tokens_in + x.tokens_out for x in self.all_descendants(agent_id))
+
+    def all_descendants(self, agent_id: str) -> list[Agent]:
+        """Includes fired people, for cost accounting."""
+        out, stack = [], [agent_id]
+        while stack:
+            cur = stack.pop()
+            for x in self.agents.values():
+                if x.parent_id == cur:
+                    out.append(x)
+                    stack.append(x.id)
+        return out
+
+    def render_subtree(self, agent_id: str, indent: int = 0) -> str:
+        kids = self.reports(agent_id)
+        if not kids and indent == 0:
+            return "(no one yet)"
+        lines = []
+        now = time.time()
+        for k in sorted(kids, key=lambda x: x.hired_ts):
+            t = self.tasks.get(k.current_task_id or "") if k.kind == "worker" else None
+            open_assign = [x for x in self.tasks.values() if x.assignee_id == k.id and x.open]
+            bits = [f"{'  ' * indent}- {k.name} ({k.id}) {k.title} [{k.kind}, {k.tier}] status={k.status}"]
+            if k.stuck:
+                bits.append(f"STUCK: {k.stuck_reason}")
+            if t:
+                bits.append(f"on {t.id} \"{t.title}\" for {int(now - t.updated_ts)}s")
+            elif open_assign:
+                bits.append("assignments: " + ", ".join(f"{x.id} \"{x.title}\"" for x in open_assign[:3]))
+            if k.queue:
+                bits.append(f"queued: {len(k.queue)}")
+            bits.append(f"done {k.tasks_done}/failed {k.tasks_failed}, stuck {k.times_stuck}x, {(k.tokens_in + k.tokens_out) // 1000}k tok")
+            lines.append(" | ".join(bits))
+            if k.kind == "leader":
+                sub = self.render_subtree(k.id, indent + 1)
+                if sub:
+                    lines.append(sub)
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------ emit / log / usage
+    def emit_agent(self, a: Agent) -> None:
+        self.bus.emit("agent", a.to_dict())
+        self._dirty = True
+
+    def emit_task(self, t: Task) -> None:
+        self.bus.emit("task", t.to_dict())
+        self._dirty = True
+
+    def log(self, a: Agent, kind: str, text: str) -> None:
+        e = LogEntry(time.time(), kind, text[:4000])
+        a.log.append(e)
+        self.bus.emit("log", {"agent_id": a.id, **e.to_dict()})
+
+    def touch(self, a: Agent) -> None:
+        a.last_activity_ts = time.time()
+        if a.stuck and a.stuck_reason.startswith(("No activity", "Provider error")) and a.status != ERROR:
+            self.unflag_stuck(a)
+        self.emit_agent(a)
+
+    def add_usage(self, a: Agent, tin: int, tout: int, cost: float = 0.0, paid: bool = False) -> None:
+        a.tokens_in += tin
+        a.tokens_out += tout
+        a.cost_usd += cost
+        if paid:
+            today = time.strftime("%Y-%m-%d")
+            if self.claude_usage["day"] != today:
+                self.claude_usage = {"day": today, "tokens": 0, "cost_usd": 0.0}
+            self.claude_usage["tokens"] += tin + tout
+            self.claude_usage["cost_usd"] += cost
+            budget = int(self.cfg["limits"].get("claude_daily_token_budget") or 0)
+            if budget and self.claude_usage["tokens"] >= budget and not self.local_only:
+                self.set_local_only(True, reason=f"Daily Claude budget of {budget:,} tokens reached")
+            self.bus.emit("settings", self.settings())
+        # budgets: alert the first over-budget leader up the chain
+        cur = a
+        while cur:
+            if cur.kind == "leader" and cur.token_budget and not cur.budget_alerted:
+                used = self.subtree_tokens(cur.id)
+                if used > cur.token_budget:
+                    cur.budget_alerted = True
+                    msg = (f"BUDGET: {cur.name}'s organization has used {used:,} tokens, over its budget of "
+                           f"{cur.token_budget:,}. Hiring under {cur.name} is frozen.")
+                    self.notify(cur.id, {"kind": "alert", "text": msg + " Wrap up or simplify."})
+                    self._feed("alert", msg, from_id="system")
+            cur = self.agents.get(cur.parent_id) if cur.parent_id else None
+
+    def _over_budget(self, agent_id: str | None) -> Agent | None:
+        cur = self.agents.get(agent_id or "")
+        while cur:
+            if cur.token_budget and self.subtree_tokens(cur.id) > cur.token_budget:
+                return cur
+            cur = self.agents.get(cur.parent_id) if cur.parent_id else None
+        return None
+
+    def _feed(self, kind: str, text: str, from_id: str = "human", directive_id: str | None = None,
+              question_id: str | None = None) -> FeedItem:
+        f = FeedItem(new_id("fd"), kind, text, from_id, directive_id, question_id)
+        self.feed.append(f)
+        self.bus.emit("feed", f.to_dict())
+        self._dirty = True
+        return f
+
+    def notify(self, target: str | None, ev: dict, wake: bool = True) -> None:
+        """Deliver an event to an agent (leaders: inbox; workers: next-step note) or to the human feed."""
+        ev = {"ts": time.time(), **ev}
+        if target in (None, "", "human", "system"):
+            kind = {"question": "question", "alert": "alert", "task_done": "report", "task_failed": "alert"}.get(ev["kind"], "system")
+            self._feed(kind, ev["text"], from_id=ev.get("from", "system"), question_id=ev.get("ref") if kind == "question" else None)
+            return
+        a = self.agents.get(target)
+        hops = 0
+        while a and not a.alive and hops < 10:  # route to whoever took over
+            a = self.agents.get(a.replaced_by or a.parent_id or "")
+            hops += 1
+        if not a or not a.alive:
+            self._feed("system", ev["text"], from_id="system")
+            return
+        rt = self.runtimes.get(a.id)
+        if a.kind == "worker":
+            if rt:
+                rt.pending_notes.append(ev["text"])
+            self.log(a, "note", ev["text"])
+            return
+        a.inbox.append(ev)
+        self.emit_agent(a)
+        if wake and rt:
+            rt.wake()
+
+    # ------------------------------------------------------------------ hiring
+    def _pick_name(self, preferred: str | None) -> str:
+        used = {a.name for a in self.agents.values()}
+        if preferred and preferred not in used:
+            return preferred[:24]
+        pool = [n for n in NAMES if n not in used]
+        if pool:
+            return random.choice(pool)
+        return f"{random.choice(NAMES)} {len(self.agents) + 1}"
+
+    def hire(self, *, kind: str, tier: str | None, title: str, specialty: str, parent_id: str | None, by: str,
+             name: str | None = None, replaces: str | None = None, enforce: bool = True, role_tag: str = "") -> Agent:
+        h = self.cfg["hiring"]
+        if kind not in ("leader", "worker"):
+            raise OrgError("kind must be 'leader' or 'worker'")
+        if not tier:
+            tier = (h["leader_tiers"][0] if parent_id else h["top_tier"]) if kind == "leader" else h["worker_tiers"][0]
+        if tier not in self.cfg["tiers"]:
+            raise OrgError(f"Unknown tier '{tier}'. Options: {', '.join(self.cfg['tiers'])}")
+        tcfg = self.cfg["tiers"][tier]
+        if kind == "leader" and tcfg.get("real_provider", tcfg["provider"]) in WORKER_ONLY:
+            raise OrgError(f"Tier '{tier}' (Claude Code) can only be used for workers.")
+        from .config import tier_available
+        if not tier_available(self.cfg, tier):
+            raise OrgError(f"Tier '{tier}' needs the '{tcfg.get('agent')}' CLI, which isn't installed on this machine.")
+        agent_initiated = by not in ("human", "system")
+        parent = self.live(parent_id) if parent_id else None
+        if parent and parent.kind != "leader":
+            raise OrgError(f"{parent.name} is a worker and can't have reports (promote them first).")
+        if agent_initiated and enforce:
+            allowed = (h["leader_tiers"] + [h["top_tier"]]) if kind == "leader" else h["worker_tiers"]
+            if tier not in allowed:
+                raise OrgError(f"Tier '{tier}' isn't allowed for a {kind}. Options: {', '.join(allowed)}")
+            d = self.depth(parent) + 1 if parent else 0
+            if d >= h["max_depth"]:
+                raise OrgError(f"Max org depth {h['max_depth']} reached; hire workers or restructure.")
+            if kind == "leader" and d + 1 >= h["max_depth"]:
+                raise OrgError("A leader at that depth couldn't hire anyone. Hire a worker instead.")
+            if parent and len(self.reports(parent.id)) >= h["max_reports"]:
+                raise OrgError(f"{parent.name} already has {h['max_reports']} direct reports. Use insert_layer, or fire someone.")
+            over = self._over_budget(parent_id)
+            if over:
+                raise OrgError(f"Hiring frozen: {over.name}'s organization is over its token budget.")
+        a = Agent(id=new_id("ag"), name=self._pick_name(name), kind=kind, title=title[:60], tier=tier,
+                  provider=tcfg["provider"], model=str(tcfg.get("model", "")), specialty=specialty,
+                  parent_id=parent_id, hired_by=by, replaces=replaces, role_tag=role_tag)
+        self.agents[a.id] = a
+        self.log(a, "system", f"Hired by {self.name_of(by)} as {a.title} ({kind}, tier {tier}, {a.provider}:{a.model}). "
+                              f"{('Charter: ' if kind == 'leader' else 'Specialty: ') + specialty}")
+        self._spawn(a)
+        self.runtimes[a.id].effective_tier()
+        self.emit_agent(a)
+        self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier})"
+                         + (f" under {parent.name}" if parent else " at the top level") + ".", from_id=by)
+        return a
+
+    # ------------------------------------------------------------------ tasks
+    def assign(self, *, by: str, assignee_id: str, title: str, instructions: str,
+               parent_task_id: str | None = None, directive_id: str | None = None) -> Task:
+        assignee = self.live(assignee_id)
+        self._authorize(by, assignee.id, direct=True)
+        if by not in ("human", "system"):
+            mine = [t for t in self.tasks.values() if t.assignee_id == by and t.open]
+            if parent_task_id is None and len(mine) == 1:
+                parent_task_id = mine[0].id
+            if parent_task_id and parent_task_id not in self.tasks:
+                raise OrgError(f"No task {parent_task_id}")
+        if parent_task_id and not directive_id:
+            directive_id = self.tasks[parent_task_id].directive_id
+        if not directive_id and by not in ("human", "system"):
+            ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
+            if len(ds) == 1:
+                directive_id = ds[0].id
+        t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
+                 directive_id=directive_id)
+        self.tasks[t.id] = t
+        if by not in ("human", "system"):
+            self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
+        self._deliver(t, assignee)
+        return t
+
+    def _deliver(self, t: Task, a: Agent) -> None:
+        t.assignee_id = a.id
+        t.attempts.append(a.id)
+        t.updated_ts = time.time()
+        if a.kind == "worker":
+            t.status = "queued"
+            a.queue.append(t.id)
+            self.log(a, "system", f"New task {t.id} \"{t.title}\" from {self.name_of(t.assigned_by)}")
+            rt = self.runtimes.get(a.id)
+            if rt:
+                rt.wake()
+        else:
+            t.status = "in_progress"
+            text = f"New assignment {t.id} \"{t.title}\" from {self.name_of(t.assigned_by)}:\n{t.instructions}"
+            if t.handoff_notes:
+                text += f"\n\nHandoff notes:\n{t.handoff_notes}"
+            self.notify(a.id, {"kind": "assignment", "ref": t.id, "text": text})
+        self.emit_task(t)
+        self.emit_agent(a)
+
+    def start_task(self, t: Task, a: Agent) -> None:
+        t.status = "in_progress"
+        t.updated_ts = time.time()
+        a.current_task_id = t.id
+        a.progress = 0
+        self.log(a, "system", f"Started {t.id} \"{t.title}\"")
+        self.emit_task(t)
+        self.emit_agent(a)
+
+    def complete(self, task_id: str, *, by: str, result: str, ok: bool) -> Task:
+        t = self.tasks.get(task_id)
+        if not t:
+            raise OrgError(f"No task {task_id}")
+        if not t.open:
+            raise OrgError(f"Task {task_id} is already {t.status}.")
+        if by not in ("human", "system") and t.assignee_id != by:
+            raise OrgError(f"Task {task_id} isn't assigned to you.")
+        t.status = "done" if ok else "failed"
+        t.result = result
+        t.updated_ts = time.time()
+        a = self.agents.get(t.assignee_id or "")
+        if a:
+            if a.current_task_id == t.id:
+                a.current_task_id = None
+            if t.id in a.queue:
+                a.queue.remove(t.id)
+            a.task_history.append(t.id)
+            if ok:
+                a.tasks_done += 1
+            else:
+                a.tasks_failed += 1
+            self.log(a, "system", f"{'Completed' if ok else 'FAILED'} {t.id} \"{t.title}\"")
+            self.emit_agent(a)
+        self.emit_task(t)
+        who = a.name if a else "Someone"
+        if a and a.parent_id:
+            self._count_for_review(a.parent_id)
+        self.notify(t.assigned_by, {
+            "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
+            "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}"})
+        return t
+
+    def cancel_task(self, task_id: str, *, by: str, reason: str) -> None:
+        t = self.tasks.get(task_id)
+        if not t:
+            raise OrgError(f"No task {task_id}")
+        if not t.open:
+            raise OrgError(f"Task {task_id} is already {t.status}.")
+        if by not in ("human", "system") and t.assigned_by != by and not (t.assignee_id and self.is_above(by, t.assignee_id)):
+            raise OrgError("You can only cancel tasks you assigned.")
+        t.status = "cancelled"
+        t.result = f"Cancelled by {self.name_of(by)}: {reason}"
+        t.updated_ts = time.time()
+        self.emit_task(t)
+        a = self.agents.get(t.assignee_id or "")
+        if a and a.alive:
+            if t.id in a.queue:
+                a.queue.remove(t.id)
+            if a.kind == "worker":
+                rt = self.runtimes.get(a.id)
+                if rt and a.current_task_id == t.id:
+                    a.current_task_id = None
+                    rt.abort_task(t.id)
+            else:
+                self.notify(a.id, {"kind": "message", "text": f"Your assignment {t.id} \"{t.title}\" was cancelled: {reason}"},
+                            wake=False)
+            self.emit_agent(a)
+        for sub in [s for s in self.tasks.values() if s.parent_task_id == t.id and s.open]:
+            self.cancel_task(sub.id, by="system", reason=f"Parent task {t.id} cancelled")
+
+    def reassign(self, task_id: str, assignee_id: str, *, by: str) -> Task:
+        t = self.tasks.get(task_id)
+        if not t:
+            raise OrgError(f"No task {task_id}")
+        if t.status in ("done", "cancelled"):
+            raise OrgError(f"Task {task_id} is {t.status}; assign a new task instead.")
+        if by not in ("human", "system") and t.assigned_by != by:
+            raise OrgError("You can only reassign tasks you assigned.")
+        new = self.live(assignee_id)
+        if by not in ("human", "system"):
+            self._authorize(by, new.id, direct=True)
+        old = self.agents.get(t.assignee_id or "")
+        if old and old.id == new.id and t.open:
+            raise OrgError(f"{new.name} already has this task.")
+        if old:
+            t.handoff_notes = self._handoff(old, reason="task reassigned") + ("\n\n" + t.handoff_notes if t.handoff_notes else "")
+            if t.result and t.status == "failed":
+                t.handoff_notes += f"\n\nPrevious attempt failed with: {t.result[:1500]}"
+            if old.alive:
+                if t.id in old.queue:
+                    old.queue.remove(t.id)
+                if old.kind == "worker" and old.current_task_id == t.id:
+                    old.current_task_id = None
+                    rt = self.runtimes.get(old.id)
+                    if rt:
+                        rt.abort_task(t.id)
+                elif old.kind == "leader" and t.open:
+                    self.notify(old.id, {"kind": "message", "text": f"Assignment {t.id} \"{t.title}\" was moved to {new.name}."}, wake=False)
+                self.emit_agent(old)
+        t.result = ""
+        self._deliver(t, new)
+        return t
+
+    # ------------------------------------------------------------------ firing & restructuring
+    def _handoff(self, a: Agent, reason: str = "") -> str:
+        lines = [f"From {a.name} ({a.title}, tier {a.tier}){' - ' + reason if reason else ''}. Their last actions:"]
+        for e in list(a.log)[-25:]:
+            if e.kind in ("tool", "thought", "note", "error"):
+                lines.append(f"- [{e.kind}] {e.text[:240]}")
+        if a.kind == "leader" and a.notebook:
+            lines.append("Their notebook:\n" + a.notebook[:3000])
+        return "\n".join(lines)
+
+    def fire(self, agent_id: str, *, by: str, reason: str, replace: bool = False,
+             new_tier: str | None = None) -> tuple[Agent, Agent | None]:
+        a = self.live(agent_id)
+        if by == a.id:
+            raise OrgError("You can't fire yourself.")
+        self._authorize(by, a.id)
+        rt = self.runtimes.pop(a.id, None)
+        if rt:
+            rt.stop()
+        a.status = FIRED
+        a.fired_ts = time.time()
+        a.fire_reason = reason
+        a.fired_by = by
+        a.stuck = False
+        unread = [e for e in a.inbox if e.get("kind") != "assignment"]   # assignments are re-delivered with the tasks
+        a.inbox.clear()
+        handoff = self._handoff(a, reason=f"fired: {reason}")
+        own_work = [t for t in self.tasks.values() if t.assignee_id == a.id and t.open]
+        a.queue = []
+        a.current_task_id = None
+        self.log(a, "system", f"FIRED by {self.name_of(by)}: {reason}")
+        for q in self.questions.values():
+            if q.from_id == a.id and q.status == "open":
+                q.status = "cancelled"
+                if q.future and not q.future.done():
+                    q.future.cancel()
+                self.bus.emit("question", q.to_dict())
+
+        repl = None
+        if replace:
+            repl = self.hire(kind=a.kind, tier=new_tier or a.tier, title=a.title, specialty=a.specialty,
+                             parent_id=a.parent_id, by=by, replaces=a.id, enforce=False, role_tag=a.role_tag)
+            repl.notebook = a.notebook
+            repl.guidance = a.guidance
+            repl.token_budget = a.token_budget
+            a.replaced_by = repl.id
+        heir = repl.id if repl else a.parent_id   # None means the top level
+
+        for d in self.directives.values():
+            if d.to_id == a.id and d.status == "open":
+                if heir:
+                    d.to_id = heir
+                elif a.role_tag != "comms" and self.top_leaders():
+                    d.to_id = sorted(self.top_leaders(), key=lambda x: x.hired_ts)[0].id
+                self.bus.emit("directive", d.to_dict())
+        team = self.reports(a.id)
+        for sub in team:
+            sub.parent_id = heir
+            self.log(sub, "system", f"Now reporting to {self.name_of(heir)} ({a.name} was fired).")
+            self.emit_agent(sub)
+        for t in self.tasks.values():
+            if t.assigned_by == a.id and t.open:
+                t.assigned_by = heir or "human"
+                self.emit_task(t)
+        for q in self.questions.values():
+            if q.to_id == a.id and q.status == "open":
+                q.to_id = heir or "human"
+                self.notify(q.to_id, {"kind": "question", "ref": q.id, "text": f"Question {q.id} from {self.name_of(q.from_id)}: {q.text}"},
+                            wake=False)
+                self.bus.emit("question", q.to_dict())
+        if heir and heir in self.agents and self.agents[heir].kind == "leader":
+            for ev in unread:
+                self.notify(heir, ev)
+        for t in own_work:
+            t.handoff_notes = handoff
+            if repl:
+                self._deliver(t, repl)
+            else:
+                t.status = "pending"
+                t.assignee_id = None
+                t.updated_ts = time.time()
+                self.emit_task(t)
+        self.emit_agent(a)
+
+        msg = f"{a.name} ({a.title}) was fired by {self.name_of(by)}: {reason}."
+        if repl:
+            msg += f" Replacement: {repl.name} (id={repl.id}, tier {repl.tier}) took over their work"
+            msg += f" and team of {len(team)}." if team else "."
+            if a.kind == "leader":
+                self.notify(repl.id, {"kind": "system", "text":
+                    f"You were hired to replace {a.name}, who was fired for: {reason}. You inherit their notebook, team and "
+                    f"open work. Review the briefing, check on your team, and get things moving."})
+        else:
+            if own_work:
+                msg += f" Their open tasks are now UNASSIGNED: {', '.join(t.id for t in own_work)}. Use reassign_task."
+            if team:
+                msg += f" Their {len(team)} report(s) now report to {self.name_of(heir)}."
+        if a.parent_id and a.parent_id != by:
+            self.notify(a.parent_id, {"kind": "alert", "ref": a.id, "text": msg})
+        elif a.parent_id is None or by == "human":
+            pass
+        if (not repl) and own_work and a.parent_id == by:
+            # the firer gets the unassigned work back; it'll see it in its next briefing
+            pass
+        self._feed("hr", msg, from_id=by)
+        return a, repl
+
+    def insert_layer(self, over: list[str], *, title: str, specialty: str, tier: str | None, by: str,
+                     name: str | None = None) -> Agent:
+        if not over:
+            raise OrgError("Name at least one person to put under the new leader.")
+        people = [self.live(i) for i in over]
+        parents = {p.parent_id for p in people}
+        if len(parents) != 1:
+            raise OrgError("Everyone in 'over' must currently share the same boss.")
+        parent_id = parents.pop()
+        if by not in ("human", "system") and parent_id != by:
+            raise OrgError("You can only insert a layer over your own direct reports.")
+        if by not in ("human", "system"):
+            base_depth = self.depth(self.agents[parent_id]) + 1 if parent_id else 0
+            deepest = max(self.subtree_height(p.id) for p in people) + 1
+            if base_depth + deepest + 1 > self.cfg["hiring"]["max_depth"]:
+                raise OrgError("That would exceed the max org depth.")
+        tier = tier or (self.cfg["hiring"]["leader_tiers"][0] if parent_id else self.cfg["hiring"]["top_tier"])
+        new = self.hire(kind="leader", tier=tier, title=title, specialty=specialty, parent_id=parent_id, by=by,
+                        name=name, enforce=False)
+        for p in people:
+            p.parent_id = new.id
+            self.log(p, "system", f"Now reporting to {new.name} ({new.title}).")
+            self.emit_agent(p)
+        moved = [t for t in self.tasks.values() if t.open and t.assignee_id in over and t.assigned_by == parent_id]
+        if moved and parent_id:
+            umbrella = Task(new_id("tk"), f"Oversee: {title}", f"Oversee your team's open work and report up when it's all delivered:\n"
+                            + "\n".join(f"- {t.id} \"{t.title}\" ({self.name_of(t.assignee_id)})" for t in moved),
+                            assigned_by=parent_id, directive_id=moved[0].directive_id)
+            self.tasks[umbrella.id] = umbrella
+            for t in moved:
+                t.assigned_by = new.id
+                t.parent_task_id = umbrella.id
+                self.emit_task(t)
+            self._deliver(umbrella, new)
+        else:
+            self.notify(new.id, {"kind": "system", "text":
+                f"You've been installed as {title}, leading: {', '.join(p.name + ' (' + p.title + ')' for p in people)}. "
+                f"Charter: {specialty}. Get to know your team (team_status) and set direction."})
+        if parent_id and by != parent_id:
+            self.notify(parent_id, {"kind": "system", "text":
+                f"{self.name_of(by)} restructured: {new.name} ({title}) now leads {', '.join(p.name for p in people)}, "
+                f"reporting to you."}, wake=False)
+        self._feed("hr", f"{self.name_of(by)} inserted {new.name} ({title}) over {', '.join(p.name for p in people)}.", from_id=by)
+        return new
+
+    def move(self, agent_id: str, new_parent_id: str | None, *, by: str) -> None:
+        a = self.live(agent_id)
+        newp = self.live(new_parent_id) if new_parent_id else None
+        if newp and newp.kind != "leader":
+            raise OrgError(f"{newp.name} is a worker; promote them first.")
+        if newp and (newp.id == a.id or self.is_above(a.id, newp.id)):
+            raise OrgError("Can't move someone under their own team.")
+        if by not in ("human", "system"):
+            if newp is None:
+                raise OrgError("Only the boss can create top-level positions.")
+            self._authorize(by, a.id)
+            if newp.id != by:
+                self._authorize(by, newp.id)
+            if self.depth(newp) + 1 + self.subtree_height(a.id) >= self.cfg["hiring"]["max_depth"]:
+                raise OrgError("That would exceed the max org depth.")
+        old = a.parent_id
+        a.parent_id = newp.id if newp else None
+        self.log(a, "system", f"Moved to report to {self.name_of(a.parent_id)}.")
+        self.emit_agent(a)
+        if newp and newp.id != by:
+            self.notify(newp.id, {"kind": "system", "text": f"{a.name} ({a.title}) has been moved onto your team by {self.name_of(by)}."})
+        if old and old != by and old in self.agents and self.agents[old].alive:
+            self.notify(old, {"kind": "system", "text": f"{a.name} was moved off your team to {self.name_of(a.parent_id)}."}, wake=False)
+        self._feed("hr", f"{self.name_of(by)} moved {a.name} under {self.name_of(a.parent_id) if newp else 'the top level'}.", from_id=by)
+
+    def promote(self, agent_id: str, *, by: str, title: str, tier: str | None = None) -> Agent:
+        a = self.live(agent_id)
+        if a.kind != "worker":
+            raise OrgError(f"{a.name} is already a leader.")
+        self._authorize(by, a.id)
+        if any(t.open and t.assignee_id == a.id for t in self.tasks.values()):
+            raise OrgError(f"{a.name} has open tasks; wait until they're idle.")
+        tier = tier or self.cfg["hiring"]["leader_tiers"][0]
+        tc = self.cfg["tiers"].get(tier, {})
+        if tc.get("real_provider", tc.get("provider")) in WORKER_ONLY:
+            raise OrgError("Leaders can't use a Claude Code tier.")
+        rt = self.runtimes.pop(a.id, None)
+        if rt:
+            rt.stop()
+        a.kind, a.title, a.tier = "leader", title, tier
+        a.provider = self.cfg["tiers"][tier]["provider"]
+        a.model = str(self.cfg["tiers"][tier].get("model", ""))
+        a.status = IDLE
+        self.log(a, "system", f"Promoted by {self.name_of(by)} to {title} (tier {tier}).")
+        self._spawn(a)
+        self.emit_agent(a)
+        self._feed("hr", f"{self.name_of(by)} promoted {a.name} to {title}.", from_id=by)
+        return a
+
+    def set_budget(self, agent_id: str, tokens: int | None) -> None:
+        a = self.live(agent_id)
+        a.token_budget = tokens or None
+        a.budget_alerted = False
+        self.emit_agent(a)
+
+    def _check_claude_access(self) -> None:
+        """No API key but Claude API tiers configured: warn, and run locally instead of failing every call."""
+        if self.cfg.get("mock_mode"):
+            return
+        from .config import real_provider
+        from .providers import anthropic as anth
+        anth.configure(self.cfg)
+        uses_api = any(real_provider(t) == "anthropic" for t in self.cfg["tiers"].values())
+        if uses_api and not anth.has_key():
+            env = self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
+            self.claude_key_missing = True
+            if not self.local_only:
+                self.set_local_only(True, reason=f"no Claude API key found in {env}")
+            self._feed("alert", f"No Claude API key ({env}) found. Claude API tiers run on local fallbacks until you set it "
+                                f"and restart. Claude Code workers still use your logged-in `claude` subscription.",
+                       from_id="system")
+
+    # ------------------------------------------------------------------ settings: brain mode, Claude budget
+    @property
+    def local_only(self) -> bool:
+        return self.brain_mode == "local"
+
+    def effective_for(self, tier: str) -> str:
+        """Which tier actually runs, given the brain mode."""
+        from .config import resolve_cloud, resolve_local
+        if self.brain_mode == "local":
+            return resolve_local(self.cfg, tier) or tier
+        if self.brain_mode == "cloud":
+            return resolve_cloud(self.cfg, tier) or tier
+        return tier
+
+    def set_brain_mode(self, mode: str, reason: str = "Set by the boss") -> None:
+        if mode not in ("auto", "local", "cloud"):
+            raise OrgError("brain_mode must be auto, local or cloud")
+        if mode == "cloud" and getattr(self, "claude_key_missing", False):
+            raise OrgError("Cloud mode needs a Claude API key. Add one in Setup first.")
+        if self.brain_mode == mode:
+            return
+        self.brain_mode = mode
+        for rt in self.runtimes.values():
+            rt.effective_tier()
+        msg = {"local": f"LOCAL mode ({reason}): paid Claude tiers now run on their local fallbacks.",
+               "cloud": f"CLOUD mode ({reason}): everything runs on Claude for speed; local tiers are upgraded.",
+               "auto": f"AUTO mode ({reason}): each person runs on their own tier; leadership picks local when it's good enough."}[mode]
+        self._feed("alert" if mode == "local" and "budget" in reason.lower() else "system", msg, from_id="system")
+        for top in self.top_leaders():
+            self.notify(top.id, {"kind": "system", "text": msg}, wake=False)
+        self.bus.emit("settings", self.settings())
+        self._dirty = True
+
+    def settings(self) -> dict:
+        return {"brain_mode": self.brain_mode, "local_only": self.local_only, "claude_usage": dict(self.claude_usage),
+                "claude_key_missing": getattr(self, "claude_key_missing", False),
+                "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
+                "detected_agents": self.cfg.get("detected_agents", {})}
+
+    def set_local_only(self, on: bool, reason: str = "Set by the boss") -> None:
+        if on:
+            self.set_brain_mode("local", reason)
+        elif self.brain_mode == "local":
+            self.set_brain_mode("auto", reason)
+
+    def set_claude_budget(self, tokens: int) -> None:
+        self.cfg["limits"]["claude_daily_token_budget"] = max(0, int(tokens or 0))
+        self.bus.emit("settings", self.settings())
+        self._dirty = True
+
+    # ------------------------------------------------------------------ control
+    def pause(self, agent_id: str) -> None:
+        a = self.live(agent_id)
+        rt = self.runtimes.get(a.id)
+        if rt and not rt.paused:
+            rt.pause()
+            self.log(a, "system", "Paused by the boss.")
+
+    def resume(self, agent_id: str) -> None:
+        a = self.live(agent_id)
+        rt = self.runtimes.get(a.id)
+        if not rt:
+            return
+        if rt.paused:
+            rt.resume()
+            self.log(a, "system", "Resumed by the boss.")
+        else:
+            # also acts as "retry" for an agent in error state
+            if a.status == ERROR:
+                rt.set_status(IDLE, "Retrying")
+                self.unflag_stuck(a)
+            rt.wake()
+
+    def message(self, by: str, to_id: str, text: str) -> None:
+        a = self.live(to_id)
+        if by not in ("human", "system"):
+            self._authorize(by, a.id)
+        sender = "the boss (human owner)" if by == "human" else self.name_of(by)
+        self.notify(a.id, {"kind": "message", "from": by, "text": f"Message from {sender}: {text}"})
+
+    def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None) -> Directive:
+        comms = self.comms_agent()
+        if to_id:
+            target = self.live(to_id)
+        elif by == "human" and comms:
+            target = comms
+        else:
+            tops = sorted(self.top_leaders(), key=lambda x: x.hired_ts)
+            if not tops:
+                raise OrgError("There's no top-level leader to receive directives. Hire one.")
+            target = tops[0]
+        if target.kind != "leader":
+            raise OrgError("Directives go to leaders. Use a message for a worker.")
+        d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id)
+        self.directives[d.id] = d
+        self.bus.emit("directive", d.to_dict())
+        if by == "human":
+            self._feed("directive", text, from_id="human", directive_id=d.id)
+        else:
+            self._feed("brief", f"Brief for {target.name} ({target.title}):\n{text}", from_id=by, directive_id=d.id)
+        if target.role_tag == "comms":
+            msg = f"New message from the boss (directive {d.id}). Interpret it, then brief the organization:\n{text}"
+        elif by != "human":
+            msg = (f"Directive {d.id}: a brief from {self.name_of(by)} on the boss's behalf. When it's delivered, call "
+                   f"report_to_boss with close_directive=true.\n{text}")
+        else:
+            prefix = "" if target.parent_id is None else "DIRECT ORDER from the boss (bypassing your chain of command). Report back with report_to_boss. "
+            msg = f"{prefix}Directive {d.id} from the boss:\n{text}"
+        self.notify(target.id, {"kind": "directive", "ref": d.id, "text": msg})
+        if target.parent_id and by == "human":
+            top = target
+            while top.parent_id:
+                top = self.agents[top.parent_id]
+            if top.alive and top.id != target.id:
+                self.notify(top.id, {"kind": "fyi", "text": f"FYI: the boss gave {target.name} ({target.title}) a direct order: {text[:400]}"}, wake=False)
+        return d
+
+    def forward_directive(self, by: str, brief: str, origin_id: str | None = None, to_id: str | None = None) -> Directive:
+        a = self.live(by)
+        if not origin_id:
+            mine = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
+            if len(mine) == 1:
+                origin_id = mine[0].id
+        if origin_id and origin_id not in self.directives:
+            raise OrgError(f"No directive {origin_id}")
+        d = self.directive(brief, to_id=to_id, by=a.id, origin_id=origin_id)
+        self.log(a, "system", f"Forwarded brief {d.id} to {self.name_of(d.to_id)}")
+        return d
+
+    # ------------------------------------------------------------------ questions & reports
+    def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False) -> Question:
+        a = self.live(from_id)
+        comms = self.comms_agent()
+        to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
+        q = Question(new_id("q"), from_id, to, text)
+        if blocking:
+            q.future = asyncio.get_running_loop().create_future()
+        self.questions[q.id] = q
+        self.bus.emit("question", q.to_dict())
+        self._dirty = True
+        self.log(a, "note", f"Asked {self.name_of(to)}: {text}")
+        self.notify(to, {"kind": "question", "ref": q.id, "from": from_id,
+                         "text": f"Question {q.id} from {a.name} ({a.title}): {text}"})
+        return q
+
+    def answer(self, qid: str, *, by: str, answer: str) -> Question:
+        q = self.questions.get(qid)
+        if not q:
+            raise OrgError(f"No question {qid}")
+        if q.status != "open":
+            raise OrgError(f"Question {qid} is {q.status}.")
+        if by != "human" and q.to_id != by:
+            raise OrgError("That question wasn't asked to you.")
+        q.status, q.answer, q.answered_by = "answered", answer, by
+        self.bus.emit("question", q.to_dict())
+        self._dirty = True
+        if q.future and not q.future.done():
+            q.future.set_result(answer)
+        else:
+            self.notify(q.from_id, {"kind": "answer", "ref": q.id,
+                                    "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}"})
+        if by != "human" and by in self.agents:
+            self.log(self.agents[by], "system", f"Answered {qid}")
+        return q
+
+    def expire_question(self, qid: str) -> None:
+        q = self.questions.get(qid)
+        if q and q.status == "open":
+            q.status = "expired"
+            self.bus.emit("question", q.to_dict())
+
+    def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
+                       needs_reply: bool = False) -> None:
+        a = self.live(by)
+        if directive_id and directive_id not in self.directives:
+            raise OrgError(f"No directive {directive_id}")
+        if not directive_id:
+            ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
+            if len(ds) == 1:
+                directive_id = ds[0].id
+        d = self.directives.get(directive_id or "")
+        comms = self.comms_agent()
+        if d and d.origin_id and comms and comms.id != by:
+            # The boss's Chief of Staff owns the conversation with the boss: report to them instead.
+            if needs_reply:
+                self.ask(by, text, to_id=comms.id)
+            else:
+                self.notify(comms.id, {"kind": "report", "ref": d.id, "from": by, "text":
+                    f"{'FINAL report' if close else 'Progress report'} from {a.name} ({a.title}) on brief {d.id} "
+                    f"(the boss's directive {d.origin_id}):\n{text}"})
+            if close:
+                self._close_directive(d)
+                self._retro(a, d)
+            self.log(a, "system", f"Reported on {d.id} to {comms.name}.")
+            return
+        qid = None
+        if needs_reply:
+            q = Question(new_id("q"), by, "human", text)
+            self.questions[q.id] = q
+            self.bus.emit("question", q.to_dict())
+            qid = q.id
+        self._feed("question" if needs_reply else "report", text, from_id=by, directive_id=directive_id, question_id=qid)
+        if close and d:
+            self._close_directive(d)
+            if a.role_tag != "comms":
+                self._retro(a, d)
+        self.log(a, "system", f"Reported to the boss{' (directive ' + d.id + ' closed)' if close and d else ''}.")
+
+    def _close_directive(self, d: Directive) -> None:
+        if d.status != "closed":
+            d.status, d.closed_ts = "closed", time.time()
+            self.bus.emit("directive", d.to_dict())
+            self._dirty = True
+
+    # ------------------------------------------------------------------ self-improvement
+    def _retro(self, a: Agent, d: Directive) -> None:
+        if not self.cfg.get("improvement", {}).get("retrospectives"):
+            return
+        tasks = [t for t in self.tasks.values() if t.directive_id == d.id]
+        failed = [t for t in tasks if t.status == "failed"]
+        fired = {x for t in tasks for x in t.attempts[:-1]}
+        self.notify(a.id, {"kind": "retro", "ref": d.id, "text":
+            f"Retrospective for {d.id} (\"{d.text[:120]}\"): {len(tasks)} tasks, {len(failed)} failed, "
+            f"{len(fired)} reassignment(s). Briefly: record 1-3 concrete lessons (record_lesson), coach or re-tier people "
+            f"whose work fell short (coach / set_tier), and restructure if the org got in the way. Then end_turn."})
+
+    def _count_for_review(self, leader_id: str) -> None:
+        every = int(self.cfg.get("improvement", {}).get("review_every_tasks") or 0)
+        if not every or leader_id not in self.agents or not self.agents[leader_id].alive:
+            return
+        n = self._review_counts.get(leader_id, 0) + 1
+        if n >= every:
+            n = 0
+            self.notify(leader_id, {"kind": "review", "text": self.review_text(leader_id)})
+        self._review_counts[leader_id] = n
+
+    def review_text(self, leader_id: str) -> str:
+        from .config import PAID, real_provider
+        lines = ["PERFORMANCE REVIEW of your direct reports:"]
+        tips = []
+        for r in sorted(self.reports(leader_id), key=lambda x: x.hired_ts):
+            n = r.tasks_done + r.tasks_failed
+            rate = f"{round(100 * r.tasks_done / n)}%" if n else "n/a"
+            paid = real_provider(self.cfg["tiers"].get(r.tier, {})) in PAID
+            tok = (r.tokens_in + r.tokens_out) // max(1, n)
+            lines.append(f"- {r.name} ({r.id}) {r.title}, tier {r.tier} ({'paid' if paid else 'free'}): {r.tasks_done} done, "
+                         f"{r.tasks_failed} failed, success {rate}, stuck {r.times_stuck}x, ~{tok:,} tokens/task"
+                         + (", has coaching notes" if r.guidance else ""))
+            if n >= 2 and r.tasks_failed / n >= 0.5:
+                tips.append(f"{r.name} fails often: coach them, upgrade their tier, or replace them.")
+            elif paid and n >= 3 and r.tasks_failed == 0 and r.kind == "worker":
+                tips.append(f"{r.name} is reliable on a paid tier: try a cheaper/free tier (set_tier) to save Claude tokens.")
+            if r.times_stuck >= 2:
+                tips.append(f"{r.name} gets stuck repeatedly: simplify their tasks or move them to a stronger tier.")
+        if tips:
+            lines.append("Suggestions: " + " ".join(tips))
+        lines.append("Act on what matters (coach, set_tier, fire/replace, restructure, record_lesson), then end_turn.")
+        return "\n".join(lines)
+
+    def record_lesson(self, by: str, topic: str, text: str) -> dict:
+        lesson = {"id": new_id("ls"), "ts": time.time(), "author_id": by, "topic": topic.strip()[:60] or "general",
+                  "text": text.strip()[:600]}
+        self.lessons.append(lesson)
+        self.lessons = self.lessons[-500:]
+        if by in self.agents:
+            self.log(self.agents[by], "note", f"Lesson recorded ({lesson['topic']}): {lesson['text']}")
+        self.bus.emit("lesson", lesson)
+        self._write_playbook()
+        self._dirty = True
+        return lesson
+
+    def _write_playbook(self) -> None:
+        by_topic: dict[str, list[dict]] = {}
+        for l in self.lessons:
+            by_topic.setdefault(l["topic"], []).append(l)
+        out = ["# Company playbook", "", "Lessons the company has learned. Agents read the relevant ones before they work.", ""]
+        for topic in sorted(by_topic):
+            out.append(f"## {topic}")
+            out += [f"- {l['text']} _({self.name_of(l['author_id'])}, {time.strftime('%Y-%m-%d', time.localtime(l['ts']))})_"
+                    for l in by_topic[topic]]
+            out.append("")
+        try:
+            (self.root / "PLAYBOOK.md").write_text("\n".join(out))
+        except OSError:
+            pass
+
+    def relevant_lessons(self, query: str, n: int | None = None) -> list[dict]:
+        n = n or int(self.cfg.get("improvement", {}).get("max_lessons_in_prompt", 8))
+        if not self.lessons:
+            return []
+        words = {w for w in "".join(c.lower() if c.isalnum() else " " for c in query).split() if len(w) > 3}
+        def score(l):
+            lw = set("".join(c.lower() if c.isalnum() else " " for c in l["topic"] + " " + l["text"]).split())
+            return (len(words & lw), l["ts"])
+        return sorted(self.lessons, key=score, reverse=True)[:n]
+
+    def coach(self, by: str, agent_id: str, guidance: str) -> None:
+        a = self.live(agent_id)
+        self._authorize(by, a.id)
+        a.guidance = guidance.strip()[:2500]
+        self.log(a, "note", f"Coaching notes from {self.name_of(by)}: {a.guidance}")
+        rt = self.runtimes.get(a.id)
+        if a.kind == "worker" and rt:
+            rt.pending_notes.append(f"{self.name_of(by)} updated your coaching notes:\n{a.guidance}")
+        self.emit_agent(a)
+        self._feed("hr", f"{self.name_of(by)} coached {a.name}.", from_id=by)
+
+    def set_tier(self, by: str, agent_id: str, tier: str, reason: str = "") -> Agent:
+        from .config import tier_available
+        a = self.live(agent_id)
+        self._authorize(by, a.id)
+        if tier not in self.cfg["tiers"]:
+            raise OrgError(f"Unknown tier '{tier}'.")
+        h = self.cfg["hiring"]
+        allowed = (h["leader_tiers"] + [h["top_tier"]]) if a.kind == "leader" else h["worker_tiers"]
+        if by not in ("human", "system") and tier not in allowed:
+            raise OrgError(f"Tier '{tier}' isn't allowed for a {a.kind}. Options: {', '.join(allowed)}")
+        tc = self.cfg["tiers"][tier]
+        if a.kind == "leader" and tc.get("real_provider", tc["provider"]) in WORKER_ONLY:
+            raise OrgError("Leaders can't use a whole-agent tier.")
+        if not tier_available(self.cfg, tier):
+            raise OrgError(f"Tier '{tier}' isn't available on this machine.")
+        old = a.tier
+        a.tier, a.provider, a.model = tier, tc["provider"], str(tc.get("model", ""))
+        rt = self.runtimes.get(a.id)
+        if rt:
+            rt.effective_tier()
+        self.log(a, "system", f"Moved from tier {old} to {tier} by {self.name_of(by)}: {reason}")
+        self.emit_agent(a)
+        self._feed("hr", f"{self.name_of(by)} moved {a.name} from {old} to {tier}: {reason}", from_id=by)
+        return a
+
+    # ------------------------------------------------------------------ stuck detection
+    def flag_stuck(self, a: Agent, reason: str) -> None:
+        if not a.alive or a.stuck:
+            return
+        a.stuck, a.stuck_reason = True, reason
+        a.times_stuck += 1
+        self.log(a, "error", f"STUCK: {reason}")
+        self.emit_agent(a)
+        t = self.tasks.get(a.current_task_id or "")
+        text = (f"ALERT: {a.name} ({a.id}, {a.title}, tier {a.tier}) looks stuck: {reason}."
+                + (f" Current task: {t.id} \"{t.title}\"." if t else "")
+                + " Options: send_message with guidance, reassign_task, or fire with replace=true (maybe a stronger tier).")
+        self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text": text})
+        if self.cfg["limits"].get("auto_replace_stuck"):
+            asyncio.get_running_loop().call_soon(self._auto_replace, a.id, reason)
+
+    def _auto_replace(self, agent_id: str, reason: str) -> None:
+        a = self.agents.get(agent_id)
+        if a and a.alive and a.stuck:
+            try:
+                self.fire(a.id, by="system", reason=f"Auto-replaced: {reason}", replace=True)
+            except OrgError:
+                pass
+
+    def unflag_stuck(self, a: Agent) -> None:
+        if a.stuck:
+            a.stuck, a.stuck_reason = False, ""
+            self.log(a, "system", "No longer stuck.")
+            self.emit_agent(a)
+
+    async def _watchdog(self) -> None:
+        while True:
+            await asyncio.sleep(2)
+            default = float(self.cfg["limits"]["stuck_after_s"])
+            now = time.time()
+            for a in list(self.agents.values()):
+                tc = self.cfg["tiers"].get(a.effective_tier or a.tier, {})
+                limit = default if self.cfg.get("mock_mode") else float(tc.get("stuck_after_s", default))
+                if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
+                    self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
+
+    # ------------------------------------------------------------------ persistence
+    async def _saver(self) -> None:
+        while True:
+            await asyncio.sleep(3)
+            if self._dirty:
+                self._dirty = False
+                try:
+                    self.save_state()
+                except OSError:
+                    pass
+
+    def save_state(self) -> None:
+        data = {
+            "version": 1,
+            "agents": [{**a.to_dict(), "log": [e.to_dict() for e in list(a.log)[-150:]]} for a in self.agents.values()],
+            "tasks": [t.to_dict() for t in self.tasks.values()],
+            "questions": [q.to_dict() for q in self.questions.values()],
+            "directives": [d.to_dict() for d in self.directives.values()],
+            "feed": [f.to_dict() for f in self.feed],
+            "lessons": self.lessons,
+            "settings": {"brain_mode": self.brain_mode, "claude_usage": self.claude_usage,
+                         "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0)},
+        }
+        tmp = self.meta / "state.json.tmp"
+        tmp.write_text(json.dumps(data, default=str))
+        os.replace(tmp, self.meta / "state.json")
+
+    def load_state(self) -> bool:
+        path = self.meta / "state.json"
+        if not path.exists():
+            return False
+        data = json.loads(path.read_text())
+        for d in data.get("agents", []):
+            log = d.pop("log", [])
+            a = Agent(**d)
+            a.log = deque((LogEntry(**e) for e in log), maxlen=2000)
+            self.agents[a.id] = a
+        for d in data.get("tasks", []):
+            t = Task(**d)
+            self.tasks[t.id] = t
+        for d in data.get("questions", []):
+            q = Question(**d)
+            self.questions[q.id] = q
+        for d in data.get("directives", []):
+            self.directives[d["id"]] = Directive(**d)
+        for d in data.get("feed", []):
+            self.feed.append(FeedItem(**d))
+        self.lessons = data.get("lessons", [])
+        st = data.get("settings") or {}
+        if st:
+            saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")
+            self.brain_mode = "local" if self.cfg.get("local_only") else saved
+            self.claude_usage = st.get("claude_usage") or self.claude_usage
+            if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
+                self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
+        # Recover from the restart.
+        for q in self.questions.values():
+            if q.status == "open" and q.from_id in self.agents and self.agents[q.from_id].kind == "worker":
+                q.status = "expired"
+        for a in self.agents.values():
+            if not a.alive:
+                continue
+            a.stuck, a.stuck_reason = False, ""
+            if a.status != PAUSED:
+                a.status = IDLE
+            if a.kind == "worker":
+                if a.current_task_id and a.current_task_id in self.tasks:
+                    t = self.tasks[a.current_task_id]
+                    if t.open:
+                        t.status = "queued"
+                        t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
+                            "The system restarted mid-task. Check the workspace for your partial work and continue."
+                        a.queue.insert(0, t.id)
+                a.current_task_id = None
+                a.queue = [i for i in dict.fromkeys(a.queue) if i in self.tasks and self.tasks[i].open]
+                for i in a.queue:
+                    self.tasks[i].status = "queued"
+            elif self.has_open_work(a) or a.inbox:
+                a.inbox.append({"ts": time.time(), "kind": "system",
+                                "text": "The system restarted. Review your briefing and make sure work is moving."})
+        self.feed.append(FeedItem(new_id("fd"), "system", "Company restored from saved state.", "system"))
+        return True
+
+    # ------------------------------------------------------------------ snapshot
+    def snapshot(self) -> dict:
+        from .config import resolve_local, tier_available
+        tiers = {k: {"label": v.get("label", k), "provider": v.get("real_provider", v["provider"]), "model": v.get("model", ""),
+                     "use_for": v.get("use_for", ""), "local_fallback": resolve_local(self.cfg, k),
+                     "available": tier_available(self.cfg, k)} for k, v in self.cfg["tiers"].items()}
+        return {
+            "agents": [a.to_dict() for a in self.agents.values()],
+            "tasks": [t.to_dict() for t in self.tasks.values()],
+            "questions": [q.to_dict() for q in self.questions.values()],
+            "directives": [d.to_dict() for d in self.directives.values()],
+            "feed": [f.to_dict() for f in self.feed],
+            "logs": {a.id: [e.to_dict() for e in list(a.log)[-80:]] for a in self.agents.values()},
+            "settings": self.settings(),
+            "compute": self.compute.status(),
+            "lessons": self.lessons[-300:],
+            "config": {"tiers": tiers, "hiring": self.cfg["hiring"], "mock": self.cfg.get("mock_mode", False),
+                       "workspace": str(self.root), "stuck_after_s": self.cfg["limits"]["stuck_after_s"],
+                       "ollama": self.cfg["ollama"].get("enabled"), "comfyui": self.cfg["comfyui"].get("enabled")},
+        }

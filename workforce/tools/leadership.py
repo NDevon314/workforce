@@ -1,0 +1,191 @@
+"""Tools for leaders (any level): staffing, delegation, restructuring, reporting."""
+from __future__ import annotations
+
+from .base import B, S, ToolError, make_registry
+
+LEADER_TOOLS, tool = make_registry()
+
+
+def _org_err(fn):
+    async def wrapped(rt, args):
+        from ..org import OrgError
+        try:
+            return await fn(rt, args)
+        except OrgError as e:
+            raise ToolError(str(e))
+    wrapped.__name__ = fn.__name__
+    return wrapped
+
+
+@tool("hire",
+      "Hire a direct report. kind='leader' creates a sub-leader (a new department or team lead, who builds their own team); "
+      "kind='worker' creates a hands-on worker. Pick the tier that fits the work (see the tier table). "
+      "They stay idle until you assign_task.",
+      {"kind": S("'leader' or 'worker'", enum=["leader", "worker"]),
+       "title": S("Job title, e.g. 'VP Marketing', 'Art Director', 'Backend Engineer', 'Copywriter'."),
+       "description": S("Leaders: the department charter (mission, scope, workspace folder). Workers: what they specialize in."),
+       "tier": S("Tier name from the tier table."), "name": S("Optional first name.")},
+      ["kind", "title", "description"])
+@_org_err
+async def hire(rt, args):
+    a = rt.org.hire(kind=args["kind"], tier=args.get("tier"), title=args["title"], specialty=args["description"],
+                    parent_id=rt.agent.id, by=rt.agent.id, name=args.get("name"))
+    return (f"Hired {a.name} (id={a.id}) as {a.title} [{a.kind}, tier {a.tier}, {a.provider}:{a.model}]. "
+            f"They're idle until you assign_task.")
+
+
+@tool("assign_task",
+      "Give a direct report a task. Be specific: goal, inputs, constraints, deliverables (file paths) and acceptance criteria. "
+      "You'll get an event when they finish.",
+      {"agent_id": S("Direct report's id."), "title": S("Short task title."), "instructions": S("Full brief."),
+       "for_task_id": S("Your own assignment this serves (auto-filled if you have exactly one)."),
+       "directive_id": S("The boss directive this serves (auto-filled if unambiguous).")},
+      ["agent_id", "title", "instructions"])
+@_org_err
+async def assign_task(rt, args):
+    t = rt.org.assign(by=rt.agent.id, assignee_id=args["agent_id"], title=args["title"], instructions=args["instructions"],
+                      parent_task_id=args.get("for_task_id"), directive_id=args.get("directive_id"))
+    who = rt.org.agents[t.assignee_id]
+    return f"Assigned task {t.id} \"{t.title}\" to {who.name}. Status: {t.status}."
+
+
+@tool("reassign_task", "Move a task you assigned (open or failed) to another direct report. Work-so-far notes go with it.",
+      {"task_id": S("Task id."), "agent_id": S("New assignee (direct report).")}, ["task_id", "agent_id"])
+@_org_err
+async def reassign_task(rt, args):
+    t = rt.org.reassign(args["task_id"], args["agent_id"], by=rt.agent.id)
+    return f"Task {t.id} now assigned to {rt.org.agents[t.assignee_id].name}."
+
+
+@tool("cancel_task", "Cancel a task you assigned (and its subtasks).",
+      {"task_id": S("Task id."), "reason": S("Why.")}, ["task_id", "reason"])
+@_org_err
+async def cancel_task(rt, args):
+    rt.org.cancel_task(args["task_id"], by=rt.agent.id, reason=args["reason"])
+    return f"Cancelled {args['task_id']}."
+
+
+@tool("complete_task",
+      "Report one of YOUR OWN assignments as finished to whoever assigned it. Only do this once your team's work "
+      "is reviewed and meets the brief. Summarize deliverables (file paths) and open issues.",
+      {"task_id": S("Your assignment's id."), "result": S("Summary of results."), "success": B("false if it failed. Default true.")},
+      ["task_id", "result"])
+@_org_err
+async def complete_task(rt, args):
+    t = rt.org.tasks.get(args["task_id"])
+    warn = ""
+    if t:
+        open_subs = [s for s in rt.org.tasks.values() if s.parent_task_id == t.id and s.open]
+        if open_subs:
+            warn = f" Warning: {len(open_subs)} subtasks were still open and have been cancelled."
+            for s in open_subs:
+                rt.org.cancel_task(s.id, by="system", reason="Parent task completed")
+    rt.org.complete(args["task_id"], by=rt.agent.id, result=args["result"], ok=bool(args.get("success", True)))
+    return f"Reported {args['task_id']} as {'done' if args.get('success', True) else 'failed'}.{warn}"
+
+
+@tool("fire",
+      "Fire someone in your organization (anyone below you). With replace=true (default) a new hire takes over their "
+      "open work, notes and team, optionally on a different tier (e.g. upgrade a struggling local model to senior). "
+      "With replace=false their work returns to you unassigned and their team reports to their boss.",
+      {"agent_id": S("Who."), "reason": S("Why (recorded and shown to the replacement)."),
+       "replace": B("Hire a replacement. Default true."), "new_tier": S("Tier for the replacement. Default: same tier.")},
+      ["agent_id", "reason"])
+@_org_err
+async def fire(rt, args):
+    fired, repl = rt.org.fire(args["agent_id"], by=rt.agent.id, reason=args["reason"],
+                              replace=bool(args.get("replace", True)), new_tier=args.get("new_tier"))
+    if repl:
+        return f"Fired {fired.name}. {repl.name} (id={repl.id}, tier {repl.tier}) replaces them and has their work."
+    return f"Fired {fired.name}. Their open tasks are unassigned; their reports moved up. Check team_status."
+
+
+@tool("insert_layer",
+      "Restructure: create a new leader directly under you and move some of your direct reports under them. "
+      "Use when you have too many reports or a group of teams needs its own head (e.g. a 'VP Product' over design and engineering).",
+      {"over": {"type": "array", "items": {"type": "string"}, "description": "Ids of your direct reports to move under the new leader."},
+       "title": S("New leader's title."), "charter": S("Their mission and scope."), "tier": S("Leader tier. Default: first leader tier.")},
+      ["over", "title", "charter"])
+@_org_err
+async def insert_layer(rt, args):
+    a = rt.org.insert_layer(args["over"], title=args["title"], specialty=args["charter"], tier=args.get("tier"), by=rt.agent.id)
+    return f"Created {a.name} (id={a.id}) as {a.title}, now leading {len(args['over'])} of your former direct reports."
+
+
+@tool("move", "Restructure: move someone (and their whole team) under a different leader in your organization.",
+      {"agent_id": S("Who to move."), "new_manager_id": S("Their new leader (must be in your organization, or you).")},
+      ["agent_id", "new_manager_id"])
+@_org_err
+async def move(rt, args):
+    rt.org.move(args["agent_id"], args["new_manager_id"], by=rt.agent.id)
+    return "Moved."
+
+
+@tool("promote", "Promote one of your idle workers to a leader so they can build their own team.",
+      {"agent_id": S("Worker id (must be idle)."), "title": S("New title."), "tier": S("Leader tier. Default: first leader tier.")},
+      ["agent_id", "title"])
+@_org_err
+async def promote(rt, args):
+    a = rt.org.promote(args["agent_id"], by=rt.agent.id, title=args["title"], tier=args.get("tier"))
+    return f"{a.name} is now {a.title} (leader, tier {a.tier})."
+
+
+@tool("send_message", "Send a message to someone in your organization (guidance, feedback, unblocking help). "
+      "Workers see it at their next step; leaders at their next turn.",
+      {"agent_id": S("Recipient."), "text": S("Message.")}, ["agent_id", "text"])
+@_org_err
+async def send_message(rt, args):
+    rt.org.message(rt.agent.id, args["agent_id"], args["text"])
+    return "Sent."
+
+
+@tool("ask_boss", "Ask your own boss a question. Their answer arrives as an event in a later turn; keep working meanwhile.",
+      {"question": S("Specific question with options.")}, ["question"])
+@_org_err
+async def ask_boss(rt, args):
+    q = rt.org.ask(rt.agent.id, args["question"], blocking=False)
+    return f"Asked ({q.id})."
+
+
+@tool("answer_question", "Answer a question someone asked you.",
+      {"question_id": S("Question id."), "answer": S("Your answer/decision.")}, ["question_id", "answer"])
+@_org_err
+async def answer_question(rt, args):
+    rt.org.answer(args["question_id"], by=rt.agent.id, answer=args["answer"])
+    return "Answered."
+
+
+@tool("report_to_boss",
+      "Report to the human owner. Use for directives the boss gave YOU directly: progress, final results "
+      "(close_directive=true), or a question that needs their decision (needs_reply=true).",
+      {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
+       "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
+       "needs_reply": B("True if you need a decision from the boss.")},
+      ["message"])
+@_org_err
+async def report_to_boss(rt, args):
+    rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
+                          close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")))
+    return "Reported to the boss."
+
+
+@tool("team_status", "Live view of your whole organization below you: who's doing what, who's stuck, task states.")
+async def team_status(rt, args):
+    return rt.org.render_subtree(rt.agent.id)
+
+
+@tool("update_notebook",
+      "Replace your notebook: your memory between turns (strategy, departments and why they exist, commitments, lessons). "
+      "Keep it under ~800 words. A replacement would inherit it.",
+      {"content": S("Full new notebook content.")}, ["content"])
+async def update_notebook(rt, args):
+    rt.agent.notebook = args["content"][:8000]
+    rt.org.emit_agent(rt.agent)
+    return "Notebook saved."
+
+
+@tool("end_turn", "End this turn. You'll be woken when something new happens (reports, questions, alerts, directives).",
+      {"summary": S("One or two lines: what you did this turn and what you're waiting on.")}, ["summary"])
+async def end_turn(rt, args):
+    rt.end_turn(args["summary"])
+    return "Turn ended."

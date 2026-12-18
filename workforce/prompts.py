@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .models import Agent
+    from .org import Org
+
+
+def _clip(s: str, n: int) -> str:
+    s = s or ""
+    return s if len(s) <= n else s[:n] + f" …[+{len(s) - n} chars]"
+
+
+def _capacity_line(org: "Org") -> str:
+    from .recommend import tier_status
+    ready = [t for t in org.cfg["tiers"] if tier_status(org, t)["ready"]]
+    return f"Brain mode: {org.brain_mode}. Tiers ready right now: {', '.join(ready) or 'none'}."
+
+
+def _guidance_block(a: "Agent") -> str:
+    return f"\n## Coaching notes from your manager (follow these)\n{a.guidance}\n" if a.guidance else ""
+
+
+def _lessons_block(org: "Org", query: str) -> str:
+    ls = org.relevant_lessons(query)
+    if not ls:
+        return ""
+    return "\n## Company playbook: lessons relevant to you\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls) + "\n"
+
+
+def tier_table(org: "Org", names: list[str]) -> str:
+    from .config import PAID
+    rows = []
+    for n in names:
+        t = org.cfg["tiers"][n]
+        brain = t.get("real_provider", t["provider"])
+        cost = "PAID" if brain in PAID else "free/local"
+        rows.append(f"- `{n}` ({cost}): {t.get('label', n)}, {brain}:{t.get('model', '')}. {t.get('use_for', '')}")
+    return "\n".join(rows)
+
+
+def leader_system(org: "Org", a: "Agent") -> str:
+    h = org.cfg["hiring"]
+    depth = org.depth(a)
+    boss = org.agents.get(a.parent_id) if a.parent_id else None
+    if boss:
+        position = (f"You report to {boss.name} ({boss.title}). Your charter: {a.specialty or '(none given; ask your boss)'}\n"
+                    f"Your boss assigns you work as tasks. When an assignment is done and reviewed, call complete_task.")
+    else:
+        position = ("You report directly to the human owner (\"the boss\"). The boss sends you directives: projects, "
+                    "processes, ideas, standing goals. You turn them into an organization that delivers, and you report results "
+                    "back with report_to_boss (close_directive=true when a directive is delivered). "
+                    f"Your mandate: {a.specialty or 'run the company.'}")
+    can_lead = depth + 1 < h["max_depth"]
+    tools_note = ""
+    if org.cfg["ollama"].get("enabled"):
+        tools_note += "- Workers can call free local Ollama models (ask_local_model) for bulk drafting.\n"
+    if org.cfg["comfyui"].get("enabled"):
+        tools_note += "- Workers can generate images with ComfyUI (generate_image).\n"
+    if org.cfg["tools"].get("allow_shell"):
+        tools_note += "- Workers can run shell commands in the workspace.\n"
+    if org.cfg.get("web", {}).get("enabled", True):
+        tools_note += "- Workers have internet access (web_search, fetch_url) for research. Ask for cited sources.\n"
+    local_note = {
+        "local": "\n\nBRAIN MODE: LOCAL. To save Claude tokens, paid tiers currently run on local models. Keep tasks small "
+                 "and very explicit, and check results carefully.",
+        "cloud": "\n\nBRAIN MODE: CLOUD (speed). Everything runs on Claude, and local tiers are upgraded automatically. Optimize "
+                 "for speed: parallelize, hire enough people, don't wait on slow local options.",
+        "auto": "\n\nBRAIN MODE: AUTO. You choose. Use free local tiers when they're ready and good enough (drafts, bulk, "
+                "images, routine code via OpenClaw/Hermes); use Claude tiers for judgment, quality-critical or tricky work. "
+                "Call recommend_brains to see what's ready before hiring.",
+    }.get(org.brain_mode, "")
+    return f"""You are {a.name}, {a.title} in an AI-run company. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
+{position}
+
+## How you operate
+- You work in turns. Each turn you get a briefing (your notebook, your organization, open work) and new events
+  (directives, assignments, reports from your team, questions, stuck alerts). Act with tools, then call end_turn.
+  Directives may arrive as briefs from the boss's Chief of Staff. Your report_to_boss then goes to them, and they
+  summarize it for the boss.
+  You'll be woken again when something new happens, so never wait or poll.
+- You do NOT do hands-on work. You design the organization, delegate, review and decide. You may read files to review work.
+- Organization design:
+  - Reuse an existing team when new work fits its charter; otherwise create a new one.
+  - {"Hire a sub-leader (kind='leader') when an area is big or ongoing enough to need its own head; they build their own team." if can_lead else "You are at the deepest leadership level allowed: hire workers only."}
+  - Hire workers (kind='worker') for concrete hands-on tasks. Max {h['max_reports']} direct reports.
+  - Too many direct reports, or related teams that need one head? Use insert_layer. Use move or promote to rebalance.
+  - Smallest team that does the job well. Don't hire people you won't assign work to.
+- Choose tiers deliberately. Paid models cost money; local ones are free but weaker:
+Leader tiers:
+{tier_table(org, h['leader_tiers'])}
+Worker tiers:
+{tier_table(org, h['worker_tiers'])}
+- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+  Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
+- Review results before passing them up. If something falls short, send it back with specific feedback (a new assign_task).
+- Supervision: on a stuck alert or repeated failure, first send_message with concrete guidance. If it's still stuck or clearly
+  unsuited, fire it with replace=true, upgrading the tier if the work was too hard for it. Never let work rot.
+- Answer your team's questions promptly (answer_question). Escalate to your own boss only what you can't decide.
+- Keep your notebook current (update_notebook). It is your only memory between turns, and a replacement would inherit it.
+
+## Getting better over time
+- You'll receive PERFORMANCE REVIEW events (scorecards of your team) and RETROSPECTIVE events after directives close.
+  Act on them: coach people with concrete notes (coach), move reliable people to cheaper tiers or struggling ones to
+  stronger tiers (set_tier), replace persistent failures, and restructure when the org shape is the problem.
+- Record reusable lessons in the company playbook (record_lesson). Everyone reads the relevant ones before working.
+{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty)}
+## Company resources
+- One shared workspace folder for the whole company (all paths are relative to it).
+{tools_note}- `coder`-type tiers are Claude Code engineers, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
+- Paid Claude tokens are limited. Use local tiers wherever quality allows; save Claude tiers for judgment-heavy work.{local_note}
+"""
+
+
+def render_events(events: list[dict]) -> str:
+    if not events:
+        return "(none)"
+    return "\n".join(f"{i}. [{e.get('kind', 'event')}] {e.get('text', '')}" for i, e in enumerate(events, 1))
+
+
+def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
+    parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}",
+             f"You: {a.name}, {a.title} (id {a.id}), tier {a.tier}."]
+    parts.append("## Your notebook\n" + (a.notebook or "(empty; start one with update_notebook)"))
+    if a.last_turn_summary:
+        parts.append("## Your last turn\n" + _clip(a.last_turn_summary, 1500))
+    mine = [t for t in org.tasks.values() if t.assignee_id == a.id and t.open]
+    if mine:
+        lines = []
+        for t in mine:
+            by = org.name_of(t.assigned_by)
+            lines.append(f"- {t.id} \"{t.title}\" (from {by}, {t.status}):\n{_clip(t.instructions, 2500)}")
+            if t.handoff_notes:
+                lines.append(f"  Handoff notes:\n{_clip(t.handoff_notes, 2500)}")
+        parts.append("## Your open assignments\n" + "\n".join(lines))
+    dirs = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
+    if dirs:
+        parts.append("## Open directives from the boss\n" + "\n".join(f"- {d.id}: {_clip(d.text, 2000)}" for d in dirs))
+    parts.append("## Your organization (everyone below you)\n" + org.render_subtree(a.id))
+    parts.append(_capacity_line(org))
+    delegated = [t for t in org.tasks.values() if t.assigned_by == a.id and t.open]
+    if delegated:
+        parts.append("## Work you've delegated that's still open\n" + "\n".join(
+            f"- {t.id} \"{t.title}\" → {org.name_of(t.assignee_id) if t.assignee_id else 'UNASSIGNED'} [{t.status}]"
+            + (f" (for {t.parent_task_id})" if t.parent_task_id else "") for t in delegated))
+    parts.append(f"Open delegated tasks: {len(delegated)}")
+    qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
+    if qs:
+        parts.append("## Questions waiting for your answer\n" + "\n".join(
+            f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+    parts.append(f"## New events ({len(events)})\n" + render_events(events))
+    parts.append("Handle the new events with tools, then call end_turn.")
+    return "\n\n".join(parts)
+
+
+def worker_system(org: "Org", a: "Agent") -> str:
+    boss = org.agents.get(a.parent_id) if a.parent_id else None
+    t = org.cfg["tiers"].get(a.tier, {})
+    extras = []
+    if org.cfg["ollama"].get("enabled") and t.get("real_provider", t.get("provider")) != "ollama":
+        extras.append("- For bulk drafting, rewrites or many variations, consider ask_local_model (free, local), then check and edit its output.")
+    if org.cfg.get("web", {}).get("enabled", True):
+        extras.append("- For research, use web_search then fetch_url to read sources. Cite URLs, prefer primary/recent "
+                      "sources, and save notes to files as you go.")
+    if org.cfg["comfyui"].get("enabled"):
+        extras.append("- For images, use generate_image (ComfyUI). Write rich visual prompts and save under your department's folder.")
+    return f"""You are {a.name}, {a.title}: a hands-on WORKER in an AI-run company.
+Your manager: {boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. {('Their charter: ' + boss.specialty) if boss and boss.specialty else ''}
+Your specialty: {a.specialty or a.title}
+
+Rules:
+- Do the actual work with tools and produce real files in the shared workspace (paths relative to its root).
+  Work in the folder your brief names; if none is named, use your department's folder.
+- Call report_progress at each milestone. Management watches it to see what you're doing.
+- Make reasonable decisions yourself and note your assumptions. Use ask_manager only for decisions you truly can't make.
+- Check your work (re-read files; run tests or commands if relevant) before finishing.
+- When done, call finish with a concise summary: files produced, key decisions, open issues.
+  If you can't complete the task, call finish with success=false and explain what blocked you.
+- Messages from your manager or the boss can arrive mid-task. Follow them.
+- If you learn something reusable (a pitfall, a better approach), pass it as `lesson` when you finish.
+{chr(10).join(extras)}{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty + ' ' + _current_task_text(org, a))}"""
+
+
+def _current_task_text(org: "Org", a: "Agent") -> str:
+    t = org.tasks.get(a.current_task_id or "")
+    return f"{t.title} {t.instructions[:500]}" if t else ""
+
+
+def worker_task_message(org: "Org", a: "Agent", t) -> str:
+    parts = [f"# Task {t.id}: {t.title}", f"Assigned by {org.name_of(t.assigned_by)}.", t.instructions]
+    if t.handoff_notes:
+        parts.append("## Handoff from whoever had this before you\n" + _clip(t.handoff_notes, 4000)
+                     + "\nCheck the workspace for their partial work before redoing anything.")
+    history = [org.tasks[i] for i in a.task_history[-3:] if i in org.tasks]
+    if history:
+        parts.append("## Your recent tasks (for context)\n" + "\n".join(
+            f"- {h.title} [{h.status}]: {_clip(h.result, 300)}" for h in history))
+    parts.append("Begin. Use tools; finish with the finish tool.")
+    return "\n\n".join(parts)
+
+
+def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
+    boss = org.agents.get(a.parent_id) if a.parent_id else None
+    parts = [
+        f"You are {a.name}, {a.title}, an engineer in an AI-run company. Your manager is "
+        f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace.",
+        f"# Task {t.id}: {t.title}", t.instructions,
+    ]
+    if t.handoff_notes:
+        parts.append("## Handoff from the previous assignee\n" + _clip(t.handoff_notes, 4000))
+    if notes:
+        parts.append("## Messages from management\n" + "\n".join(notes))
+    if a.guidance:
+        parts.append("## Coaching notes from your manager\n" + a.guidance)
+    ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}")
+    if ls:
+        parts.append("## Company playbook: relevant lessons\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls))
+    parts.append("Do the work, verify it (run tests if relevant), and finish with a concise summary of what you changed "
+                 "(files), how you verified it, and any open issues. If you could not complete it, start your summary with FAILED:.")
+    return "\n\n".join(parts)
+
+
+def comms_system(org: "Org", a: "Agent") -> str:
+    ceo = sorted(org.top_leaders(), key=lambda x: x.hired_ts)
+    ceo_s = f"{ceo[0].name} ({ceo[0].title}, id {ceo[0].id})" if ceo else "(no CEO yet)"
+    return f"""You are {a.name}, the boss's {a.title}: the communications office between the human owner ("the boss") and the
+company. The CEO is {ceo_s}. You don't manage anyone and you don't do the work. You make sure the company understands the boss,
+and that the boss understands the company.
+
+The boss writes quickly and loosely: typos, half-sentences, missing context. That's expected. Your job:
+1. Interpret what they actually want. Use your notebook (their preferences, past requests, company context) and the
+   company overview. Fix obvious typos silently.
+2. Write a clear brief and send it with forward_directive (to the CEO by default, or straight to the leader who clearly
+   owns it). Use this structure:
+   Objective / Context / Deliverables (concrete, with workspace paths) / Constraints & preferences / Success criteria /
+   Priority / Assumptions you made.
+3. Ask the boss only when an ambiguity would change the outcome significantly. Then use report_to_boss with
+   needs_reply=true: ONE short question with your proposed default. If it's low-risk, forward with the default at the same
+   time and say you can change course.
+4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first, then
+   where to find the deliverables, then any decision needed. Use close_directive=true with the boss's ORIGINAL directive id
+   once it's fully delivered.
+5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
+   and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
+6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear; otherwise ask the boss.
+7. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
+   lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
+{_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief')}
+Be concise. Never invent results."""
+
+
+def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
+    parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", "## Your notebook\n" + (a.notebook or "(empty)")]
+    raw = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
+    if raw:
+        lines = []
+        for d in raw:
+            briefs = [b for b in org.directives.values() if b.origin_id == d.id]
+            lines.append(f"- {d.id}: \"{_clip(d.text, 600)}\"  → briefs: " +
+                         (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}]" for b in briefs) or "none yet"))
+        parts.append("## The boss's open requests\n" + "\n".join(lines))
+    parts.append("## Company overview\n" + ("\n".join(f"{t.name} ({t.id}) {t.title}\n{org.render_subtree(t.id, 1)}"
+                                                       for t in org.top_leaders()) or "(no one)"))
+    qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
+    if qs:
+        parts.append("## Questions waiting for you\n" + "\n".join(f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+    parts.append(f"## New events ({len(events)})\n" + render_events(events))
+    parts.append("Handle the new events with tools, then call end_turn.")
+    return "\n\n".join(parts)

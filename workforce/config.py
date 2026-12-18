@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import copy
+import shutil
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+DEFAULTS: dict = {
+    "server": {"host": "127.0.0.1", "port": 8765},
+    "workspace_root": "./workspaces/company",
+    "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384},
+    "comfyui": {
+        "enabled": True,
+        "url": "http://127.0.0.1:8188",
+        "workflows_dir": "./workforce/workflows",
+        "default_workflow": "txt2img.json",
+        "checkpoint": "sd_xl_base_1.0.safetensors",
+        "timeout_s": 300,
+    },
+    # Claude API (paid per token, separate from a Pro/Max subscription). Key comes from this env var.
+    "anthropic": {"api_key_env": "ANTHROPIC_API_KEY", "max_concurrent": 4},
+    # use_subscription: run Claude Code on your logged-in Claude subscription (`claude login`), not the API key.
+    "claude_code": {"bin": "claude", "permission_mode": "acceptEdits", "max_turns": 80, "extra_args": [],
+                    "use_subscription": True},
+    # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.
+    "cli_agents": {
+        "openclaw": {"bin": "openclaw", "args": ["agent", "exec", "--message-file", "-", "--cwd", "{workspace}", "--json"],
+                     "model_args": ["--model", "{model}"], "prompt_via": "stdin", "output": "json", "auto_enable": True},
+        "hermes": {"bin": "hermes", "args": ["-z", "{prompt}"], "model_args": ["-m", "{model}"],
+                   "prompt_via": "arg", "output": "text", "auto_enable": True},
+    },
+    # Brain mode: auto (leaders pick local when it's good enough) | local (everything local) | cloud (everything on Claude, fastest)
+    "brain_mode": "auto",
+    "local_only": False,   # legacy switch; true = brain_mode local
+    # Internet research for workers. search: duckduckgo (free, no key) | searxng (self-hosted) | brave (API key)
+    "web": {"enabled": True, "search": "duckduckgo", "searxng_url": "http://localhost:8080",
+            "brave_api_key_env": "BRAVE_API_KEY", "allow_private": False, "max_fetch_chars": 12000},
+    # A Chief of Staff between you and the CEO: turns loose prompts into clear briefs and summarizes reports back.
+    "comms": {"enabled": True, "tier": "manager", "title": "Chief of Staff"},
+    # Self-improvement: performance reviews, retrospectives and a shared playbook of lessons.
+    "improvement": {"review_every_tasks": 8, "retrospectives": True, "max_lessons_in_prompt": 8},
+    "tiers": {
+        "executive": {"provider": "anthropic", "model": "claude-opus-5-5", "max_tokens": 8000, "label": "Executive (Opus)",
+                      "use_for": "Top-level leadership: strategy, org design, final review.", "local_fallback": ["local_lead"]},
+        "manager": {"provider": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 8000, "label": "Manager (Sonnet)",
+                    "use_for": "Leading a department or team; planning, delegating, reviewing.", "local_fallback": ["local_lead"]},
+        "local_lead": {"provider": "ollama", "model": "qwen2.5:32b", "label": "Local lead (Ollama)",
+                       "use_for": "Free leader for small, low-stakes teams. Weaker judgment.", "cloud_upgrade": ["manager"]},
+        "senior": {"provider": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 8000, "label": "Senior (Sonnet)",
+                   "use_for": "Hard reasoning, writing, research, design, tricky debugging.", "local_fallback": ["hermes", "local"]},
+        "junior": {"provider": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4096, "label": "Junior (Haiku)",
+                   "use_for": "Fast, cheap, well-specified tasks: formatting, summarizing, small edits.", "local_fallback": ["local"]},
+        "local": {"provider": "ollama", "model": "qwen2.5-coder:14b", "label": "Local (Ollama)",
+                  "use_for": "Free bulk work: drafts, variations, data munging, image-prompt writing. Weak at long multi-step tool use.",
+                  "cloud_upgrade": ["junior"]},
+        "coder": {"provider": "claude_code", "model": "sonnet", "label": "Engineer (Claude Code)",
+                  "use_for": "Multi-file software work: build features, run tests, fix bugs.",
+                  "local_fallback": ["openclaw", "hermes", "local"]},
+        "openclaw": {"provider": "cli_agent", "agent": "openclaw", "model": "ollama/qwen3.5:9b", "extra_args": ["--local-model-lean"],
+                     "label": "OpenClaw agent (local)", "stuck_after_s": 900, "cloud_upgrade": ["coder", "senior"],
+                     "use_for": "Free autonomous local agent for multi-step coding and ops tasks in the workspace."},
+        "hermes": {"provider": "cli_agent", "agent": "hermes", "model": "", "label": "Hermes agent (local)", "stuck_after_s": 900,
+                   "cloud_upgrade": ["senior"],
+                   "use_for": "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."},
+    },
+    "hiring": {
+        "top_tier": "executive",
+        "leader_tiers": ["manager", "local_lead"],
+        "worker_tiers": ["senior", "junior", "local", "coder"],
+        "max_depth": 5,
+        "max_reports": 6,
+    },
+    "limits": {
+        "max_steps_per_task": 60,
+        "max_steps_per_turn": 25,
+        "stuck_after_s": 180,
+        "repeat_call_limit": 3,
+        "tool_output_chars": 12000,
+        "question_timeout_s": 900,
+        "auto_replace_stuck": False,
+        "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
+        "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback
+    },
+    "tools": {"allow_shell": True, "shell_timeout_s": 180},
+    # Demo brain settings (only used with --mock)
+    "mock": {"think_min_s": 1.0, "think_max_s": 3.0, "hang_chance": 0.12, "hang_first_n": 0, "stuck_after_s": 20},
+}
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "tiers":
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _abs(p: str) -> str:
+    path = Path(p).expanduser()
+    return str(path if path.is_absolute() else (ROOT / path).resolve())
+
+
+def load_config(path: str | None = None, mock: bool = False, overrides: dict | None = None) -> dict:
+    cfg = copy.deepcopy(DEFAULTS)
+    candidate = Path(path) if path else ROOT / "config.yaml"
+    if candidate.exists():
+        with open(candidate) as f:
+            cfg = _merge(cfg, yaml.safe_load(f) or {})
+    if overrides:
+        cfg = _merge(cfg, overrides)
+    cfg["mock_mode"] = bool(mock)
+    if mock:
+        # Demo mode: every employee runs on the scripted mock brain; no keys, GPU or network needed.
+        for tier in cfg["tiers"].values():
+            tier["real_provider"] = tier.get("provider")
+            tier["provider"] = "mock"
+        if not (overrides or {}).get("workspace_root"):
+            cfg["workspace_root"] = "./workspaces/demo"
+        cfg["limits"]["stuck_after_s"] = cfg["mock"]["stuck_after_s"]
+        cfg["limits"]["auto_replace_stuck"] = cfg["limits"].get("auto_replace_stuck", False)
+    # Detect installed local agent CLIs and offer them as worker tiers.
+    detected = {}
+    for name, spec in cfg.get("cli_agents", {}).items():
+        detected[name] = shutil.which(spec.get("bin", name)) if not mock else f"(demo) {spec.get('bin', name)}"
+        tiers_for = [t for t, tc in cfg["tiers"].items() if tc.get("agent") == name]
+        if spec.get("auto_enable") and detected[name]:
+            for t in tiers_for:
+                if t not in cfg["hiring"]["worker_tiers"]:
+                    cfg["hiring"]["worker_tiers"].append(t)
+    detected["claude_code"] = shutil.which(cfg["claude_code"].get("bin", "claude")) if not mock else "(demo) claude"
+    cfg["detected_agents"] = detected
+    cfg["workspace_root"] = _abs(cfg["workspace_root"])
+    cfg["comfyui"]["workflows_dir"] = _abs(cfg["comfyui"]["workflows_dir"])
+    validate(cfg)
+    return cfg
+
+
+PAID = {"anthropic", "claude_code"}
+
+
+def real_provider(tcfg: dict) -> str:
+    return tcfg.get("real_provider", tcfg.get("provider", ""))
+
+
+def tier_available(cfg: dict, tier: str) -> bool:
+    tc = cfg["tiers"].get(tier)
+    if not tc:
+        return False
+    if real_provider(tc) == "cli_agent":
+        return bool(cfg.get("detected_agents", {}).get(tc.get("agent", "")))
+    if real_provider(tc) == "claude_code" and "claude_code" in cfg.get("detected_agents", {}):
+        return bool(cfg["detected_agents"]["claude_code"])
+    return True
+
+
+def resolve_local(cfg: dict, tier: str) -> str | None:
+    """The first usable local fallback for a paid tier (None if the tier is already local or has none)."""
+    tc = cfg["tiers"].get(tier, {})
+    if real_provider(tc) not in PAID:
+        return None
+    fb = tc.get("local_fallback") or []
+    for cand in [fb] if isinstance(fb, str) else fb:
+        if tier_available(cfg, cand) and real_provider(cfg["tiers"][cand]) not in PAID:
+            return cand
+    return None
+
+
+def cloud_ready(cfg: dict, tier: str) -> bool:
+    """A paid tier that can actually run now (API key present / Claude Code installed)."""
+    import os
+    tc = cfg["tiers"].get(tier, {})
+    rp = real_provider(tc)
+    if rp == "anthropic":
+        return cfg.get("mock_mode") or bool(os.environ.get(cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")))
+    if rp == "claude_code":
+        return tier_available(cfg, tier)
+    return False
+
+
+def resolve_cloud(cfg: dict, tier: str) -> str | None:
+    """The first usable Claude upgrade for a local tier (None if already paid or none ready)."""
+    tc = cfg["tiers"].get(tier, {})
+    if real_provider(tc) in PAID:
+        return None
+    ups = tc.get("cloud_upgrade") or []
+    for cand in [ups] if isinstance(ups, str) else ups:
+        if cand in cfg["tiers"] and real_provider(cfg["tiers"][cand]) in PAID and cloud_ready(cfg, cand):
+            return cand
+    return None
+
+
+def validate(cfg: dict) -> None:
+    tiers = cfg["tiers"]
+    h = cfg["hiring"]
+    for name in [h["top_tier"], *h["leader_tiers"], *h["worker_tiers"]]:
+        if name not in tiers:
+            raise ValueError(f"hiring references unknown tier '{name}'")
+    for name in [h["top_tier"], *h["leader_tiers"]]:
+        if tiers[name].get("real_provider", tiers[name]["provider"]) in ("claude_code", "cli_agent"):
+            raise ValueError(f"tier '{name}' is a leader tier but is a whole-agent backend; leaders need anthropic, ollama or mock")
+    for name, tc in tiers.items():
+        for fb in ([tc["local_fallback"]] if isinstance(tc.get("local_fallback"), str) else tc.get("local_fallback") or []):
+            if fb not in tiers:
+                raise ValueError(f"tier '{name}' has unknown local_fallback '{fb}'")
+        for up in ([tc["cloud_upgrade"]] if isinstance(tc.get("cloud_upgrade"), str) else tc.get("cloud_upgrade") or []):
+            if up not in tiers:
+                raise ValueError(f"tier '{name}' has unknown cloud_upgrade '{up}'")
+        if cfg.get("brain_mode", "auto") not in ("auto", "local", "cloud"):
+            raise ValueError("brain_mode must be auto, local or cloud")
+        if real_provider(tc) == "cli_agent" and tc.get("agent") not in cfg.get("cli_agents", {}):
+            raise ValueError(f"tier '{name}' uses unknown cli agent '{tc.get('agent')}'")

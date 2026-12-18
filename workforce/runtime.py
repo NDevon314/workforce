@@ -1,0 +1,612 @@
+"""Agent runtimes: how leaders take turns, how workers run tasks, how Claude Code workers run as subprocesses."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import time
+from collections import deque
+from typing import TYPE_CHECKING
+
+from . import prompts
+from .config import PAID, real_provider, resolve_local
+from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
+from .providers import ProviderError, make_provider
+from .tools import ToolError, tools_for
+
+if TYPE_CHECKING:
+    from .models import Agent, Task
+    from .org import Org
+
+
+BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish"}
+
+
+def describe_call(name: str, args: dict) -> str:
+    key = next((args[k] for k in ("path", "output_path", "command", "title", "agent_id", "question", "message", "prompt")
+                if k in args and isinstance(args[k], str)), "")
+    key = key.replace("\n", " ")
+    return f"{name}({key[:70]}{'…' if len(key) > 70 else ''})"
+
+
+class BaseRuntime:
+    def __init__(self, org: "Org", agent: "Agent"):
+        self.org = org
+        self.agent = agent
+        self.cfg = org.cfg
+        self.wake_evt = asyncio.Event()
+        self.resume_evt = asyncio.Event()
+        self.resume_evt.set()
+        self.paused = False
+        self.stopped = False
+        self.main: asyncio.Task | None = None
+        self.job: asyncio.Task | None = None
+        self.pending_notes: list[str] = []
+        self.recent_sigs: deque = deque(maxlen=12)
+        self.shadow_status = agent.status if agent.status not in (PAUSED,) else IDLE
+        self._providers: dict = {}
+        self._pinned_tier: str | None = None   # brain is fixed for a whole turn/task
+        self._proc: asyncio.subprocess.Process | None = None
+        self.tools = {t.name: t for t in tools_for(agent.kind, self.cfg, agent.role_tag)}
+
+    # ---- lifecycle ----
+    def start(self) -> None:
+        self.main = asyncio.get_running_loop().create_task(self._main_guarded(), name=f"agent-{self.agent.id}")
+        self.wake()
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.kill_process()
+        for t in (self.job, self.main):
+            if t and not t.done():
+                t.cancel()
+
+    def wake(self) -> None:
+        self.wake_evt.set()
+
+    def pause(self) -> None:
+        self.paused = True
+        self.resume_evt.clear()
+        self.agent.status = PAUSED
+        self._signal_proc(signal.SIGSTOP)
+        self.org.emit_agent(self.agent)
+
+    def resume(self) -> None:
+        self._signal_proc(signal.SIGCONT)
+        self.paused = False
+        self.resume_evt.set()
+        self.agent.status = self.shadow_status
+        self.org.touch(self.agent)
+        self.wake()
+
+    def _signal_proc(self, sig) -> None:
+        if self._proc and self._proc.returncode is None:
+            try:
+                os.killpg(self._proc.pid, sig)
+            except OSError:
+                pass
+
+    # ---- brains ----
+    def effective_tier(self) -> str:
+        """The tier actually used right now: the agent's own, or its local fallback in local-only mode."""
+        tier = self.agent.tier
+        eff = self.org.effective_for(tier)
+        new = None if eff == tier else eff
+        if self.agent.effective_tier != new:
+            self.agent.effective_tier = new
+            self.org.log(self.agent, "system", f"Now running on {eff}" + (f" ({self.org.brain_mode} mode)" if new else ""))
+            self.org.emit_agent(self.agent)
+        return eff
+
+    def provider_for(self, tier: str):
+        if tier not in self._providers:
+            self._providers[tier] = make_provider(self.cfg["tiers"][tier], self.cfg, self)
+        return self._providers[tier]
+
+    @property
+    def provider(self):
+        return self.provider_for(self._pinned_tier or self.effective_tier())
+
+    def is_paid(self, tier: str | None = None) -> bool:
+        return real_provider(self.cfg["tiers"][tier or self.effective_tier()]) in PAID
+
+    # ---- helpers used by tools ----
+    def set_status(self, status: str, activity: str | None = None) -> None:
+        self.shadow_status = status
+        if not self.paused:
+            self.agent.status = status
+        if activity:
+            self.agent.activity = activity[:300]
+        self.org.touch(self.agent)
+
+    def note_activity(self, text: str) -> None:
+        self.agent.activity = text[:300]
+        self.org.log(self.agent, "note", text)
+        self.org.touch(self.agent)
+
+    def touch(self) -> None:
+        self.org.touch(self.agent)
+
+    def note_wait(self, text: str) -> None:
+        """Queued for a GPU: show it, and count it as activity so the watchdog doesn't call it stuck."""
+        self.agent.activity = text[:300]
+        self.org.touch(self.agent)
+
+    def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None) -> None:
+        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier))
+
+    def attach_process(self, proc) -> None:
+        self._proc = proc
+
+    def kill_process(self) -> None:
+        p = self._proc
+        if p and p.returncode is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    p.kill()
+                except ProcessLookupError:
+                    pass
+
+    async def checkpoint(self, messages: list | None = None) -> None:
+        if self.paused:
+            await self.resume_evt.wait()
+        if self.pending_notes and messages is not None:
+            notes, self.pending_notes = self.pending_notes, []
+            text = "\n".join(notes)
+            messages.append({"role": "user", "content": f"[New message(s) arrived]\n{text}"})
+            self.org.log(self.agent, "note", f"Received: {text}")
+
+    async def llm(self, system: str, messages: list[dict]):
+        last_err = None
+        tier = self._pinned_tier or self.effective_tier()
+        specs = [t.spec() for t in self.tools.values()]
+        for attempt in range(3):
+            try:
+                reply = await self.provider_for(tier).chat(system, messages, specs)
+                self.agent.steps += 1
+                self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=tier)
+                return reply
+            except ProviderError as e:
+                last_err = e
+                self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
+                if attempt < 2:
+                    await asyncio.sleep(3 * (attempt + 1) ** 2)
+        fb = resolve_local(self.cfg, tier) if self.cfg["limits"].get("fallback_on_error") else None
+        if fb and real_provider(self.cfg["tiers"][fb]) not in ("cli_agent",):
+            self.org.log(self.agent, "system", f"{tier} is unavailable; running this step on local fallback {fb}.")
+            reply = await self.provider_for(fb).chat(system, messages, specs)
+            self.agent.steps += 1
+            self.add_usage(reply.tokens_in, reply.tokens_out, tier=fb)
+            return reply
+        raise last_err  # type: ignore[misc]
+
+    async def exec_tool(self, call) -> dict:
+        a = self.agent
+        tool = self.tools.get(call.name)
+        sig = call.name + json.dumps(call.args, sort_keys=True, default=str)
+        if call.name not in BENIGN_REPEATS:
+            self.recent_sigs.append(sig)
+        desc = describe_call(call.name, call.args)
+        self.org.log(a, "tool", f"{call.name} {json.dumps(call.args, default=str)[:600]}")
+        self.set_status(ACTING, desc if call.name not in ("report_progress", "end_turn", "finish") else None)
+        repeats = 0
+        if call.name not in BENIGN_REPEATS:
+            for s in reversed(self.recent_sigs):
+                if s != sig:
+                    break
+                repeats += 1
+        if a.stuck and a.stuck_reason.startswith("Repeating") and repeats == 1:
+            self.org.unflag_stuck(a)
+        if tool is None:
+            content, err = f"ERROR: unknown tool '{call.name}'. Available: {', '.join(self.tools)}", True
+        else:
+            try:
+                content, err = await tool.handler(self, call.args), False
+            except ToolError as e:
+                content, err = f"ERROR: {e}", True
+            except (KeyError, ValueError, TypeError) as e:
+                content, err = f"ERROR: bad arguments for {call.name}: {e}", True
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # tool bug: surface to the model, keep going
+                content, err = f"ERROR: {type(e).__name__}: {e}", True
+        limit = int(self.cfg["limits"]["repeat_call_limit"])
+        if repeats >= limit and call.name not in ("report_progress",):
+            self.org.flag_stuck(a, f"Repeating the same call {repeats}x: {desc}")
+            content += (f"\n\nNOTE: you've made this exact call {repeats} times in a row. Change approach, "
+                        f"or report the blocker.")
+        max_chars = int(self.cfg["limits"]["tool_output_chars"])
+        if len(content) > max_chars:
+            content = content[:max_chars] + f"\n…[truncated {len(content) - max_chars} chars]"
+        self.org.log(a, "error" if err else "result", content[:1500])
+        self.org.touch(a)
+        return {"id": call.id, "name": call.name, "content": content, "is_error": err}
+
+    async def _main_guarded(self) -> None:
+        while not self.stopped:
+            try:
+                await self._main()
+            except asyncio.CancelledError:
+                cur = asyncio.current_task()
+                if self.stopped or (cur and cur.cancelling()):
+                    raise
+                # an aborted job can surface here; keep the agent alive
+            except Exception as e:  # never let an agent's loop die silently
+                self.org.log(self.agent, "error", f"Runtime crashed: {type(e).__name__}: {e}")
+                self.set_status(ERROR)
+                self.org.flag_stuck(self.agent, f"Runtime crash: {e}")
+                await asyncio.sleep(5)
+
+    async def _main(self) -> None:  # pragma: no cover
+        raise NotImplementedError
+
+
+class LeaderRuntime(BaseRuntime):
+    """Event-driven: wakes on inbox events, runs a bounded turn from a fresh briefing, then sleeps."""
+
+    def __init__(self, org, agent):
+        super().__init__(org, agent)
+        self._end_turn: str | None = None
+        self.current_events: list[dict] = []
+
+    def end_turn(self, summary: str) -> None:
+        self._end_turn = summary
+
+    async def _main(self) -> None:
+        while not self.stopped:
+            await self.wake_evt.wait()
+            self.wake_evt.clear()
+            while self.agent.inbox and not self.stopped:
+                if self.paused:
+                    await self.resume_evt.wait()
+                events = list(self.agent.inbox)
+                self.agent.inbox.clear()
+                self.org.emit_agent(self.agent)
+                self.job = asyncio.get_running_loop().create_task(self.run_turn(events))
+                try:
+                    ok = await self.job
+                except asyncio.CancelledError:
+                    if self.stopped or (asyncio.current_task() and asyncio.current_task().cancelling()):
+                        raise
+                    ok = True
+                finally:
+                    self.job = None
+                if not ok:
+                    break  # provider failure; wait for a new event or a human resume
+            if self.shadow_status != ERROR:
+                self.set_status(WAITING if self.org.has_open_work(self.agent) else IDLE,
+                                "Waiting on team" if self.org.has_open_work(self.agent) else "Idle")
+
+    async def run_turn(self, events: list[dict]) -> bool:
+        a = self.agent
+        a.turns += 1
+        self._end_turn = None
+        self.recent_sigs.clear()
+        self.current_events = events
+        kinds = ", ".join(sorted({e.get("kind", "event") for e in events}))
+        self.org.log(a, "system", f"Turn {a.turns} started with {len(events)} event(s): {kinds}")
+        self._pinned_tier = self.effective_tier()
+        try:
+            return await self._turn(a, events, kinds)
+        finally:
+            self._pinned_tier = None
+
+    async def _turn(self, a, events, kinds) -> bool:
+        if a.role_tag == "comms":
+            system = prompts.comms_system(self.org, a)
+            messages: list[dict] = [{"role": "user", "content": prompts.comms_briefing(self.org, a, events)}]
+        else:
+            system = prompts.leader_system(self.org, a)
+            messages = [{"role": "user", "content": prompts.briefing(self.org, a, events)}]
+        max_steps = int(self.cfg["limits"]["max_steps_per_turn"])
+        for step in range(max_steps):
+            await self.checkpoint(messages)
+            self.set_status(THINKING, f"Reviewing {kinds}" if step == 0 else None)
+            try:
+                reply = await self.llm(system, messages)
+            except ProviderError as e:
+                a.inbox[0:0] = events
+                self.set_status(ERROR, "Brain unavailable")
+                self.org.flag_stuck(a, f"Provider error: {e}")
+                return False
+            messages.append({"role": "assistant", "text": reply.text, "tool_calls": [c.to_dict() for c in reply.tool_calls]})
+            if reply.text:
+                self.org.log(a, "thought", reply.text)
+            if not reply.tool_calls:
+                self._end_turn = reply.text or "(ended turn without summary)"
+                break
+            results = [await self.exec_tool(c) for c in reply.tool_calls]
+            messages.append({"role": "tool", "results": results})
+            if self._end_turn is not None:
+                break
+        else:
+            self.org.log(a, "error", f"Turn hit the {max_steps}-step cap")
+            self._end_turn = self._end_turn or "(turn step cap reached)"
+        a.last_turn_summary = self._end_turn or ""
+        self.org.log(a, "system", f"Turn ended: {a.last_turn_summary}")
+        self.org.touch(a)
+        return True
+
+
+class WorkerRuntime(BaseRuntime):
+    """Takes queued tasks one at a time and runs a tool loop until finish()."""
+
+    def __init__(self, org, agent):
+        super().__init__(org, agent)
+        self._finish: tuple[str, bool] | None = None
+        self.current_task: "Task | None" = None
+
+    def finish_task(self, result: str, ok: bool) -> None:
+        self._finish = (result, ok)
+
+    def abort_task(self, task_id: str) -> None:
+        if self.current_task and self.current_task.id == task_id and self.job and not self.job.done():
+            self.kill_process()
+            self.job.cancel()
+
+    async def ask_and_wait(self, question: str) -> str:
+        q = self.org.ask(self.agent.id, question, blocking=True)
+        prev = self.shadow_status
+        self.set_status(BLOCKED, f"Waiting for answer: {question[:100]}")
+        try:
+            ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
+            return f"Answer from {self.org.name_of(q.answered_by)}: {ans}"
+        except asyncio.TimeoutError:
+            self.org.expire_question(q.id)
+            return "No answer in time. Use your best judgment, note the assumption, and continue."
+        finally:
+            self.set_status(prev if prev != BLOCKED else ACTING)
+
+    async def _main(self) -> None:
+        while not self.stopped:
+            await self.wake_evt.wait()
+            self.wake_evt.clear()
+            while self.agent.queue and not self.stopped:
+                if self.paused:
+                    await self.resume_evt.wait()
+                tid = self.agent.queue.pop(0)
+                t = self.org.tasks.get(tid)
+                if not t or t.status != "queued" or t.assignee_id != self.agent.id:
+                    continue
+                self.org.start_task(t, self.agent)
+                self.current_task = t
+                self.job = asyncio.get_running_loop().create_task(self.run_task(t))
+                try:
+                    await self.job
+                except asyncio.CancelledError:
+                    if self.stopped or (asyncio.current_task() and asyncio.current_task().cancelling()):
+                        raise
+                    self.org.log(self.agent, "system", f"Task {t.id} was taken away (cancelled or reassigned).")
+                except Exception as e:
+                    if t.open and t.assignee_id == self.agent.id:
+                        self.org.complete(t.id, by=self.agent.id, result=f"Crashed: {type(e).__name__}: {e}", ok=False)
+                finally:
+                    self.job = None
+                    self.current_task = None
+                    self.kill_process()
+            if self.shadow_status != ERROR:
+                self.agent.progress = None
+                self.set_status(IDLE, "Idle: waiting for work")
+
+    async def run_task(self, t: "Task") -> None:
+        tier = self._pinned_tier = self.effective_tier()
+        try:
+            backend = self.cfg["tiers"][tier]["provider"]
+            if backend == "claude_code":
+                return await self._run_claude_code(t, tier)
+            if backend == "cli_agent":
+                return await self._run_cli_agent(t, tier)
+            return await self._run_tool_loop(t)
+        finally:
+            self._pinned_tier = None
+
+    async def _run_tool_loop(self, t: "Task") -> None:
+        a = self.agent
+        self._finish = None
+        self.recent_sigs.clear()
+        a.progress = 0
+        system = prompts.worker_system(self.org, a)
+        messages: list[dict] = [{"role": "user", "content": prompts.worker_task_message(self.org, a, t)}]
+        max_steps = int(self.cfg["limits"]["max_steps_per_task"])
+        nudges = 0
+        for step in range(max_steps):
+            await self.checkpoint(messages)
+            self.set_status(THINKING, f"Working on: {t.title}" if step == 0 else None)
+            try:
+                reply = await self.llm(system, messages)
+            except ProviderError as e:
+                self.set_status(ERROR, "Brain unavailable")
+                self.org.flag_stuck(a, f"Provider error: {e}")
+                self.org.complete(t.id, by=a.id, result=f"Could not run: {e}", ok=False)
+                return
+            messages.append({"role": "assistant", "text": reply.text, "tool_calls": [c.to_dict() for c in reply.tool_calls]})
+            if reply.text:
+                self.org.log(a, "thought", reply.text)
+            if not reply.tool_calls:
+                nudges += 1
+                if nudges >= 3 or (nudges >= 2 and not self.provider.supports_tools_well):
+                    self.org.log(a, "system", "Model answered in plain text; taking its reply as the result.")
+                    self.org.complete(t.id, by=a.id, result=reply.text or "(no result)", ok=bool(reply.text))
+                    return
+                messages.append({"role": "user", "content": "Use your tools to do the work. When finished, call the finish tool with your summary."})
+                continue
+            results = [await self.exec_tool(c) for c in reply.tool_calls]
+            messages.append({"role": "tool", "results": results})
+            if self._finish is not None:
+                result, ok = self._finish
+                self.org.complete(t.id, by=a.id, result=result, ok=ok)
+                return
+        self.org.flag_stuck(a, f"Hit the {max_steps}-step cap on {t.id}")
+        self.org.complete(t.id, by=a.id, result=f"Ran out of steps ({max_steps}) before finishing.", ok=False)
+
+
+
+    async def _run_claude_code(self, t: "Task", tier_name: str) -> None:
+        a = self.agent
+        cc = self.cfg["claude_code"]
+        tier = self.cfg["tiers"][tier_name]
+        notes, self.pending_notes = self.pending_notes, []
+        prompt = prompts.claude_code_prompt(self.org, a, t, notes)
+        cmd = [cc.get("bin", "claude"), "-p", prompt, "--output-format", "stream-json", "--verbose",
+               "--permission-mode", cc.get("permission_mode", "acceptEdits")]
+        if tier.get("model"):
+            cmd += ["--model", str(tier["model"])]
+        if cc.get("max_turns"):
+            cmd += ["--max-turns", str(cc["max_turns"])]
+        cmd += list(cc.get("extra_args") or [])
+        await self.checkpoint()
+        self.set_status(ACTING, f"Claude Code: {t.title}")
+        a.progress = None
+        env = dict(os.environ)
+        if cc.get("use_subscription", True):
+            # Claude Code prefers ANTHROPIC_API_KEY over your logged-in subscription; hide it so it bills the subscription.
+            env.pop(self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"), None)
+            env.pop("ANTHROPIC_API_KEY", None)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, cwd=str(self.org.root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                start_new_session=True, limit=2 ** 24, env=env)
+        except FileNotFoundError:
+            self.org.flag_stuck(a, "Claude Code CLI not found")
+            self.org.complete(t.id, by=a.id, result=f"Claude Code CLI '{cmd[0]}' is not installed or not on PATH.", ok=False)
+            return
+        self.attach_process(proc)
+        result_text, ok = None, False
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode(errors="replace").strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                self.org.log(a, "note", line[:500])
+                continue
+            self.touch()
+            etype = ev.get("type")
+            if etype == "system" and ev.get("subtype") == "init":
+                self.org.log(a, "system", f"Claude Code session started (model {ev.get('model', '?')})")
+            elif etype == "assistant":
+                msg = ev.get("message") or {}
+                u = msg.get("usage") or {}
+                self.add_usage(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0),
+                               int(u.get("output_tokens") or 0), tier=tier_name)
+                for block in msg.get("content") or []:
+                    if block.get("type") == "text" and block.get("text"):
+                        self.org.log(a, "thought", block["text"])
+                        self.agent.activity = block["text"].strip().splitlines()[0][:200]
+                    elif block.get("type") == "tool_use":
+                        a.steps += 1
+                        desc = describe_call(block.get("name", "?"), block.get("input") or {})
+                        self.org.log(a, "tool", f"{block.get('name')} {json.dumps(block.get('input'), default=str)[:600]}")
+                        self.set_status(ACTING, desc)
+            elif etype == "user":
+                for block in (ev.get("message") or {}).get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        c = block.get("content")
+                        text = c if isinstance(c, str) else json.dumps(c, default=str)
+                        self.org.log(a, "error" if block.get("is_error") else "result", text[:800])
+            elif etype == "result":
+                result_text = ev.get("result") or ""
+                ok = ev.get("subtype") == "success" and not ev.get("is_error")
+                if ev.get("total_cost_usd"):
+                    self.add_usage(0, 0, cost=float(ev["total_cost_usd"]), tier=tier_name)
+            self.org.emit_agent(a)
+        rc = await proc.wait()
+        self.attach_process(None)
+        if result_text is None:
+            err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
+            self.org.complete(t.id, by=a.id, result=f"Claude Code exited with code {rc} without a result.\n{err}", ok=False)
+            return
+        if result_text.strip().upper().startswith("FAILED"):
+            ok = False
+        self.org.complete(t.id, by=a.id, result=result_text, ok=ok)
+
+    async def _run_cli_agent(self, t: "Task", tier_name: str) -> None:
+        """Run a whole local agent (OpenClaw, Hermes Agent, ...) as a subprocess for one task."""
+        a = self.agent
+        tier = self.cfg["tiers"][tier_name]
+        spec = self.cfg["cli_agents"][tier["agent"]]
+        notes, self.pending_notes = self.pending_notes, []
+        prompt = prompts.claude_code_prompt(self.org, a, t, notes)
+        fill = {"{prompt}": prompt, "{workspace}": str(self.org.root), "{model}": str(tier.get("model") or "")}
+
+        def sub(x: str) -> str:
+            for k, v in fill.items():
+                x = x.replace(k, v)
+            return x
+        args = [sub(x) for x in spec.get("args", [])]
+        if tier.get("model"):
+            args += [sub(x) for x in spec.get("model_args", [])]
+        args += [sub(x) for x in tier.get("extra_args", [])]
+        cmd = [spec.get("bin", tier["agent"]), *args]
+        via_stdin = spec.get("prompt_via") == "stdin"
+        await self.checkpoint()
+        self.set_status(ACTING, f"{tier.get('label', tier_name)}: {t.title}")
+        a.progress = None
+        self.org.log(a, "system", f"Launching {cmd[0]} {' '.join(x if len(x) < 60 else x[:57] + '...' for x in args)}")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, cwd=str(self.org.root), stdin=asyncio.subprocess.PIPE if via_stdin else asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=2 ** 24)
+        except FileNotFoundError:
+            self.org.flag_stuck(a, f"{cmd[0]} not installed")
+            self.org.complete(t.id, by=a.id, result=f"'{cmd[0]}' is not installed or not on PATH.", ok=False)
+            return
+        self.attach_process(proc)
+        if via_stdin and proc.stdin:
+            proc.stdin.write(prompt.encode())
+            await proc.stdin.drain()
+            proc.stdin.close()
+        out_lines: list[str] = []
+
+        async def pump(stream, is_err: bool):
+            async for raw in stream:
+                line = raw.decode(errors="replace").rstrip()
+                if not line:
+                    continue
+                self.touch()
+                if is_err:
+                    self.org.log(a, "note", line[:800])
+                    a.activity = line[:200]
+                else:
+                    out_lines.append(line)
+                    if spec.get("output") != "json":
+                        self.org.log(a, "thought", line[:800])
+                        a.activity = line[:200]
+        await asyncio.gather(pump(proc.stdout, False), pump(proc.stderr, True))
+        rc = await proc.wait()
+        self.attach_process(None)
+        raw_out = "\n".join(out_lines)
+        result = raw_out
+        if spec.get("output") == "json":
+            try:
+                result = extract_text(json.loads(raw_out)) or raw_out
+            except json.JSONDecodeError:
+                pass
+            self.org.log(a, "thought", result[:2000])
+        ok = rc == 0 and bool(result.strip())
+        self.org.complete(t.id, by=a.id, result=(result or f"{cmd[0]} exited with code {rc} and no output.")[-8000:], ok=ok)
+
+
+def extract_text(obj) -> str:
+    """Pull the agent's final answer out of a JSON result of unknown shape."""
+    if isinstance(obj, str):
+        return obj
+    if isinstance(obj, dict):
+        for k in ("result", "text", "reply", "output", "response", "finalText", "final", "message", "content", "payloads", "data"):
+            if k in obj:
+                got = extract_text(obj[k])
+                if got:
+                    return got
+    if isinstance(obj, list):
+        parts = [extract_text(x) for x in obj]
+        return "\n".join(p for p in parts if p)
+    return ""
+
+
+def make_runtime(org: "Org", agent: "Agent") -> BaseRuntime:
+    return LeaderRuntime(org, agent) if agent.kind == "leader" else WorkerRuntime(org, agent)

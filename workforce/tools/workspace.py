@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+
+from .base import B, I, S, ToolError, make_registry, safe_path
+
+READ_TOOLS, tool = make_registry()
+WRITE_TOOLS, wtool = make_registry()
+SHELL_TOOLS, stool = make_registry()
+
+SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv"}
+
+
+@tool("list_files", "List files and folders in the shared company workspace.",
+      {"path": S("Folder relative to the workspace root. Default '.'"), "depth": I("How many levels deep (1-4). Default 2.")})
+async def list_files(rt, args):
+    root = rt.org.root
+    base = safe_path(root, args.get("path", "."))
+    if not base.exists():
+        raise ToolError(f"{args.get('path')} does not exist.")
+    depth = max(1, min(int(args.get("depth", 2)), 4))
+    lines: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        rel_depth = len(os.path.relpath(dirpath, base).split(os.sep)) if dirpath != str(base) else 0
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        if rel_depth >= depth:
+            dirnames[:] = []
+        indent = "  " * rel_depth
+        if dirpath != str(base):
+            lines.append(f"{indent[:-2]}{os.path.basename(dirpath)}/")
+        for f in sorted(filenames):
+            size = os.path.getsize(os.path.join(dirpath, f))
+            lines.append(f"{indent}{f}  ({size} bytes)")
+        if len(lines) > 400:
+            lines.append("... (truncated)")
+            break
+    return "\n".join(lines) or "(empty)"
+
+
+@tool("read_file", "Read a text file from the workspace (with line numbers).",
+      {"path": S("File path relative to the workspace root."), "start_line": I("First line (1-based). Default 1."),
+       "max_lines": I("Max lines to return. Default 400.")}, ["path"])
+async def read_file(rt, args):
+    p = safe_path(rt.org.root, args["path"])
+    if not p.is_file():
+        raise ToolError(f"{args['path']} is not a file.")
+    if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        return f"{args['path']} is an image ({p.stat().st_size} bytes); it can't be read as text."
+    text = p.read_text(errors="replace")
+    lines = text.splitlines()
+    start = max(1, int(args.get("start_line", 1)))
+    n = max(1, int(args.get("max_lines", 400)))
+    chunk = lines[start - 1:start - 1 + n]
+    body = "\n".join(f"{i:5d}  {l}" for i, l in enumerate(chunk, start))
+    more = f"\n... ({len(lines) - (start - 1 + n)} more lines)" if len(lines) > start - 1 + n else ""
+    return body + more if body else "(empty file)"
+
+
+@tool("search_files", "Search workspace files for a regex (like grep).",
+      {"pattern": S("Regular expression."), "path": S("Folder to search. Default '.'")}, ["pattern"])
+async def search_files(rt, args):
+    base = safe_path(rt.org.root, args.get("path", "."))
+    try:
+        rx = re.compile(args["pattern"])
+    except re.error as e:
+        raise ToolError(f"Bad regex: {e}")
+    hits: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for f in filenames:
+            fp = os.path.join(dirpath, f)
+            try:
+                if os.path.getsize(fp) > 2_000_000:
+                    continue
+                with open(fp, errors="ignore") as fh:
+                    for i, line in enumerate(fh, 1):
+                        if rx.search(line):
+                            hits.append(f"{os.path.relpath(fp, rt.org.root)}:{i}: {line.rstrip()[:200]}")
+                            if len(hits) >= 200:
+                                return "\n".join(hits) + "\n... (truncated)"
+            except OSError:
+                continue
+    return "\n".join(hits) or "No matches."
+
+
+@wtool("write_file", "Create or overwrite a file in the workspace. Parent folders are created.",
+       {"path": S("File path relative to the workspace root."), "content": S("Full file content.")}, ["path", "content"])
+async def write_file(rt, args):
+    p = safe_path(rt.org.root, args["path"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(args["content"])
+    return f"Wrote {len(args['content'])} chars to {args['path']}."
+
+
+@wtool("edit_file", "Replace one exact occurrence of old_text with new_text in a file.",
+       {"path": S("File path."), "old_text": S("Exact text to find (must be unique)."), "new_text": S("Replacement text.")},
+       ["path", "old_text", "new_text"])
+async def edit_file(rt, args):
+    p = safe_path(rt.org.root, args["path"])
+    if not p.is_file():
+        raise ToolError(f"{args['path']} does not exist.")
+    text = p.read_text()
+    n = text.count(args["old_text"])
+    if n != 1:
+        raise ToolError(f"old_text found {n} times; it must match exactly once. Include more context.")
+    p.write_text(text.replace(args["old_text"], args["new_text"]))
+    return f"Edited {args['path']}."
+
+
+@stool("run_command", "Run a shell command in the workspace (or a subfolder). Returns exit code and output.",
+       {"command": S("Shell command."), "cwd": S("Subfolder to run in. Default '.'"), "timeout_s": I("Timeout in seconds.")},
+       ["command"])
+async def run_command(rt, args):
+    cwd = safe_path(rt.org.root, args.get("cwd", "."))
+    limit = int(rt.cfg["tools"]["shell_timeout_s"])
+    timeout = min(int(args.get("timeout_s", limit)), limit)
+    proc = await asyncio.create_subprocess_shell(
+        args["command"], cwd=str(cwd), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True)
+    rt.attach_process(proc)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        rt.kill_process()
+        raise ToolError(f"Command timed out after {timeout}s.")
+    finally:
+        rt.attach_process(None)
+    text = out.decode(errors="replace")
+    return f"exit code {proc.returncode}\n{text}"
