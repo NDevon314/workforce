@@ -29,6 +29,11 @@ class TextIn(BaseModel):
     text: str
 
 
+class GpuReserveIn(BaseModel):
+    minutes: float = 30       # 0 ends the reservation
+    why: str = ""
+
+
 class RestartIn(BaseModel):
     reason: str = "Restarted by the boss with a fresh context"
 
@@ -349,6 +354,16 @@ def create_app(cfg: dict) -> FastAPI:
         fired, repl = guard(lambda: org.fire(agent_id, by="human", reason=body.reason, replace=body.replace,
                                               new_tier=body.tier or None))
         return {"fired": fired.id, "replacement": repl.id if repl else None}
+
+    @app.post("/api/gpu/reserve")
+    async def gpu_reserve(body: GpuReserveIn):
+        """Reserve the GPUs for work outside Workforce (a benchmark, a game, a render): local model and image jobs wait
+        until it ends, nothing is auto-started, and once running jobs finish the models are unloaded."""
+        r = org.compute.reserve(body.minutes, body.why)
+        if r:
+            asyncio.get_running_loop().create_task(org.compute.clear_for_reservation())
+        org.audit("human", "gpu_reserve", None, {"minutes": body.minutes, "why": body.why})
+        return {"ok": True, "reserved": r}
 
     @app.post("/api/agents/{agent_id}/restart")
     async def restart(agent_id: str, body: RestartIn):

@@ -236,6 +236,78 @@ class ComputePool:
         self._watcher: asyncio.Task | None = None
         self.last_busy = time.time()   # when local model or image work last ran or waited (memory.py waits for quiet)
         self.local_runs = 0            # local agent runs (OpenClaw, Hermes) on a card that isn't shared
+        self.reserved_until = 0.0      # the boss (or Claude for them) reserved the GPUs for outside work: hold local jobs
+        self.reserved_why = ""
+        self.autostart = None          # async (kind) -> str: start a local Ollama/ComfyUI that stopped (set by the app)
+        self._autostart_ts: dict[str, float] = {}
+
+    # ------------------------------------------------------------------ reserving the GPUs for work outside Workforce
+    def reserved(self) -> dict | None:
+        left = self.reserved_until - time.time()
+        if left <= 0:
+            return None
+        return {"until": self.reserved_until, "why": self.reserved_why, "left_s": int(left),
+                "until_text": time.strftime("%H:%M", time.localtime(self.reserved_until))}
+
+    def reserve(self, minutes: float, why: str = "") -> dict | None:
+        """Hold all local model and image work for `minutes` (0 ends a reservation). Running jobs finish; new ones wait,
+        showing why, and start again on their own when it ends. Nothing is auto-started while it lasts."""
+        minutes = max(0.0, min(float(minutes or 0), 24 * 60))
+        self.reserved_until = time.time() + minutes * 60 if minutes else 0.0
+        self.reserved_why = ((why or "").strip() or "reserved by the boss")[:200] if minutes else ""
+        self.on_change()
+        return self.reserved()
+
+    async def clear_for_reservation(self, max_wait_s: float = 900) -> None:
+        """Once the running jobs end, unload Ollama's models and free ComfyUI's memory, so the card is really free."""
+        end = time.monotonic() + max_wait_s
+        while self.reserved() and any(h.inflight for h in self.hosts) and time.monotonic() < end:
+            await asyncio.sleep(3)
+        if not self.reserved() or self.cfg.get("mock_mode"):
+            return
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=3)) as c:
+            for h in self.hosts:
+                if not h.up:
+                    continue
+                if h.kind == "ollama":
+                    await self._unload_ollama(c, h)
+                elif h.kind == "comfyui":
+                    try:
+                        await c.post(f"{h.url}/free", json={"unload_models": True, "free_memory": True})
+                    except httpx.HTTPError:
+                        pass
+
+    async def wait_until_up(self, kind: str, timeout: float, on_wait=None, pin: str | None = None) -> bool:
+        """No `kind` machine answers. Start a local one that's installed (at most every 10 min) and wait up to `timeout`
+        seconds for it. While the GPUs are reserved nothing is started (whoever reserved them may have stopped it on
+        purpose): wait for the reservation to end, then the full timeout."""
+        if self.cfg.get("mock_mode"):
+            return False
+        end = time.monotonic() + timeout
+        while True:
+            hs = [h for h in self.hosts if h.kind == kind and (not pin or h.name == pin or h.url == pin.rstrip("/"))]
+            if any(h.up for h in hs):
+                return True
+            res = self.reserved()
+            if res:
+                end = time.monotonic() + timeout
+            elif self.autostart and time.time() - self._autostart_ts.get(kind, 0) > 600:
+                self._autostart_ts[kind] = time.time()
+                try:
+                    note = await self.autostart(kind)
+                except Exception as e:  # noqa: BLE001
+                    note = f"Starting {kind}: {type(e).__name__}: {e}"
+                if note:
+                    self.notes = (self.notes + [note])[-20:]
+                    if self.on_alert:
+                        self.on_alert(note)
+            if time.monotonic() >= end and not res:
+                return False
+            if on_wait:
+                on_wait(f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}" if res
+                        else f"Waiting for {'Ollama' if kind == 'ollama' else 'ComfyUI'} to come back (starting it if it's installed)")
+            await asyncio.sleep(5)
+            await self.refresh()
 
     def busy(self) -> bool:
         """Any local model or image work running or waiting, on any machine, from any business."""
@@ -258,6 +330,7 @@ class ComputePool:
             key = self.group_of(h)
             d["gpu_group"] = key
             d["gpu_lease"] = self._lease(key).view() if self.shared(key) else None
+            d["reserved"] = self.reserved()
             out.append(d)
         return out
 
@@ -798,8 +871,9 @@ class ComputePool:
                         g.waiting_keys[key] += 1
             try:
                 while True:
-                    free = [h for h in cands if h.inflight < h.max_concurrent
-                            and self._admits(self._shared_lease(h), side, key=key, since=since)]
+                    res = self.reserved()
+                    free = [] if res else [h for h in cands if h.inflight < h.max_concurrent
+                                           and self._admits(self._shared_lease(h), side, key=key, since=since)]
                     if free:
                         chosen = free[0]
                         chosen.inflight += 1
@@ -807,7 +881,9 @@ class ComputePool:
                         if lease is not None:
                             work = self._take(lease, side, label, key=key)
                         break
-                    if on_wait:
+                    if on_wait and res:
+                        on_wait(f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}")
+                    elif on_wait:
                         why = next((t for h in cands if (t := self._wait_text(self._shared_lease(h), side, key))), "")
                         on_wait(why or f"Waiting for a free GPU ({', '.join(h.name for h in cands)} busy)")
                     self.on_change()

@@ -89,7 +89,8 @@ class OllamaProvider(Provider):
                 return r.json()
         tried: set[str] = set()
         last: Exception | None = None
-        for _ in range(3):
+        waited = False
+        for _ in range(4):
             try:
                 who = getattr(getattr(self.rt, "agent", None), "name", "") or ""
                 async with pool.use("ollama", self.model, pin=self.pin, on_wait=self._on_wait, exclude=tried, who=who,
@@ -107,6 +108,12 @@ class OllamaProvider(Provider):
                         last = e
             except RuntimeError as e:  # no machines left to try
                 last = e
+                # Ollama stopped (or was stopped): start it if it's installed and wait for it, once, before failing.
+                wait_s = float(pool.cfg.get("limits", {}).get("local_outage_wait_s", 120) or 0)
+                if not waited and wait_s and await pool.wait_until_up("ollama", wait_s, self._on_wait, pin=self.pin):
+                    waited = True
+                    tried.clear()
+                    continue
                 break
         raise httpx.ConnectError(f"no Ollama machine reachable: {last}")
 

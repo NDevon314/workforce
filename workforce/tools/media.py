@@ -345,6 +345,9 @@ async def generate_image(rt, args):
     pool = rt.org.compute
     # Fail in seconds, before the GPU is cleared for this job, when ComfyUI is down or broken.
     ready, why = await pool.comfyui_ready(cc.get("host"))
+    wait_s = float(rt.org.cfg["limits"].get("local_outage_wait_s", 120) or 0)
+    if not ready and wait_s and await pool.wait_until_up("comfyui", wait_s, rt.note_wait, pin=cc.get("host")):
+        ready, why = await pool.comfyui_ready(cc.get("host"))   # it came back (or was started): check it properly
     if not ready:
         raise ToolError(why or "No ComfyUI machine is reachable.")
     ready, loras = await check_image_args(ready, args)

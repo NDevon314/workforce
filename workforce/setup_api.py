@@ -516,12 +516,34 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         jobs.spawn(agent_setup.ensure(org.cfg, org.compute, jobs, notify_all, only=only, force=body.force))
         return {"ok": True, "message": "Checking and setting up; progress shows below.", "agents": agent_setup.states(org.cfg)}
 
+    async def start_again(kind: str) -> str:
+        """The scheduler found a local Ollama/ComfyUI down mid-run: start it the way Workforce does at launch."""
+        org = get_org()
+        cfg = org.cfg
+        local = [h for h in org.compute.hosts if h.kind == kind and discover.is_local_url(h.url)]
+        if cfg.get("mock_mode") or not local or any(h.up for h in local):
+            return ""
+        if kind == "ollama":
+            found = await asyncio.to_thread(discover.find_ollama)
+            if not cfg["ollama"].get("autostart", True) or not (found["bin"] or found["app"]):
+                return ""
+            discover.start_ollama(found)
+            return "Ollama had stopped: started it again."
+        cc = cfg.get("comfyui", {})
+        if not cc.get("enabled", True) or not cc.get("autostart", True):
+            return ""
+        plan = await asyncio.to_thread(discover.comfy_autostart_plan, urlparse(local[0].url).port or 8188)
+        if not plan:
+            return ""
+        return f"ComfyUI had stopped: started {discover.start_comfy(plan, hidden=True)} again."
+
     async def on_start() -> None:
         """Once Workforce is up: start Ollama if it's installed but not running, then set up local agents."""
         org = get_org()
         cfg = org.cfg
         if cfg.get("mock_mode"):
             return
+        org.compute.autostart = start_again
         try:
             await org.compute.refresh()
             local = [h for h in org.compute.hosts if h.kind == "ollama" and discover.is_local_url(h.url)]

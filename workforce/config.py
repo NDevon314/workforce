@@ -95,6 +95,7 @@ DEFAULTS: dict = {
         "auto_replace_stuck": False,
         "stall_retries": 2,               # wake a leader this many times when it leaves a directive with nothing moving
         "directive_idle_after_s": 300,
+        "local_outage_wait_s": 120,       # Ollama/ComfyUI down: start it if installed and wait this long before failing (0 = fail at once)
         "self_direct_after_s": 1800,      # no directive but 2+ staff idle this long: wake the top leader to pick next steps (0 = off)
         "self_direct_every_s": 7200,      # ...at most this often    # whole company idle with a directive open this long: wake its owner (0 = off)
         "directive_stale_after_s": 259200,  # ...but leave directives older than this (3 days) alone

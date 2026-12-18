@@ -64,6 +64,7 @@ def make_cfg(tmp_path, mock=True, **mock_over):
     cfg["comfyui"]["autostart"] = False
     cfg["gpu"]["watch_s"] = 0                 # never poll a real ComfyUI queue or Ollama from tests
     cfg["gpu"]["host_check_s"] = 0            # ...or read this computer's GPU memory counters
+    cfg["limits"]["local_outage_wait_s"] = 0  # a down Ollama/ComfyUI fails at once (no waiting or starting)
     return cfg
 
 

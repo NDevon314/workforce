@@ -211,8 +211,13 @@ function renderSettings() {
       `\nWaiting: ${l.image_waiting} image job(s), ${l.llm_waiting} model request(s)`;
     return `<span class="host ${state}" title="${esc(tip)}"><span class="hdot"></span>GPU ${esc(l.group)} · ${esc(l.text)}</span>`;
   }).join("");
+  // Reserve the GPUs for something outside Workforce (a benchmark, a game): local jobs wait, nothing is auto-started.
+  const res = mock ? null : ((S.compute || []).find((h) => h.reserved) || {}).reserved;
+  const resv = mock || !chips ? "" : res
+    ? `<span class="host down" title="${esc(`Local model and image jobs wait until ${res.until_text}. Nothing is auto-started meanwhile.`)}"><span class="hdot"></span>GPU reserved · ${esc(res.why)} · until ${esc(res.until_text)}</span><button class="btn small" data-gpu-release>End reservation</button>`
+    : `<button class="btn small" data-gpu-reserve title="Pause local model and image jobs for a while, to use the graphics card for something else">Reserve GPU…</button>`;
   const el = $("#computeStrip");
-  const html = chips ? `<span class="section-h">Compute</span>${chips}${cards}` : "";
+  const html = chips ? `<span class="section-h">Compute</span>${chips}${cards}${resv}` : "";
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.hidden = !chips; }
 }
 // How full an agent's context window is (input tokens of its latest model call). Amber from 70%, red from 90%.
@@ -1619,7 +1624,7 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
@@ -1822,3 +1827,15 @@ function lbActs() {
   if (!el && box) { el = document.createElement("div"); el.id = "lbActs"; el.className = "lb-acts"; el.hidden = true; box.appendChild(el); }
   return el;
 }
+
+// Compute strip: reserve the GPUs, or end a reservation.
+document.addEventListener("click", async (e) => {
+  if (e.target.closest("[data-gpu-reserve]")) {
+    const m = prompt("Reserve the graphics card for how many minutes? Local model and image jobs wait until then.", "30");
+    if (!m || !(+m > 0)) return;
+    const why = prompt("What for? (shown to the team)", "boss is using the GPU") || "";
+    await post("/api/gpu/reserve", { minutes: +m, why });
+  } else if (e.target.closest("[data-gpu-release]")) {
+    await post("/api/gpu/reserve", { minutes: 0 });
+  }
+});

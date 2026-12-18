@@ -161,6 +161,27 @@ Workforce recognizes these from the error text and handles them differently:
    move the same person back and forth between tiers more than twice in 30 minutes. Each move to a Claude tier spends
    Claude usage.
 
+
+### When Ollama or ComfyUI stops
+
+A local model request or image job that finds Ollama or ComfyUI not answering doesn't fail at once. Workforce starts it
+again, the same way it does at launch (at most once every 10 minutes), and the job waits up to
+`limits.local_outage_wait_s` (120 s) showing "Waiting for Ollama to come back". Only then does it fail as blocked.
+
+A leader whose turn failed because of an outage keeps its messages and is retried by itself once the service is back,
+on the same test as blocked tasks. Workers come back through their blocked task.
+
+### Reserving the GPU
+
+To use the graphics card for something else (a benchmark, a game, a render), click **Reserve GPU…** in the Compute
+strip, or `POST /api/gpu/reserve {minutes, why}`. Until it ends:
+- New local model and image jobs wait and show "the GPU is reserved (why) until HH:MM". Running jobs finish first,
+  then the models are unloaded and ComfyUI's memory is freed.
+- Nothing is auto-started, so you can stop Ollama or ComfyUI yourself.
+- Blocked tasks and held-up leaders aren't retried.
+
+When it ends (time's up, or **End reservation**), work resumes by itself.
+
 ## Budgets
 
 A budget stops spending when it runs out. You can give one to any person (it covers them and everyone below them)

@@ -734,24 +734,29 @@ class Org:
         return t
 
     def _service_back(self, t: Task, now: float) -> bool:
+        return self._svc_back(t.infra_service, t.blocked_ts, t.retries, now)
+
+    def _svc_back(self, service: str, blocked_ts: float, retries: int, now: float) -> bool:
         lim = self.cfg["limits"]
-        wait = float(lim.get("infra_retry_s", 60)) * (t.retries + 1)
-        if t.infra_service in ("ollama", "comfyui"):
-            hosts = [h for h in self.compute.hosts if h.kind == t.infra_service]
+        wait = float(lim.get("infra_retry_s", 60)) * (retries + 1)
+        if service in ("ollama", "comfyui"):
+            if self.compute.reserved():
+                return False                      # the boss reserved the GPU: local work waits until it ends
+            hosts = [h for h in self.compute.hosts if h.kind == service]
             # Up again, as seen by a health check made after the task was blocked (or it's been a long while).
-            return any(h.up and h.last_check > t.blocked_ts for h in hosts) or now - t.blocked_ts > 10 * wait
-        if t.infra_service == "claude":
+            return any(h.up and h.last_check > blocked_ts for h in hosts) or now - blocked_ts > 10 * wait
+        if service == "claude":
             # The plan says when its limit resets: retry a minute after that, not on a guess.
             try:
                 resets = [float(w["resets_at"]) for w in self.ledger.plan_view(now)["windows"].values()
-                          if w.get("resets_at") and w.get("status") not in ("", "allowed") and float(w["resets_at"]) > t.blocked_ts]
+                          if w.get("resets_at") and w.get("status") not in ("", "allowed") and float(w["resets_at"]) > blocked_ts]
             except Exception:  # noqa: BLE001
                 resets = []
             if resets:
                 return now >= min(resets) + 60
             step = float(lim.get("infra_retry_claude_s", 600))
-            return now - t.blocked_ts >= min(step * (t.retries + 1), 3 * step)   # every 10, 20, then 30 min at most
-        return now - t.blocked_ts >= wait
+            return now - blocked_ts >= min(step * (retries + 1), 3 * step)   # every 10, 20, then 30 min at most
+        return now - blocked_ts >= wait
 
     def retry_blocked(self, now: float | None = None) -> list[Task]:
         """Retry tasks blocked by infrastructure that is back up."""
@@ -1227,7 +1232,7 @@ class Org:
         else:
             # also acts as "retry" for an agent in error state
             if a.status == ERROR:
-                self.audit("human", "retry", a.id)
+                self.audit(by, "retry", a.id)
                 rt.set_status(IDLE, "Retrying")
                 self.unflag_stuck(a)
             rt.wake()
@@ -1886,6 +1891,7 @@ class Org:
         t = self.tasks.get(a.current_task_id or "")
         if why:
             # Infrastructure, not the agent: not counted, no auto-replace, and no new leader turn to spend on it.
+            self.__dict__.setdefault("_held", {})[a.id] = (why[0], time.time())   # resume_held retries it when it's back
             self.log(a, "error", f"BLOCKED: {reason} ({why[1]}; not counted against {a.name})")
             self.emit_agent(a)
             self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text":
@@ -1911,6 +1917,26 @@ class Org:
             except OrgError:
                 pass
 
+    def resume_held(self, now: float | None = None) -> list[str]:
+        """A leader whose turn failed because Ollama, ComfyUI or the Claude limit was out stays in error with its events
+        kept. Once that's back (the same test as blocked tasks), retry it. Workers come back through retry_blocked."""
+        held = self.__dict__.get("_held") or {}
+        now = now or time.time()
+        done = []
+        for aid, (service, ts) in list(held.items()):
+            a = self.agents.get(aid)
+            if not a or not a.alive or not a.stuck or not a.stuck_infra:
+                held.pop(aid, None)
+                continue
+            if a.kind == "worker" or a.status != ERROR or not self._svc_back(service, ts, 0, now):
+                continue
+            held.pop(aid, None)
+            why = a.stuck_infra
+            self.resume(a.id, by="system", reason=f"{why} is over")
+            self.log(a, "system", f"Trying again: {why} is over.")
+            done.append(a.id)
+        return done
+
     def unflag_stuck(self, a: Agent) -> None:
         if a.stuck:
             a.stuck, a.stuck_reason, a.stuck_infra = False, "", ""
@@ -1930,6 +1956,7 @@ class Org:
             self.check_idle_directives(now)
             self.check_idle_capacity(now)
             self.retry_blocked(now)
+            self.resume_held(now)
             budgets.tick(self, now)
             if not self.cfg.get("mock_mode"):
                 from .brain import maybe_ask_gap

@@ -15,6 +15,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/message` | `{text}` |
 | POST | `/api/agents/{id}/fire` | `{reason, replace, tier?}` |
 | POST | `/api/agents/{id}/pause` · `/resume` | resume also retries an agent in error |
+| POST | `/api/gpu/reserve` | `{minutes, why?}` holds local model and image jobs for that long (0 ends it); see [Reserving the GPU](how-it-works.md#reserving-the-gpu) |
 | POST | `/api/agents/{id}/restart` | `{reason?}` restarts the current task with a fresh context and handoff notes (not a firing) |
 | POST | `/api/agents/{id}/move` | `{new_parent_id}` (null = top level) |
 | POST | `/api/agents/{id}/promote` | `{title, tier?}` |
