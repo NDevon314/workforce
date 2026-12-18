@@ -20,7 +20,7 @@ Open it at http://127.0.0.1:8765, or in the desktop window. On a phone it switch
   - give a directive (leaders only), hire report, insert a layer above the team, budget
   - move, promote
   - fire, or fire & replace with a choice of tier
-- **Tasks:** a board of unassigned, queued, in-progress, blocked (waiting on Ollama, ComfyUI or the Claude limit; retried by itself), done and failed tasks. Click a task to see its brief, result and handoff notes, or cancel it.
+- **Tasks:** a board with columns Unassigned, Queued, In progress, **Blocked (not their fault)** (waiting on Ollama, ComfyUI or the Claude limit; retried by itself), Done, and Failed / cancelled. Click a task to see its brief, result and handoff notes, or cancel it.
 - **Files:** manage the company workspace:
   - browse folders, preview text and images (ComfyUI output)
   - upload with the Upload button or by dropping files onto the list; download files, or any folder as a zip
