@@ -2,6 +2,8 @@
 try some text against the rules. See guardrails.py."""
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -61,15 +63,18 @@ def guardrails_router(cur_org, same_site) -> APIRouter:
 
     @r.post("/api/guardrails/rules", dependencies=[Depends(same_site)])
     async def add(body: RuleIn):
-        return guard(lambda: guardrails.add_rule(cur_org(), by="human", name=body.name, words=body.words,
-                                                 patterns=body.patterns or ([body.pattern] if body.pattern else []),
-                                                 globs=body.globs, severity=body.severity, why=body.why))
+        pats = body.patterns or ([body.pattern] if body.pattern else [])
+        await asyncio.to_thread(guard, lambda: guardrails.probe_rule(body.words, pats))   # slow: off the event loop
+        return guard(lambda: guardrails.add_rule(cur_org(), by="human", probe=False, name=body.name, words=body.words,
+                                                 patterns=pats, globs=body.globs, severity=body.severity, why=body.why))
 
     @r.patch("/api/guardrails/rules", dependencies=[Depends(same_site)])
     async def change(body: RulePatch):
+        if body.patterns is not None:
+            await asyncio.to_thread(guard, lambda: guardrails.probe_rule(body.words or [], body.patterns))
         return guard(lambda: guardrails.update_rule(cur_org(), body.name, by="human", severity=body.severity,
                                                     enabled=body.enabled, words=body.words, patterns=body.patterns,
-                                                    globs=body.globs, why=body.why))
+                                                    globs=body.globs, why=body.why, probe=False))
 
     @r.delete("/api/guardrails/rules", dependencies=[Depends(same_site)])
     async def delete(name: str):

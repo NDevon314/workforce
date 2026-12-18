@@ -254,9 +254,16 @@ for s in ("a" * 4000 + "!", " " * 4000 + "!", "1" * 4000 + "x", "aA1 -._@" * 600
 
 
 def _too_slow(joined: str) -> bool:
-    """Run the rule on long awkward text in a separate Python, which is stopped after PROBE_TIMEOUT_S."""
+    """Run the rule on long awkward text in a separate Python, which is stopped after PROBE_TIMEOUT_S. Skipped in the
+    one-file Workforce.exe, where sys.executable is the app itself (the nested-repeat check still applies)."""
+    if getattr(sys, "frozen", False):
+        return False
+    lits = "".join(sorted({ch for ch in re.sub(r"\\.", "", joined) if ch.isalnum()}))[:40]
+    probe = _PROBE.replace('"Lorem ipsum dolor sit amet. " * 200):',
+                           '"Lorem ipsum dolor sit amet. " * 200' + "".join(
+                               f', {c * 40!r} + "!"' for c in lits) + '):')
     try:
-        subprocess.run([sys.executable, "-I", "-c", _PROBE], input=joined, text=True, timeout=PROBE_TIMEOUT_S,
+        subprocess.run([sys.executable, "-I", "-c", probe], input=joined, text=True, timeout=PROBE_TIMEOUT_S,
                        capture_output=True, check=False)
     except subprocess.TimeoutExpired:
         return True
@@ -270,6 +277,22 @@ def _joined(words: list[str], patterns: list[str]) -> str:
     words = sorted((w for w in words if w.strip()), key=len, reverse=True)   # "FDA approved" before "FDA"
     alts = [_word_rx(w) for w in words] + [p for p in patterns if p]
     return r"(?<!\w)(?:" + "|".join(f"(?:{a})" for a in alts) + r")(?!\w)" if alts else ""
+
+
+def probe_rule(words, patterns) -> None:
+    """The slow part of clean_rule (a separate process, up to PROBE_TIMEOUT_S), for the API to run off the event loop
+    before add_rule / update_rule(probe=False). Raises GuardrailError when the regex is too slow."""
+    words, patterns = _list(words, MAX_WORDS, 80), _list(patterns, 20, 500)
+    if not patterns:
+        return
+    joined = _joined(words, patterns)
+    try:
+        re.compile(joined, re.I)
+    except re.error:
+        return                             # clean_rule reports it properly
+    if _too_slow(joined):
+        raise GuardrailError("That regex is too slow on long text (it took over "
+                             f"{PROBE_TIMEOUT_S:g}s). Simplify it, or list the words instead.")
 
 
 def clean_rule(r: dict, probe: bool = True) -> dict:
@@ -628,14 +651,17 @@ def walk_customer_files(org, s: dict, deadline: float | None = None, state: dict
         d = Path(dirpath)
         dirnames[:] = sorted(n for n in dirnames if n.lower().rstrip(". ") not in SKIP_DIRS and not _is_link(d / n))
         for name in sorted(filenames):
-            seen += 1
-            if seen > WALK_FILES or (deadline and time.monotonic() > deadline):
+            if deadline and time.monotonic() > deadline:
                 state["cut"] = True
                 return
             p = d / name
             rel = p.relative_to(base).as_posix()
             if not applies(org, rel, s) or _is_link(p):
                 continue
+            seen += 1                          # only customer-facing files count toward the cap
+            if seen > WALK_FILES:
+                state["cut"] = True
+                return
             try:
                 st = p.stat()
                 if not p.resolve().is_relative_to(base):
@@ -763,23 +789,26 @@ def task_check(org, t) -> tuple[list[dict], list[dict]]:
 
     pre = _load_json(_task_file(org, "pre", t.id)) or {}
     root = Path(org.root)
+    start = _load_json(_task_file(org, "start", t.id))
+    since = float(start["ts"]) if start else float(t.created_ts or 0)
+    busy = _others_may_have_touched(org, t, since)
+    claimed = {x["path"] for x in org.artifacts
+               if x.get("task_id") and x.get("task_id") != t.id and float(x.get("ts") or 0) >= since}
     for rel, before in pre.items():           # written through write_file / edit_file
         if not applies(org, rel, s) or time.monotonic() > deadline:
             continue
         p = root / rel
         if not p.is_file() or _is_link(p) or p.suffix.lower() == ".pdf":
             continue
-        add(new_findings(scan_text(org, rel, before or "", s), scan_text(org, rel, _read(p), s)), True)
+        # Someone else (another worker, Claude Code, the boss) may also have changed it since: report, don't bounce.
+        add(new_findings(scan_text(org, rel, before or "", s), scan_text(org, rel, _read(p), s)),
+            not busy and rel not in claimed)
 
     a = org.agents.get(t.assignee_id or "")
     if a and a.kind == "worker":               # written some other way (Claude Code, a shell command)
-        start = _load_json(_task_file(org, "start", t.id))
-        since = float(start["ts"]) if start else float(t.created_ts or 0)
         snap = (start or {}).get("files") or {}
-        busy = _others_may_have_touched(org, t, since)
-        claimed = {x["path"] for x in org.artifacts
-                   if x.get("task_id") and x.get("task_id") != t.id and float(x.get("ts") or 0) >= since}
-        for rel, p, st in walk_customer_files(org, s, deadline):
+        walk_state: dict = {}
+        for rel, p, st in walk_customer_files(org, s, deadline, walk_state):
             if rel in pre or p.suffix.lower() == ".pdf" or st.st_size > 4 * MAX_TEXT:
                 continue
             old = snap.get(rel)
@@ -803,6 +832,9 @@ def task_check(org, t) -> tuple[list[dict], list[dict]]:
             add(found, sure=before is not None and start is not None and not busy and rel not in claimed)
             if len(bounce) + len(report) >= MAX_FINDINGS:
                 break
+        if walk_state.get("cut"):
+            report.append(_row({"rule": "check incomplete", "path": "the workspace", "line": 0, "severity": "warn",
+                                "match": "it's large, so not every customer-facing file was checked"}, True))
     return bounce[:MAX_FINDINGS], report[:MAX_FINDINGS]
 
 
@@ -824,9 +856,9 @@ def _find(rs: list[dict], name: str) -> dict:
     raise GuardrailError(f"No guardrail rule {name!r}.")
 
 
-def add_rule(org, by: str = "human", **fields) -> dict:
+def add_rule(org, by: str = "human", probe: bool = True, **fields) -> dict:
     s = load(org)
-    r = clean_rule(fields)
+    r = clean_rule(fields, probe=probe)
     if any(x["name"].lower() == r["name"].lower() for x in rules(org, s)):
         raise GuardrailError(f"There's already a rule called {r['name']!r}.")
     if len(s["rules"]) >= MAX_RULES:
@@ -839,7 +871,7 @@ def add_rule(org, by: str = "human", **fields) -> dict:
 
 
 def update_rule(org, name: str, by: str = "human", severity: str | None = None, enabled: bool | None = None,
-                words=None, patterns=None, globs=None, why: str | None = None) -> dict:
+                words=None, patterns=None, globs=None, why: str | None = None, probe: bool = True) -> dict:
     """Change a rule. Built-in rules: only warn/block and on/off. The boss's own rules: anything."""
     s = load(org)
     r = _find(rules(org, s), name)
@@ -863,7 +895,7 @@ def update_rule(org, name: str, by: str = "human", severity: str | None = None, 
         cur = next(x for x in s["rules"] if x["name"] == r["name"])
         new = clean_rule({**cur, **{k: v for k, v in {"severity": severity, "enabled": enabled, "words": words,
                                                           "patterns": patterns, "globs": globs, "why": why}.items()
-                                    if v is not None}}, probe=patterns is not None)
+                                    if v is not None}}, probe=probe and patterns is not None)
         changes = {k: new[k] for k in new if new[k] != cur.get(k)}
         cur.update(new)
     save(org, s)

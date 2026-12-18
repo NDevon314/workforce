@@ -223,6 +223,13 @@ def _reload_failed_recently(now: float, within_s: float = 86400) -> bool:
         return False
 
 
+def _forget_reload_failed() -> None:
+    try:
+        os.remove(_reload_note())
+    except OSError:
+        pass
+
+
 def _remember_reload_failed(now: float) -> None:
     try:
         os.makedirs(os.path.dirname(_reload_note()), exist_ok=True)
@@ -713,6 +720,7 @@ class ComputePool:
         if not g.host_backed:
             if ded >= 1.0:
                 g.host_reload_tried, g.host_reported = False, 0     # a good load: a reload may be tried again later
+                _forget_reload_failed()
             if was:
                 self.on_change()
             return

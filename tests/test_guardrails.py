@@ -429,3 +429,37 @@ def test_walk_skips_links(tmp_path):
 def test_search_skips_credential_folders():
     from workforce import search
     assert {".ssh", ".aws", ".gnupg", ".claude", ".kube", ".docker"} <= search.SKIP_DIRS
+
+
+def test_probe_catches_overlapping_alternation_on_the_patterns_own_letters():
+    from workforce import guardrails
+    import pytest
+    with pytest.raises(guardrails.GuardrailError):
+        guardrails.probe_rule([], ["(?:x|x)*y"])
+    guardrails.probe_rule(["Acme"], [r"Acme\s+Pro"])          # a normal rule passes
+
+
+def test_probe_is_skipped_in_the_one_file_exe(monkeypatch):
+    import sys
+    from workforce import guardrails
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert guardrails._too_slow("(?:x|x)*y") is False
+
+
+def test_a_tool_written_file_others_may_have_touched_is_reported_not_bounced(tmp_path):
+    async def go():
+        org, ceo, w = await _started(tmp_path)
+        w2 = org.hire(kind="worker", tier="local", title="Designer", specialty="", parent_id=ceo.id, by="human")
+        org.pause(w2.id)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Shop page", instructions="Write it")
+        t2 = org.assign(by=ceo.id, assignee_id=w2.id, title="Art", instructions="Draw")
+        org.start_task(t, w)
+        await write_file(_rt(org, w, t), {"path": "storefront/about.md", "content": "Our shop"})
+        org.start_task(t2, w2)        # another worker (say, Claude Code) adds a brand to the same page meanwhile
+        (org.root / "storefront/about.md").write_text("Our shop. Paw Patrol fans welcome", encoding="utf-8")
+        org.complete(t.id, by=w.id, result="Page done", ok=True)
+        assert t.status == "done" and not t.guard_bounced
+        assert "Paw Patrol" in t.result and "not sent back" in t.result
+        await org.stop()
+    run(go())
+
