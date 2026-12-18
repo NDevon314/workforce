@@ -379,7 +379,33 @@ document.addEventListener("keydown", (e) => {
   document.addEventListener("touchstart", (e) => { if (!$("#lightbox").hidden) x0 = e.touches[0].clientX; }, { passive: true });
   document.addEventListener("touchend", (e) => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 40) lbStep(dx < 0 ? 1 : -1); }, { passive: true }); }
 
+// Plan approval: the plan a directive (or the newest brief written from it) carries, or null.
+const PLAN_LABEL = { needed: "plan needed", pending: "plan waiting for you", changes: "plan being revised", approved: "plan approved", stopped: "stopped at plan" };
+function planOf(d) {
+  if (!d) return null;
+  const cands = [d, ...Object.values(S.directives).filter((b) => b.origin_id === d.id).sort((a, b) => b.ts - a.ts)];
+  const x = cands.find((c) => c.plan_state && c.plan_state !== "brief");
+  return x ? { ...(x.plan || {}), state: x.plan_state, directive_id: x.id } : null;
+}
+function planBlock(p, withState) {
+  const steps = (p.steps || []).map((s) => `<li>${esc(s)}</li>`).join("");
+  return `<div class="plan">${withState ? `<div class="pm">${esc(PLAN_LABEL[p.state] || p.state)}${p.version > 1 ? ` · version ${esc(p.version)}` : ""}${p.by ? ` · by ${esc(nameOf(p.by))}` : ""}</div>` : ""}
+    ${steps ? `<ol>${steps}</ol>` : ""}${p.risks ? `<div class="pm"><b>Risks:</b> ${esc(p.risks)}</div>` : ""}${p.cost_estimate ? `<div class="pm"><b>Cost:</b> ${esc(p.cost_estimate)}</div>` : ""}${p.note ? `<div class="pm"><b>Your note:</b> ${esc(p.note)}</div>` : ""}</div>`;
+}
+function planCard(q) {
+  const d = S.directives[q.plan_for] || {}, cur = d.plan && d.plan.qid === q.id ? d.plan : null;
+  // The steps come from the directive; an older card (or one seen before the directive arrived) reads its own text.
+  const steps = cur ? cur.steps : String(q.text || "").split("\n").filter((l) => /^\s*-\s/.test(l)).map((l) => l.replace(/^\s*-\s*/, ""));
+  const head = String(q.text || "").trim().split("\n")[0];
+  return `<div class="q" data-qid="${esc(q.id)}">
+    <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${esc(q.id)}</span></div>
+    <div class="qfirst">${esc(head)}</div>
+    ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "" })}
+    <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">A · Go</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">B · Change it…</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">C · Stop</button></div>
+    <div class="row"><textarea rows="1" placeholder="What should change?" data-qin="${esc(q.id)}"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button></div></div>`;
+}
 function qCard(q) {
+  if (q.plan_for) return planCard(q);
   const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
   const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
   const long = rest.split("\n").length > 3 || rest.length > 260;
@@ -447,7 +473,8 @@ function renderFeed() {
   const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
   const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
   const gone = (f) => f.kind === "question" && f.question_id && (S.questions[f.question_id] || {}).status === "cancelled";
-  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length;
+  const plansKey = Object.values(S.directives).map((x) => x.plan_state || "").join("");
+  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey;
   if (el.dataset.k === key) return;
   el.dataset.k = key;
   const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
@@ -458,7 +485,7 @@ function renderFeed() {
     const pics = (f.images || []).length;
     const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
     return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span><button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a Brain fact every agent reads">+Brain</button></div>
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a Brain fact every agent reads">+Brain</button></div>
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
       ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
@@ -1061,8 +1088,9 @@ function act(kind) {
       onSubmit: (v) => post(`/api/agents/${id}/message`, { text: v.text }) }),
     directive: () => form({ title: `Directive to ${who(a)}`, submit: "Send", fields: [
       { type: "info", text: a.parent_id ? "A direct order skips the chain of command. Their top executive is told for awareness." : "" },
-      { name: "text", type: "textarea", label: "What should they make happen?" }],
-      onSubmit: (v) => post("/api/directives", { text: v.text, to_id: id }) }),
+      { name: "text", type: "textarea", label: "What should they make happen?" },
+      { name: "plan", type: "checkbox", label: "Plan first: they send you a short plan, and no work goes out until you say Go" }],
+      onSubmit: (v) => post("/api/directives", { text: v.text, to_id: id, plan: v.plan }) }),
     hire: () => form({ title: `Hire under ${a.name}`, submit: "Hire", fields: [
       { name: "kind", type: "select", label: "Kind", value: "worker", options: [{ value: "worker", label: "Worker (hands-on)" }, { value: "leader", label: "Leader (builds their own team)" }] },
       { name: "title", label: "Title", placeholder: "e.g. Illustrator, Head of QA" },
@@ -1132,6 +1160,8 @@ function toast(text, kind = "") {
 document.addEventListener("click", (e) => {
   const dt = e.target.closest("[data-dtree]");
   if (dt) { e.preventDefault(); e.stopPropagation(); openDirectiveTree(dt.dataset.dtree); return; }
+  const pc = e.target.closest("[data-planchange]");
+  if (pc) { const inp = pc.closest(".q").querySelector("[data-qin]"); if (!/^B\)/.test(inp.value)) inp.value = "B) Change it: " + inp.value; inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); return; }
   const qr = e.target.closest("[data-qreply]");
   if (qr) { post(`/api/questions/${qr.dataset.qreply}/answer`, { answer: qr.dataset.send }); return; }
   const mo = e.target.closest("[data-more]");
@@ -1173,8 +1203,10 @@ $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") clos
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#qpanel").hidden) closeQPanel(); else if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
 async function sendDirective() {
   const text = $("#dirText").value.trim(); if (!text) return;
-  await post("/api/directives", { text, to_id: $("#dirTarget").value || null });
+  const plan = !!($("#dirPlan") && $("#dirPlan").checked);
+  await post("/api/directives", { text, to_id: $("#dirTarget").value || null, plan });
   $("#dirText").value = "";
+  if ($("#dirPlan")) $("#dirPlan").checked = false;
   autogrow($("#dirText"), 320);
 }
 $("#dirSend").onclick = sendDirective;
@@ -1889,6 +1921,7 @@ async function openDirectiveTree(id) {
   m.innerHTML = `<div class="mbox wide dtree"><h3>Directive task tree</h3>
     <div class="box">${esc(d.text.length > 600 ? d.text.slice(0, 600) + "…" : d.text)}</div>
     ${d.origin_text ? `<div class="hint">Brief written from your request: ${esc(d.origin_text.slice(0, 200))}</div>` : ""}
+    ${r.plan ? planBlock(r.plan, true) : ""}
     <div class="muted">${d.status === "closed" ? "✓ closed" : "open"} · owner ${esc(d.to)} · ${tot.done}/${tot.tasks} tasks done${tot.open ? ` · ${tot.open} open` : ""}${tot.failed ? ` · <span class="red">${tot.failed} failed</span>` : ""}${tot.tokens ? ` · ${fmtTok(tot.tokens)} tokens` : ""}${d.briefs.length ? ` · includes ${d.briefs.length} brief${d.briefs.length > 1 ? "s" : ""}` : ""}</div>
     <div class="ttree">${r.tasks.length ? r.tasks.map(treeNode).join("") : `<div class="empty">No tasks yet. Leadership is still planning it.</div>`}</div>
     <div class="foot"><button type="button" class="btn" data-close>Close</button></div></div>`;
@@ -1901,7 +1934,8 @@ const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reser
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
   approve_output: "Output approved", reject_output: "Output rejected",
-  guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed" };
+  guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
+  plan_submit: "Plan submitted", plan_answer: "Plan answered" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
@@ -1945,7 +1979,7 @@ async function renderAudit() {
   const rows = r.entries.map((e) => `<tr><td title="${esc(new Date(e.ts * 1000).toLocaleString())}">${dayHhmm(e.ts)}</td>
     <td>${esc(e.actor.id === "human" ? "You" : e.actor.id === "system" ? "Workforce" : e.actor.name)}</td>
     <td><span class="badge">${esc(AUDIT_ACTIONS[e.action] || e.action)}</span></td>
-    <td>${e.action.startsWith("directive") || e.action === "brief" ? `<a href="#" data-dtree="${esc(e.entity.id)}">${esc(e.entity.name)}</a>` : esc(e.entity.name)}</td>
+    <td>${e.action.startsWith("directive") || e.action === "brief" || e.action.startsWith("plan_") ? `<a href="#" data-dtree="${esc(e.entity.id)}">${esc(e.entity.name)}</a>` : esc(e.entity.name)}</td>
     <td class="auddet">${auditDetail(e)}</td></tr>`).join("");
   const html = `${tools}<p class="muted">Every hire, firing, move, promotion, coaching change, tier change, restart, pause, directive, answer and task cancellation, newest first. Saved in <code>.workforce/audit.jsonl</code> in the workspace.</p>
     ${rows ? `<table class="grid audit"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>On</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>`

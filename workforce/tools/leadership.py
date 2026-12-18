@@ -50,16 +50,38 @@ async def hire(rt, args):
                        "description": "Optional definition of done, checked when they finish; a failed check sends the task "
                                       "back to them. Each item is one of: {\"exists\": \"path\"}, "
                                       "{\"glob\": \"art/*.png\", \"min\": 18}, {\"image_min\": \"path or glob\", \"w\": 2400, \"h\": 3000}, "
-                                      "{\"pdf_pages_min\": \"path\", \"n\": 30}, {\"text_contains\": \"path\", \"text\": \"...\"}."}},
+                                      "{\"pdf_pages_min\": \"path\", \"n\": 30}, {\"text_contains\": \"path\", \"text\": \"...\"}."},
+       "research_only": B("True for read-only research (search, read, report back) while the directive's plan waits "
+                          "for the boss's Go. Nothing else goes out before Go.")},
       ["agent_id", "title", "instructions"])
 @_org_err
 async def assign_task(rt, args):
     t = rt.org.assign(by=rt.agent.id, assignee_id=args["agent_id"], title=args["title"], instructions=args["instructions"],
                       parent_task_id=args.get("for_task_id"), directive_id=args.get("directive_id"),
-                      done_checks=args.get("done_checks"))
+                      done_checks=args.get("done_checks"), research_only=bool(args.get("research_only")))
     who = rt.org.agents[t.assignee_id]
     checks = f" Done checks: {len(t.done_checks)}." if t.done_checks else ""
     return f"Assigned task {t.id} \"{t.title}\" to {who.name}. Status: {t.status}.{checks}"
+
+
+@tool("submit_plan",
+      "For a directive that says 'Plan first': send the boss a short plan before any work goes out. They answer "
+      "A) Go, B) Change it (with a note: revise and submit again) or C) Stop. Until Go, assign_task for it is refused "
+      "(except research_only tasks).",
+      {"directive_id": S("The directive this plan is for (auto-filled if only one needs a plan)."),
+       "steps": {"type": "array", "items": {"type": "string"},
+                 "description": "3-8 short lines: who does what, and what gets built, e.g. "
+                                "'Designer: 3 cover mockups in art/covers/'."},
+       "risks": S("Optional: the main risk or open question, one line."),
+       "cost_estimate": S("Optional: rough cost, e.g. '~2h of local models, no Claude'.")},
+      ["steps"])
+@_org_err
+async def submit_plan(rt, args):
+    from .. import plans
+    q = plans.submit(rt.org, rt.agent.id, args.get("directive_id") or "", steps=args.get("steps"),
+                     risks=args.get("risks") or "", cost_estimate=args.get("cost_estimate") or "")
+    return (f"Plan sent to the boss ({q.id}). Wait for their Go before assigning work; their answer arrives as an "
+            "event. End your turn now.")
 
 
 @tool("reassign_task", "Move a task you assigned (open or failed) to another direct report. Work-so-far notes go with it.",

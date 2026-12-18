@@ -181,6 +181,10 @@ limits:
   claude_daily_token_budget: 0    # 0 = unlimited; when reached, the company switches to local-only
   budget_counts_local: false      # team and company budgets count only Claude tokens; true counts local models too
   fallback_on_error: true         # if Claude errors out, run that step on the local fallback
+  plan_approval: big              # off | big | always: for these directives the leader sends you a short plan and
+                                  # waits for your Go before any work goes out. big = longer than plan_min_chars,
+                                  # or ticked "Plan first". A ticked box asks for a plan even when this is off.
+  plan_min_chars: 400
   # Context watch: whichever comes first, the share of the window or the size in tokens. 0 turns a check off.
   ctx_warn_pct: 70                # the Chief of Staff is told at this share of an agent's context window...
   ctx_warn_tokens: 40000          # ...or at this many tokens of context

@@ -10,6 +10,8 @@ import time
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
+from . import plans
+
 MAX_LIMIT = 10_000
 
 
@@ -91,6 +93,7 @@ def directive_tree(org, did: str) -> dict:
     return {"directive": {"id": d.id, "text": d.text, "status": d.status, "to_id": d.to_id, "to": org.name_of(d.to_id),
                           "origin_id": d.origin_id, "origin_text": origin.text if origin else None,
                           "briefs": [x for x in fam if x != d.id], "ts": d.ts, "closed_ts": d.closed_ts},
+            "plan": plans.view(org, did),
             "tasks": roots,
             "totals": {"tasks": len(tasks), "done": sum(1 for t in tasks.values() if t.status == "done"),
                        "open": sum(1 for t in tasks.values() if t.open),

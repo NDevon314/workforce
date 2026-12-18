@@ -6,6 +6,7 @@ how they think, how they're supervised, and what happens when something goes wro
 - [Leaders](#leaders)
 - [Workers](#workers)
 - [Supervision](#supervision)
+- [Plan approval](#plan-approval)
 - [Stalls](#stalls)
 - [Firing](#firing)
 - [Infrastructure isn't the worker's fault](#infrastructure-isnt-the-workers-fault)
@@ -28,6 +29,8 @@ Leaders (CEO, VPs, managers) are event-driven:
   - oversight: `team_status`, `read_file`, `list_files`, `search_company`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
   - business goals: `update_goal` (progress), `propose_goal` (asks you A) Add / B) Don't)
+  - plans: `submit_plan` (asks you A) Go / B) Change it / C) Stop before a big directive's work goes out; see
+    [Plan approval](#plan-approval))
 - **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
   - `insert_layer` puts a new head over existing teams.
   - To add a level above the CEO, hire a new top-level leader from the dashboard and **Move** the CEO under it.
@@ -74,6 +77,38 @@ An agent is flagged *stuck* when any of these happens:
 
 The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. A worker that hits its step cap first gets one automatic retry (see [Automatic recovery](#automatic-recovery)); it's only flagged stuck if that fails too. With `auto_replace_stuck: true` the system replaces stuck agents itself.
 
+## Plan approval
+
+A big directive gets a plan you approve before any work goes out. See [Plan approval](features.md#plan-approval) for
+what you see.
+
+- **When.** `limits.plan_approval`: `off`, `big` (default) or `always`. `big` is a directive from you longer than
+  `limits.plan_min_chars` (400), or sent with `plan: true` (the **Plan first** box). A ticked box counts even when the
+  setting is `off`. The requirement is decided when the directive is created and kept on it (`plan_state`).
+- **Who plans.** The leader who owns the directive. A directive to the Chief of Staff is marked `brief`: the briefs it
+  forwards from it start as `needed`, so the leader who gets each brief plans it.
+- **Prompts.** The directive's notification and the leader's briefing carry one line under the directive: "Plan first:
+  submit_plan, then wait for the boss's Go" (or "Plan sent…", "Boss wants plan changes: …", "Approved plan: …").
+  They are kept short for local models with small contexts.
+- **`submit_plan(directive_id, steps, risks?, cost_estimate?)`.** 3 to 8 steps of at most 160 characters each (numbers
+  and bullets are stripped). It asks you `Plan for "<directive>" (<id>): - step … A) Go / B) Change it: <your note> /
+  C) Stop`. The question records the directive in `plan_for`, and the directive moves to `pending`. A revised plan
+  sent before you answer withdraws the older card.
+- **The gate.** `Org.assign` refuses work from an agent for a directive in `needed`, `pending` or `changes`, with a
+  message naming what to do. The only exception is `research_only: true`, for read-only research (at most 2 open at
+  a time per directive; sub-tasks of a research task are research too). Those tasks get a "Research only: build, buy,
+  send or publish nothing" preamble. Work you assign yourself, and directives that don't need a plan, are never
+  gated. A plan question that's withdrawn or expired puts the directive back to `needed`.
+- **Your answer.** A plain A, "go", "yes" or "ok" approves. C, "stop" or "cancel" stops. Anything else is a change
+  request, with your words (minus a leading "B) Change it:") as the note.
+  - **Go** sets `approved` and sends the leader the steps to follow.
+  - **Change** sets `changes` with your note; the leader revises and calls `submit_plan` again.
+  - **Stop** sets `stopped`, cancels any open (research) tasks for the directive and closes it. Your original
+    directive closes too when no other brief from it is still open, and the Chief of Staff is told.
+- **Saved.** The plan (steps, risks, cost, version, question id, your note) is on the directive in `state.json`.
+  A leader's plan question stays open over a restart, so the answer still lands. Audit actions: `plan_submit`,
+  `plan_answer`.
+
 ## Stalls
 
 A leader is also caught when it *stalls*: it holds an open directive, nothing is moving for it (no open tasks in its
@@ -82,6 +117,10 @@ without reporting or assigning the next tasks. An empty reply (a local model end
 Workforce wakes it again with a note: report to its boss or the Chief of Staff, or assign the next tasks. After
 `limits.stall_retries` (default 2) wake-ups it's flagged stuck. A leader on a local model also gets a suggestion to move
 it to a stronger tier; nothing is upgraded automatically.
+
+A directive whose plan is waiting on your answer counts as moving: neither check below wakes its leader while you
+decide. One that still needs a plan (never sent, or sent back with your changes) gets a wake-up asking for
+`submit_plan` instead of "report or assign".
 
 A whole-company check covers what slips past that: if a directive is open but there are no open tasks, no open
 questions and nobody busy for `limits.directive_idle_after_s` (default 300; 0 = off), the leader holding the oldest

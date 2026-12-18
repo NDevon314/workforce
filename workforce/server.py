@@ -23,6 +23,7 @@ STATIC = ROOT / "static"
 class DirectiveIn(BaseModel):
     text: str
     to_id: str | None = None
+    plan: bool = False        # "Plan first": the leader's plan needs the boss's Go before work goes out
 
 
 class TextIn(BaseModel):
@@ -332,7 +333,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/directives")
     async def directive(body: DirectiveIn):
-        d = guard(lambda: org.directive(body.text, body.to_id or None))
+        d = guard(lambda: org.directive(body.text, body.to_id or None, plan=body.plan))
         return d.to_dict()
 
     @app.post("/api/hire")

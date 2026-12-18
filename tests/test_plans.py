@@ -1,0 +1,275 @@
+"""Plan approval: a big directive's leader sends the boss a short plan (submit_plan) and no work goes out until the boss
+says A) Go. B) Change it sends a note back for a revision, C) Stop closes the directive. Plans survive a restart, and a
+directive waiting on the boss's answer is never chased as a stall."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import make_cfg, run
+
+from workforce import plans, prompts
+from workforce.models import Agent
+from workforce.org import Org, OrgError
+from workforce.tools import ToolError
+
+LONG = "Build the shop: " + "a product page, a checkout and an order email for each of our colouring books. " * 6
+STEPS = ["Designer: 3 product page mockups in shop/mockups/", "Engineer: build shop/index.html from the chosen mockup",
+         "Writer: order email copy in shop/email.md"]
+
+
+async def _org(tmp_path, **limits):
+    cfg = make_cfg(tmp_path)
+    cfg["limits"].update(limits)
+    org = Org(cfg)
+    await org.start(load=False)
+    ceo, cos = org.top_leaders()[0], org.comms_agent()
+    worker = org.hire(kind="worker", tier="junior", title="Designer", specialty="", parent_id=ceo.id, by="human")
+    for a in (ceo, cos, worker):
+        org.runtimes[a.id].pause()        # nobody takes turns during the test
+    return org, ceo, cos, worker
+
+
+async def _call(org, agent, tool, args):
+    rt = org.runtimes[agent.id]
+    return await rt.tools[tool].handler(rt, args)
+
+
+def _assign(worker, d, **extra):
+    return {"agent_id": worker.id, "title": "Mockups", "instructions": "Make 3 mockups.", "directive_id": d.id, **extra}
+
+
+def _audit(org):
+    path = org.meta / "audit.jsonl"
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def test_which_directives_need_a_plan(tmp_path):
+    async def go():
+        org, ceo, cos, _ = await _org(tmp_path)
+        assert len(LONG) > 400
+        assert org.directive("Fix the typo on the about page.", to_id=ceo.id).plan_state == ""
+        big = org.directive(LONG, to_id=ceo.id)
+        assert big.plan_state == "needed"
+        assert org.directive("Small, but plan it first.", to_id=ceo.id, plan=True).plan_state == "needed"
+        note = next(ev["text"] for ev in ceo.inbox if ev.get("ref") == big.id)
+        assert "Plan first: submit_plan" in note
+        brief = prompts.briefing(org, ceo, [])
+        assert f"- {big.id}:" in brief and "Plan first: submit_plan, then wait for the boss's Go." in brief
+        assert "submit_plan" in org.runtimes[ceo.id].tools and "submit_plan" not in org.runtimes[cos.id].tools
+
+        # Through the Chief of Staff: the brief it writes from a big directive needs the plan; a small one's doesn't.
+        raw = org.directive(LONG)
+        assert raw.to_id == cos.id and raw.plan_state == "brief"
+        b = org.forward_directive(cos.id, "Objective: the shop.", origin_id=raw.id, to_id=ceo.id)
+        assert b.plan_state == "needed"
+        small = org.directive("Say hi to the team.")
+        assert org.forward_directive(cos.id, "Objective: say hi.", origin_id=small.id, to_id=ceo.id).plan_state == ""
+
+        org.cfg["limits"]["plan_approval"] = "off"
+        assert org.directive(LONG, to_id=ceo.id).plan_state == ""
+        assert org.directive("Plan this one.", to_id=ceo.id, plan=True).plan_state == "needed", "a ticked box counts"
+        org.cfg["limits"]["plan_approval"] = False   # YAML reads a bare `off` as False
+        assert plans.mode(org) == "off"
+        org.cfg["limits"]["plan_approval"] = "always"
+        assert org.directive("Tiny.", to_id=ceo.id).plan_state == "needed"
+        assert org.directive("From a leader, not the boss.", to_id=ceo.id, by=cos.id).plan_state == ""
+        await org.stop()
+    run(go())
+
+
+def test_api_takes_plan_flag_and_bad_setting_is_refused(tmp_path):
+    from workforce.config import validate
+    from workforce.server import create_app
+    cfg = make_cfg(tmp_path)
+    with TestClient(create_app(cfg)) as c:
+        ceo = next(a for a in c.get("/api/state").json()["agents"] if a["title"] == "CEO")
+        d = c.post("/api/directives", json={"text": "Short one.", "to_id": ceo["id"], "plan": True}).json()
+        assert d["plan_first"] is True and d["plan_state"] == "needed"
+        d2 = c.post("/api/directives", json={"text": "Short one.", "to_id": ceo["id"]}).json()
+        assert d2["plan_state"] == ""
+        tree = c.get(f"/api/directives/{d['id']}/tree").json()
+        assert tree["plan"]["state"] == "needed" and tree["plan"]["steps"] == []
+    cfg["limits"]["plan_approval"] = "sometimes"
+    with pytest.raises(ValueError, match="plan_approval"):
+        validate(cfg)
+
+
+def test_work_is_refused_while_the_plan_waits(tmp_path):
+    async def go():
+        org, ceo, cos, worker = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        with pytest.raises(ToolError, match="needs a plan the boss approves first"):
+            await _call(org, ceo, "assign_task", _assign(worker, d))
+        with pytest.raises(ToolError, match="3-8 short steps"):
+            await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS[:2]})
+        with pytest.raises(OrgError, match="isn't yours"):
+            plans.submit(org, cos.id, d.id, steps=STEPS)
+        out = await _call(org, ceo, "submit_plan", {"steps": ["1. " + STEPS[0], "- " + STEPS[1], STEPS[2]],
+                                                    "risks": "Checkout needs a payment account", "cost_estimate": "~3h local"})
+        q = org.questions[d.plan["qid"]]
+        assert q.id in out and q.to_id == "human" and q.from_id == ceo.id and q.plan_for == d.id
+        assert d.plan_state == "pending" and d.plan["steps"] == STEPS, "numbers and bullets are stripped"
+        assert q.text.startswith("Plan for \"Build the shop") and f"- {STEPS[0]}" in q.text
+        assert "A) Go" in q.text and "B) Change it: <your note>" in q.text and "C) Stop" in q.text
+        assert "Risks: Checkout needs a payment account" in q.text and "Cost: ~3h local" in q.text
+        with pytest.raises(ToolError, match="waiting for the boss"):
+            await _call(org, ceo, "assign_task", _assign(worker, d))
+        assert not any(t.directive_id == d.id for t in org.tasks.values()), "nothing went out"
+        # Read-only research may go out meanwhile, a couple at a time.
+        r = await _call(org, ceo, "assign_task", _assign(worker, d, title="Research", research_only=True))
+        t = next(t for t in org.tasks.values() if t.directive_id == d.id)
+        assert t.id in r and t.research_only and t.instructions.startswith("Research only")
+        await _call(org, ceo, "assign_task", _assign(worker, d, research_only=True))
+        with pytest.raises(ToolError, match="research tasks"):
+            await _call(org, ceo, "assign_task", _assign(worker, d, research_only=True))
+        # The boss can still give work out directly.
+        assert org.assign(by="human", assignee_id=worker.id, title="Boss's own", instructions="x", directive_id=d.id)
+        # A revision before the boss answers replaces the card.
+        await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS + ["Engineer: test checkout"]})
+        assert q.status == "cancelled" and d.plan["version"] == 2 and len(d.plan["steps"]) == 4
+        assert [x.id for x in org.open_questions_from(ceo.id)] == [d.plan["qid"]]
+        # A directive that doesn't need a plan is never gated.
+        easy = org.directive("Fix the typo.", to_id=ceo.id)
+        await _call(org, ceo, "assign_task", _assign(worker, easy))
+        with pytest.raises(ToolError, match="doesn't need a plan"):
+            await _call(org, ceo, "submit_plan", {"directive_id": easy.id, "steps": STEPS})
+        acts = [e for e in _audit(org) if e["action"] == "plan_submit"]
+        assert len(acts) == 2 and acts[0]["actor"]["id"] == ceo.id and acts[0]["entity"]["id"] == d.id
+        await org.stop()
+    run(go())
+
+
+def test_a_go_unlocks_the_directive_and_keeps_the_plan(tmp_path):
+    async def go():
+        org, ceo, _, worker = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        await _call(org, ceo, "submit_plan", {"steps": STEPS})
+        ceo.inbox.clear()
+        org.answer(d.plan["qid"], by="human", answer="A")
+        assert d.plan_state == "approved" and d.plan["answered_ts"]
+        ev = next(e for e in ceo.inbox if e["kind"] == "plan")
+        assert ev["ref"] == d.id and "approved your plan" in ev["text"] and STEPS[1] in ev["text"]
+        await _call(org, ceo, "assign_task", _assign(worker, d))
+        assert any(t.directive_id == d.id and not t.research_only for t in org.tasks.values())
+        assert "Approved plan: " + STEPS[0] in prompts.briefing(org, ceo, [])
+        with pytest.raises(ToolError, match="already approved"):
+            await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS})
+        from workforce.audit_api import directive_tree
+        tree = directive_tree(org, d.id)
+        assert tree["plan"]["state"] == "approved" and tree["plan"]["steps"] == STEPS
+        ans = next(e for e in _audit(org) if e["action"] == "plan_answer")
+        assert ans["actor"]["id"] == "human" and ans["detail"]["verdict"] == "go"
+        assert plans.verdict("go ahead") == ("go", "") and plans.verdict("Yes!") == ("go", "")
+        assert plans.verdict("A) Go") == ("go", "") and plans.verdict("Approve") == ("go", "")
+        await org.stop()
+    run(go())
+
+
+def test_b_change_sends_the_note_back_for_a_revision(tmp_path):
+    async def go():
+        org, ceo, _, worker = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        await _call(org, ceo, "submit_plan", {"steps": STEPS})
+        ceo.inbox.clear()
+        org.answer(d.plan["qid"], by="human", answer="B) Change it: use Shopify instead of a custom checkout")
+        assert d.plan_state == "changes" and d.plan["note"] == "use Shopify instead of a custom checkout"
+        ev = next(e for e in ceo.inbox if e["kind"] == "plan")
+        assert "use Shopify" in ev["text"] and "submit_plan again" in ev["text"]
+        with pytest.raises(ToolError, match="use Shopify"):
+            await _call(org, ceo, "assign_task", _assign(worker, d))
+        assert "Boss wants plan changes: use Shopify" in prompts.briefing(org, ceo, [])
+        await _call(org, ceo, "submit_plan", {"steps": ["Engineer: set up a Shopify store", *STEPS[::2]]})
+        assert d.plan_state == "pending" and d.plan["version"] == 2
+        org.answer(d.plan["qid"], by="human", answer="ok")
+        assert d.plan_state == "approved"
+        await _call(org, ceo, "assign_task", _assign(worker, d))
+        assert plans.verdict("Make it cheaper") == ("change", "Make it cheaper"), "other words are a change note"
+        assert plans.verdict("B: fewer steps") == ("change", "fewer steps")
+        assert plans.verdict("change it: one page only") == ("change", "one page only")
+        assert plans.verdict("Can we do two?")[0] == "change" and plans.verdict("cancel") == ("stop", "")
+        await org.stop()
+    run(go())
+
+
+def test_c_stop_closes_the_directive(tmp_path):
+    async def go():
+        org, ceo, cos, worker = await _org(tmp_path)
+        raw = org.directive(LONG)                    # via the Chief of Staff
+        b = org.forward_directive(cos.id, "Objective: build the shop. " + LONG, origin_id=raw.id, to_id=ceo.id)
+        await _call(org, ceo, "assign_task", _assign(worker, b, research_only=True))
+        await _call(org, ceo, "submit_plan", {"steps": STEPS})
+        assert plans.view(org, raw.id)["state"] == "pending", "the boss's directive shows its brief's plan"
+        assert org.directive_moving(raw)
+        assert "plan waiting for the boss" in prompts.comms_briefing(org, cos, [])
+        ceo.inbox.clear()
+        org.answer(b.plan["qid"], by="human", answer="C")
+        assert b.status == "closed" and b.plan_state == "stopped"
+        assert raw.status == "closed" and raw.plan_state == "stopped", "its only brief stopped: the request is closed"
+        assert all(t.status == "cancelled" for t in org.tasks.values() if t.directive_id == b.id)
+        assert any(e["kind"] == "plan" and "stopped" in e["text"] for e in ceo.inbox)
+        assert any(e.get("kind") == "fyi" and b.id in e["text"] for e in cos.inbox)
+        assert next(e for e in _audit(org) if e["action"] == "plan_answer")["detail"]["verdict"] == "stop"
+        assert not org.stalled_directives(ceo)
+        await org.stop()
+    run(go())
+
+
+def test_plans_and_answers_survive_a_restart(tmp_path):
+    async def go():
+        org, ceo, _, worker = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        await _call(org, ceo, "submit_plan", {"steps": STEPS, "risks": "Payments"})
+        qid = d.plan["qid"]
+        await org.stop()
+        org2 = Org(make_cfg(tmp_path))
+        await org2.start(load=True)
+        for rt in org2.runtimes.values():
+            rt.pause()
+        d2, q2 = org2.directives[d.id], org2.questions[qid]
+        assert q2.status == "open" and q2.plan_for == d.id, "a leader's plan question stays open over a restart"
+        assert d2.plan_state == "pending" and d2.plan["steps"] == STEPS and d2.plan["risks"] == "Payments"
+        ceo2, worker2 = org2.agents[ceo.id], org2.agents[worker.id]
+        with pytest.raises(OrgError, match="waiting for the boss"):
+            org2.assign(by=ceo2.id, assignee_id=worker2.id, title="x", instructions="y", directive_id=d.id)
+        org2.answer(qid, by="human", answer="A")
+        assert d2.plan_state == "approved"
+        await org2.stop()
+        org3 = Org(make_cfg(tmp_path))
+        await org3.start(load=True)
+        for rt in org3.runtimes.values():
+            rt.pause()
+        assert org3.directives[d.id].plan_state == "approved" and org3.directives[d.id].plan["steps"] == STEPS
+        assert org3.assign(by=ceo.id, assignee_id=worker.id, title="x", instructions="y", directive_id=d.id)
+        await org3.stop()
+    run(go())
+
+
+def test_no_stall_nags_while_the_plan_waits(tmp_path):
+    org = Org(make_cfg(tmp_path))
+    org.cfg["limits"].update(directive_idle_after_s=300, directive_stale_after_s=0)
+    ceo = Agent(id="ag_ceo", name="CEO", kind="leader", title="CEO", tier="executive", provider="mock", model="m")
+    org.agents = {ceo.id: ceo}
+    d = org.directive(LONG, to_id=ceo.id)
+    ceo.inbox.clear()
+    plans.submit(org, ceo.id, d.id, steps=STEPS)
+    assert org.directive_moving(d) and not org.stalled_directives(ceo)
+    org.after_turn(ceo, ["submit_plan"], False)
+    org.after_turn(ceo, ["end_turn"], False)
+    assert ceo.stalls == 0 and not ceo.inbox, "a turn that ends while the boss decides is not a stall"
+    t0 = 10_000.0
+    for dt in (0, 301, 700, 1200, 5000):
+        org.check_idle_directives(t0 + dt)
+    assert not ceo.inbox and not [f for f in org.feed if f.kind == "alert"], "no idle nudge or alert while it waits"
+
+    # The plan question withdrawn (or lost): it needs a plan again, and the nudge asks for one.
+    org.withdraw_question(d.plan["qid"], by=ceo.id, reason="rethinking")
+    assert plans.state(org, d) == "needed" and not org.directive_moving(d)
+    org.after_turn(ceo, ["end_turn"], False)
+    nudge = next(e["text"] for e in ceo.inbox if e["kind"] == "nudge")
+    assert "submit_plan" in nudge and "assign" not in nudge.split("\n")[0]
+    ceo.inbox.clear()
+    org._idle_since = None
+    org.check_idle_directives(t0 + 6000)
+    org.check_idle_directives(t0 + 6400)
+    assert any("submit_plan" in e["text"] for e in ceo.inbox)

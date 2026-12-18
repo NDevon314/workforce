@@ -80,9 +80,19 @@ class MockProvider(Provider):
 
         if st["phase"] == "plan":
             calls = []
+            from .. import plans
             for ev in self.rt.current_events:
                 k = ev.get("kind")
-                if k in ("directive", "assignment"):
+                d = org.directives.get(ev.get("ref") or "") if k in ("directive", "plan") else None
+                if d is not None and plans.state(org, d) in ("needed", "changes") and d.status == "open":
+                    calls.append(("submit_plan", {"directive_id": d.id, "steps": [
+                        f"{a.title}: split \"{d.text[:50]}\" into parallel tracks, one per department",
+                        "Each track lead: brief a worker with exact output files",
+                        f"{a.title}: review the results and report to the boss"],
+                        "risks": "Scope may be bigger than it looks.", "cost_estimate": "A few local-model hours"}))
+                elif k == "plan" and d is not None and plans.state(org, d) == "approved" and d.status == "open":
+                    st["work"].append({"kind": "directive", "ref": d.id, "text": d.text})
+                elif k in ("directive", "assignment"):
                     st["work"].append(ev)
                 elif k == "alert" and ev.get("ref"):
                     tgt = org.agents.get(ev["ref"])

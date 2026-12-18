@@ -151,6 +151,7 @@ class Task:
     check_results: list = field(default_factory=list)   # the latest run of done_checks, for the task card
     bounces: int = 0          # times sent back because a done check failed
     guard_bounced: bool = False   # sent back once already for guardrail findings (guardrails.py)
+    research_only: bool = False   # read-only research given out while its directive's plan waits for the boss (plans.py)
     created_ts: float = field(default_factory=time.time)
     updated_ts: float = field(default_factory=time.time)
 
@@ -177,6 +178,7 @@ class Question:
     pairs: list = field(default_factory=list)      # [[before, after], ...] shown side by side
     approval: bool = False                         # asks the boss to approve image work, or a gated action
     gated_tool: str = ""                           # set when a tool call waits on this approval (tools.require_approval)
+    plan_for: str = ""                             # a leader's plan for this directive, waiting for Go (plans.py)
     future: Any = None
 
     def to_dict(self) -> dict:
@@ -194,6 +196,11 @@ class Directive:
     status: str = "open"      # open | closed
     ts: float = field(default_factory=time.time)
     closed_ts: float | None = None
+    plan_first: bool = False  # the boss ticked "Plan first"
+    # Plan approval (plans.py): "" none needed | needed | pending | changes | approved | stopped, or "brief" on a
+    # directive to the Chief of Staff (the briefs it writes from it need the plan).
+    plan_state: str = ""
+    plan: dict = field(default_factory=dict)   # {steps, risks, cost_estimate, by, ts, version, qid, note, answered_ts}
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
