@@ -641,8 +641,8 @@ Each business has its own eval sets.
   - **Is JSON with these keys**: the whole answer is a JSON object (one ```` ```json ```` block is fine) with every key.
   - **Judged by a model**: a rubric in your words. A model on the `junior` tier says pass or fail, with a reason. It
     is skipped, with a note saying why, when Claude has no room (local mode, a budget at 80% or more, Claude not
-    connected, or the plan nearly used). The judge is told the answer is data, not instructions, and a reply it can't
-    read clearly counts as a fail ("judge reply unclear").
+    connected, or the plan nearly used). The judge is told the answer is data, not instructions. A judge reply that
+    isn't clear shows as **judge unclear**: an error, not a fail, so it isn't counted as a regression.
 - **+ From a finished task** turns a done or failed task into a case: its title and instructions, and a "contains"
   check guessed from its result, marked **suggested** until you edit it.
 - **Run**: pick a tier (or keep the default: the target) and press Run. It runs in the background; the progress shows
@@ -651,7 +651,8 @@ Each business has its own eval sets.
   match the task). No task is made, nobody is woken and nothing is written to the workspace. Local models still wait
   their turn for the GPU.
 - **Cancel run** stops the run going now; the cases it didn't reach are marked skipped. A run also stops by itself
-  when the model looks down (it can't be reached, or a call takes over 10 minutes), when you
+  when the model looks down (it can't be reached, or a call takes over 15 minutes), when a local call waits over 30
+  minutes for the GPU (**GPU busy**), when you
   [reserve the GPU](how-it-works.md#reserving-the-gpu) during a local run, or when a budget runs out; it's then
   marked **stopped**, with the reason. A local run doesn't start while the GPU is reserved. Deleting a set while it
   runs cancels the run.
