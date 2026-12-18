@@ -640,3 +640,7 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .routines tr.off td { opacity: .55; }
 .routines .ra { white-space: nowrap; text-align: right; }
 .routines .ra .cb { display: inline-flex; gap: 4px; align-items: center; margin-right: 6px; }
+
+/* notifications toggle (notify.js): in the header on wide screens, under "More" on phones */
+[data-notify].on { border-color: var(--blue); }
+@media (max-width: 760px) { #notifyBtn { display: none; } }

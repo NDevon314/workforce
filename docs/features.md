@@ -103,6 +103,7 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 | **Plan 5h N%** | Shown when Claude runs on your subscription. Your plan's 5-hour use, when it resets, the weekly %, and Workforce's own tokens in this 5-hour window. It turns red at your switch-to-Local % (90% if none is set) or when Claude refuses calls. Click to set the switch-to-Local % (0 = off). See [Brains and tokens](brains-and-tokens.md#saving-claude-tokens). |
 | **Auto / Local / Cloud ⚡** | Brain mode for this business. Auto: leaders pick free local brains when they're good enough, Claude when it matters. Local: every paid tier runs on its local fallback. Cloud: local tiers are upgraded to Claude for speed. See [Brain modes](brains-and-tokens.md#brain-modes-local-cloud-or-let-the-company-decide). |
 | **+ New division** | Hire a new top-level leader: a new division, or a new layer above your CEO (hire here, then **⇄ Move** the CEO under it). Fields: Title, Tier, Mandate / charter, First directive (optional). |
+| **🔔 Notify me** | A notification on this computer or phone when an agent asks you something, and for alerts such as the budget. Answer buttons in the notification answer A)/B) questions without opening Workforce. See [Notifications](phone.md#notifications). On a phone it's under **More**. |
 | **⚙ Setup** | Opens [Setup](#setup). |
 | **⏻ Quit** | Saves everything, stops every business and closes Workforce. Agents carry on where they left off next time. |
 | **● live** | The connection to Workforce. "reconnecting…" means it's trying again every 1.5 seconds. |
@@ -411,7 +412,8 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **Org**, **Tasks**, **Files**.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Insights, Playbook, Import, Setup, **Sign out of this device** (other devices only) and **Quit Workforce**.
+- **More**: Insights, Playbook, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
+  **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.
 
 Over https (for example Tailscale's https address) it can be added to the home screen as an app. See

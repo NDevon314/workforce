@@ -19,6 +19,9 @@ dependencies = [
 
 [project.optional-dependencies]
 desktop = ["pywebview>=5"]
+# Phone notifications when Workforce is closed on the phone (Web Push). Optional: without it, notifications
+# still show while the dashboard is open in a tab or the installed app.
+push = ["pywebpush>=2.0"]
 dev = ["pytest>=8"]
 build = ["pyinstaller>=6"]
 

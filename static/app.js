@@ -76,9 +76,11 @@ function loadSnapshot(d) {
   if (d.companies) UI.companies = d.companies;
   renderCompanies();
   UI.ready = true;
+  if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
 }
 function apply(ev) {
   const d = ev.data;
+  if (window.wfNotify) window.wfNotify.event(ev);
   switch (ev.type) {
     case "agent": S.agents[d.id] = d; break;
     case "task": S.tasks[d.id] = d; break;

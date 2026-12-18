@@ -154,6 +154,12 @@ class AuthStore:
                 self._save(data)
         return True
 
+    def session_alive(self, key: str) -> bool:
+        """Whether a session, given by its stored hash, still exists (not signed out, not expired)."""
+        with self._lock:
+            rec = (self._load().get("sessions") or {}).get(key)
+        return bool(rec) and time.time() - rec.get("created", 0) <= SESSION_DAYS * 86400
+
     def end_session(self, token: str | None) -> None:
         if not token:
             return

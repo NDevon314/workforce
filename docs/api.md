@@ -28,6 +28,10 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/tier` | `{tier, reason}` changes the tier without firing |
 | GET/POST | `/api/setup/...`, `/setup` | setup: API key, machines, config editor |
 | POST | `/api/questions/{id}/answer` | `{answer}` |
+| GET | `/api/push/status?device_id=` | Whether real push works on this PC (`available`), the public VAPID key, devices saved |
+| POST | `/api/push/subscribe` | `{device_id, subscription, label}`: save this device's Web Push subscription |
+| POST | `/api/push/unsubscribe` | `{device_id}` or `{endpoint}` |
+| POST | `/api/push/test` | `{device_id}`: send a test notification |
 | POST | `/api/tasks/{id}/cancel` | `{text}` (reason) |
 | GET | `/api/routines` | recurring tasks, plus example schedules |
 | POST | `/api/routines` | `{title, brief, assignee_id, schedule}` schedule: `daily 09:00`, `weekdays 08:30`, `weekly mon 10:00`, `every 4 hours`, `every 30 minutes` |
