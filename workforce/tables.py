@@ -181,6 +181,10 @@ class Store:
                 vals = secret.get(r["id"]) or {}
                 for c in hidden:
                     cell = r["values"].pop(c["name"], None)
+                    if cell is None:   # the table file decides which private cells exist: a cleared cell stays cleared,
+                        if vals.get(c["id"]) is not None or vals.get(c["name"]) is not None:
+                            migrate = True     # even if a crash skipped pruning the private file (then prune it now)
+                        continue
                     v = vals.get(c["id"])
                     if v is None and vals.get(c["name"]) is not None:     # saved by name (an older build)
                         v, migrate = vals[c["name"]], True

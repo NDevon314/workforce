@@ -499,8 +499,11 @@ Business records (orders, leads, a page manifest) live in tables instead of mark
   Every file is written through a temporary file and `os.replace`, under a lock per table. A save writes three times
   so no private value is lost however it fails: the private file with the old and new values together, then the
   table file, then the private file with only the new values. If the table file can't be written, the private file
-  is put back, the change is undone in memory too, and the API answers 503. Tables are read from disk once, when the
-  business first needs them.
+  is put back, the change is undone in memory too, and the API answers 503. The table file decides which private
+  cells exist: a cell you cleared stays cleared even if a crash skipped the last write, and the leftover value is
+  pruned on the next load. One edge remains: a crash between the first two writes of an edit that changed a public
+  and a private field together can reload with the new private value and the old public one. Nothing is lost or
+  leaked. Tables are read from disk once, when the business first needs them.
 - **Older files.** A table file whose private column still holds a real value (from an older build, or edited by
   hand) is fixed on load: the value moves to the private file and the table file is saved again with the
   placeholder. Private files keyed by column name are re-keyed by column id. Deleted tables in

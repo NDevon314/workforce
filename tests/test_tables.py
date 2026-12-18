@@ -831,6 +831,31 @@ def test_failed_table_writes_never_lose_private_values(tmp_path, monkeypatch, ro
     run(go())
 
 
+def test_a_cleared_private_cell_stays_cleared_even_if_the_prune_is_lost(tmp_path, monkeypatch):
+    async def go():
+        org, _, _ = await _org(tmp_path)
+        t, (ann, _, _) = _orders(org)
+        real = tables._write_atomic
+
+        def no_prune(path, text, what):   # the union and table writes work; the prune (dropping the email) is lost
+            if path.parent.name != "tables" and SECRET_EMAIL not in text:
+                raise tables.SaveError("crash before the prune")
+            return real(path, text, what)
+        with monkeypatch.context() as m:
+            m.setattr(tables, "_write_atomic", no_prune)
+            try:
+                tables.update_row(org, "orders", ann["id"], {"email": ""})
+            except tables.SaveError:
+                pass
+        assert SECRET_EMAIL in tables.private_dir(org).joinpath("orders.json").read_text(encoding="utf-8")
+        again = tables.Store(org.meta, tables.private_dir(org)).tables["orders"]
+        assert not {r["id"]: r["values"] for r in again["rows"]}[ann["id"]].get("email"), "the erased email stays erased"
+        assert SECRET_EMAIL not in tables.private_dir(org).joinpath("orders.json").read_text(encoding="utf-8"), \
+            "and the next load prunes it"
+        await org.stop()
+    run(go())
+
+
 def test_old_files_with_plain_private_values_are_migrated(tmp_path):
     async def go():
         org, _, _ = await _org(tmp_path)
