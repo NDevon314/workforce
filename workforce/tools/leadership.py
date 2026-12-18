@@ -5,6 +5,10 @@ from .base import REPLACES, A, B, S, ToolError, id_list, make_registry, withdraw
 
 LEADER_TOOLS, tool = make_registry()
 QUESTION_MAX_WORDS = 120   # a question to the boss longer than this is sent back to be shortened
+IMAGES = A("Workspace paths of images the reader must see (art to approve, before/after fixes). Shown as thumbnails.")
+PAIRS = {"type": "array", "items": {"type": "array", "items": {"type": "string"}},
+         "description": "Before/after pairs shown side by side: [[before_path, after_path], ...]."}
+APPROVAL = B("True when you ask the boss to approve art, image fixes or visual changes (images are then required).")
 
 
 def _org_err(fn):
@@ -141,10 +145,12 @@ async def send_message(rt, args):
 
 
 @tool("ask_boss", "Ask your own boss a question. Their answer arrives as an event in a later turn; keep working meanwhile.",
-      {"question": S("Specific question with options."), "replaces": REPLACES}, ["question"])
+      {"question": S("Specific question with options."), "replaces": REPLACES, "images": IMAGES, "pairs": PAIRS,
+       "approval_of_images": APPROVAL}, ["question"])
 @_org_err
 async def ask_boss(rt, args):
-    q = rt.org.ask(rt.agent.id, args["question"], blocking=False)
+    q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=args.get("images"), pairs=args.get("pairs"),
+                   approval=bool(args.get("approval_of_images")))
     return f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")
 
 
@@ -177,7 +183,8 @@ async def answer_question(rt, args):
       {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
        "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
        "needs_reply": B("True if you need a decision from the boss."),
-       "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn.")},
+       "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn."),
+       "images": IMAGES, "pairs": PAIRS, "approval_of_images": APPROVAL},
       ["message"])
 @_org_err
 async def report_to_boss(rt, args):
@@ -188,7 +195,9 @@ async def report_to_boss(rt, args):
                         f"file (write it, or ask your team to) and give its path.")
     before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
     rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
-                          close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")))
+                          close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),
+                          images=args.get("images"), pairs=args.get("pairs"),
+                          approval=bool(args.get("approval_of_images")))
     new = [q.id for q in rt.org.open_questions_from(rt.agent.id) if q.id not in before]
     if not new:
         return "Reported to the boss."

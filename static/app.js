@@ -263,6 +263,65 @@ function quickReplies(text) {
     if (!out.some((o) => o.send.toLowerCase() === m[1].toLowerCase())) out.push({ send: m[1], text: m[1], rec: false });
   return out;
 }
+// ---------------------------------------------------------------- pictures on questions and reports
+const imgUrl = (p) => co("/api/file?path=" + encodeURIComponent(p));
+const baseName = (p) => String(p).split("/").pop();
+// Before/after pairs: the ones the agent gave, plus files named x_before.png / x_after.png.
+function imagePairs(images, pairs) {
+  const out = (pairs || []).map((p) => [p[0], p[1]]), used = new Set(out.flat());
+  for (const b of images || []) {
+    const m = b.match(/^(.*)[_-]before(\.[^.]+)$/i);
+    if (!m || used.has(b)) continue;
+    const a = (images || []).find((x) => !used.has(x) && new RegExp("^" + m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[_-]after\\" + m[2] + "$", "i").test(x));
+    if (a) { out.push([b, a]); used.add(b); used.add(a); }
+  }
+  return { pairs: out, rest: (images || []).filter((x) => !used.has(x)) };
+}
+function gallery(images, pairs, big) {
+  if (!(images && images.length) && !(pairs && pairs.length)) return "";
+  const { pairs: pr, rest } = imagePairs(images, pairs);
+  const order = [...pr.flat(), ...rest];
+  const fig = (p, label) => `<button class="thumb" data-img="${order.indexOf(p)}" title="${esc(p)}"><img src="${esc(imgUrl(p))}" loading="lazy" alt="${esc(baseName(p))}"><span>${label ? `<b>${label}</b> · ` : ""}${esc(baseName(p))}</span></button>`;
+  return `<div class="gal${big ? " big" : ""}" data-gal="${esc(JSON.stringify(order))}">
+    ${pr.map(([b, a]) => `<div class="pair">${fig(b, "Before")}${fig(a, "After")}</div>`).join("")}
+    ${rest.length ? `<div class="strip">${rest.map((p) => fig(p)).join("")}</div>` : ""}</div>`;
+}
+const LB = { list: [], i: 0 };
+function showLightbox() {
+  const p = LB.list[LB.i];
+  $("#lbImg").src = imgUrl(p);
+  $("#lbCap").textContent = `${baseName(p)}  ·  ${LB.i + 1} / ${LB.list.length}`;
+  $("#lightbox").classList.toggle("single", LB.list.length < 2);
+}
+function openLightbox(list, i) {
+  LB.list = list; LB.i = i;
+  const box = $("#lightbox");
+  if (box.hidden) { box.hidden = false; history.pushState({ lightbox: 1 }, ""); }
+  showLightbox();
+}
+function closeLightbox(fromBack) {
+  const box = $("#lightbox");
+  if (box.hidden) return false;
+  box.hidden = true; $("#lbImg").src = "";
+  if (!fromBack && history.state && history.state.lightbox) history.back();
+  return true;
+}
+const lbStep = (d) => { if (LB.list.length) { LB.i = (LB.i + d + LB.list.length) % LB.list.length; showLightbox(); } };
+document.addEventListener("click", (e) => {
+  const th = e.target.closest("[data-img]");
+  if (th && th.closest(".gal")) { e.preventDefault(); e.stopImmediatePropagation(); openLightbox(JSON.parse(th.closest(".gal").dataset.gal), +th.dataset.img); return; }
+  if (e.target.closest("[data-lbnav]")) { e.stopImmediatePropagation(); lbStep(+e.target.closest("[data-lbnav]").dataset.lbnav); return; }
+  if (e.target.closest("[data-lbclose]") || e.target.id === "lightbox") { e.stopImmediatePropagation(); closeLightbox(); }
+}, true);
+document.addEventListener("keydown", (e) => {
+  if ($("#lightbox").hidden) return;
+  if (e.key === "ArrowLeft") lbStep(-1); else if (e.key === "ArrowRight") lbStep(1);
+  else if (e.key === "Escape") { e.stopImmediatePropagation(); closeLightbox(); }
+}, true);
+{ let x0 = null;   // swipe on phones
+  document.addEventListener("touchstart", (e) => { if (!$("#lightbox").hidden) x0 = e.touches[0].clientX; }, { passive: true });
+  document.addEventListener("touchend", (e) => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 40) lbStep(dx < 0 ? 1 : -1); }, { passive: true }); }
+
 function qCard(q) {
   const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
   const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
@@ -272,6 +331,7 @@ function qCard(q) {
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
     ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
+    ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
     ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
     <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
 }
@@ -315,7 +375,7 @@ function closeQPanel(fromBack) {
   box.hidden = true;
   if (!fromBack && history.state && history.state.qpanel) history.back();
 }
-window.addEventListener("popstate", () => closeQPanel(true));
+window.addEventListener("popstate", () => { if (!closeLightbox(true)) closeQPanel(true); });
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-openq], #mQ")) { e.preventDefault(); e.stopImmediatePropagation(); openQPanel(); return; }
   if (e.target.closest("[data-qpclose]") || e.target.id === "qpanel") { closeQPanel(); return; }
@@ -336,10 +396,11 @@ function renderFeed() {
   el.innerHTML = items.length ? items.map((f) => {
     const who = f.kind === "directive" ? "you" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
     const d = f.directive_id && S.directives[f.directive_id];
-    const more = String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
+    const pics = (f.images || []).length;
+    const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
     return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}</div>
-      ${more ? `<div class="ft md">${md(f.text)}</div>` : ""}</div>`;
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}</div>
+      ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
 }
 

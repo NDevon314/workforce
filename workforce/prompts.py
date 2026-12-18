@@ -50,7 +50,11 @@ TO_THE_BOSS = """## Writing to the boss (report_to_boss, questions)
   B) Gloss cover
 - About 60 words at most. Put details in a workspace file and give its path.
 - No "Where to look" lists, no "Key points", no repeating file lists you already sent.
-- If you don't need anything from the boss, send a report, not a question (needs_reply=false)."""
+- If you don't need anything from the boss, send a report, not a question (needs_reply=false).
+- Pictures: never ask the boss to approve art, image fixes or visual changes without attaching the images
+  (images=[paths], approval_of_images=true; before/after as pairs=[[before, after]]). Describe each change against
+  its picture, e.g. "excavator.png: remove the extra arms; track.png: outline only". When a report from your team
+  lists attached images, pass them on."""
 
 
 def leader_system(org: "Org", a: "Agent") -> str:

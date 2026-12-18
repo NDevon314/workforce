@@ -580,3 +580,36 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
   .qp-box { width: 100%; max-height: none; height: 100%; border-radius: 0; border: 0; font-size: 16px; }
   .qp-head { padding-top: max(14px, env(safe-area-inset-top)); }
 }
+
+/* pictures on questions and reports: thumbnails, before/after pairs, full-size viewer */
+.gal { display: grid; gap: 8px; }
+.gal .strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x proximity; }
+.gal .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.gal .thumb { display: grid; gap: 4px; padding: 4px; background: #0005; border: 1px solid var(--line2); border-radius: 8px; cursor: zoom-in;
+              color: var(--muted); font-size: 12px; text-align: left; scroll-snap-align: start; min-width: 0; }
+.gal .thumb:hover { border-color: var(--blue); }
+.gal .thumb img { display: block; width: 100%; height: 96px; object-fit: contain; background: #fff; border-radius: 5px; }
+.gal .strip .thumb { flex: none; width: 120px; }
+.gal .thumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gal.big .thumb img { height: 170px; }
+.gal.big .strip .thumb { width: 190px; }
+.qappr { font-size: 13px; font-weight: 700; color: var(--amber); }
+.fi .ft .gal { margin-top: 6px; }
+#lightbox { position: fixed; inset: 0; z-index: 80; background: #000e; display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; }
+#lightbox[hidden] { display: none; }
+#lightbox figure { margin: 0; display: grid; justify-items: center; gap: 8px; min-width: 0; width: 100%; align-content: center; }
+#lightbox img { width: 100%; height: calc(100vh - 110px); object-fit: contain; }   /* fills the screen; small art is scaled up */
+#lightbox figcaption { color: #ddd; font-size: 14px; }
+.lb-nav, .lb-x { background: #ffffff14; border: 0; color: #fff; font-size: 34px; line-height: 1; border-radius: 99px; cursor: pointer; }
+.lb-nav { width: 44px; height: 44px; justify-self: center; }
+.lb-x { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; width: 44px; height: 44px; font-size: 28px; z-index: 1; }
+#lightbox.single .lb-nav { visibility: hidden; }
+@media (max-width: 760px) {
+  #lightbox { grid-template-columns: 1fr; }   /* the arrows float at the bottom */
+  #lightbox img { height: calc(100vh - 150px); }
+  .lb-nav { position: absolute; bottom: 20px; }
+  .lb-nav.prev { left: 24px; } .lb-nav.next { right: 24px; }
+  .gal .thumb img { height: 88px; }
+  .gal.big .thumb img { height: 140px; }
+  .gal.big .strip .thumb { width: 150px; }
+}

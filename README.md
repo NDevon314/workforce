@@ -100,6 +100,12 @@ State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A r
   `ask_boss`, `ask_manager` or `report_to_boss` (with `needs_reply`) so older questions on the same topic are withdrawn
   in the same step. A worker waiting on a withdrawn question carries on with its best judgment. Answering one question
   never closes the asker's other questions; the agent decides.
+- **Pictures.** `report_to_boss` and `ask_boss` take `images: [workspace paths]` and `pairs: [[before, after]]` (files
+  named `x_before.png` / `x_after.png` pair up by themselves). Image paths named in the text are attached too. Each path
+  must be an image file inside the business's workspace. The card shows thumbnails above the answer buttons; click one
+  for full size, ←/→ (or swipe) to page through. With `approval_of_images: true` the images are required, and the
+  agents' rule is never to ask you to approve art or visual changes without them, describing each change against its
+  picture. A leader's images reach the Chief of Staff, who passes them on.
 - **Directives** go to the CEO by default. You can also give a *direct order* to any leader; the top executive is told for awareness.
 
 **Workers** take tasks one at a time and run a tool loop until they call `finish`. Their tools:

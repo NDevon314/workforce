@@ -128,6 +128,9 @@ class Question:
     status: str = "open"      # open | answered | cancelled (withdrawn by the asker) | expired
     ts: float = field(default_factory=time.time)
     withdraw_reason: str = ""
+    images: list = field(default_factory=list)     # workspace paths of pictures to look at before answering
+    pairs: list = field(default_factory=list)      # [[before, after], ...] shown side by side
+    approval: bool = False                         # asks the boss to approve image work
     future: Any = None
 
     def to_dict(self) -> dict:
@@ -160,6 +163,8 @@ class FeedItem:
     directive_id: str | None = None
     question_id: str | None = None
     ts: float = field(default_factory=time.time)
+    images: list = field(default_factory=list)
+    pairs: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)

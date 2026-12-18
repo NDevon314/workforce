@@ -362,8 +362,9 @@ class Org:
         return None
 
     def _feed(self, kind: str, text: str, from_id: str = "human", directive_id: str | None = None,
-              question_id: str | None = None) -> FeedItem:
-        f = FeedItem(new_id("fd"), kind, redact(text), from_id, directive_id, question_id)
+              question_id: str | None = None, images: list | None = None, pairs: list | None = None) -> FeedItem:
+        f = FeedItem(new_id("fd"), kind, redact(text), from_id, directive_id, question_id,
+                     images=list(images or []), pairs=list(pairs or []))
         self.feed.append(f)
         self.bus.emit("feed", f.to_dict())
         self._dirty = True
@@ -374,7 +375,8 @@ class Org:
         ev = {"ts": time.time(), **ev}
         if target in (None, "", "human", "system"):
             kind = {"question": "question", "alert": "alert", "task_done": "report", "task_failed": "alert"}.get(ev["kind"], "system")
-            self._feed(kind, ev["text"], from_id=ev.get("from", "system"), question_id=ev.get("ref") if kind == "question" else None)
+            self._feed(kind, ev["text"], from_id=ev.get("from", "system"), question_id=ev.get("ref") if kind == "question" else None,
+                       images=ev.get("images"), pairs=ev.get("pairs"))
             return
         a = self.agents.get(target)
         hops = 0
@@ -1000,19 +1002,66 @@ class Org:
         return d
 
     # ------------------------------------------------------------------ questions & reports
-    def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False) -> Question:
+    IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+
+    def check_images(self, text: str = "", images=None, pairs=None) -> tuple[list[str], list[list[str]]]:
+        """Pictures to show with a question or report: the paths given (each must be an image file inside this
+        business's workspace) plus image paths named in the text that exist. Returns (images, pairs)."""
+        from .tools.base import ToolError, safe_path
+
+        def norm(rel: str) -> str:
+            try:
+                p = safe_path(self.root, str(rel))
+            except ToolError as e:
+                raise OrgError(str(e))
+            if not p.is_file():
+                raise OrgError(f"Image {rel} doesn't exist in the workspace.")
+            if p.suffix.lower() not in self.IMAGE_EXT:
+                raise OrgError(f"{rel} isn't an image ({', '.join(self.IMAGE_EXT)}).")
+            return p.relative_to(self.root.resolve()).as_posix()
+        if isinstance(images, str):
+            images = [x.strip() for x in images.replace(";", ",").split(",") if x.strip()]
+        out = [norm(x) for x in (images or [])]
+        good_pairs = []
+        for pr in pairs or []:
+            if isinstance(pr, dict):
+                pr = [pr.get("before"), pr.get("after")]
+            if not isinstance(pr, (list, tuple)) or len(pr) != 2 or not all(pr):
+                raise OrgError("Each pair is [before_path, after_path].")
+            good_pairs.append([norm(pr[0]), norm(pr[1])])
+        import re as _re
+        for m in _re.findall(r"[\w./\\-]+\.(?:png|jpe?g|webp|gif|bmp)\b", text or "", flags=_re.I):
+            try:
+                out.append(norm(m[2:] if m.startswith("./") else m))
+            except OrgError:
+                pass   # a name in passing, not a file here
+        for b, af in good_pairs:
+            out += [b, af]
+        seen: list[str] = []
+        for x in out:
+            if x not in seen:
+                seen.append(x)
+        return seen[:24], good_pairs
+
+    def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
+            images=None, pairs=None, approval: bool = False) -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
-        q = Question(new_id("q"), from_id, to, text)
+        imgs, prs = self.check_images(text, images, pairs)
+        if approval and not imgs:
+            raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
+        q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval)
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q
         self.bus.emit("question", q.to_dict())
         self._dirty = True
         self.log(a, "note", f"Asked {self.name_of(to)}: {text}")
-        self.notify(to, {"kind": "question", "ref": q.id, "from": from_id,
-                         "text": f"Question {q.id} from {a.name} ({a.title}): {text}"})
+        shown = (f"\nImages attached (pass them on with images=[...] if you ask the boss): {', '.join(imgs)}"
+                 if imgs and to != "human" else "")
+        self.notify(to, {"kind": "question", "ref": q.id, "from": from_id, "images": imgs, "pairs": prs,
+                         "text": f"Question {q.id} from {a.name} ({a.title}): {text}{shown}"})
         return q
 
     def answer(self, qid: str, *, by: str, answer: str) -> Question:
@@ -1079,8 +1128,11 @@ class Org:
             self.bus.emit("question", q.to_dict())
 
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
-                       needs_reply: bool = False) -> None:
+                       needs_reply: bool = False, images=None, pairs=None, approval: bool = False) -> None:
         a = self.live(by)
+        imgs, prs = self.check_images(text, images, pairs)
+        if approval and not imgs:
+            raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         if directive_id and directive_id not in self.directives:
             raise OrgError(f"No directive {directive_id}")
         if not directive_id:
@@ -1092,11 +1144,13 @@ class Org:
         if d and d.origin_id and comms and comms.id != by:
             # The boss's Chief of Staff owns the conversation with the boss: report to them instead.
             if needs_reply:
-                self.ask(by, text, to_id=comms.id)
+                self.ask(by, text, to_id=comms.id, images=imgs, pairs=prs, approval=approval)
             else:
+                shown = (f"\nImages attached (pass them on to the boss with images=[...]): {', '.join(imgs)}"
+                         if imgs else "")
                 self.notify(comms.id, {"kind": "report", "ref": d.id, "from": by, "text":
                     f"{'FINAL report' if close else 'Progress report'} from {a.name} ({a.title}) on brief {d.id} "
-                    f"(the boss's directive {d.origin_id}):\n{text}"})
+                    f"(the boss's directive {d.origin_id}):\n{text}{shown}"})
             if close:
                 self._close_directive(d)
                 self._retro(a, d)
@@ -1104,11 +1158,12 @@ class Org:
             return
         qid = None
         if needs_reply:
-            q = Question(new_id("q"), by, "human", text)
+            q = Question(new_id("q"), by, "human", text, images=imgs, pairs=prs, approval=approval)
             self.questions[q.id] = q
             self.bus.emit("question", q.to_dict())
             qid = q.id
-        self._feed("question" if needs_reply else "report", text, from_id=by, directive_id=directive_id, question_id=qid)
+        self._feed("question" if needs_reply else "report", text, from_id=by, directive_id=directive_id, question_id=qid,
+                   images=imgs, pairs=prs)
         if close and d:
             self._close_directive(d)
             if a.role_tag != "comms":
