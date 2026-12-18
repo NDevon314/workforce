@@ -61,6 +61,7 @@ def make_cfg(tmp_path, mock=True, **mock_over):
     cfg["limits"]["stuck_after_s"] = m["stuck_after_s"]
     cfg["auto_setup_agents"] = False          # tests never start Ollama or set up real agents
     cfg["ollama"]["autostart"] = False
+    cfg["comfyui"]["autostart"] = False
     cfg["gpu"]["watch_s"] = 0                 # never poll a real ComfyUI queue or Ollama from tests
     return cfg
 

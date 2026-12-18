@@ -43,6 +43,21 @@ Ask "which agents or models should I use for X?":
 
 It checks your actual capacity (Ollama machines and the models they have pulled, ComfyUI machines, OpenClaw, Hermes, Claude Code, your API key), then recommends a free local option and a Claude option for each kind of work: code, images, research, writing, bulk work, leadership. It also says what isn't ready and how to fix it, e.g. `ollama pull qwen2.5:32b`. Leaders have the same advisor as a tool (`recommend_brains`).
 
+## Claude takes over when the local models are backed up
+
+The graphics card runs one local model request at a time, so local staff often queue behind each other while Claude
+staff sit idle. In **Auto** mode, when 2 or more local model requests are already waiting, the next task (or leader
+turn) of a local agent runs on its Claude upgrade instead (`local` → Haiku, `local_lead` → Sonnet, OpenClaw/Hermes →
+Claude Code or Sonnet). It goes back to local on its next task. The agent's log says when this happens and why.
+
+It only happens when:
+- Claude comes through your subscription. With an API key it's off, because every token is billed, unless you set `limits.spill_with_api_key: true`.
+- the plan's 5-hour and weekly use are both below `limits.spill_max_plan_pct` (60%).
+- the day's Claude token budget, if you set one, is less than 80% used.
+- the boss hasn't chosen Local mode.
+
+Set `limits.spill_to_claude_queue` to change the threshold, or `0` to turn this off.
+
 ## Saving Claude tokens
 
 Free tiers are `local`, `local_lead`, `openclaw` and `hermes`. Paid tiers are `executive`, `manager`, `senior`, `junior` and `coder`. Leaders see which is which and are told to prefer local tiers where quality allows.

@@ -12,7 +12,7 @@ from collections import deque
 from typing import TYPE_CHECKING
 
 from . import prompts
-from .config import PAID, real_provider, resolve_local
+from .config import PAID, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
 from .secrets import redact, scrubbed_env
@@ -111,6 +111,41 @@ class BaseRuntime:
             self.org.log(self.agent, "system", f"Now running on {eff}" + (f" ({self.org.brain_mode} mode)" if new else ""))
             self.org.emit_agent(self.agent)
         return eff
+
+    def spill_tier(self, tier: str) -> str:
+        """Auto mode: run this task or turn on the tier's Claude upgrade when the local models are backed up and the
+        Claude plan has plenty of room, so idle Claude capacity takes work off the queue instead of everyone waiting."""
+        org, lim = self.org, self.cfg["limits"]
+        need = int(lim.get("spill_to_claude_queue") or 0)
+        if not need or org.brain_mode != "auto" or self.is_paid(tier):
+            return tier
+        via = getattr(org, "claude_via", None)
+        if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
+            return tier                      # an API key is billed per token: only spill when asked to
+        up = resolve_cloud(self.cfg, tier)
+        if not up:
+            return tier
+        hosts = [h for h in getattr(org.compute, "hosts", []) if h.kind == "ollama" and h.up is not False]
+        if not hosts:
+            return tier
+        backlog = min(h.queued for h in hosts)
+        if backlog < need:
+            return tier
+        cap = float(lim.get("spill_max_plan_pct") or 0)
+        try:
+            windows = org.ledger.plan_view()["windows"]
+        except Exception:  # noqa: BLE001
+            windows = {}
+        used = max([float(w["pct"]) for w in windows.values() if w.get("pct") is not None] or [0.0])
+        if cap and used >= cap:
+            return tier
+        budget = int(lim.get("claude_daily_token_budget") or 0)
+        if budget and org.claude_usage.get("tokens", 0) >= 0.8 * budget:
+            return tier
+        org.log(self.agent, "system", f"Running this on {up} instead of {tier}: {backlog} local model requests are "
+                                      f"waiting and the Claude plan is at {used:.0f}%.")
+        org.spilled = getattr(org, "spilled", 0) + 1
+        return up
 
     def provider_for(self, tier: str):
         if tier not in self._providers:
@@ -319,7 +354,7 @@ class LeaderRuntime(BaseRuntime):
         self.current_events = events
         kinds = ", ".join(sorted({e.get("kind", "event") for e in events}))
         self.org.log(a, "system", f"Turn {a.turns} started with {len(events)} event(s): {kinds}")
-        self._pinned_tier = self.effective_tier()
+        self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
             ok = await self._turn(a, events, kinds)
         finally:
@@ -487,7 +522,7 @@ class WorkerRuntime(BaseRuntime):
                 self.set_status(IDLE, "Idle: waiting for work")
 
     async def run_task(self, t: "Task") -> None:
-        tier = self._pinned_tier = self.effective_tier()
+        tier = self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
             backend = self.cfg["tiers"][tier]["provider"]
             if backend == "claude_code":

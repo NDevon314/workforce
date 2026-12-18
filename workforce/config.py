@@ -95,6 +95,10 @@ DEFAULTS: dict = {
         "directive_idle_after_s": 300,    # whole company idle with a directive open this long: wake its owner (0 = off)
         "directive_stale_after_s": 259200,  # ...but leave directives older than this (3 days) alone
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
+        "spill_to_claude_queue": 2,       # Auto mode: when this many local model requests are waiting, new local work
+                                          # runs on its Claude upgrade instead (0 = off). Subscription only, unless
+        "spill_with_api_key": False,      # ...this is on (an API key is billed per token).
+        "spill_max_plan_pct": 60,         # ...and only while the Claude plan's 5-hour and weekly use are below this %
         "claude_plan_local_pct": 0,       # 0 = off; switch to local when the Claude plan's 5-hour use reaches this %
         "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback
         # Context watch (the Chief of Staff monitors it). 0 turns a check off.
