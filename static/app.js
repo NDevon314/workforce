@@ -428,7 +428,7 @@ async function askBack(id, business, text, done) {
   } catch { /* api() said why */ }
 }
 // Typed text that reads like a question ("wdym check topaz seats") isn't sent as an answer until you say it is one.
-const looksAsked = (s) => /\?["')\]\s]*$|^\W*(?:wdym|what(?:['’]?s)?|why|how|huh|explain)\b/i.test(s);
+const looksAsked = (s) => /\?["')\]\s]*$|^\W*(?:wdym|what(?:['’]?s)?|why|how|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|this|that|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(s);
 function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
   if (!unsure) { send(); return; }
   const m = $("#modal");
@@ -2239,6 +2239,10 @@ function ibxAccept(list, left = []) {
       .then(ibxResult).catch(() => {}).then(renderInbox); };
     const odd = list.map(({ e }) => ({ e, items: ibxOdd(e, fill[e.id]) })).filter((x) => x.items.length);
     if (!odd.length) { send(list); return; }
+    for (const { e } of list) for (const [n, v] of Object.entries(fill[e.id])) {   // the next dialog replaces this one: keep what you typed
+      const card = ibxCardEl(e), box = card && card.querySelector(`[data-ibfill="${CSS.escape(n)}"]`);
+      if (box) box.value = v;
+    }
     askOrAnswer(odd.map((x) => ibxOddText(x.items)).join("\n"), () => {
       odd.forEach((x) => ibxAsk(x.e, ibxOddText(x.items), x.items.map((i) => i.text)));
       send(list.filter(({ e }) => !odd.some((x) => x.e === e)));

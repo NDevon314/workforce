@@ -210,7 +210,8 @@ def test_the_wait_starts_over_while_the_boss_has_the_chief_of_staffs_own_questio
         summer = org.ask(ceo.id, "Approve the summer poster design for printing?")
         winter = org.ask(ceo.id, "Approve the winter poster design for printing?")
         mine = org.ask(zoe.id, f"Approve the winter poster design for printing? ({winter.id})", to_id="human")
-        part = org.ask(zoe.id, "Decisions 2/2. Paper: A) matte B) gloss", to_id="human")     # split from it: no id
+        part = org.ask(zoe.id, "Decisions 2/2. Paper: A) matte B) gloss", to_id="human")     # a second part
+        part.about = [winter.id]
         t = winter.ts
         org.pass_overdue(t + 1900)
         org.pass_overdue(t + 3800)
@@ -447,3 +448,33 @@ def test_ask_back_api(tmp_path, monkeypatch):
         assert c.post("/api/decisions/ask_back", json={"id": q.id, "business": "other"}).status_code == 404
         org.answer(q.id, by="human", answer="A")
         assert c.post("/api/decisions/ask_back", json={"id": q.id}).status_code == 400
+
+
+def test_only_a_linked_question_holds_back_or_drops_a_leaders_question(tmp_path):
+    from workforce import decisions
+
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(ceo.id, "Buy the summer poster domain now?")
+        linked = org.ask(zoe.id, f"Buy the domain? ({q.id})", to_id="human")
+        other = org.ask(zoe.id, "Do you want a weekly summary email?", to_id="human")             # same minute, not linked
+        alike = org.ask(zoe.id, "Buy the winter poster domain now?", to_id="human")              # similar words
+        left = org.ask(zoe.id, "Brain gap: what do you sell?", to_id="human")                    # stays open
+        decisions.dismiss(org, other.id)
+        decisions.dismiss(org, alike.id)
+        org.withdraw_question(linked.id, by=zoe.id, reason="rewording it")
+        for s in (2, 1900, 3800):
+            org.pass_overdue(q.ts + s)
+        assert q.status == "open" and q.to_id == "human" and left.status == "open"
+        await org.stop()
+    run(go())
+
+
+def test_a_leader_waiting_on_an_approval_is_explained_by_the_chief_of_staff(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(ceo.id, "Hire a designer?\nA) Approve\nB) Deny", to_id="human", gated_tool="hire")
+        org.ask_back(q.id)
+        assert any(ev["kind"] == "ask_back" for ev in zoe.inbox) and not any(ev["kind"] == "ask_back" for ev in ceo.inbox)
+        await org.stop()
+    run(go())

@@ -1038,7 +1038,8 @@ class Org:
         a.fire_reason = reason
         a.fired_by = by
         a.stuck = False
-        unread = [e for e in a.inbox if e.get("kind") != "assignment"]   # assignments are re-delivered with the tasks
+        # Assignments are re-delivered with the tasks; their questions are withdrawn below, so nothing's left to explain.
+        unread = [e for e in a.inbox if e.get("kind") not in ("assignment", "ask_back")]
         a.inbox.clear()
         handoff = self._handoff(a, reason=f"fired: {reason}")
         own_work = [t for t in self.tasks.values() if t.assignee_id == a.id and t.open]
@@ -1572,10 +1573,11 @@ class Org:
     THREAD_MAX, ASK_MAX, EXPLAIN_MAX = 20, 2000, 4000      # entries kept, and characters of each
 
     def explainer(self, q: Question) -> Agent | None:
-        """Who explains a question to the boss: the leader (or Chief of Staff) who asked it. A worker is blocked on the
-        answer and can't reply, and "system" or someone fired isn't there to ask: the Chief of Staff does it then."""
+        """Who explains a question to the boss: the leader (or Chief of Staff) who asked it. A worker, or a leader whose
+        action waits for approval, is blocked on the answer and can't reply, and "system" or someone fired isn't there
+        to ask: the Chief of Staff does it then."""
         a = self.agents.get(q.from_id)
-        return a if a and a.alive and a.kind == "leader" else self.comms_agent()
+        return a if a and a.alive and a.kind == "leader" and not q.gated_tool else self.comms_agent()
 
     def _drop_ask_back(self, q: Question) -> None:
         """An unread "explain this" is settled: explained, answered, withdrawn, or about to be sent again."""
@@ -1669,20 +1671,16 @@ class Org:
         return q
 
     def _put_to_boss(self, q: Question, asked: list[Question]) -> list[Question]:
-        """The Chief of Staff's own questions to the boss that are about q: those linked to it (about_question, or its id
-        in the text), and any asked within 5 minutes of one (a long question split in parts). One that's linked to
-        nothing counts if it's on the topic."""
-        from .decisions import same_topic
-        later = [x for x in asked if x.ts >= q.ts]
-        unnamed = [x for x in later if not x.about and not re.search(r"\bq_[0-9a-f]{6}\b", x.text)]
-        named = [x for x in later if q.id in x.about or q.id in x.text]
-        return named + [x for x in unnamed if same_topic(q, x) or any(abs(x.ts - n.ts) <= 300 for n in named)]
+        """The Chief of Staff's own questions to the boss that are linked to q: about_question, or its id in the text.
+        Never guessed from the wording or the time: a wrong guess would drop q, or leave it waiting for good."""
+        return [x for x in asked if x.ts >= q.ts and (q.id in x.about or q.id in x.text)]
 
     def pass_overdue(self, now: float | None = None) -> None:
         """A question left with the Chief of Staff: the boss can't see it there, and nobody else will answer it. After
         question_pass_s the Chief of Staff is reminded; after as long again it goes to the boss. The wait starts over
         while the boss has the Chief of Staff's own question about it, so there's time to relay the answer. Reminders
-        are kept in memory: after a restart they get a new one first, so old questions never reach the boss in a burst."""
+        are kept in memory: after a restart they get a new one first, so old questions don't all go to the boss at once
+        before the Chief of Staff has had a turn."""
         after = float(self.cfg["limits"].get("question_pass_s", 1800) or 0)
         comms = self.comms_agent()
         waits = self.__dict__.setdefault("_question_waits", {})     # question id -> [waiting since, reminded at]
@@ -1715,7 +1713,8 @@ class Org:
                 "Still waiting for YOUR answer; the boss can't see these:\n"
                 + "\n".join(f"- {q.id} from {self.name_of(q.from_id)}: {q.text.strip()[:160]}" for q in remind)
                 + "\nFor each: if it's settled, or the boss already answered you about it, call answer_question now. If only "
-                f"the boss can decide, call pass_question_to_boss. Any left in {max(1, round(after / 60))} minutes go to "
+                "the boss can decide, call pass_question_to_boss (withdraw your own question first if you already have one "
+                f"open about it). Any left in {max(1, round(after / 60))} minutes go to "
                 "the boss."})
 
     def _drop_dismissed(self, q: Question) -> None:
