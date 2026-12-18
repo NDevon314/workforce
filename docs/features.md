@@ -6,6 +6,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Talking to agents: which way to use](#talking-to-agents-which-way-to-use)
 - [The numbers: health, busy, success, context, cost](#the-numbers-health-busy-success-context-cost)
 - [Header](#header)
+- [Search](#search)
 - [Org chart and cards](#org-chart-and-cards)
 - [Agent drawer](#agent-drawer)
 - [Right panel](#right-panel)
@@ -98,6 +99,7 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 |---|---|
 | **demo mode** badge | Shown when Workforce runs with `--mock`: scripted brains, no keys or GPU needed. |
 | Business name **▾** | Opens the [Business menu](#business-menu). A red dot means another business has stuck agents or questions. |
+| **Search everything** | Finds anything in this business. See [Search](#search). Press **/** or **Ctrl+K** (⌘K) to jump to it. |
 | **Staff** | Agents on the payroll now. |
 | **Working** | Agents thinking or acting right now. |
 | **Waiting** | Agents waiting for work, an answer or a resource (including GPU waits). |
@@ -121,6 +123,36 @@ the machine's name, kind, and "running/maximum busy" with the number queued. The
 down. Hover for the address, GPU, free VRAM, models, and the last error. A **GPU** chip shows who holds a graphics card
 that Ollama and ComfyUI share (local models or an image job) and what's waiting. See
 [GPUs and images](gpu-and-images.md#ollama-and-comfyui-on-one-graphics-card).
+
+## Search
+
+Type a word or two in **Search everything** in the header (or press **/** or **Ctrl+K**) to find everything about it
+in one place, for example "cover" or "pricing". Results come as you type, grouped by kind, best first, with the
+matching words highlighted:
+
+| Group | What's searched | Clicking a result |
+|---|---|---|
+| **Tasks** | title, brief and result | opens the task on the Tasks board |
+| **Files** | file names, and the text of text files up to 200 KB | opens it in the Files viewer |
+| **Outputs (Gallery)** | the file, its task, a rejection reason | opens the Gallery's viewer, with Approve and Reject |
+| **Directives** | what you asked for, and the briefs written from it | opens its task tree |
+| **Questions** | the question and its answer | an open one opens the Questions panel; others show the question and answer |
+| **Feed** | every feed line | shows the line in the feed, opened |
+| **Brain** | facts | opens the Brain tab at that fact |
+| **Playbook** | lessons and their trigger words | opens the Playbook |
+| **Staff** | name, title and job description | opens their card |
+
+- Every word you type must appear. A whole word ("cover", "covers") ranks above part of a word ("coverage",
+  "discover"), and newer things rank a little higher.
+- **↑/↓** move through the results, **Enter** opens one, **Esc** clears the box (press again to close).
+- **All businesses** (shown when you have more than one) searches every business; each result names its business, and
+  opening one switches to it.
+- Keys and passwords never show in results: they're replaced with [REDACTED]. Workforce's own `.workforce` folder
+  (state, audit log), `.git`, `node_modules` and `.venv` aren't searched, and links out of the workspace aren't followed.
+- On a phone, tap the magnifier in the top bar.
+
+Agents search too: every agent has `search_company`, and leaders are told to search before asking you something or
+starting research, so they stop re-asking and re-researching.
 
 ## Org chart and cards
 
@@ -708,6 +740,7 @@ and settings. See [Running several businesses](how-it-works.md#running-several-b
 On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 
 - **Org**, **Tasks**, **Files**.
+- **🔍** (top bar): [Search](#search) across the business.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
 - **More**: Gallery (approve outputs), Brain, Goals, Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),

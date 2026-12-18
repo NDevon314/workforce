@@ -15,6 +15,11 @@
   <header>
     <div class="brand"><span class="logo"></span>Workforce <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
+    <div class="srch" id="srch" role="search">
+      <input id="searchBox" type="search" placeholder="Search everything  /" autocomplete="off" spellcheck="false"
+             aria-label="Search this business" title="Search tasks, files, outputs, directives, questions, the feed, the Brain, lessons and staff (/ or Ctrl+K)">
+      <div id="sresults" hidden></div>
+    </div>
     <div class="stats" id="stats"></div>
     <div class="spacer"></div>
     <button class="stat meter" id="claudeMeter" title="Click to set a daily Claude token budget">Claude today</button>
@@ -28,6 +33,7 @@
     <button class="btn" id="notifyBtn" data-notify hidden title="Get a notification when an agent asks you something">🔔 Notify me</button>
     <a class="btn" href="/setup" title="API key, GPU machines, local agents, config">⚙ Setup</a>
     <button class="btn" id="quitBtn" title="Save everything and close Workforce">⏻ Quit</button>
+    <button class="btn sbtn" id="searchBtn" aria-label="Search" title="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg></button>
     <span class="conn" id="conn">● offline</span>
   </header>
   <main>

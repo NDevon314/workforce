@@ -86,6 +86,9 @@ function loadSnapshot(d) {
   if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
   if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
   if (UI.view === "goals" && typeof renderGoals === "function") renderGoals();
+  if (UI.pendingHit && UI.pendingHit.company_id === UI.company) {   // a search result from another business
+    const h = UI.pendingHit; UI.pendingHit = null; setTimeout(() => openHit(h), 0);
+  }
 }
 function apply(ev) {
   const d = ev.data;
@@ -2029,3 +2032,183 @@ document.addEventListener("click", async (e) => {
     await post("/api/gpu/reserve", { minutes: 0 });
   }
 });
+
+// ---------------------------------------------------------------- search (search.py): one box for everything
+const SK_ORDER = ["task", "file", "artifact", "directive", "question", "feed", "brain", "lesson", "agent"];
+const SK_LABEL = { task: "Tasks", file: "Files", artifact: "Outputs (Gallery)", directive: "Directives", question: "Questions", feed: "Feed", brain: "Brain", lesson: "Playbook", agent: "Staff" };
+const SR = { q: "", words: [], hits: [], flat: [], sel: 0, seq: 0, all: false, timer: null, err: false };
+// Highlight the query's words in plain text: every piece is escaped on its own, and only our <mark> tags are added.
+function hlText(text, words) {
+  const s = String(text ?? "");
+  const low = s.toLowerCase(), marks = [];
+  if (low.length === s.length) for (const w of words || []) {
+    if (!w) continue;
+    for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + w.length)) marks.push([i, i + w.length]);
+  }
+  if (!marks.length) return esc(s);
+  marks.sort((a, b) => a[0] - b[0]);
+  let out = "", at = 0;
+  for (const [a, b] of marks) {
+    if (b <= at) continue;
+    const from = Math.max(a, at);
+    out += esc(s.slice(at, from)) + "<mark>" + esc(s.slice(from, b)) + "</mark>";
+    at = b;
+  }
+  return out + esc(s.slice(at));
+}
+const isPhone = () => { const n = $("#mnav"); return !!n && getComputedStyle(n).display !== "none"; };
+function srShow() {
+  const box = $("#sresults");
+  if (!box) return;
+  box.hidden = false;
+  if (isPhone()) document.body.style.setProperty("--shdr", Math.round($("header").getBoundingClientRect().bottom) + "px");
+}
+function srClose() {
+  const box = $("#sresults");
+  if (box) box.hidden = true;
+  document.body.classList.remove("searching");
+}
+function srFocus() {
+  document.body.classList.add("searching");
+  const inp = $("#searchBox");
+  if (!inp) return;
+  inp.focus(); inp.select();
+  srShow(); renderSearch();
+}
+async function runSearch() {
+  const q = $("#searchBox").value.trim();
+  SR.q = q;
+  if (!q) { SR.hits = []; SR.words = []; renderSearch(); return; }
+  const seq = ++SR.seq, params = new URLSearchParams({ q, limit: "60" });
+  if (SR.all) params.set("all_companies", "1");
+  let r = null;
+  try { const res = await fetch("/api/search?" + params, { headers: coHeaders() }); if (res.ok) r = await res.json(); } catch {}
+  if (seq !== SR.seq) return;                       // a newer search already started
+  SR.err = !r; SR.hits = r ? r.hits || [] : []; SR.words = r ? r.words || [] : []; SR.sel = 0;
+  renderSearch();
+}
+function renderSearch() {
+  const box = $("#sresults");
+  if (!box || box.hidden) return;
+  const several = (UI.companies || []).filter((c) => !c.archived).length > 1;
+  const head = `<div class="shead"><span>${!SR.q ? "Type to search" : SR.err ? "Search isn't available right now" : `${SR.hits.length}${SR.hits.length >= 60 ? "+" : ""} result${SR.hits.length === 1 ? "" : "s"}`}</span>
+    ${several ? `<label class="sall"><input type="checkbox" id="sAll" ${SR.all ? "checked" : ""}> All businesses</label>` : ""}
+    <button type="button" class="x" data-sclose aria-label="Close search">×</button></div>`;
+  if (!SR.q) {
+    box.innerHTML = head + `<div class="shint">Find anything: tasks, files and what's in them, outputs, directives, questions and answers, the feed, Brain facts, lessons and staff. Every word must appear.<br><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd> jumps here; <kbd>↑</kbd><kbd>↓</kbd> and <kbd>Enter</kbd> open a result.</div>`;
+    SR.flat = [];
+    return;
+  }
+  const groups = SK_ORDER.map((k) => [k, SR.hits.filter((h) => h.kind === k)]).filter(([, l]) => l.length);
+  SR.flat = groups.flatMap(([, l]) => l);
+  if (SR.sel >= SR.flat.length) SR.sel = 0;
+  let i = 0;
+  const row = (h) => {
+    const n = i++;
+    const meta = [SR.all && h.company ? h.company : "", h.who || "", h.status && !["active", "idle"].includes(h.status) ? h.status : "",
+                  h.ts ? ago(h.ts) + " ago" : ""].filter(Boolean).map(esc).join(" · ");
+    return `<button type="button" class="shit${n === SR.sel ? " on" : ""}" data-shit="${n}">
+      <span class="sh1">${hlText(h.title, SR.words)}</span>
+      ${h.snippet && h.snippet !== h.title ? `<span class="sh2">${hlText(h.snippet, SR.words)}</span>` : ""}
+      ${meta ? `<span class="sh3">${meta}</span>` : ""}</button>`;
+  };
+  box.innerHTML = head + (groups.length ? groups.map(([k, l]) => `<div class="sgroup"><h4>${esc(SK_LABEL[k] || k)} <span>${l.length}</span></h4>${l.map(row).join("")}</div>`).join("")
+    : `<div class="shint">Nothing matches "${esc(SR.q)}".${SR.all || !several ? "" : " Try All businesses."}</div>`);
+}
+// Show a view the same way its tab (or, on a phone, the bottom bar) does; when it's already showing, draw it again.
+function goView(v) {
+  const was = UI.view;
+  if (isPhone()) { const b = document.querySelector(`[data-mview="${v}"]`); if (b) b.click(); }
+  const tab = document.querySelector(`.tab[data-view="${v}"]`);
+  if (UI.view !== v && tab) { tab.click(); return; }
+  if (was !== v) return;                            // the bottom bar just switched to it
+  if (v === "files") renderFiles(); else if (v === "brain") renderBrain(); else if (v === "playbook") renderPlaybook(); else render();
+}
+function flash(el) {
+  if (!el) return;
+  const page = document.scrollingElement, top = page ? page.scrollTop : 0;
+  el.scrollIntoView({ block: "center" });
+  if (page) page.scrollTop = top;                   // scroll the panel it's in, never the page under the header
+  el.classList.add("sflash"); setTimeout(() => el.classList.remove("sflash"), 1600);
+}
+function showRecord(title, body) {
+  const m = $("#modal");
+  m.innerHTML = `<div class="mbox wide"><h3>${esc(title)}</h3>${body}<div class="foot"><button type="button" class="btn" data-close>Close</button></div></div>`;
+  m.classList.add("open");
+}
+function openHit(h) {
+  if (!h) return;
+  srClose();
+  const inp = $("#searchBox"); if (inp) inp.blur();
+  if (h.company_id && h.company_id !== UI.company) { UI.pendingHit = h; switchCompany(h.company_id); return; }
+  const k = h.kind;
+  if (k === "task") {
+    UI.openTask = h.id; goView("tasks");
+    setTimeout(() => flash(document.querySelector(`.tcard[data-task="${CSS.escape(h.id)}"]`)), 80);
+  } else if (k === "file") {
+    UI.filesPath = parentOf(h.id); UI.filePreview = h.id; UI.fileMode = null; goView("files");
+  } else if (k === "artifact") {
+    const a = h.artifact;
+    if (!a || !a.exists) { toast(`${h.id} isn't there any more.`, "error"); return; }
+    if (a.kind === "image") openLightbox([a.path], 0, [a]); else galPreview(a);
+  } else if (k === "agent") {
+    selectAgent(h.id);
+  } else if (k === "directive") {
+    openDirectiveTree(h.id);
+  } else if (k === "question") {
+    const q = S.questions[h.id];
+    if (q && q.status === "open" && q.to_id === "human") { openQPanel(); return; }
+    if (!q) { showRecord("Question", `<div class="box">${esc(h.snippet)}</div>`); return; }
+    showRecord(`Question from ${nameOf(q.from_id)}`, `<div class="muted">${esc(q.status)} · ${ago(q.ts)} ago${q.to_id !== "human" ? " · to " + esc(nameOf(q.to_id)) : ""}</div>
+      <div class="box">${esc(q.text)}</div>${q.answer ? `<div><b>Answer${q.answered_by ? " from " + esc(nameOf(q.answered_by)) : ""}</b></div><div class="box">${esc(q.answer)}</div>` : ""}
+      ${q.withdraw_reason ? `<div class="hint">Withdrawn: ${esc(q.withdraw_reason)}</div>` : ""}`);
+  } else if (k === "feed") {
+    UI.feedFilter = "all";
+    document.querySelectorAll("[data-ff]").forEach((b) => b.classList.toggle("on", b.dataset.ff === "all"));
+    (UI.feedOpen || (UI.feedOpen = new Set())).add(h.id);
+    $("#feed").dataset.k = "";
+    if (isPhone()) { const b = document.querySelector(`[data-mview="feed"]`); if (b) b.click(); }
+    render();
+    const el = document.querySelector(`#feed [data-fi="${CSS.escape(h.id)}"]`);
+    if (el) flash(el); else showRecord("Feed", `<div class="box">${esc(h.snippet)}</div>`);
+  } else if (k === "brain") {
+    goView("brain"); setTimeout(() => flash(document.querySelector(`[data-bf="${CSS.escape(h.id)}"]`)), 120);
+  } else if (k === "lesson") {
+    goView("playbook");
+  }
+}
+if ($("#searchBox")) {
+  const inp = $("#searchBox");
+  inp.addEventListener("input", () => { clearTimeout(SR.timer); srShow(); SR.timer = setTimeout(runSearch, 160); });
+  inp.addEventListener("focus", () => { srShow(); renderSearch(); });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!SR.flat.length) return;
+      SR.sel = (SR.sel + (e.key === "ArrowDown" ? 1 : -1) + SR.flat.length) % SR.flat.length;
+      renderSearch();
+      const on = $("#sresults .shit.on"); if (on) on.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      clearTimeout(SR.timer);
+      if (inp.value.trim() !== SR.q) runSearch(); else openHit(SR.flat[SR.sel]);
+    } else if (e.key === "Escape") {
+      e.preventDefault(); e.stopPropagation();
+      if (inp.value) { inp.value = ""; runSearch(); } else { srClose(); inp.blur(); }
+    }
+  });
+  $("#sresults").addEventListener("click", (e) => {
+    if (e.target.closest("[data-sclose]")) { srClose(); return; }
+    const b = e.target.closest("[data-shit]");
+    if (b) openHit(SR.flat[+b.dataset.shit]);
+  });
+  $("#sresults").addEventListener("change", (e) => { if (e.target.id === "sAll") { SR.all = e.target.checked; runSearch(); } });
+  $("#searchBtn").addEventListener("click", (e) => { e.stopPropagation(); document.body.classList.contains("searching") ? srClose() : srFocus(); });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#srch,#searchBtn")) srClose(); });
+  document.addEventListener("keydown", (e) => {
+    const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") || (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+      e.preventDefault(); srFocus();
+    } else if (e.key === "Escape" && !$("#sresults").hidden) srClose();
+  });
+}

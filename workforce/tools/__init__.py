@@ -4,6 +4,7 @@ from .base import Tool, ToolError
 from .comms import WORKER_COMMS
 from .improve import COACH_TOOLS, COMMS_TOOLS, LESSON_TOOLS
 from .leadership import LEADER_TOOLS
+from .lookup import SEARCH_TOOLS
 from .mail import EMAIL_TOOLS
 from .media import COMFY_TOOLS, OLLAMA_TOOLS
 from .web import WEB_TOOLS
@@ -16,7 +17,7 @@ def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
                 "restart_agent", "cancel_task",    # the Chief of Staff watches context and runaways
                 "complete_task",                   # and closes tasks given to it (email from the watched inbox)
                 "update_goal", "propose_goal"}     # and records goal progress from the reports it summarizes
-        return [*COMMS_TOOLS, *[t for t in LEADER_TOOLS if t.name in keep], *LESSON_TOOLS, *READ_TOOLS, *EMAIL_TOOLS]
+        return [*COMMS_TOOLS, *[t for t in LEADER_TOOLS if t.name in keep], *LESSON_TOOLS, *READ_TOOLS, *SEARCH_TOOLS, *EMAIL_TOOLS]
     lessons_only = [t for t in LESSON_TOOLS if t.name == "record_lesson"]
     if kind == "worker":
         tools = [*READ_TOOLS, *WRITE_TOOLS]
@@ -28,10 +29,10 @@ def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
             tools += COMFY_TOOLS
         if cfg.get("web", {}).get("enabled", True):
             tools += WEB_TOOLS
-        return tools + WORKER_COMMS + lessons_only + EMAIL_TOOLS
+        return tools + WORKER_COMMS + lessons_only + SEARCH_TOOLS + EMAIL_TOOLS
     # Leaders plan the art, so they can see which image models and LoRAs are installed (read-only).
     image_info = [t for t in COMFY_TOOLS if t.name in ("list_image_models", "list_workflows")] if cfg["comfyui"].get("enabled") else []
-    return [*LEADER_TOOLS, *COACH_TOOLS, *LESSON_TOOLS, *READ_TOOLS, *image_info, *EMAIL_TOOLS]
+    return [*LEADER_TOOLS, *COACH_TOOLS, *LESSON_TOOLS, *READ_TOOLS, *SEARCH_TOOLS, *image_info, *EMAIL_TOOLS]
 
 
 __all__ = ["tools_for", "Tool", "ToolError"]

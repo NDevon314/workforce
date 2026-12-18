@@ -63,6 +63,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/goals/progress` | `{id, current?, status?, note?}` records progress. Reaching the target marks it met; the note is added to the goal's notes |
 | DELETE | `/api/goals?id=` | deletes a goal |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
+| GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
 | GET | `/api/audit.csv?agent=&action=&since=&limit=` | the same, as a CSV download |
 | GET | `/api/directives/{id}/tree` | every task done for a directive, nested by delegation (see below) |
@@ -208,3 +209,32 @@ reason is added to it; otherwise a follow-up task is created with `parent_task_i
 `task_id` names it, the feed gets a line, and the action is in the audit log (`approve_output`, `reject_output`).
 
 Both POSTs are refused (403) when sent from another website, like every other change.
+
+## Search
+
+`GET /api/search?q=cover` searches everything in the business picked by `X-Company`: tasks (title, brief, result),
+directives, questions and their answers, feed lines, Brain facts, playbook lessons, Gallery outputs, staff (name,
+title, specialty) and workspace files (names, and the text of text files up to 200 KB each).
+
+```json
+{"query": "cover", "words": ["cover"], "all_companies": false, "kinds": ["task", "directive", "..."],
+ "hits": [{"kind": "task", "id": "tk_1a2b3c", "title": "Design the cover", "snippet": "…pick a matte cover with gold…",
+           "ts": 1797588516.2, "link": "task:tk_1a2b3c", "score": 6.1, "status": "done", "who": "Illustrator",
+           "company_id": "bike-shop", "company": "Bike Shop"}]}
+```
+
+- Every word of `q` must appear, in the title or the text. A whole word (or its plural: "cover", "covers") ranks
+  above a word that starts with it ("coverage"), which ranks above one inside another word ("discover"). A match in
+  the title counts extra, and newer items get a small boost that never lifts a partial match over a whole-word one.
+- `kind` is `task`, `directive`, `question`, `feed`, `brain`, `lesson`, `artifact`, `file` or `agent`. `id` is the
+  item's id, or the workspace path for files and outputs. `link` is `<kind>:<id>`.
+- `snippet` is about 180 characters around the first match, on one line, with secrets replaced by `[REDACTED]`.
+- Artifact hits carry `artifact`: the same object as `GET /api/artifacts`. File hits carry `size` and `text` (false
+  when only the name was searched: binaries, files over 200 KB, and secret-looking names such as `.env`).
+- `kinds`: a comma-separated list to search only those (400 for an unknown kind). `limit` defaults to 50, at most 200.
+- `all_companies=1` searches every running business; `company_id` and `company` name the business on each hit.
+- Files are walked at most every 3 seconds and read again only when their modification time or size changes. The walk
+  never follows a symlink or junction, and skips `.git`, `.workforce` (so state and the audit log are never searched),
+  `node_modules`, `.venv`, `venv`, `__pycache__`, `.hg` and `.svn`.
+
+Agents have the same search as the `search_company` tool (`query`, optional `kinds`): the top 10 hits as short lines.
