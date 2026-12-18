@@ -25,6 +25,7 @@ async function loadStatus() {
   $("#modeBadge").className = "badge " + (s.mock ? "warn" : s.local_only ? "warn" : "ok");
   const kb = $("#keyBadge");
   if (s.has_api_key) { kb.textContent = `set ${s.key_hint || ""} · from ${s.key_source || "environment"}`; kb.className = "badge ok"; }
+  else if (s.claude_code_logged_in) { kb.textContent = `not needed · using your Claude ${s.claude_plan || ""} subscription via Claude Code`.replace("  ", " "); kb.className = "badge ok"; }
   else { kb.textContent = `not set (${s.key_env})`; kb.className = "badge bad"; }
   $("#secretsPath").textContent = s.secrets_path;
   $("#ollamaHosts").innerHTML = s.ollama.map((h) => hostRow(h, s.mock)).join("") || `<div class="hint">Ollama disabled in config.</div>`;

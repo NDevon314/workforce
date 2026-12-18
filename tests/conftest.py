@@ -11,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from workforce.config import load_config  # noqa: E402
 from workforce.org import Org  # noqa: E402
+from workforce.providers import claude_login  # noqa: E402
+
+REAL_CLAUDE_STATUS = claude_login.status_for
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +23,20 @@ def _private_home(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+
+
+@pytest.fixture(autouse=True)
+def _no_claude_login(monkeypatch):
+    """Tests never ask a real `claude` whether it is signed in: by default Claude Code counts as signed out.
+    Tests of the subscription brains use the `claude_login_on` fixture with a fake `claude` program."""
+    claude_login._status_cache.clear()
+    monkeypatch.setattr(claude_login, "status_for", lambda *a, **k: {})
+
+
+@pytest.fixture
+def claude_login_on(monkeypatch):
+    claude_login._status_cache.clear()
+    monkeypatch.setattr(claude_login, "status_for", REAL_CLAUDE_STATUS)
 
 
 def fake_program(path: Path, source: str) -> str:

@@ -117,9 +117,13 @@ function render() {
 }
 const PAID = new Set(["anthropic", "claude_code"]);
 const isFree = (n) => !PAID.has((S.config.tiers[n] || {}).provider);
+// Claude API tiers run on the API key, or with no key on the Claude subscription through Claude Code (settings.claude_via).
+const viaLogin = (p) => p === "anthropic" && (S.settings || {}).claude_via === "login";
+const provName = (p) => viaLogin(p) ? "claude-login" : p;
+const viaNote = (p) => viaLogin(p) ? " · runs on your Claude subscription through Claude Code (no API key)" : "";
 function tierChip(a) {
   const tier = S.config.tiers[a.tier] || {};
-  if (!a.effective_tier) return `<span class="prov ${provOf(a)}" title="${esc(tier.label || a.tier)}: ${esc(a.model)}">${esc(a.tier)}</span>`;
+  if (!a.effective_tier) return `<span class="prov ${provOf(a)}" title="${esc(tier.label || a.tier)}: ${esc(a.model)}${viaNote(provOf(a))}">${esc(a.tier)}</span>`;
   const eff = S.config.tiers[a.effective_tier] || {};
   const up = isPaidTier(a.effective_tier);
   return `<span class="prov ${up ? "upgrade" : "fallback"}" title="${esc(tier.label || a.tier)} is running on ${up ? "cloud upgrade" : "local fallback"} ${esc(eff.label || a.effective_tier)} (${up ? "cloud" : "local"} mode)"><s>${esc(a.tier)}</s> → ${esc(a.effective_tier)}</span>`;
@@ -129,9 +133,10 @@ function brainMode() { const st = S.settings || {}; return st.brain_mode || (st.
 // What the agent actually runs on: the fallback/upgrade tier's model when one is in effect, not the hired tier's.
 function brainLine(a, tier) {
   const eff = a.effective_tier && S.config.tiers[a.effective_tier];
-  if (!eff) return `${esc(tier.label || a.tier)} · ${esc(provOf(a))}:${esc(a.model)}`;
-  return `${esc(eff.label || a.effective_tier)} · ${esc(eff.provider)}:${esc(eff.model)}${effNote(a)}<br><span class="muted">Hired as ${esc(tier.label || a.tier)}</span>`;
+  if (!eff) return `${esc(tier.label || a.tier)} · ${esc(provName(provOf(a)))}:${esc(a.model)}${viaLine(provOf(a))}`;
+  return `${esc(eff.label || a.effective_tier)} · ${esc(provName(eff.provider))}:${esc(eff.model)}${viaLine(eff.provider)}${effNote(a)}<br><span class="muted">Hired as ${esc(tier.label || a.tier)}</span>`;
 }
+function viaLine(p) { return viaLogin(p) ? `<br><span class="muted">Claude subscription via Claude Code (no API key)</span>` : ""; }
 function effNote(a) {
   if (!a.effective_tier) return "";
   const up = isPaidTier(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
@@ -878,7 +883,7 @@ async function askAdvisor(task) {
   const machines = [...(cap.ollama || []).map((h) => `<span class="capchip">${dot(h.up)}${esc(h.name)} · Ollama · ${(h.models || []).length} model${(h.models || []).length === 1 ? "" : "s"}</span>`),
     ...(cap.comfyui || []).map((h) => `<span class="capchip">${dot(h.up)}${esc(h.name)} · ComfyUI${h.gpu ? " · " + esc(h.gpu) : ""}</span>`)];
   const agents = Object.entries(cap.agents || {}).map(([n, ok]) => `<span class="capchip ${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(n)}</span>`);
-  const ready = [`<span class="capchip ${cap.claude_api ? "ok" : "no"}">${cap.claude_api ? "✓" : "✗"} Claude API</span>`,
+  const ready = [`<span class="capchip ${cap.claude_api || cap.claude_login ? "ok" : "no"}">${cap.claude_api || cap.claude_login ? "✓" : "✗"} ${cap.claude_login && !cap.claude_api ? "Claude (subscription)" : "Claude API"}</span>`,
     `<span class="capchip ${cap.claude_code ? "ok" : "no"}">${cap.claude_code ? "✓" : "✗"} Claude Code</span>`];
   const tierCell = (t, cloud) => t ? `<span class="prov ${cloud ? "anthropic" : "ollama"}">${esc(t)}</span>` : `<span class="muted">—</span>`;
   const recs = (r.recommendations || []).length ? `<table class="grid"><thead><tr><th>Work</th><th>Local pick</th><th>Cloud pick</th><th>Advice</th></tr></thead><tbody>

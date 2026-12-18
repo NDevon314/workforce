@@ -25,8 +25,11 @@ DEFAULTS: dict = {
     # Claude API (paid per token, separate from a Pro/Max subscription). Key comes from this env var.
     "anthropic": {"api_key_env": "ANTHROPIC_API_KEY", "max_concurrent": 4},
     # use_subscription: run Claude Code on your logged-in Claude subscription (`claude login`), not the API key.
+    # brains_use_login: with no API key, the Claude API tiers (executive, manager, senior, junior) run on that same
+    # subscription through `claude -p`. brain_*: limits for those calls.
     "claude_code": {"bin": "claude", "permission_mode": "acceptEdits", "max_turns": 80, "extra_args": [],
-                    "use_subscription": True},
+                    "use_subscription": True, "brains_use_login": True, "brain_max_concurrent": 3,
+                    "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
     # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.
     "cli_agents": {
         "openclaw": {"bin": "openclaw", "args": ["agent", "exec", "--message-file", "-", "--cwd", "{workspace}", "--json"],
@@ -191,7 +194,10 @@ def cloud_ready(cfg: dict, tier: str) -> bool:
     tc = cfg["tiers"].get(tier, {})
     rp = real_provider(tc)
     if rp == "anthropic":
-        return cfg.get("mock_mode") or bool(os.environ.get(cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")))
+        if cfg.get("mock_mode") or os.environ.get(cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")):
+            return True
+        from .providers.claude_login import login_ready   # no key: a signed-in Claude Code runs these tiers
+        return login_ready(cfg)
     if rp == "claude_code":
         return tier_available(cfg, tier)
     return False

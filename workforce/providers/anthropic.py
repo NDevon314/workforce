@@ -72,9 +72,28 @@ def to_anthropic(messages: list[dict]) -> list[dict]:
 
 
 class AnthropicProvider(Provider):
+    """Claude API tiers. With no API key but a signed-in Claude Code, each call runs on the subscription instead
+    (decided per call, so adding or removing a key takes effect without restarting anyone)."""
     name = "anthropic"
 
+    def __init__(self, tier_cfg: dict, cfg: dict | None = None, runtime=None):
+        super().__init__(tier_cfg)
+        self.cfg = cfg or {}
+        self.rt = runtime
+        self._login = None
+
+    async def via(self) -> str:
+        if has_key() or not self.cfg or self.cfg.get("mock_mode"):
+            return "api"
+        from .claude_login import login_ready
+        return "login" if await asyncio.to_thread(login_ready, self.cfg) else "api"
+
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        if await self.via() == "login":
+            if self._login is None:
+                from .claude_login import ClaudeLoginProvider
+                self._login = ClaudeLoginProvider(self.tier_cfg, self.cfg, self.rt)
+            return await self._login.chat(system, messages, tools)
         conv = to_anthropic(messages)
         # Prompt caching: tools + system are stable; also cache the growing conversation prefix.
         if conv and conv[-1]["content"]:

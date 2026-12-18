@@ -164,7 +164,21 @@ A switch in the header (or `--local` / `--cloud`) sets how the whole company thi
 |---|---|
 | **Auto** (default) | Everyone runs on their own tier. Leaders are shown what's ready *right now* (machines, pulled models, installed agents) and pick free local brains when they're good enough, Claude when quality or judgment matters. |
 | **Local** | Every paid tier runs on its local fallback (below). Saves Claude tokens. |
-| **Cloud ⚡** | Fastest. Local tiers are upgraded to Claude (`local` → Haiku, `local_lead` → Sonnet manager, OpenClaw/Hermes → Claude Code or Sonnet). Needs an API key. |
+| **Cloud ⚡** | Fastest. Local tiers are upgraded to Claude (`local` → Haiku, `local_lead` → Sonnet manager, OpenClaw/Hermes → Claude Code or Sonnet). Needs an API key or a signed-in Claude Code. |
+
+**Claude without an API key.** The Claude tiers (`executive`, `manager`, `senior`, `junior`) reach Claude in this order:
+
+1. `ANTHROPIC_API_KEY` set: the Claude API, billed per token. Nothing else changes.
+2. No key, Claude Code installed and signed in (`claude`, then `/login`): your Claude Pro/Max subscription. Each step is one `claude -p` call with Claude Code's own tools, CLAUDE.md, plugins and MCP servers switched off. The model answers in structured JSON naming the Workforce tools to call, and Workforce runs them, so step caps, stuck detection and budgets work as with the API. Usage counts against your plan's limits. The dashboard shows these brains as `claude-login`.
+3. Neither: the company starts in Local mode and every paid tier runs on its local fallback.
+
+If Local mode was switched on only because Claude was unreachable, it switches back to Auto once a key or a Claude Code sign-in appears: at the next start, or when the Setup page sees the sign-in. Local mode you chose yourself stays on. To keep these tiers off your subscription, set `claude_code.brains_use_login: false`. More settings, under `claude_code`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `brain_max_concurrent` | `3` | How many `claude -p` brain calls run at once |
+| `brain_timeout_s` | `600` | Longest one step may take before it's stopped |
+| `brain_fallback_model` | `sonnet` | Model Claude Code switches to when the tier's model is busy or not on your plan |
 
 **Brain advisor.** Ask "which agents or models should I use for X?":
 - through the Chief of Staff in the directive box
@@ -191,9 +205,11 @@ Free tiers are `local`, `local_lead`, `openclaw` and `hermes`. Paid tiers are `e
 - **Fallback on error:** with `limits.fallback_on_error: true`, a Claude call that keeps failing (rate limit, no credit) runs that step on the local fallback instead of stalling.
 - **Hand bulk work to local models:** Claude workers can call `ask_local_model` to push drafting and variations to Ollama.
 
-- **No API key?** The company starts in Local mode and tells you so. Claude Code workers still run on your logged-in
-  `claude` subscription. With `claude_code.use_subscription: true` (the default), the API key is hidden from Claude Code, so
-  it bills your Pro or Max plan rather than the API.
+- **No API key?** If Claude Code is installed and signed in, the Claude tiers run on your subscription (see "Claude without an API key" above). If it isn't, the company starts in Local mode and tells you so.
+  With `claude_code.use_subscription: true` (the default), the API key is hidden from Claude Code workers, so they bill your
+  Pro or Max plan rather than the API.
+- **Subscription usage is still counted.** Tokens from `claude -p` count toward `limits.claude_daily_token_budget` like API
+  tokens. The dollar figure is Claude Code's list-price estimate (`total_cost_usd`); a subscription isn't billed per token.
 
 ## Internet research
 

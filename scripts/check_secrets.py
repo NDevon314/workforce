@@ -44,7 +44,8 @@ def _fp(token: str) -> str:
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False).stdout
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          check=False).stdout
 
 
 def scan_text(text: str, where: str, real_values: list[str]) -> list[str]:

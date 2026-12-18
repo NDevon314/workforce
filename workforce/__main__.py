@@ -36,7 +36,8 @@ def main() -> None:
     import os
     key_env = cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
     if not args.mock and not os.environ.get(key_env):
-        print(f"Note: {key_env} is not set. Claude API tiers will run on local fallbacks (local-only mode).")
+        print(f"Note: {key_env} is not set. Claude API tiers will use your Claude subscription if Claude Code is signed in, "
+              f"else local fallbacks (local-only mode).")
     found = {k: v for k, v in cfg.get("detected_agents", {}).items() if v}
     if found and not args.mock:
         print("Local agents detected: " + ", ".join(found))

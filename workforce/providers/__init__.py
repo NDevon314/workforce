@@ -7,7 +7,7 @@ def make_provider(tier_cfg: dict, cfg: dict, runtime=None) -> Provider:
     kind = tier_cfg["provider"]
     if kind == "anthropic":
         from .anthropic import AnthropicProvider
-        return AnthropicProvider(tier_cfg)
+        return AnthropicProvider(tier_cfg, cfg, runtime)
     if kind == "ollama":
         from .ollama import OllamaProvider
         return OllamaProvider(tier_cfg, cfg["ollama"], runtime)

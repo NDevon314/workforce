@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from . import agent_setup, discover
 from . import installer as inst
+from .providers import claude_login
 from .config import DEFAULTS, ROOT, detect_agents, load_config, validate
 from .secrets import read_secrets, secrets_path, write_secret
 
@@ -93,8 +94,9 @@ def _key_env(org) -> str:
     return org.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
 
 
-def _claude_cli() -> dict:
-    path = shutil.which("claude")
+def _claude_cli(cfg: dict | None = None) -> dict:
+    from .providers.claude_login import claude_path
+    path = claude_path(cfg) if cfg else shutil.which("claude")
     if not path:
         return {"installed": False, "version": None}
     try:
@@ -142,6 +144,12 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         key = os.environ.get(env)
         source = "environment" if key and key != stored else ("secrets file" if stored else None)
         hosts = org.compute.status()
+        cli = await asyncio.to_thread(_claude_cli, org.cfg)
+        login = await asyncio.to_thread(claude_login.login_status, org.cfg) if cli["installed"] and not org.cfg.get("mock_mode") else {}
+        if login.get("loggedIn"):   # signed in since the start (e.g. from this page): Claude tiers can run now
+            for o in all_orgs():
+                if getattr(o, "claude_key_missing", False):
+                    o._check_claude_access()
         return {
             "has_config": _config_path(org).exists(),
             "config_path": str(_config_path(org)),
@@ -153,8 +161,10 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             "ollama": [h for h in hosts if h["kind"] == "ollama"],
             "comfyui": [h for h in hosts if h["kind"] == "comfyui"],
             "detected_agents": org.cfg.get("detected_agents", {}),
-            "claude_code": _claude_cli(),
-            "claude_code_logged_in": _claude_cli()["installed"],
+            "claude_code": cli,
+            "claude_code_logged_in": bool(login.get("loggedIn")),
+            "claude_plan": login.get("plan") or "",
+            "claude_via": getattr(org, "claude_via", None),   # how executive/manager/senior/junior reach Claude
             "local_only": org.local_only,
             "mock": bool(org.cfg.get("mock_mode")),
             "workspace": str(org.root),
@@ -175,10 +185,12 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         except Exception:
             pass
         for o in all_orgs():
+            o.claude_via = "api"
             if getattr(o, "claude_key_missing", False):
                 o.claude_key_missing = False
                 if o.local_only:
                     o.set_local_only(False, "API key added")
+            o.bus.emit("settings", o.settings())
         return {"ok": True, "saved_to": str(path), "key_hint": "…" + key[-4:]}
 
     @r.get("/api/setup/config")

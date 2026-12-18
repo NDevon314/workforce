@@ -67,6 +67,8 @@ class Org:
         self._bg: list[asyncio.Task] = []
         self.started = False
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
+        self.local_reason: str | None = "config" if self.brain_mode == "local" else ""   # why local mode is on
+        self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
         # GPU machines and the Claude budget are shared when several companies run side by side.
         self.owns_compute = compute is None
         self.compute = compute or ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
@@ -738,23 +740,35 @@ class Org:
         self.emit_agent(a)
 
     def _check_claude_access(self) -> None:
-        """No API key but Claude API tiers configured: warn, and run locally instead of failing every call."""
+        """How the Claude API tiers reach Claude: an API key, else your Claude subscription through a signed-in
+        Claude Code, else nothing (warn, and run locally instead of failing every call)."""
         if self.cfg.get("mock_mode"):
             return
         from .config import real_provider
         from .providers import anthropic as anth
+        from .providers.claude_login import route
         anth.configure(self.cfg)
         uses_api = any(real_provider(t) == "anthropic" for t in self.cfg["tiers"].values())
-        if uses_api and not anth.has_key():
-            env = self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
-            self.claude_key_missing = True
-            if self.local_only:
-                return  # Already running locally (saved from an earlier start, or chosen): nothing changes, so no alert.
-            self.set_local_only(True, reason=f"no Claude API key found in {env}")
-            self._feed("system", f"No Claude API key ({env}) found, so everyone runs on local models: no API calls are made. "
-                                 f"Claude Code workers still use your logged-in `claude` subscription. "
-                                 f"Add a key in Setup only if you want Claude API tiers.",
-                       from_id="system")
+        if not uses_api:
+            return
+        self.claude_via = route(self.cfg)
+        if self.claude_via:
+            self.claude_key_missing = False
+            if self.local_only and "no claude api key" in (self.local_reason or "").lower():
+                # Local mode was only forced because Claude was unreachable; now it isn't.
+                how = "your API key" if self.claude_via == "api" else "your Claude subscription (Claude Code sign-in)"
+                self.set_brain_mode("auto", f"Claude is available through {how}")
+            self.bus.emit("settings", self.settings())
+            return
+        env = self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
+        self.claude_key_missing = True
+        if self.local_only:
+            return  # Already running locally (saved from an earlier start, or chosen): nothing changes, so no alert.
+        self.set_local_only(True, reason=f"no Claude API key found in {env}")
+        self._feed("system", f"No Claude API key ({env}) and no signed-in Claude Code found, so everyone runs on local "
+                             f"models. To use Claude without a key, install Claude Code and sign in (Setup page), "
+                             f"then restart; or add an API key in Setup.",
+                   from_id="system")
 
     # ------------------------------------------------------------------ settings: brain mode, Claude budget
     @property
@@ -778,6 +792,7 @@ class Org:
         if self.brain_mode == mode:
             return
         self.brain_mode = mode
+        self.local_reason = reason if mode == "local" else ""
         for rt in self.runtimes.values():
             rt.effective_tier()
         msg = {"local": f"LOCAL mode ({reason}): paid Claude tiers now run on their local fallbacks.",
@@ -792,6 +807,7 @@ class Org:
     def settings(self) -> dict:
         return {"brain_mode": self.brain_mode, "local_only": self.local_only, "claude_usage": dict(self.claude_usage),
                 "claude_key_missing": getattr(self, "claude_key_missing", False),
+                "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
                 "detected_agents": self.cfg.get("detected_agents", {})}
 
@@ -1150,7 +1166,7 @@ class Org:
             "directives": [d.to_dict() for d in self.directives.values()],
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
-            "settings": {"brain_mode": self.brain_mode, "claude_usage": self.claude_usage,
+            "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0)},
         }
         tmp = self.meta / "state.json.tmp"
@@ -1182,6 +1198,10 @@ class Org:
         if st:
             saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")
             self.brain_mode = "local" if self.cfg.get("local_only") else saved
+            self.local_reason = "config" if self.cfg.get("local_only") else st.get("local_reason")
+            if self.local_reason is None and self.brain_mode == "local":   # saved before reasons were kept
+                last = next((f.text for f in reversed(self.feed) if f.text.startswith("LOCAL mode (")), "")
+                self.local_reason = last[len("LOCAL mode ("):].split("):", 1)[0]
             self.ledger.merge_saved(st.get("claude_usage"))
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]

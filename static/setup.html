@@ -83,10 +83,14 @@
 
   <section class="sec">
     <h2>1 · Claude API key <span id="keyBadge" class="badge">checking…</span></h2>
-    <p>Executives, managers and senior/junior workers use the Claude API. API usage is billed per token from
-      <code>console.anthropic.com</code>, separately from a Claude Pro/Max subscription. Claude Code engineers (the <code>coder</code> tier)
-      use whatever <code>claude login</code> account is on this machine, which can be your subscription. Without a key, Workforce runs everything
-      on local models.</p>
+    <p>Optional. Executives, managers and senior/junior workers reach Claude in one of two ways:</p>
+    <ul>
+      <li><b>No key, Claude Code signed in:</b> they run on your Claude Pro/Max subscription through Claude Code
+        (<code>claude -p</code>), like the Claude Code engineers (the <code>coder</code> tier). Install and sign in to Claude Code
+        under “Agents and models” below. Usage counts against your plan's limits, not a per-token bill.</li>
+      <li><b>With a key:</b> they use the Claude API, billed per token from <code>console.anthropic.com</code>, separately from a subscription.</li>
+    </ul>
+    <p>With neither, Workforce runs everything on local models.</p>
     <div class="row">
       <input id="keyInput" type="password" placeholder="sk-ant-…" autocomplete="off">
       <button class="btn primary" id="keySave">Save key</button>

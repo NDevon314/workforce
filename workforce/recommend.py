@@ -35,6 +35,7 @@ def capacity(org: "Org") -> dict:
         "comfyui": [{"name": h["name"], "up": h["up"], "gpu": h["gpu"]} for h in hosts if h["kind"] == "comfyui"],
         "agents": agents,
         "claude_api": bool(org.cfg.get("mock_mode")) or bool(os.environ.get(org.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))),
+        "claude_login": getattr(org, "claude_via", None) == "login",   # Claude tiers on the subscription, no key
         "claude_code": bool(org.cfg.get("detected_agents", {}).get("claude_code")),
     }
 
@@ -48,7 +49,10 @@ def tier_status(org: "Org", tier: str) -> dict:
         ready, why = True, "demo mode"
     elif rp == "anthropic":
         ready = cloud_ready(org.cfg, tier)
-        why = "Claude API key set" if ready else "no Claude API key"
+        via = getattr(org, "claude_via", None) or ("api" if os.environ.get(
+            org.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")) else "login")
+        why = (("Claude API key set" if via == "api" else "Claude subscription via signed-in Claude Code") if ready
+               else "no Claude API key and Claude Code not signed in")
     elif rp == "claude_code":
         ready = tier_available(org.cfg, tier)
         why = "claude CLI installed" if ready else "Claude Code CLI not installed"
@@ -106,7 +110,7 @@ def recommend(org: "Org", task: str = "") -> dict:
         recs.append({"category": cat, "local": local, "cloud": cloud, "advice": (advice + " " + img).strip()})
     ready_local = [t for t, s in tiers.items() if s["ready"] and not s["paid"]]
     summary = (f"Mode: {mode}. Local brains ready: {', '.join(ready_local) or 'none'}. "
-               f"Claude API: {'ready' if cap['claude_api'] else 'no key'}; Claude Code: {'installed' if cap['claude_code'] else 'not installed'}.")
+               f"Claude API: {'ready' if cap['claude_api'] else 'via your subscription (Claude Code)' if cap['claude_login'] else 'no key'}; Claude Code: {'installed' if cap['claude_code'] else 'not installed'}.")
     return {"mode": mode, "summary": summary, "capacity": cap, "tiers": list(tiers.values()), "recommendations": recs}
 
 

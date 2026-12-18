@@ -1,0 +1,284 @@
+"""Claude brains on your Claude subscription, through the Claude Code CLI. No API key needed.
+
+When there is no ANTHROPIC_API_KEY but `claude` is installed and signed in, the paid brain tiers (executive, manager,
+senior, junior) run each step as one `claude -p` call:
+
+- The Workforce system prompt replaces Claude Code's own (`--system-prompt-file`), and `--safe-mode --tools ""` turns
+  off Claude Code's tools, CLAUDE.md, plugins, hooks and MCP servers, so the model sees only what Workforce gives it.
+- Tool use goes through structured output (`--json-schema`): the model answers with {"text", "tool_calls": [{"name",
+  "args"}]}, and Workforce runs those calls itself, exactly as it does for the API. The runtime's loop, step caps,
+  repeat detection and budgets are unchanged. (Exposing Workforce tools as an MCP server instead would hand the whole
+  loop to Claude Code and bypass all of that.)
+- The conversation goes in on stdin as one user message with one text block per Workforce message, so each step's
+  prefix is cacheable and the next step can read it from the prompt cache.
+- Usage and `total_cost_usd` come from the result event, so token accounting and the daily Claude budget still apply.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+
+from .base import Provider, ProviderError, Reply, ToolCall
+
+IS_WINDOWS = os.name == "nt"
+_status_cache: dict[str, tuple[float, dict]] = {}
+_sem: tuple[object, asyncio.Semaphore] | None = None
+OK_TTL_S, BAD_TTL_S = 600.0, 60.0
+
+
+# --------------------------------------------------------------------------- is Claude Code signed in?
+def claude_path(cfg: dict) -> str | None:
+    """Where the `claude` program is. Its folder is often missing from PATH (the native installer puts it in
+    ~/.local/bin and only new windows see the change), so look there too."""
+    cc = cfg.get("claude_code", {})
+    found = cfg.get("detected_agents", {}).get("claude_code")
+    if found and not str(found).startswith("("):
+        return found
+    path = shutil.which(cc.get("bin", "claude"))
+    if not path:
+        from ..installer import refresh_path
+        refresh_path()
+        path = shutil.which(cc.get("bin", "claude"))
+    return path
+
+
+def _key_envs(cfg: dict) -> set[str]:
+    return {"ANTHROPIC_API_KEY", cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")}
+
+
+def subscription_env(cfg: dict) -> dict:
+    """Claude Code prefers an API key over your sign-in; hide the key so it bills the subscription."""
+    env = dict(os.environ)
+    for k in _key_envs(cfg):
+        env.pop(k, None)
+    return env
+
+
+def status_for(path: str, env: dict | None = None) -> dict:
+    """`claude auth status --json`: {"loggedIn": bool, "subscriptionType": ...}. {} when it can't tell."""
+    try:
+        out = subprocess.run([path, "auth", "status", "--json"], capture_output=True, text=True, timeout=20,
+                             env=env, stdin=subprocess.DEVNULL)
+        data = json.loads(out.stdout or "{}")
+        return data if isinstance(data, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def login_status(cfg: dict, fresh: bool = False) -> dict:
+    """Is Claude Code installed and signed in? Cached: 10 minutes when signed in, 1 minute when not."""
+    if not cfg.get("claude_code", {}).get("brains_use_login", True):
+        return {"loggedIn": False, "reason": "claude_code.brains_use_login is off"}
+    path = claude_path(cfg)
+    if not path:
+        return {"loggedIn": False, "reason": "Claude Code is not installed"}
+    hit = _status_cache.get(path)
+    if hit and not fresh and time.monotonic() - hit[0] < (OK_TTL_S if hit[1].get("loggedIn") else BAD_TTL_S):
+        return hit[1]
+    st = status_for(path, subscription_env(cfg))
+    st = {"loggedIn": bool(st.get("loggedIn")), "plan": st.get("subscriptionType") or st.get("planTier") or "",
+          "authMethod": st.get("authMethod", ""), "path": path}
+    if not st["loggedIn"]:
+        st["reason"] = "Claude Code is not signed in (run `claude`, then /login)"
+    _status_cache[path] = (time.monotonic(), st)
+    return st
+
+
+def login_ready(cfg: dict) -> bool:
+    return bool(login_status(cfg).get("loggedIn"))
+
+
+def route(cfg: dict) -> str | None:
+    """How the Claude API tiers reach Claude right now: "api" (key), "login" (Claude Code subscription) or None."""
+    from .anthropic import has_key
+    if has_key() or any(os.environ.get(k) for k in _key_envs(cfg)):
+        return "api"
+    return "login" if login_ready(cfg) else None
+
+
+# --------------------------------------------------------------------------- the provider
+PROTOCOL = """
+
+## How you act here (tool protocol)
+You are running inside Workforce. The ONLY tool you can call is StructuredOutput. Never call a Workforce tool
+directly: it does not exist as a callable tool and the call fails. Instead, put every Workforce tool you want to use
+inside StructuredOutput, which takes:
+- "text": a short note on your thinking or your message (can be empty).
+- "tool_calls": the Workforce tools to run now, in order, each {"name": <tool name>, "args": {...}}, with args matching
+  that tool's input schema below. Workforce runs them and shows you the results on your next step.
+Leave "tool_calls" empty only when you have nothing left to do; when an end_turn or finish tool exists, call it instead.
+
+## Workforce tools (args follow each input_schema)
+"""
+
+
+def reply_schema(tool_names: list[str]) -> dict:
+    call = {"type": "object", "properties": {"name": {"type": "string", "enum": tool_names}, "args": {"type": "object"}},
+            "required": ["name", "args"], "additionalProperties": False}
+    return {"type": "object", "properties": {"text": {"type": "string"}, "tool_calls": {"type": "array", "items": call}},
+            "required": ["text", "tool_calls"], "additionalProperties": False}
+
+
+def to_blocks(messages: list[dict]) -> list[dict]:
+    """Neutral messages -> text blocks of one user message (one block per message, so prefixes cache)."""
+    blocks = []
+    for m in messages:
+        if m["role"] == "user":
+            text = "[Message]\n" + (m.get("content") or "(empty)")
+        elif m["role"] == "assistant":
+            text = "[Your earlier reply]\n" + (m.get("text") or "(no text)")
+            if m.get("tool_calls"):
+                text += "\nTool calls you made:\n" + "\n".join(
+                    f"- {c['name']} {json.dumps(c.get('args') or {}, ensure_ascii=False, default=str)}" for c in m["tool_calls"])
+        elif m["role"] == "tool":
+            text = "[Tool results]\n" + "\n\n".join(
+                f"### {r.get('name', '?')}{' (ERROR)' if r.get('is_error') else ''}\n{r.get('content') or '(empty)'}"
+                for r in m.get("results", []))
+        else:
+            continue
+        blocks.append({"type": "text", "text": text})
+    return blocks or [{"type": "text", "text": "(empty)"}]
+
+
+def _get_sem(n: int) -> asyncio.Semaphore:
+    """Caps simultaneous `claude` processes (one semaphore per event loop)."""
+    global _sem
+    loop = asyncio.get_running_loop()
+    if _sem is None or _sem[0] is not loop:
+        _sem = (loop, asyncio.Semaphore(max(1, n)))
+    return _sem[1]
+
+
+class ClaudeLoginProvider(Provider):
+    name = "claude_login"
+
+    def __init__(self, tier_cfg: dict, cfg: dict, runtime=None):
+        super().__init__(tier_cfg)
+        self.cfg = cfg
+        self.rt = runtime
+        self.cc = cfg.get("claude_code", {})
+
+    def _cmd(self, path: str, prompt_file: str, tools: list[dict]) -> list[str]:
+        cmd = [path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--no-session-persistence", "--tools", "", "--safe-mode", "--strict-mcp-config",
+               "--disable-slash-commands", "--system-prompt-file", prompt_file,
+               "--max-turns", str(int(self.cc.get("brain_max_turns", 6)))]
+        if tools:
+            cmd += ["--json-schema", json.dumps(reply_schema([t["name"] for t in tools]), separators=(",", ":"))]
+        if self.model:
+            cmd += ["--model", str(self.model)]
+            fb = str(self.cc.get("brain_fallback_model") or "")
+            if fb and fb not in str(self.model):
+                cmd += ["--fallback-model", fb]
+        return cmd
+
+    def _beat(self, text: str) -> None:
+        if self.rt:
+            self.rt.agent.activity = text
+            self.rt.touch()
+
+    async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        path = claude_path(self.cfg)
+        if not path:
+            raise ProviderError("Claude Code is not installed, and there is no Claude API key.")
+        full_system = system
+        if tools:
+            full_system += PROTOCOL + json.dumps(tools, ensure_ascii=False, indent=None)
+        fd, prompt_file = tempfile.mkstemp(prefix="workforce-brain-", suffix=".md")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(full_system)
+            stdin = json.dumps({"type": "user", "message": {"role": "user", "content": to_blocks(messages)}},
+                               ensure_ascii=False) + "\n"
+            cwd = str(getattr(getattr(self.rt, "org", None), "root", "") or tempfile.gettempdir())
+            async with _get_sem(int(self.cc.get("brain_max_concurrent", 3))):
+                out, err, rc = await self._run(self._cmd(path, prompt_file, tools), stdin, cwd)
+        finally:
+            try:
+                os.unlink(prompt_file)
+            except OSError:
+                pass
+        return self._parse(out, err, rc, tools)
+
+    async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, env=subscription_env(self.cfg), limit=2 ** 24,
+                start_new_session=not IS_WINDOWS)
+        except OSError as e:
+            raise ProviderError(f"Could not start Claude Code ({cmd[0]}): {e}") from e
+        if self.rt:
+            self.rt.attach_process(proc)
+        job = asyncio.ensure_future(proc.communicate(stdin.encode("utf-8")))
+        t0 = time.monotonic()
+        timeout = float(self.cc.get("brain_timeout_s", 600))
+        try:
+            while True:
+                done, _ = await asyncio.wait({job}, timeout=15)
+                if done:
+                    out, err = job.result()
+                    break
+                waited = time.monotonic() - t0
+                if waited > timeout:
+                    if self.rt:
+                        self.rt.kill_process()
+                    else:
+                        proc.kill()
+                    raise ProviderError(f"Claude Code took over {int(timeout)} s on one step; stopped it.")
+                self._beat(f"Thinking on Claude (subscription, {int(waited)} s so far)")
+        finally:
+            if not job.done():
+                job.cancel()
+            if self.rt and self.rt._proc is proc:
+                self.rt.attach_process(None)
+        return out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"), proc.returncode or 0
+
+    def _parse(self, out: str, err: str, rc: int, tools: list[dict]) -> Reply:
+        result = None
+        for line in out.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("type") == "result":
+                result = ev
+        if result is None:
+            raise ProviderError(f"Claude Code exited with code {rc} without a result. {err.strip()[-600:]}")
+        reply = Reply()
+        u = result.get("usage") or {}
+        reply.tokens_in = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + \
+            int(u.get("cache_creation_input_tokens") or 0)
+        reply.tokens_out = int(u.get("output_tokens") or 0)
+        reply.cost_usd = float(result.get("total_cost_usd") or 0.0)
+        if result.get("is_error") or result.get("subtype") not in (None, "success"):
+            why = result.get("result") or result.get("subtype") or "error"
+            raise ProviderError(f"Claude Code (subscription) failed: {str(why)[:600]}")
+        data = result.get("structured_output")
+        if data is None and tools:
+            try:
+                data = json.loads(result.get("result") or "")
+            except (TypeError, ValueError):
+                data = None
+        if isinstance(data, dict):
+            reply.text = str(data.get("text") or "").strip()
+            names = {t["name"] for t in tools}
+            for c in data.get("tool_calls") or []:
+                if isinstance(c, dict) and c.get("name") in names:
+                    args = c.get("args") if isinstance(c.get("args"), dict) else {}
+                    reply.tool_calls.append(ToolCall(f"cl_{uuid.uuid4().hex[:10]}", c["name"], args))
+        else:
+            reply.text = str(result.get("result") or "").strip()
+            if tools and reply.text:
+                from .ollama import parse_text_tool_calls
+                reply.tool_calls = parse_text_tool_calls(reply.text, {t["name"] for t in tools})
+        return reply
