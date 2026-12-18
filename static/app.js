@@ -606,9 +606,9 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "insights", "playbook"].forEach((v) => ($("#view-" + v).hidden = v !== UI.view));
+    ["org", "tasks", "files", "insights", "playbook", "import"].forEach((v) => ($("#view-" + v).hidden = v !== UI.view));
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
-    if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else render();
+    if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport(); else render();
     return;
   }
   if (t.dataset.answer) { const inp = $(`input[data-q="${t.dataset.answer}"]`); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
