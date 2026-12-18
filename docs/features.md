@@ -609,7 +609,7 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **Org**, **Tasks**, **Files**.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Gallery (approve outputs), Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
+- **More**: Gallery (approve outputs), Brain, Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
   **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.
 

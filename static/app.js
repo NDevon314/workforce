@@ -83,6 +83,7 @@ function loadSnapshot(d) {
   renderCompanies();
   UI.ready = true;
   if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
+  if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
 }
 function apply(ev) {
   const d = ev.data;
@@ -1534,7 +1535,7 @@ function renderBrain() {
   if (!el) return;
   if (!$("#brainForm", el)) {
     el.innerHTML = `<div class="brain"><p class="muted">Facts about this business that every agent reads before it works: brand voice, what you sell, prices, customers, house rules. Type them once. Pinned facts come first; agents see up to about 2,500 characters.</p>
-      <form class="pbform" id="brainForm"><span class="section-h">Add a fact</span>
+      <form class="bform" id="brainForm"><span class="section-h">Add a fact</span>
         <select id="brainCat">${BRAIN_CATS.map((c) => `<option value="${c}">${esc(BRAIN_LABEL[c])}</option>`).join("")}</select>
         <input id="brainText" maxlength="300" placeholder="e.g. We sound warm and plain; no jargon.">
         <button class="btn primary">Add</button></form><div id="brainBody"></div></div>`;
@@ -1618,7 +1619,7 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
@@ -1715,11 +1716,13 @@ async function renderGallery(force) {
   const el = $("#view-gallery");
   if (!el) return;
   const g = galState();
+  const co0 = UI.company;
   let r;
   try {
     const res = await fetch("/api/artifacts?" + galQuery(), { headers: coHeaders() });
     if (res.ok) r = await res.json();
   } catch {}
+  if (UI.company !== co0) return;                  // switched business while this was loading
   if (!r) { el.innerHTML = `<div class="empty">The gallery isn't available yet.</div>`; return; }
   UI.galItems = r.artifacts || [];
   const c = r.counts || {}, total = (c.new || 0) + (c.approved || 0) + (c.rejected || 0);
