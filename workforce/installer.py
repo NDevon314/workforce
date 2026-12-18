@@ -282,17 +282,36 @@ async def pull_model(job: Job, url: str, model: str) -> None:
 
 def tier_models(cfg: dict) -> list[dict]:
     """Ollama models your tiers are set to use."""
-    seen: dict[str, list[str]] = {}
+    seen: dict[str, dict] = {}
+    strip = lambda m: m.split("/", 1)[1] if m.startswith("ollama/") else m   # noqa: E731 - OpenClaw's ollama/<model>
     for name, tc in cfg["tiers"].items():
         prov = tc.get("real_provider", tc.get("provider"))
         model = str(tc.get("wanted_model") or tc.get("model") or "")   # what's configured, even while a stand-in runs
         if prov == "cli_agent" and model.startswith("ollama/"):
-            model = model.split("/", 1)[1]                              # e.g. OpenClaw's ollama/qwen3.5:9b
+            model = strip(model)                                        # e.g. OpenClaw's ollama/qwen3.5:9b
         elif prov != "ollama":
             continue
         if model:
-            seen.setdefault(model, []).append(name)
-    return [{"model": m, "tiers": t} for m, t in seen.items()]
+            row = seen.setdefault(model, {"model": model, "tiers": [], "using": {}})
+            row["tiers"].append(name)
+            if tc.get("wanted_model"):                                  # a downloaded model stands in for it
+                row["using"][name] = strip(str(tc.get("model") or ""))
+    return list(seen.values())
+
+
+def tiers_using(cfg: dict) -> dict[str, list[str]]:
+    """Which tiers each Ollama model is actually running (stand-ins included)."""
+    out: dict[str, list[str]] = {}
+    for name, tc in cfg["tiers"].items():
+        prov = tc.get("real_provider", tc.get("provider"))
+        m = str(tc.get("model") or "")
+        if prov == "cli_agent" and m.startswith("ollama/"):
+            m = m.split("/", 1)[1]
+        elif prov != "ollama":
+            continue
+        if m:
+            out.setdefault(m, []).append(name)
+    return out
 
 
 # --------------------------------------------------------------------------- agents you add

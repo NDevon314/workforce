@@ -106,19 +106,39 @@ function agentCard(a) {
 }
 function modelRows(m) {
   const jobs = (CAT.jobs || []).filter((j) => j.kind === "model");
-  const rows = new Map();
-  for (const t of m.tier_models) rows.set(t.model, { model: t.model, present: t.present, why: "Used by your " + t.tiers.join(", ") + " tier" + (t.tiers.length > 1 ? "s" : "") });
-  for (const r of m.recommended) {
-    const cur = rows.get(r.model) || { model: r.model, present: r.present, why: "" };
-    cur.why = [r.good_for, cur.why].filter(Boolean).join(". "); cur.size = r.size; cur.fits = r.fits; rows.set(r.model, cur);
+  const right = (model) => {
+    const j = jobs.find((x) => x.target === model);
+    return jobBusy(j) ? jobLine(j)
+      : `<button class="btn small" data-pull="${esc(model)}">Download</button>${j && j.status === "failed" ? jobLine(j) : ""}`;
+  };
+  const row = (model, why, extra, rightHtml) => `<div class="mrow"><b>${esc(model)}</b><span class="sub">${why}</span>
+      <span class="sub">${extra}</span><span>${rightHtml}</span></div>`;
+  const installed = m.installed || [];
+  const have = new Set(installed.map((i) => i.model));
+  const out = [];
+  out.push(`<div class="section-h">Installed on this computer</div>`);
+  out.push(installed.length ? installed.map((i) => row(i.model,
+      /-ctx\d+k:/.test(i.model) ? "A long-memory (64K) copy Workforce made for Hermes; it shares the original's download."
+        : i.used_by.length ? "Used by your " + esc(i.used_by.join(", ")) + " tier" + (i.used_by.length > 1 ? "s" : "") : "Not used by a tier yet; leaders can still pick it.",
+      "", `<span class="badge ok">downloaded</span>`)).join("")
+    : `<div class="hint">No models yet. Download one below.</div>`);
+  const missing = m.tier_models.filter((t) => !t.present);
+  if (missing.length) {
+    out.push(`<div class="section-h">Asked for by your tiers, not downloaded (optional)</div>`);
+    out.push(missing.map((t) => {
+      const using = Object.entries(t.using || {});
+      const why = "Your " + esc(t.tiers.join(", ")) + " tier" + (t.tiers.length > 1 ? "s" : "") + " would prefer this. " +
+        (using.length ? "Meanwhile using " + using.map(([tier, mod]) => `<b>${esc(mod)}</b>`).filter((v, i, a) => a.indexOf(v) === i).join(", ") + ", which you already have." : "");
+      const rec = m.recommended.find((r) => r.model === t.model);
+      return row(t.model, why, rec ? esc([rec.size, rec.fits ? "needs " + rec.fits : ""].filter(Boolean).join(" · ")) : "", right(t.model));
+    }).join(""));
   }
-  return [...rows.values()].map((r) => {
-    const j = jobs.find((x) => x.target === r.model);
-    const right = jobBusy(j) ? jobLine(j) : r.present ? `<span class="badge ok">downloaded</span>`
-      : `<button class="btn small primary" data-pull="${esc(r.model)}">Download</button>${j && j.status === "failed" ? jobLine(j) : ""}`;
-    return `<div class="mrow"><b>${esc(r.model)}</b><span class="sub">${esc(r.why)}</span>
-      <span class="sub">${esc([r.size, r.fits ? "needs " + r.fits : ""].filter(Boolean).join(" · "))}</span><span>${right}</span></div>`;
-  }).join("");
+  const recs = m.recommended.filter((r) => !have.has(r.model) && !missing.some((t) => t.model === r.model));
+  if (recs.length) {
+    out.push(`<div class="section-h">Recommended (optional)</div>`);
+    out.push(recs.map((r) => row(r.model, esc(r.good_for), esc([r.size, r.fits ? "needs " + r.fits : ""].filter(Boolean).join(" · ")), right(r.model))).join(""));
+  }
+  return out.join("");
 }
 async function loadCatalog() {
   try { CAT = await call("GET", "/api/install/catalog"); } catch { return; }

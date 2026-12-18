@@ -233,3 +233,21 @@ def test_setup_endpoints_demo(tmp_path):
         assert oc["ready"]["ready"] is True
         assert any(t["model"] == "qwen3.5:9b" for t in cat["models"]["tier_models"])
         assert c.post("/api/agents/setup", json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_tier_models_show_stand_ins_and_port_fallback():
+    cfg = {"tiers": {"local": {"provider": "ollama", "model": "gemma4:12b", "wanted_model": "qwen2.5-coder:14b"},
+                     "openclaw": {"provider": "cli_agent", "model": "ollama/mimo-v2.6:9b", "wanted_model": "ollama/qwen3.5:9b"},
+                     "junior": {"provider": "anthropic", "model": "claude-haiku-5-5"}}}
+    rows = {r["model"]: r for r in inst.tier_models(cfg)}
+    assert rows["qwen2.5-coder:14b"]["using"] == {"local": "gemma4:12b"}
+    assert rows["qwen3.5:9b"]["using"] == {"openclaw": "mimo-v2.6:9b"}
+    assert inst.tiers_using(cfg) == {"gemma4:12b": ["local"], "mimo-v2.6:9b": ["openclaw"]}
+    import socket
+    from workforce.app import free_port, port_free
+    p = free_port()
+    assert port_free(p)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", p))
+        s.listen()
+        assert not port_free(p)

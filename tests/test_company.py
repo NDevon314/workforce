@@ -188,3 +188,25 @@ def test_state_survives_restart(tmp_path):
         assert "restarted" in org2.tasks[t.id].handoff_notes
         await org2.stop()
     run(go())
+
+
+def test_restart_wakes_a_leader_with_an_open_directive(tmp_path):
+    """A CEO stopped mid-way through a directive (no tasks handed out yet) must pick it up again after a restart."""
+    from workforce.models import Directive
+    async def go():
+        cfg = make_cfg(tmp_path)
+        org = Org(cfg)
+        await org.start(load=False)
+        await org.stop()
+        ceo = org.top_leaders()[0]
+        for t in list(org.tasks.values()):           # a clean slate: no tasks, an empty inbox, one open directive
+            del org.tasks[t.id]
+        ceo.inbox.clear()
+        org.directives = {"dr_plan": Directive("dr_plan", "Write the business plan", to_id=ceo.id)}
+        org.save_state()
+        assert not org.has_open_work(ceo)
+
+        org2 = Org(cfg)
+        assert org2.load_state()
+        assert any("restarted" in e.get("text", "") for e in org2.agents[ceo.id].inbox)
+    run(go())

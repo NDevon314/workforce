@@ -1205,9 +1205,13 @@ class Org:
                 a.queue = [i for i in dict.fromkeys(a.queue) if i in self.tasks and self.tasks[i].open]
                 for i in a.queue:
                     self.tasks[i].status = "queued"
-            elif self.has_open_work(a) or a.inbox:
+            elif self.has_open_work(a) or a.inbox or any(d.status == "open" and d.to_id == a.id
+                                                          for d in self.directives.values()):
+                # Open tasks, unread messages, or a directive it was working on (a CEO writing the business plan):
+                # wake it so the work carries on.
                 a.inbox.append({"ts": time.time(), "kind": "system",
-                                "text": "The system restarted. Review your briefing and make sure work is moving."})
+                                "text": "The system restarted. Review your briefing and make sure work is moving "
+                                        "(including any open directive you were working on)."})
         self.feed.append(FeedItem(new_id("fd"), "system", "Company restored from saved state.", "system"))
         return True
 

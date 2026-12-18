@@ -50,8 +50,12 @@ def main() -> None:
         print("Remote access is on: other devices can connect after signing in."
               + ("" if STORE.has_password() else " No password is set yet, so nobody can sign in: set one in Setup."))
     if args.app:
-        from .app import free_port, run_app
-        port = port or free_port("127.0.0.1")
+        from .app import free_port, port_free, run_app
+        if not port:   # the same address every time (bookmarks, phone links); another free one only if it's taken
+            want = int(cfg["server"]["port"])
+            port = want if port_free(want) else free_port("127.0.0.1")
+            if port != want:
+                print(f"Port {want} is in use (is Workforce already open?), so this window uses port {port}.")
         cfg["server"]["bound_port"] = port
         run_app(create_app(cfg), host=host, port=port)
         return

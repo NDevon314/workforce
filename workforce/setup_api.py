@@ -273,7 +273,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 "items": [item_view(org, k, v, readiness) for k, v in inst.catalog(org.cfg).items()],
                 "models": {"hosts": hosts, "recommended": [dict(m, present=_has_model(have, m["model"]))
                                                           for m in inst.RECOMMENDED_MODELS],
-                           "tier_models": tier_models},
+                           "tier_models": tier_models,
+                           "installed": [{"model": mname, "used_by": inst.tiers_using(org.cfg).get(mname, [])}
+                                         for mname in sorted(have)]},
                 "jobs": jobs.list()}
 
     @r.get("/api/install/jobs")
@@ -317,10 +319,14 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             raise HTTPException(404, "Nothing to set up for that agent.")
         if org.cfg.get("mock_mode"):
             return {"ok": True, "opened": False, "message": "(demo) The setup window would open here.", "command": item["setup"]}
-        opened = inst.open_terminal(item["setup"], f"Setting up {item['name']}")
-        return {"ok": True, "opened": opened, "command": item["setup"],
+        command = item["setup"]
+        path = inst.installed_path(org.cfg, body.key)
+        if body.key == "claude_code" and path and not str(path).startswith("("):
+            command = f"& '{path}'" if inst.IS_WINDOWS else f"'{path}'"   # its folder is often missing from PATH
+        opened = inst.open_terminal(command, f"Setting up {item['name']}")
+        return {"ok": True, "opened": opened, "command": command,
                 "message": (f"Setup opened in a new window. {item.get('setup_note', '')}" if opened else
-                            "No window could be opened here. Run this in a terminal: " + item["setup"])}
+                            "No window could be opened here. Run this in a terminal: " + command)}
 
     @r.post("/api/install/redetect", dependencies=guard)
     async def install_redetect():
