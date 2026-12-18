@@ -1,8 +1,9 @@
 """HTTP API for the decision inbox (decisions.py): every open question to the boss, across all businesses.
 
 GET /api/decisions lists them; POST /api/decisions/accept_recommended answers the listed ones with their recommended
-option; /answer answers one with any text; /dismiss withdraws a stale one. None of these depend on X-Company: a
-question is found by its id in whichever business holds it (`business` narrows the search)."""
+option; /answer answers one with any text; /ask_back asks about one, which stays open; /dismiss withdraws a stale one.
+None of these depend on X-Company: a question is found by its id in whichever business holds it (`business` narrows the
+search)."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,6 +24,12 @@ class AnswerIn(BaseModel):
     id: str
     answer: str
     business: str = ""
+
+
+class AskBackIn(BaseModel):
+    id: str
+    business: str = ""
+    text: str = ""          # "" = "Explain this in plain words"
 
 
 class DismissIn(BaseModel):
@@ -68,6 +75,16 @@ def decisions_router(companies, same_site) -> APIRouter:
         except OrgError as e:
             raise HTTPException(400, str(e))
         return {"ok": True, "business_id": org.company_id}
+
+    @r.post("/api/decisions/ask_back", dependencies=[Depends(same_site)])
+    async def ask_back(body: AskBackIn):
+        org, q = one(body.id, body.business)
+        try:
+            org.ask_back(q.id, body.text)
+        except OrgError as e:
+            raise HTTPException(400, str(e))
+        a = org.explainer(q)
+        return {"ok": True, "business_id": org.company_id, "asked": a.name, "paused": a.status == "paused"}
 
     @r.post("/api/decisions/dismiss", dependencies=[Depends(same_site)])
     async def dismiss(body: DismissIn):

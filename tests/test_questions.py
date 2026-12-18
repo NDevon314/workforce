@@ -92,10 +92,13 @@ def test_questions_to_the_boss_are_short_and_plain(tmp_path):
         org, ceo, zoe = await _org(tmp_path)
         for system in (prompts.comms_system(org, zoe), prompts.leader_system(org, ceo)):
             assert "First line: the decision you need or the news" in system and "A) " in system
-        long = "Update: " + "lots of background and context " * 30 + "\nA) one\nB) two"
-        with pytest.raises(ToolError, match="Rewrite it in about 60 words"):
+            assert "stands alone" in system and "No internal labels" in system and "Decide small" in system
+        long = "Update: " + "lots of background and context " * 45 + "\nA) one\nB) two"
+        with pytest.raises(ToolError, match="Rewrite it in about 120 words"):
             await _call(org, zoe, "report_to_boss", {"message": long, "needs_reply": True})
         assert not org.open_questions_from(zoe.id), "nothing was sent"
+        plain = "Should our posters be matte or glossy? " + "The printer waits until you choose between them. " * 22
+        await _call(org, zoe, "report_to_boss", {"message": plain, "needs_reply": True})    # room to explain (~200 words)
         r = await _call(org, zoe, "report_to_boss", {"message": long})   # a report may be long
         assert r == "Reported to the boss."
         await org.stop()
@@ -152,29 +155,295 @@ def test_chief_of_staff_hands_a_long_question_to_the_boss_word_for_word(tmp_path
     run(go())
 
 
-def test_question_left_with_the_chief_of_staff_is_passed_on(tmp_path):
+async def _quiet(tmp_path):
+    org, ceo, zoe = await _org(tmp_path)
+    org.runtimes[zoe.id].pause()
+    org.runtimes[ceo.id].pause()
+    return org, ceo, zoe
+
+
+def _reminders(a):
+    return [ev["text"] for ev in a.inbox if ev["kind"] == "reminder"]
+
+
+def test_question_left_with_the_chief_of_staff_is_reminded_then_passed_on(tmp_path):
     async def go():
-        org, ceo, zoe = await _org(tmp_path)
-        org.runtimes[zoe.id].pause()
-        org.runtimes[ceo.id].pause()
+        org, ceo, zoe = await _quiet(tmp_path)
         lead = org.hire(kind="leader", tier="manager", title="Head of Art", specialty="", parent_id=ceo.id, by="human")
         org.runtimes[lead.id].pause()
         inner = org.ask(lead.id, "Matte or gloss?")             # to the CEO: the CEO's to answer, never passed on
-        late = org.ask(ceo.id, "Which currency should the shop use?")
-        asked = org.ask(ceo.id, "Ship the poster before Christmas?")
-        mine = org.ask(zoe.id, f"CEO asks ({asked.id}): ship the poster?", to_id="human")
-        now = late.ts
-        org.pass_overdue(now + 1700)
-        assert late.to_id == zoe.id, "not before 30 minutes"
-        org.answer(mine.id, by="human", answer="Yes")           # answered, and still to be relayed: not asked again
+        q = org.ask(ceo.id, "Which currency should the shop use?")
+        org.pass_overdue(q.ts + 1700)
+        assert not _reminders(zoe), "not before 30 minutes"
         org.cfg["limits"]["question_pass_s"] = 0
-        org.pass_overdue(now + 9000)
-        assert late.to_id == zoe.id, "0 turns it off"
+        org.pass_overdue(q.ts + 9000)
+        assert not _reminders(zoe), "0 turns it off"
         org.cfg["limits"]["question_pass_s"] = 1800
-        org.pass_overdue(now + 1900)
-        org.pass_overdue(now + 1900)
-        assert late.to_id == "human" and asked.to_id == zoe.id and inner.to_id == ceo.id
-        assert sum(f.kind == "question" and f.question_id == late.id for f in org.feed) == 1
+        for s in (1900, 1902, 3600):
+            org.pass_overdue(q.ts + s)
+        assert len(_reminders(zoe)) == 1 and q.id in _reminders(zoe)[0] and inner.id not in _reminders(zoe)[0]
+        assert q.to_id == zoe.id
+        for s in (3800, 3802):
+            org.pass_overdue(q.ts + s)
+        assert q.to_id == "human" and inner.to_id == ceo.id
+        assert sum(f.kind == "question" and f.question_id == q.id for f in org.feed) == 1
         assert sum(ev["kind"] == "passed_on" for ev in zoe.inbox) == 1
         await org.stop()
     run(go())
+
+
+def test_old_questions_get_one_reminder_after_a_restart_not_a_burst_of_cards(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        qs = [org.ask(ceo.id, f"Old thing number {i}?") for i in range(5)]
+        now = qs[0].ts + 3 * 86400
+        org.pass_overdue(now)
+        org.pass_overdue(now + 2)
+        assert len(_reminders(zoe)) == 1 and all(q.id in _reminders(zoe)[0] and q.to_id == zoe.id for q in qs)
+        await org.stop()
+    run(go())
+
+
+def test_the_wait_starts_over_while_the_boss_has_the_chief_of_staffs_own_question(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        summer = org.ask(ceo.id, "Approve the summer poster design for printing?")
+        winter = org.ask(ceo.id, "Approve the winter poster design for printing?")
+        mine = org.ask(zoe.id, f"Approve the winter poster design for printing? ({winter.id})", to_id="human")
+        part = org.ask(zoe.id, "Decisions 2/2. Paper: A) matte B) gloss", to_id="human")     # split from it: no id
+        t = winter.ts
+        org.pass_overdue(t + 1900)
+        org.pass_overdue(t + 3800)
+        assert summer.to_id == "human", "a similar question about something else doesn't hold it back"
+        org.answer(mine.id, by="human", answer="Yes")
+        org.pass_overdue(t + 9000)
+        assert winter.id not in "".join(_reminders(zoe)), "the boss still has the other part"
+        org.answer(part.id, by="human", answer="A")
+        org.pass_overdue(t + 9002)
+        assert winter.to_id == zoe.id and winter.id not in "".join(_reminders(zoe)), "time to relay the answer"
+        org.pass_overdue(t + 10900)
+        assert winter.id in _reminders(zoe)[-1] and winter.to_id == zoe.id
+        org.answer(winter.id, by=zoe.id, answer="Yes, matte")                                # the relay still works
+        assert any(ev.get("ref") == winter.id and "matte" in ev["text"] for ev in ceo.inbox)
+        await org.stop()
+    run(go())
+
+
+def test_a_question_the_boss_dismissed_never_comes_back(tmp_path):
+    from workforce import decisions
+
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(ceo.id, "Buy the domain?")
+        mine = org.ask(zoe.id, f"CEO asks ({q.id}): buy the domain?", to_id="human")
+        decisions.dismiss(org, mine.id, "not now")
+        for s in (2, 1900, 3800, 9000):
+            org.pass_overdue(q.ts + s)
+        assert q.to_id == zoe.id and q.status == "cancelled"
+        assert any(ev.get("ref") == q.id and "Use your judgment" in ev["text"] for ev in ceo.inbox)
+        assert not any(f.kind == "question" and f.question_id == q.id for f in org.feed)
+        await org.stop()
+    run(go())
+
+
+# ------------------------------------------------------------------ linked by about_question, and asking back
+def _asked(r):
+    return r.split("(")[1].split(")")[0]
+
+
+def test_a_question_is_linked_by_about_question_not_by_an_id_in_its_text(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(ceo.id, "Stream 1: go?")
+        with pytest.raises(ToolError, match="No question q_nope"):
+            await _call(org, zoe, "report_to_boss", {"message": "Start the posters?", "needs_reply": True, "about_question": "q_nope"})
+        mine = org.questions[_asked(await _call(org, zoe, "report_to_boss", {
+            "message": "Should we start on the posters?", "needs_reply": True, "about_question": q.id}))]
+        assert mine.about == [q.id] and q.id not in mine.text
+        assert f"about {q.id}" in prompts.comms_briefing(org, zoe, [])
+        org.pass_overdue(q.ts + 1900)
+        org.pass_overdue(q.ts + 3800)
+        assert q.to_id == zoe.id and not _reminders(zoe), "the boss has it, in other words"
+        new = org.questions[_asked(await _call(org, zoe, "report_to_boss", {
+            "message": "Shall the poster work begin?", "needs_reply": True, "replaces": [mine.id]}))]
+        assert mine.status == "cancelled" and new.about == [q.id], "a rewrite is still about the same question"
+        org.answer(new.id, by="human", answer="Yes")
+        told = next(ev["text"] for ev in zoe.inbox if ev.get("ref") == new.id and ev["kind"] == "answer")
+        assert f"about {q.id}" in told and "answer_question" in told, "or nobody would pass the answer on"
+        org.answer(q.id, by=zoe.id, answer="Yes")
+        assert any(ev.get("ref") == q.id and ev["kind"] == "answer" for ev in ceo.inbox)
+        await _call(org, zoe, "report_to_boss", {"message": "Posters are under way.", "about_question": ["q_nope"]})   # a report
+        await org.stop()
+    run(go())
+
+
+SITE = "Delivery for in-between lengths?\nA) Round up (recommended)\nB) Quote each one"
+
+
+def test_the_boss_asks_back_and_the_question_stays_open(tmp_path):
+    from workforce import decisions
+
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(ceo.id, SITE, to_id="human")
+        before = (decisions.inbox([org])["questions"][0], q.to_dict())
+        with pytest.raises(ToolError, match="hasn't asked anything"):
+            await _call(org, ceo, "explain_question", {"question_id": q.id, "explanation": "Well..."})
+        org.ask_back(q.id)
+        org.ask_back(q.id, "  ")                                # again before they answered: a reminder, not a second message
+        assert q.status == "open" and [(m["by"], m["text"]) for m in q.thread] == [("human", Org.EXPLAIN)]
+        evs = [ev for ev in ceo.inbox if ev["kind"] == "ask_back"]
+        assert len(evs) == 1 and evs[0]["ref"] == q.id and "don't ask it again" in evs[0]["text"] and SITE in evs[0]["text"]
+        assert not any(ev["kind"] == "ask_back" for ev in zoe.inbox)
+        ceo.inbox.clear()
+        org.ask_back(q.id, "wdym A) lengths?\nB) which ones?")    # text with options of its own
+        text = prompts.briefing(org, ceo, [])
+        assert "waiting for you to explain" in text and "wdym A) lengths?" in text and Org.EXPLAIN in text
+        assert "waiting for you to explain" not in prompts.comms_briefing(org, zoe, [])
+
+        cards = sum(f.kind == "question" for f in org.feed)
+        await _call(org, ceo, "explain_question", {"question_id": q.id, "explanation":
+                    "A customer picks 1h20.\nA) Charge for 1h30 (recommended)\nB) Ask us\nC) Refuse (recommended)"})
+        assert q.status == "open" and q.asked_back() == [] and q.thread[-1]["by"] == ceo.id
+        assert "waiting for you to explain" not in prompts.briefing(org, ceo, [])
+        assert not any(ev["kind"] == "ask_back" for ev in ceo.inbox)
+        line = org.feed[-1]
+        assert line.kind == "report" and line.question_id == q.id and "A customer picks 1h20" in line.text
+        assert sum(f.kind == "question" for f in org.feed) == cards, "no second card"
+
+        # What's said on the thread is never read as the question's options.
+        e = decisions.inbox([org])["questions"][0]
+        same = ("text", "kind", "options", "items", "multi", "ambiguous", "recommended", "recommended_answer", "ready")
+        assert {k: e[k] for k in same} == {k: before[0][k] for k in same}
+        assert q.to_dict()["choices"] == before[1]["choices"]
+        assert [m["who"] for m in e["thread"]] == ["", "", ceo.name]
+        r = decisions.accept_recommended([org], [q.id])
+        assert r["answered"][0]["answer"] == q.answer == "A: Round up (recommended)"
+        assert any(ev.get("ref") == q.id and ev["kind"] == "answer" for ev in ceo.inbox)
+        with pytest.raises(OrgError, match="already answered"):
+            org.ask_back(q.id)
+        with pytest.raises(ToolError, match="already answered"):
+            await _call(org, ceo, "explain_question", {"question_id": q.id, "explanation": "late"})
+        await org.stop()
+    run(go())
+
+
+def test_asking_back_about_several_decisions_keeps_the_form_and_the_saved_answer(tmp_path):
+    from workforce import decisions
+
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(zoe.id, "Two choices for the shop\n1) Currency: A) USD (recommended) B) CAD\n2) Paper: A) Matte B) Gloss (recommended)",
+                    to_id="human")
+        org.ask_back(q.id, "3) Seats: A) what are topaz seats?")
+        org.explain_question(q.id, by=zoe.id, text="1) Currency: A) EUR B) GBP")
+        e = decisions.inbox([org])["questions"][0]
+        assert [it["n"] for it in e["items"]] == [1, 2] and e["recommended"] == ["1A", "2B"]
+        org.answer(q.id, by="human", answer="1A 2B")
+        assert q.answer == "1A Currency: USD\n2B Paper: Gloss"
+        assert "topaz" not in (org.root / "docs" / "boss-decisions" / f"{q.id}.md").read_text(encoding="utf-8")
+        await org.stop()
+    run(go())
+
+
+def test_the_chief_of_staff_explains_for_workers_and_the_system(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        lead = org.hire(kind="leader", tier="manager", title="Head of Art", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[lead.id].pause()
+        blocked = org.ask(w.id, "Send the email?\nA) Yes\nB) No", to_id="human", blocking=True)
+        from workforce.models import Question
+        system = org.questions["q_5751e1"] = Question("q_5751e1", "system", "human", "Budget reached.\nA) Raise it\nB) Keep paused")
+        for q in (blocked, system):
+            org.ask_back(q.id, "why?")
+            assert any(ev["kind"] == "ask_back" and ev["ref"] == q.id and q.text in ev["text"] for ev in zoe.inbox)
+            assert q.id in prompts.comms_briefing(org, zoe, []).split("waiting for you to explain")[1].split("##")[0]
+        assert blocked.status == "open" and not blocked.future.done() and not org.runtimes[w.id].pending_notes
+        assert "explain_question" not in org.runtimes[w.id].tools
+        with pytest.raises(ToolError, match="isn't your question"):
+            await _call(org, lead, "explain_question", {"question_id": blocked.id, "explanation": "I know this one"})
+        await _call(org, zoe, "explain_question", {"question_id": blocked.id, "explanation": "The customer waits for it."})
+        assert not blocked.future.done() and blocked.thread[-1]["by"] == zoe.id
+        org.answer(blocked.id, by="human", answer="A")
+        assert blocked.future.result() == "A"
+
+        inner = org.ask(lead.id, "Matte or gloss?")                # to the CEO: not the boss's question
+        with pytest.raises(OrgError, match="not the boss"):
+            org.ask_back(inner.id)
+        mine = org.ask(ceo.id, "Buy the domain?", to_id="human")   # the asker is a leader, but the Chief of Staff may help
+        org.ask_back(mine.id)
+        org.explain_question(mine.id, by=zoe.id, text="It's our web address.")
+        assert not any(ev["kind"] == "ask_back" for ev in ceo.inbox), "already explained"
+        org.fire(zoe.id, by="human", reason="test", replace=False)
+        with pytest.raises(OrgError, match="nobody to explain"):
+            org.ask_back(system.id, "and now?")
+        assert len(system.thread) == 1 and system.status == "open"
+        await org.stop()
+    run(go())
+
+
+def test_a_rewrite_after_asking_back_and_the_limits_on_the_thread(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(zoe.id, "p27 QC 3.9%?", to_id="human")
+        for i in range(Org.THREAD_MAX + 5):
+            org.ask_back(q.id, f"{i} " + "x" * 5000)
+        assert len(q.thread) == Org.THREAD_MAX and all(len(m["text"]) <= Org.ASK_MAX for m in q.thread)
+        org.explain_question(q.id, by=zoe.id, text="y" * 9000)
+        assert len(q.thread) == Org.THREAD_MAX and len(q.thread[-1]["text"]) == Org.EXPLAIN_MAX
+        org.ask_back(q.id, "still no")
+        await _call(org, zoe, "report_to_boss", {"message": "Is page 27 sharp enough to print?", "needs_reply": True, "replaces": [q.id]})
+        assert q.status == "cancelled" and "waiting for you to explain" not in prompts.comms_briefing(org, zoe, [])
+        assert not any(ev["kind"] == "ask_back" for ev in zoe.inbox)
+        await org.stop()
+    run(go())
+
+
+def test_threads_and_links_are_saved_and_older_state_still_loads(tmp_path):
+    import json
+
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        a = org.ask(ceo.id, "Which paper?")
+        b = org.ask(zoe.id, "Which paper?", to_id="human", about=[a.id])
+        org.ask_back(b.id, "for what?")
+        org.save_state()
+        await org.stop()
+        path = org.meta / "state.json"
+        back = Org(make_cfg(tmp_path))
+        assert back.load_state()
+        assert back.questions[b.id].about == [a.id] and back.questions[b.id].asked_back() == ["for what?"]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for d in data["questions"]:
+            del d["about"], d["thread"]             # saved by the version before this one
+        path.write_text(json.dumps(data), encoding="utf-8")
+        old = Org(make_cfg(tmp_path))
+        assert old.load_state()
+        assert old.questions[b.id].about == [] and old.questions[b.id].thread == []
+        assert old.ask_back(b.id).status == "open"
+    run(go())
+
+
+def test_ask_back_api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from workforce.server import create_app
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    cfg = make_cfg(tmp_path)
+    cfg["config_path"] = str(tmp_path / "config.yaml")
+    with TestClient(create_app(cfg)) as c:
+        org = c.app.state.companies.orgs[c.get("/api/companies").json()["current"]]
+        for a in org.agents.values():
+            org.runtimes[a.id].pause()
+        q = org.ask(org.comms_agent().id, "Mug colour?\nA) Blue (recommended)\nB) Red", to_id="human")
+        body = {"id": q.id, "text": "<b>wdym</b>"}
+        assert c.post("/api/decisions/ask_back", json=body, headers={"Origin": "https://evil.example"}).status_code == 403
+        assert not q.thread
+        r = c.post("/api/decisions/ask_back", json=body)
+        assert r.json() == {"ok": True, "business_id": org.company_id, "asked": org.comms_agent().name, "paused": True}
+        e = c.get("/api/decisions").json()["questions"][0]
+        assert e["thread"][0]["text"] == "<b>wdym</b>" and e["ready"] and q.status == "open"
+        assert c.post("/api/decisions/ask_back", json={"id": q.id, "business": "other"}).status_code == 404
+        org.answer(q.id, by="human", answer="A")
+        assert c.post("/api/decisions/ask_back", json={"id": q.id}).status_code == 400

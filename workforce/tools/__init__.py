@@ -14,7 +14,8 @@ from .workspace import READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS
 
 def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
     if role_tag == "comms":
-        keep = {"report_to_boss", "answer_question", "pass_question_to_boss", "update_notebook", "end_turn", "send_message", "withdraw_question",
+        keep = {"report_to_boss", "answer_question", "pass_question_to_boss", "explain_question", "update_notebook",
+                "end_turn", "send_message", "withdraw_question",
                 "restart_agent", "cancel_task",    # the Chief of Staff watches context and runaways
                 "complete_task",                   # and closes tasks given to it (email from the watched inbox)
                 "update_goal", "propose_goal"}     # and records goal progress from the reports it summarizes

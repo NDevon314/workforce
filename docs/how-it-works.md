@@ -27,7 +27,7 @@ Leaders (CEO, VPs, managers) are event-driven:
 - Leaders don't do hands-on work. Their tools:
   - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
   - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`,
-    `withdraw_question`, `research_many` (see [Wide research](#wide-research-research_many))
+    `explain_question`, `withdraw_question`, `research_many` (see [Wide research](#wide-research-research_many))
   - oversight: `team_status`, `read_file`, `list_files`, `search_company`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
   - business goals: `update_goal` (progress), `propose_goal` (asks you A) Add / B) Don't)
@@ -43,6 +43,15 @@ Leaders (CEO, VPs, managers) are event-driven:
   `ask_boss`, `ask_manager` or `report_to_boss` (with `needs_reply`) so older questions on the same topic are withdrawn
   in the same step. A worker waiting on a withdrawn question carries on with its best judgment. Answering one question
   never closes the asker's other questions; the agent decides.
+- **Questions that stand alone.** You haven't seen the work, so the rules for writing to you (`TO_THE_BOSS` in `prompts.py`)
+  ask for what is being decided, why it matters, what each option leads to and a recommendation, in about 120 words and
+  without internal labels or ids. A question from `report_to_boss` over 220 words is sent back to be rewritten. Small,
+  easily reversed choices are made by the team and reported.
+- **Asking back.** "Explain this" or your own question goes on the question's `thread` and the question stays open. The
+  leader who asked is woken to answer with `explain_question`; for a worker, the system or someone fired it's the Chief of
+  Staff. It stays in their briefing until it's explained. The thread is never read as the question's options or your answer.
+- **Asking you about someone else's question.** The Chief of Staff links it with `about_question` (`Question.about`), not
+  with an id in the text. Your answer then names the question to pass it on to.
 - **Pictures.** `report_to_boss` and `ask_boss` take `images: [workspace paths]` and `pairs: [[before, after]]` (files
   named `x_before.png` / `x_after.png` pair up by themselves). Image paths named in the text are attached too. Each path
   must be an image file inside the business's workspace. The card shows thumbnails above the answer buttons; click one
@@ -285,7 +294,7 @@ CEO. It:
 - interprets what you meant, using its notebook of your preferences
 - writes a structured brief (objective, deliverables, constraints, success criteria, assumptions) and sends it to the CEO
   or to the department that owns the work
-- asks you one short question, with a proposed default, only when an ambiguity would really change the outcome
+- asks you one question that makes sense on its own, with a proposed default, only when an ambiguity would really change the outcome
 - withdraws its questions that events have settled, and replaces an old question with a new one instead of adding
   another. Withdrawn questions leave your panel; the feed shows "Withdrawn" with the reason
 - turns the CEO's reports back into plain summaries: outcome first, where the files are, what needs your decision

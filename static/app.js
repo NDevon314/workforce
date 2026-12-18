@@ -408,6 +408,58 @@ function planBlock(p, withState) {
   return `<div class="plan">${withState ? `<div class="pm">${esc(PLAN_LABEL[p.state] || p.state)}${p.version > 1 ? ` · version ${esc(p.version)}` : ""}${p.by ? ` · by ${esc(nameOf(p.by))}` : ""}</div>` : ""}
     ${steps ? `<ol>${steps}</ol>` : ""}${p.risks ? `<div class="pm"><b>Risks:</b> ${esc(p.risks)}</div>` : ""}${p.cost_estimate ? `<div class="pm"><b>Cost:</b> ${esc(p.cost_estimate)}</div>` : ""}${p.note ? `<div class="pm"><b>Your note:</b> ${esc(p.note)}</div>` : ""}</div>`;
 }
+// Asking back instead of answering ("Explain this", or your own question): the question stays open, and its card shows
+// what you asked and what they explained.
+function threadHtml(q) {
+  const t = q.thread || [];
+  if (!t.length) return "";
+  return `<div class="qthread">${t.map((m) => (m.by === "human" ? `<div class="qmsg you"><b>You asked</b><div class="qsaid">${esc(m.text)}</div></div>`
+    : `<div class="qmsg"><b>${esc(m.who || nameOf(m.by))}</b><div class="md">${md(m.text)}</div></div>`)).join("")}
+    ${t[t.length - 1].by === "human" && (q.status || "open") === "open" ? `<div class="qwait">Waiting for their explanation. The question stays open.</div>` : ""}</div>`;
+}
+// Part of the redraw keys: a new message redraws the card. (The length alone stops changing once old messages drop off.)
+const threadKey = (q) => { const t = q.thread || []; return t.length ? `~${t.length}.${t[t.length - 1].ts}` : ""; };
+// done(): runs once it's sent, e.g. to empty the box.
+async function askBack(id, business, text, done) {
+  try {
+    const r = await post("/api/decisions/ask_back", { id, business: business || "", text });
+    toast(r.paused ? `Asked ${r.asked}, who is paused: they'll explain once resumed.` : `Asked ${r.asked}. The question stays open.`, r.paused ? "alert" : "report");
+    if (done) done();
+  } catch { /* api() said why */ }
+}
+// Typed text that reads like a question ("wdym check topaz seats") isn't sent as an answer until you say it is one.
+const looksAsked = (s) => /\?["')\]\s]*$|^\W*(?:wdym|what(?:['’]?s)?|why|how|huh|explain)\b/i.test(s);
+function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
+  if (!unsure) { send(); return; }
+  const m = $("#modal");
+  m.innerHTML = `<div class="mbox askdlg" role="dialog" aria-modal="true" aria-labelledby="askT"><h3 id="askT">Are you asking them something?</h3>
+    <div class="qsaid">${esc(text.length > 300 ? text.slice(0, 299) + "…" : text)}</div>
+    <div class="hint"><b>Ask them</b>: they explain, and the question stays open. <b>Send as my answer</b>: they act on it, and the question closes.</div>
+    <div class="foot"><button type="button" class="btn" data-asksend>Send as my answer</button><button type="button" class="btn primary" data-askthem>Ask them</button></div></div>`;
+  m.classList.add("open");
+  $("[data-asksend]", m).onclick = () => { closeModal(); send(); };
+  $("[data-askthem]", m).onclick = () => { closeModal(); ask(); };
+  $("[data-askthem]", m).focus({ preventScroll: true });
+}
+// The answer box on a question card and a plan card.
+const answerRow = (q, hint) => `<div class="row"><textarea rows="1" placeholder="${esc(hint)}" data-qin="${esc(q.id)}"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button><button class="btn" data-qask="${esc(q.id)}" title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-qexplain="${esc(q.id)}" title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>`;
+// "Ask" and "Explain this" on those cards. The box is emptied only if it still holds what was asked.
+function askCard(id, text) {
+  askBack(id, UI.company, text, () => document.querySelectorAll(`[data-qin="${CSS.escape(id)}"]`).forEach((i) => { if (text && i.value.trim() === text) { i.value = ""; i.style.height = ""; } }));
+}
+// Redraw question cards and keep what you've typed, where the cursor is, and which ones you opened with "Show more".
+function drawCards(el, html) {
+  const cards = () => [...el.querySelectorAll(".q[data-qid]")].map((c) => [c.dataset.qid, $("[data-qin]", c), $("[data-more]", c)]);
+  const was = new Map(cards().map(([id, i, more]) => [id, { v: i.value, h: i.style.height, focus: i === document.activeElement, at: i.selectionStart, end: i.selectionEnd,
+    open: more && !more.previousElementSibling.classList.contains("clamp") }]));
+  el.innerHTML = html;
+  cards().forEach(([id, i, more]) => {
+    const o = was.get(id); if (!o) return;
+    i.value = o.v; i.style.height = o.h;
+    if (o.open && more) { more.previousElementSibling.classList.remove("clamp"); more.textContent = "Show less"; }
+    if (o.focus) { i.focus({ preventScroll: true }); i.setSelectionRange(o.at, o.end); }
+  });
+}
 function planCard(q) {
   const d = S.directives[q.plan_for] || {}, cur = d.plan && d.plan.qid === q.id ? d.plan : null;
   // The steps come from the directive; an older card (or one seen before the directive arrived) reads its own text.
@@ -418,7 +470,8 @@ function planCard(q) {
     <div class="qfirst">${esc(head)}</div>
     ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "" })}
     <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">A · Go</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">B · Change it…</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">C · Stop</button></div>
-    <div class="row"><textarea rows="1" placeholder="What should change?" data-qin="${esc(q.id)}"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button></div></div>`;
+    ${threadHtml(q)}
+    ${answerRow(q, "What should change? Or ask about it…")}</div>`;
 }
 function qCard(q) {
   if (q.plan_for) return planCard(q);
@@ -433,7 +486,8 @@ function qCard(q) {
     ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
     ${q.multi && q.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : q.multi ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
     ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
-    <div class="row"><textarea rows="1" placeholder="Your answer…" data-qin="${q.id}"></textarea><button class="btn primary" data-answer="${q.id}">Answer</button></div></div>`;
+    ${threadHtml(q)}
+    ${answerRow(q, "Your answer, or a question back…")}</div>`;
 }
 const openQuestions = () => Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").sort((a, b) => b.ts - a.ts);
 function renderQuestions() {
@@ -442,10 +496,10 @@ function renderQuestions() {
   $("#qsec").hidden = !qs.length;
   $("#qcount").innerHTML = `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
   renderQPanel(qs);
-  const key = qs.map((q) => q.id).join(",");
+  const key = qs.map((q) => q.id + threadKey(q)).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
-  el.innerHTML = qs.map(qCard).join("");
+  drawCards(el, qs.map(qCard).join(""));
 }
 // The questions-only panel, opened from the red "questions for you" bubble on any tab (and the phone's Talk badge).
 function renderQPanel(qs = openQuestions()) {
@@ -455,10 +509,10 @@ function renderQPanel(qs = openQuestions()) {
   const more = others.reduce((n, c) => n + c.questions, 0);
   $("#qpTitle").textContent = qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} for you` : "No questions for you";
   $("#qpOther").innerHTML = more ? `<button class="linkbtn" data-qpco="${esc(others[0].id)}">${more} more in ${others.length > 1 ? "other businesses" : esc(others[0].name)} →</button>` : "";
-  const list = $("#qpList"), key = qs.map((q) => q.id).join(",") || "-";
+  const list = $("#qpList"), key = qs.map((q) => q.id + threadKey(q)).join(",") || "-";
   if (list.dataset.k === key) return;
   list.dataset.k = key;
-  list.innerHTML = qs.length ? qs.map(qCard).join("") : `<div class="empty">All answered. Nothing is waiting on you here.</div>`;
+  drawCards(list, qs.length ? qs.map(qCard).join("") : `<div class="empty">All answered. Nothing is waiting on you here.</div>`);
 }
 function openQPanel() {
   const box = $("#qpanel");
@@ -1207,6 +1261,13 @@ document.addEventListener("click", (e) => {
   if (pc) { const inp = pc.closest(".q").querySelector("[data-qin]"); if (!/^B\)/.test(inp.value)) inp.value = "B) Change it: " + inp.value; inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); return; }
   const qr = e.target.closest("[data-qreply]");
   if (qr) { post(`/api/questions/${qr.dataset.qreply}/answer`, { answer: qr.dataset.send }); return; }
+  const qa = e.target.closest("[data-qask],[data-qexplain]");
+  if (qa) {
+    if (qa.dataset.qexplain) { askCard(qa.dataset.qexplain, ""); return; }
+    const inp = qa.closest(".q").querySelector("[data-qin]"), v = inp.value.trim();
+    if (v) askCard(qa.dataset.qask, v); else { toast("Type your question first, or tap Explain this.", "error"); inp.focus(); }
+    return;
+  }
   const mo = e.target.closest("[data-more]");
   if (mo) { const b = mo.previousElementSibling; b.classList.toggle("clamp"); mo.textContent = b.classList.contains("clamp") ? "Show more" : "Show less"; return; }
   const fi = e.target.closest("[data-fi]");
@@ -1239,7 +1300,11 @@ document.addEventListener("click", (e) => {
     else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
     return;
   }
-  if (t.dataset.answer) { const inp = t.closest(".q").querySelector("[data-qin]"); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
+  if (t.dataset.answer) {
+    const id = t.dataset.answer, v = t.closest(".q").querySelector("[data-qin]").value.trim();
+    if (v) askOrAnswer(v, () => askCard(id, v), () => post(`/api/questions/${id}/answer`, { answer: v }).catch(() => {}));
+    return;
+  }
   if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
   if (t.dataset.task) { UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task; render(); return; }
   if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; if (UI.fileMode === "edit") UI.fileMode = null; renderFiles(); return; }
@@ -1247,7 +1312,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("alumni")) UI.alumniOpen = e.target.open; }, true);
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#lhist") && $("#lhist").classList.contains("open")) closeLessonHistory(); else if (!$("#qpanel").hidden) closeQPanel(); else if ($("#modal").classList.contains("open")) closeModal(); else { UI.sel = null; render(); } } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#lhist") && $("#lhist").classList.contains("open")) closeLessonHistory(); else if ($("#modal").classList.contains("open")) closeModal(); else if (!$("#qpanel").hidden) closeQPanel(); else { UI.sel = null; render(); } } });
 async function sendDirective() {
   const text = $("#dirText").value.trim(); if (!text) return;
   const plan = !!($("#dirPlan") && $("#dirPlan").checked);
@@ -2046,6 +2111,8 @@ function ibxForm(e) {
     : `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><input type="text" data-ibfill="${esc(it.n)}" placeholder="Type it in" maxlength="2000"></div>`).join("");
   return `<div class="ibform">${rows}<div class="row"><button class="btn primary" data-ibsubmit>Send these answers</button></div></div>`;
 }
+const IBX_TYPED = "you typed a question: press Ask to send it, or clear it";
+const IBX_LONG = 1500;   // a question written by the rules (prompts.TO_THE_BOSS) fits: only longer ones are folded
 function ibxCard(e) {
   const head = ibxHead(e), rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
   const kind = IBX_KIND[e.kind];
@@ -2054,11 +2121,13 @@ function ibxCard(e) {
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
     ${e.stale ? `<div class="ibstale">Stale: ${esc(e.stale_reasons.join("; "))}</div>` : ""}
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
-    ${rest ? `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest)}</div></details>` : ""}
+    ${!rest ? "" : rest.length <= IBX_LONG ? `<div class="qbody md">${md(rest)}</div>` : `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest)}</div></details>`}
     ${e.images.length ? `<div class="ibpics">${e.images.map((x) => { const u = esc(`/api/file?path=${encodeURIComponent(x)}&company=${encodeURIComponent(e.business_id)}`); return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" loading="lazy" alt="${esc(baseName(x))}"></a>`; }).join("")}</div>` : ""}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
-    ${e.items.length ? ibxForm(e) : `<div class="row"><textarea rows="1" placeholder="Or answer in your own words…" data-ibtext></textarea><button class="btn" data-ibfree>Answer</button></div>`}
+    ${e.items.length ? ibxForm(e) : ""}
+    ${threadHtml(e)}
+    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Ask about any of these…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? "" : `<button class="btn" data-ibfree>Answer</button>`}<button class="btn" data-ibask title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
     <div class="ibacts">${ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
       ${!e.stale ? "" : e.can_dismiss ? `<button class="btn" data-ibdismiss title="${esc(e.dismiss_effect)}">Dismiss (withdraw)</button>` : `<span class="muted">${esc(e.dismiss_effect)}</span>`}
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
@@ -2115,8 +2184,8 @@ function ibxPlan(e) {
   if (!card) return { why: "it's no longer on screen" };
   if (!ibxCan(e)) return { why: e.skip_reason };
   const p = { rows: [], picks: {}, fill: {}, need: [] };
+  if (card.querySelector("[data-ibtext]").value.trim()) return { why: e.items.length ? IBX_TYPED : "you typed your own answer: press Answer to send it, or clear it" };
   if (!e.items.length) {
-    if (card.querySelector("[data-ibtext]").value.trim()) return { why: "you typed your own answer: press Answer to send it, or clear it" };
     const o = e.options.find((x) => x.send === e.recommended_answer);
     if (!o) return { why: e.skip_reason || "no option is marked recommended" };
     p.rows.push({ key: o.key, label: o.label });
@@ -2166,8 +2235,26 @@ function ibxAccept(list, left = []) {
       if (!i.value.trim()) { toast(`Type item ${i.dataset.dlgfill} first.`, "error"); i.focus(); return false; }
       fill[i.dataset.dlgq][i.dataset.dlgfill] = i.value.trim();
     }
-    post("/api/decisions/accept_recommended", { business: list[0].e.business_id, ids: list.map(({ e }) => e.id), picks, fill })
-      .then(ibxResult).catch(() => {}).then(renderInbox);
+    const send = (xs) => { if (xs.length) post("/api/decisions/accept_recommended", { business: xs[0].e.business_id, ids: xs.map(({ e }) => e.id), picks, fill })
+      .then(ibxResult).catch(() => {}).then(renderInbox); };
+    const odd = list.map(({ e }) => ({ e, items: ibxOdd(e, fill[e.id]) })).filter((x) => x.items.length);
+    if (!odd.length) { send(list); return; }
+    askOrAnswer(odd.map((x) => ibxOddText(x.items)).join("\n"), () => {
+      odd.forEach((x) => ibxAsk(x.e, ibxOddText(x.items), x.items.map((i) => i.text)));
+      send(list.filter(({ e }) => !odd.some((x) => x.e === e)));
+    }, () => send(list), true);
+    return false;   // the question took this dialog's place
+  });
+}
+// Typed items that read like questions, and how they're asked: "Legal name: which one?"
+const ibxOdd = (e, fill) => e.items.map((it) => ({ title: it.title, text: fill[it.n] || "" })).filter((x) => looksAsked(x.text));
+const ibxOddText = (items) => items.map((x) => `${x.title}: ${x.text}`).join("\n");
+// typed: what to clear from the card's boxes once it's sent.
+function ibxAsk(e, text, typed = [text]) {
+  return askBack(e.id, e.business_id, text, () => {
+    const card = ibxCardEl(e);
+    if (card) card.querySelectorAll("[data-ibtext],[data-ibfill]").forEach((i) => { if (i.value.trim() && typed.includes(i.value.trim())) i.value = ""; });
+    renderInbox();
   });
 }
 async function ibxAnswer(e, answer) {
@@ -2175,7 +2262,7 @@ async function ibxAnswer(e, answer) {
   renderInbox();
 }
 document.addEventListener("click", (ev) => {
-  const t = ev.target.closest("[data-ibopt],[data-ibfree],[data-ibsubmit],[data-ibaccept],[data-ibbulk],[data-ibdismiss],[data-ibopen]");
+  const t = ev.target.closest("[data-ibask],[data-ibexplain],[data-ibopt],[data-ibfree],[data-ibsubmit],[data-ibaccept],[data-ibbulk],[data-ibdismiss],[data-ibopen]");
   if (!t || !t.closest("#view-inbox")) return;
   if (t.dataset.ibbulk) {
     const all = ((UI.ibx || {}).questions || []).filter((e) => e.business_id === t.dataset.ibbulk).map((e) => {
@@ -2192,25 +2279,33 @@ document.addEventListener("click", (ev) => {
     if (ibxNeedsText(o)) {
       const v = prompt(`${o.key}) ${o.label}`);
       if (v === null || !v.trim()) return;
-      ibxAnswer(e, `${o.key}: ${v.trim()}`); return;
+      askOrAnswer(v.trim(), () => ibxAsk(e, v.trim()), () => ibxAnswer(e, `${o.key}: ${v.trim()}`)); return;
     }
     ibxAnswer(e, o.send); return;
   }
-  if (t.dataset.ibfree !== undefined) { const v = card.querySelector("[data-ibtext]").value.trim(); if (v) ibxAnswer(e, v); else toast("Type an answer first.", "error"); return; }
+  const box = card.querySelector("[data-ibtext]"), own = box.value.trim();
+  if (t.dataset.ibexplain !== undefined) { ibxAsk(e, ""); return; }
+  if (t.dataset.ibask !== undefined) { if (own) ibxAsk(e, own); else { toast("Type your question first, or tap Explain this.", "error"); box.focus(); } return; }
+  if (t.dataset.ibfree !== undefined) { if (own) askOrAnswer(own, () => ibxAsk(e, own), () => ibxAnswer(e, own)); else toast("Type an answer first.", "error"); return; }
   if (t.dataset.ibsubmit !== undefined) {
-    const picks = [], typed = [], blank = [];
+    if (own) { toast(`Not sent: ${IBX_TYPED}.`, "error"); return; }
+    const picks = [], typed = [], blank = [], fill = {};
     for (const it of e.items) {
       if (it.options.length) {
         const r = card.querySelector(`[data-ibitem="${CSS.escape(String(it.n))}"]:checked`);
         if (r) picks.push(`${it.n}${r.value}`); else blank.push(it.n);
       } else {
         const i = card.querySelector(`[data-ibfill="${CSS.escape(String(it.n))}"]`), v = i ? i.value.trim() : "";
-        if (v) typed.push(`${it.n}: ${v}`); else blank.push(it.n);
+        if (v) { typed.push(`${it.n}: ${v}`); fill[it.n] = v; } else blank.push(it.n);
       }
     }
     if (!picks.length && !typed.length) { toast("Pick or type an answer first.", "error"); return; }
-    if (blank.length && !confirm(`Item ${blank.join(", ")} has no answer yet. Send the rest without it? The question closes.`)) return;
-    ibxAnswer(e, [picks.join(" "), ...typed].filter(Boolean).join("\n")); return;
+    const odd = ibxOdd(e, fill);
+    askOrAnswer(ibxOddText(odd), () => ibxAsk(e, ibxOddText(odd), odd.map((x) => x.text)), () => {
+      if (blank.length && !confirm(`Item ${blank.join(", ")} has no answer yet. Send the rest without it? The question closes.`)) return;
+      ibxAnswer(e, [picks.join(" "), ...typed].filter(Boolean).join("\n"));
+    }, odd.length > 0);
+    return;
   }
   if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e); if (plan.why) toast(`Not sent: ${plan.why}.`, "error"); else ibxAccept([{ e, plan }]); return; }
   if (t.dataset.ibdismiss !== undefined) {
@@ -3091,7 +3186,7 @@ function openHit(h) {
     if (q && q.status === "open" && q.to_id === "human") { openQPanel(); return; }
     if (!q) { showRecord("Question", `<div class="box">${esc(h.snippet)}</div>`); return; }
     showRecord(`Question from ${nameOf(q.from_id)}`, `<div class="muted">${esc(q.status)} · ${ago(q.ts)} ago${q.to_id !== "human" ? " · to " + esc(nameOf(q.to_id)) : ""}</div>
-      <div class="box">${esc(q.text)}</div>${q.answer ? `<div><b>Answer${q.answered_by ? " from " + esc(nameOf(q.answered_by)) : ""}</b></div><div class="box">${esc(q.answer)}</div>` : ""}
+      <div class="box">${esc(q.text)}</div>${threadHtml(q)}${q.answer ? `<div><b>Answer${q.answered_by ? " from " + esc(nameOf(q.answered_by)) : ""}</b></div><div class="box">${esc(q.answer)}</div>` : ""}
       ${q.withdraw_reason ? `<div class="hint">Withdrawn: ${esc(q.withdraw_reason)}</div>` : ""}`);
   } else if (k === "feed") {
     UI.feedFilter = "all";

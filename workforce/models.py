@@ -188,7 +188,18 @@ class Question:
     plan_for: str = ""                             # a leader's plan for this directive, waiting for Go (plans.py)
     fixed: bool = False                            # Workforce wrote the options (a proposal, an email draft): one choice
     recorded: bool = False                         # the boss's answer is saved in docs/boss-decisions/ (decisions.py)
+    about: list = field(default_factory=list)      # ids of the questions this one asks the boss about (about_question)
+    thread: list = field(default_factory=list)     # [{by, text, ts}]: the boss asks back ("human"), an agent explains
     future: Any = None
+
+    def asked_back(self) -> list[str]:
+        """What the boss has asked about this open question since the last explanation."""
+        out: list[str] = []
+        for m in reversed(self.thread if self.status == "open" else []):
+            if m["by"] != "human":
+                break
+            out.insert(0, m["text"])
+        return out
 
     def to_dict(self) -> dict:
         """As the dashboard sees it: with `multi`, `ambiguous` and the one-tap `choices` (decisions.py)."""

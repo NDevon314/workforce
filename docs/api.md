@@ -244,12 +244,16 @@ These cover every running business and ignore `X-Company`. (`/api/inbox` is the 
   - `recommended_answer`, or `""` with a `skip_reason` and `missing`
   - `can_dismiss`, and `dismiss_effect` (what dismissing it does). `bulk_skip`: why a whole-business accept leaves it out
   - `ready`: accepting a whole business includes it. `stale` and `stale_reasons`
+  - `thread`: `[{by, text, ts, who}]`, what you asked back (`by` is `"human"`) and what was explained, oldest first (the
+    latest 20). Questions in `/api/state` and `/ws` events have it too, without `who`
 - `POST /api/decisions/accept_recommended` `{ids, business?, picks?, fill?}` answers up to 200 questions. `fill` is `{question id:
   {item number: text}}` for typed items, and `picks` is `{question id: {item number: key}}` for choices that replace the
   recommendation. It returns `{answered: [{id, business_id, answer, kind}], skipped: [{id,
   business_id, reason, missing}]}`. `missing` lists `{n, title, type}`, with type `text` (type it in) or `choice` (no
   recommended option).
 - `POST /api/decisions/answer` `{id, answer, business?}` and `POST /api/decisions/dismiss` `{id, business?, reason?}`.
+- `POST /api/decisions/ask_back` `{id, text?, business?}` asks about a question without answering it. An empty `text` means
+  "Explain this in plain words". It returns `{ok, business_id, asked, paused}`: who explains it, and whether they're paused.
 - An answer of codes to a `multi` question, by any route, is stored spelled out ("1A Currency: USD") and saved in
   `docs/boss-decisions/<question id>.md`.
 - `business` is needed only when two businesses hold the same question id (a copy made by export and import).

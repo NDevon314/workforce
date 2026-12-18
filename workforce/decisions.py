@@ -657,6 +657,7 @@ def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> d
         "can_dismiss": can, "dismiss_effect": effect,
         "ready": bool(plan.get("answer")) and not gone and not newer,    # what "accept all" for a business includes
         "stale": bool(stale), "stale_reasons": stale, "images": list(q.images or []),
+        "thread": [{**m, "who": getattr(org.agents.get(m["by"]), "name", "")} for m in q.thread],
     }
 
 

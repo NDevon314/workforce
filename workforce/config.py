@@ -99,8 +99,8 @@ DEFAULTS: dict = {
         "directive_idle_after_s": 300,
         "local_outage_wait_s": 120,       # Ollama/ComfyUI down: start it if installed and wait this long before failing (0 = fail at once)
         "stale_task_s": 3600,             # a task that waited this long before starting: the worker checks it isn't already done (0 = off)
-        "question_pass_s": 1800,          # a leader's question the Chief of Staff neither answered nor passed on for this
-                                          # long goes to the boss as it was asked (0 = off)
+        "question_pass_s": 1800,          # a leader's question left with the Chief of Staff this long: they're reminded, and
+                                          # after as long again it goes to the boss as it was asked (0 = off)
         "self_direct_after_s": 1800,      # no directive but 2+ staff idle this long: wake the top leader to pick next steps (0 = off)
         "self_direct_every_s": 7200,      # ...at most this often    # whole company idle with a directive open this long: wake its owner (0 = off)
         "directive_stale_after_s": 259200,  # ...but leave directives older than this (3 days) alone

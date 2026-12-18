@@ -306,6 +306,16 @@ Click the red **Questions for you** in the header, or the number on the phone's 
 open questions, on any tab, with the same cards and buttons. Answered cards drop out as you go. If another business
 has questions too, a link takes you there. Close it with **×**, Esc or Back.
 
+**Don't follow a question?** Ask back instead of answering:
+
+- **Explain this** asks for it in plain words. **Ask** sends what you typed in the box as your own question.
+- The question stays open. The card shows what you asked, "Waiting for their explanation", and then what they say, which
+  is in the feed too. Whoever asked the question explains it; the Chief of Staff does it for workers and for Workforce itself.
+- If you press **Answer** on text that reads like a question ("wdym…", or anything ending in "?"), you're asked which you
+  meant: **Ask them** or **Send as my answer**.
+
+Every card has these buttons, plans and the [Inbox](#inbox) included.
+
 Requests to approve a risky action show up here too, with **Approve**, **Deny** and **Approve always** buttons. See
 [Approvals](#approvals).
 
@@ -337,7 +347,7 @@ answer goes to the business that asked. You don't have to switch.
   can't be dismissed, because the team stays paused until you choose. The business
   button still includes questions that are only old, but not ones asked again or from someone who was fired.
 
-Accepting and dismissing are in the [Audit](#audit) log (`inbox_accept`, `inbox_dismiss`), next to the usual `answer`.
+Accepting, dismissing and asking back are in the [Audit](#audit) log (`inbox_accept`, `inbox_dismiss`, `ask_back`), next to the usual `answer`.
 This isn't the [Email inbox](#email-inbox), which turns incoming mail into tasks.
 
 ## Plan approval
@@ -1090,8 +1100,9 @@ These work without a button.
   worker carries on with its best judgment.
 - **Questions left with the Chief of Staff.** You can't see a question a leader asked the Chief of Staff. They answer
   it, or hand it to you word for word (`pass_question_to_boss`), and your answer goes straight to the leader who asked.
-  One left for 30 minutes (`limits.question_pass_s`, 0 = off) is passed to you by Workforce, unless the Chief of Staff
-  already asked you about it.
+  After 30 minutes (`limits.question_pass_s`, 0 = off) Workforce reminds them, and 30 minutes later it passes the
+  question to you itself. It waits while you have the Chief of Staff's own question about it, and one you dismissed
+  never comes back: the leader is told to use their judgment.
 - **Performance reviews.** After every 8 finished tasks (done or failed) by a leader's direct reports, the leader gets a
   scorecard: each person's tasks, success rate, times stuck and tokens per task. It comes with suggestions:
   - coach anyone failing half their tasks or more

@@ -5,7 +5,7 @@ from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, 
                    withdraw_replaced)
 
 LEADER_TOOLS, tool = make_registry()
-QUESTION_MAX_WORDS = 120   # a question to the boss longer than this is sent back to be shortened
+QUESTION_MAX_WORDS = 220   # a question to the boss longer than this is sent back to be shortened (the rules say ~120)
 IMAGES = A("Workspace paths of images the reader must see (art to approve, before/after fixes). Shown as thumbnails.")
 PAIRS = {"type": "array", "items": {"type": "array", "items": {"type": "string"}},
          "description": "Before/after pairs shown side by side: [[before_path, after_path], ...]."}
@@ -225,7 +225,9 @@ async def send_message(rt, args):
 
 
 @tool("ask_boss", "Ask your own boss a question. Their answer arrives as an event in a later turn; keep working meanwhile.",
-      {"question": S("Specific question with options."), "replaces": REPLACES, "images": IMAGES, "pairs": PAIRS,
+      {"question": S("One question that makes sense to someone who hasn't seen the work: what is being decided, why it "
+                     "matters, what each option A/B/C leads to, and which you recommend and why. No internal labels."),
+       "replaces": REPLACES, "images": IMAGES, "pairs": PAIRS,
        "approval_of_images": APPROVAL,
        "guardrail_exception": S("Only to ask the human boss for an exception to an output guardrail: the exact words "
                                 "that were blocked or flagged (e.g. 'Paw Patrol', when the business licensed it). "
@@ -267,7 +269,8 @@ async def answer_question(rt, args):
 
 
 @tool("pass_question_to_boss",
-      "Hand a question someone asked YOU on to the boss, word for word, when only the boss can decide it. The boss gets it "
+      "Hand a question someone asked YOU on to the boss, word for word, when only the boss can decide it and it already "
+      "makes sense to someone who hasn't seen the work (if not, use report_to_boss with about_question). The boss gets it "
       "as a card (a form, when it has numbered decisions) and the answer goes straight back to the asker. Any length: "
       "don't rewrite, shorten or split it.",
       {"question_id": S("Id of the question waiting for you.")}, ["question_id"])
@@ -277,29 +280,50 @@ async def pass_question_to_boss(rt, args):
     return f"The boss has {q.id} now. The answer goes straight to {rt.org.name_of(q.from_id)}; nothing more for you to do."
 
 
+@tool("explain_question",
+      "The boss asked what an open question means (\"Explain this\"): answer them. Your explanation shows on the question's "
+      "card and the question stays open for their answer. Don't ask it again and don't withdraw it.",
+      {"question_id": S("The question the boss asked about."),
+       "explanation": S("Plain words, about 120 at most, for someone who hasn't seen the work: answer what they asked, then "
+                        "what is being decided, why it matters, what each option leads to and what you recommend.")},
+      ["question_id", "explanation"])
+@_org_err
+async def explain_question(rt, args):
+    q = rt.org.explain_question(str(args["question_id"]).strip(), by=rt.agent.id, text=args["explanation"])
+    return f"Explained. {q.id} is still open; the boss answers it when they're ready."
+
+
 @tool("report_to_boss",
       "Report to the human owner. Use for directives the boss gave YOU directly: progress, final results "
       "(close_directive=true), or a question that needs their decision (needs_reply=true). First line = the news or the "
-      "decision needed; ~60 words; one question, options A/B/C with your recommendation; details in a file (give the path).",
+      "decision needed. A question must make sense to someone who hasn't seen the work: why it matters, what each option "
+      "A/B/C leads to, which you recommend and why; ~120 words, no internal labels or ids.",
       {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
        "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
        "needs_reply": B("True if you need a decision from the boss."),
        "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn. "
                      "If you attach no images, theirs (and approval_of_images) carry over."),
+       "about_question": A("With needs_reply: ids of the questions asked to YOU that this one is about. Give them here, "
+                           "never in the message."),
        "images": IMAGES, "pairs": PAIRS, "approval_of_images": APPROVAL},
       ["message"])
 @_org_err
 async def report_to_boss(rt, args):
     words = len(str(args.get("message", "")).split())
     if args.get("needs_reply") and words > QUESTION_MAX_WORDS:
-        raise ToolError(f"That question is {words} words; the boss reads these on a phone. Rewrite it in about 60 words: "
-                        f"the decision first, then options A/B/C with your recommendation. Put the details in a workspace "
-                        f"file (write it, or ask your team to) and give its path.")
+        raise ToolError(f"That question is {words} words; the boss reads these on a phone. Rewrite it in about 120 words "
+                        f"that still make sense to someone who hasn't seen the work: the decision and why it matters, then "
+                        f"options A/B/C with what each leads to and your recommendation. If it's a list, ask only about the "
+                        f"few that truly matter and offer to go with your defaults for the rest. Put the full list or the "
+                        f"details in a workspace file (write it, or ask your team to) and give its path.")
     before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
     images, pairs, approval, visual = (carry_pictures(rt, args, args["message"]) if args.get("needs_reply") else
                                        (args.get("images"), args.get("pairs"), bool(args.get("approval_of_images")),
                                         bool(IMAGE_NAME.search(args["message"]))))
-    shown = rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
+    about = id_list(args.get("about_question")) or [      # a question that replaces others is still about the same thing
+        x for old in (rt.org.questions.get(i) for i in id_list(args.get("replaces")))
+        if old and old.from_id == rt.agent.id for x in old.about]
+    shown = rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"), about=about,
                                   close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),
                                   images=images, pairs=pairs, approval=approval)
     warn = picture_warning(visual, shown)

@@ -18,6 +18,10 @@ LEAD_TITLES = ["Team Lead", "Project Manager", "Studio Lead", "Squad Lead"]
 WORKER_TITLES = ["Analyst", "Writer", "Designer", "Engineer", "Researcher", "Illustrator", "QA Specialist"]
 
 
+EXPLANATION = ("In plain words: this decides how the work carries on, and it waits until you choose. The recommended option is "
+               "the simplest one, and it's easy to change later.")
+
+
 def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (s or "work").lower()).strip("-")[:32] or "work"
 
@@ -82,6 +86,8 @@ class MockProvider(Provider):
                                   f"Done: \"{org.directives[origin].text[:80]}\". Summary: " + ev.get("text", "").split(":", 1)[-1].strip()[:300]}))
             elif k == "question" and ref in org.questions and org.questions[ref].status == "open":
                 calls.append(("answer_question", {"question_id": ref, "answer": "The boss prefers the simplest option; go ahead."}))
+            elif k == "ask_back":
+                calls.append(("explain_question", {"question_id": ref, "explanation": EXPLANATION}))
         if a.turns <= 1:
             calls.append(("update_notebook", {"content": "Boss preferences: short summaries, outcome first, keep things simple."}))
         return "Interpreting the boss's request.", calls or [("end_turn", {"summary": "Nothing to do."})]
@@ -129,6 +135,8 @@ class MockProvider(Provider):
                 elif k == "question" and ev.get("ref") in org.questions and org.questions[ev["ref"]].status == "open":
                     calls.append(("answer_question", {"question_id": ev["ref"],
                                                       "answer": "Keep it simple, ship a first version and note your assumptions."}))
+                elif k == "ask_back":
+                    calls.append(("explain_question", {"question_id": ev["ref"], "explanation": EXPLANATION}))
             if st["work"]:
                 reports = [r for r in org.reports(a.id)]
                 if len(reports) >= 2:

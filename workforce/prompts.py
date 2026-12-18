@@ -59,13 +59,22 @@ def tier_table(org: "Org", names: list[str]) -> str:
 
 # How anything that reaches the human is written. The boss reads these on a phone between other things.
 TO_THE_BOSS = """## Writing to the boss (report_to_boss, questions)
+The boss has NOT seen the work and reads this on a phone. Write for someone hearing about it for the first time.
 - First line: the decision you need or the news, in plain words. No "Update:", no greeting, no recap.
-- A question asks ONE thing. Give options as A/B/C, one short line each, and say which you recommend:
-  A) Matte cover (recommended)
-  B) Gloss cover
-- About 60 words at most. Put details in a workspace file and give its path.
+- A question asks ONE thing and stands alone: what is being decided, why it matters or what is held up, what each option
+  leads to (cost, effort, what customers see), and which you recommend and why. For example:
+  Should our posters be matte or glossy? The printer can't start until we choose.
+  A) Matte (recommended): no glare in a frame, $1 more each
+  B) Glossy: brighter colours, but shows fingerprints
+- No internal labels: stream numbers, page codes, task, agent or question ids, seeds, QC percentages, "1/8" parts,
+  unexplained jargon. Say what the thing is.
+- Decide small, easily reversed things yourself with a sensible default, and report them. Ask only about money, legal,
+  public, irreversible or taste decisions. Never send a long list of defaults to approve: ask one question offering to go
+  with the recommended defaults, name only the few that truly matter, and put the full list in a file.
+- About 120 words at most. A file path is for extra detail, never a replacement for the explanation.
 - No "Where to look" lists, no "Key points", no repeating file lists you already sent.
 - If you don't need anything from the boss, send a report, not a question (needs_reply=false).
+- When the boss asks what a question means, answer with explain_question. It stays open: don't ask it again.
 - Pictures: never ask the boss to approve art, image fixes or visual changes without attaching the images
   (images=[paths], approval_of_images=true; before/after as pairs=[[before, after]]). Describe each change against
   its picture, e.g. "excavator.png: remove the extra arms; track.png: outline only". When a report from your team
@@ -317,6 +326,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     verdicts = verdicts_for(org, a.id) if getattr(org, "artifacts", None) else ""
     if verdicts:
         parts.append(verdicts)
+    asked_back = boss_asked_back(org, a)
+    if asked_back:
+        parts.append(asked_back)
     mine = my_open_questions(org, a)
     if mine:
         parts.append(mine)
@@ -485,16 +497,17 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    Objective / Context / Deliverables (concrete, with workspace paths) / Constraints & preferences / Success criteria /
    Priority / Assumptions you made.
 3. Ask the boss only when an ambiguity would change the outcome significantly, and search_company first: they may have answered it already. Then use report_to_boss with
-   needs_reply=true: ONE short question, options as A/B/C with your recommendation (rules below). If it's low-risk, forward with the default at the same
+   needs_reply=true: ONE question, written by the rules below. If it's low-risk, forward with the default at the same
    time and say you can change course.
 4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first,
    then the one file or folder to open, then any decision needed (as a separate question). Use close_directive=true with the boss's ORIGINAL directive id
    once it's fully delivered.
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
-6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear; otherwise hand
-   the question over with pass_question_to_boss. The boss can't see a question that's waiting for you, so never wait for
-   the boss to answer one.
+6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear. If only the boss can decide:
+   hand it over with pass_question_to_boss when it already follows the rules below. If it doesn't, ask the boss in your own
+   plain words (report_to_boss, with its id in about_question, not in the message) and relay the answer with
+   answer_question. The boss can't see a question that's waiting for you, so never wait for the boss to answer one.
    Don't let questions pile up: withdraw your own stale questions (withdraw_question) and use replaces when a new
    question supersedes an old one. The boss should only ever see questions that still need an answer.
 7. Watch the staff's context and runaways (CONTEXT WATCH alerts, and the context watch in your briefing). For a context
@@ -542,12 +555,24 @@ def boss_decisions(org: "Org", n: int = 15) -> str:
             "A newer answer overrides an older one on the same topic.")
 
 
+def boss_asked_back(org: "Org", a: "Agent") -> str:
+    """Open questions the boss wants explained, by this agent, before answering them."""
+    qs = [q for q in org.questions.values() if q.asked_back() and org.explainer(q) is a]
+    if not qs:
+        return ""
+    return ("## The boss is waiting for you to explain these (explain_question)\n" + "\n".join(
+        f"- {q.id}{'' if q.from_id == a.id else f' from {org.name_of(q.from_id)}'}: {_clip(q.text.strip(), 400)}\n"
+        f"  Boss: {_clip(' / '.join(q.asked_back()), 400)}" for q in qs) +
+        "\nEach is still open. Explain it in plain words; don't ask it again and don't withdraw it.")
+
+
 def my_open_questions(org: "Org", a: "Agent", comms: bool = False) -> str:
     """The agent's own unanswered questions, so it withdraws or replaces stale ones instead of piling up new ones."""
     qs = org.open_questions_from(a.id)
     if not qs:
         return ""
-    lines = [f"- {q.id} to {org.name_of(q.to_id)}, {_ago(q.ts)}: {_clip(q.text.strip().splitlines()[0], 160)}" for q in qs]
+    lines = [f"- {q.id} to {org.name_of(q.to_id)}{', about ' + ', '.join(q.about) if q.about else ''}, {_ago(q.ts)}: "
+             f"{_clip(q.text.strip().splitlines()[0], 160)}" for q in qs]
     if comms:
         rule = ("Each of these is a card the boss has to deal with. Keep at most ONE open question per topic. Withdraw "
                 "(withdraw_question, with a short reason) any that events have settled, e.g. a crash that's been fixed or a "
@@ -623,6 +648,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     decided = boss_decisions(org)
     if decided:
         parts.append(decided)
+    asked_back = boss_asked_back(org, a)
+    if asked_back:
+        parts.append(asked_back)
     mine = my_open_questions(org, a, comms=True)
     if mine:
         parts.append(mine)

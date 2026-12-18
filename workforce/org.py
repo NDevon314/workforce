@@ -1492,7 +1492,7 @@ class Org:
 
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
             images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "",
-            fixed: bool = False) -> Question:
+            fixed: bool = False, about: list | None = None) -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
@@ -1500,7 +1500,7 @@ class Org:
         if approval and not imgs and not gated_tool:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
-                     plan_for=plan_for, fixed=fixed)
+                     plan_for=plan_for, fixed=fixed, about=list(about or []))
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q
@@ -1526,6 +1526,7 @@ class Org:
             from . import decisions
             answer, saved = decisions.settle(self, q, answer)
         q.status, q.answer, q.answered_by = "answered", answer, by
+        self._drop_ask_back(q)
         self.bus.emit("question", q.to_dict())
         self._dirty = True
         if by == "human":
@@ -1550,18 +1551,92 @@ class Org:
             if q.future and not q.future.done():
                 q.future.set_result(answer)
             return q
+        waiting = [x.id for x in (self.questions.get(i) for i in q.about) if x and x.status == "open" and x.to_id == q.from_id]
+        relay = f"\nYou asked this about {', '.join(waiting)}: pass the answer on with answer_question." if waiting else ""
         if any(hook(q) for hook in list(self.answer_hooks)):
             pass                         # handled (e.g. an email draft the boss approved, edited or stopped)
         elif q.future and not q.future.done():
             q.future.set_result(answer + (f"\n(Saved with the question in {saved})" if saved else ""))
         elif saved:
             self.notify(q.from_id, {"kind": "answer", "ref": q.id,
-                                    "text": decisions.answer_event(q, self.name_of(by), saved)})
+                                    "text": decisions.answer_event(q, self.name_of(by), saved) + relay})
         else:
             self.notify(q.from_id, {"kind": "answer", "ref": q.id,
-                                    "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}"})
+                                    "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}{relay}"})
         if by != "human" and by in self.agents:
             self.log(self.agents[by], "system", f"Answered {qid}")
+        return q
+
+    # The boss asks back instead of answering: the question stays open, and the thread on it never counts as its text.
+    EXPLAIN = "Explain this in plain words."
+    THREAD_MAX, ASK_MAX, EXPLAIN_MAX = 20, 2000, 4000      # entries kept, and characters of each
+
+    def explainer(self, q: Question) -> Agent | None:
+        """Who explains a question to the boss: the leader (or Chief of Staff) who asked it. A worker is blocked on the
+        answer and can't reply, and "system" or someone fired isn't there to ask: the Chief of Staff does it then."""
+        a = self.agents.get(q.from_id)
+        return a if a and a.alive and a.kind == "leader" else self.comms_agent()
+
+    def _drop_ask_back(self, q: Question) -> None:
+        """An unread "explain this" is settled: explained, answered, withdrawn, or about to be sent again."""
+        for a in self.agents.values():
+            a.inbox[:] = [ev for ev in a.inbox if not (ev.get("kind") == "ask_back" and ev.get("ref") == q.id)]
+
+    def _add_to_thread(self, q: Question, by: str, text: str, most: int) -> None:
+        q.thread.append({"by": by, "text": text if len(text) <= most else text[:most - 1] + "…", "ts": time.time()})
+        del q.thread[:-self.THREAD_MAX]
+        self.bus.emit("question", q.to_dict())
+        self._dirty = True
+
+    def _open_for_boss(self, qid: str) -> Question:
+        q = self.questions.get(qid)
+        if not q:
+            raise OrgError(f"No question {qid}")
+        if q.status != "open":
+            raise OrgError(f"Question {qid} is already {q.status}.")
+        if q.to_id not in (None, "", "human"):
+            raise OrgError(f"Question {qid} is for {self.name_of(q.to_id)}, not the boss.")
+        return q
+
+    def ask_back(self, qid: str, text: str = "") -> Question:
+        """The boss asks about an open question ("" = explain it). Asking the same thing again before they explain only
+        reminds them."""
+        q = self._open_for_boss(qid)
+        text = (text or "").strip() or self.EXPLAIN
+        a = self.explainer(q)
+        if not a:
+            raise OrgError("There's nobody to explain this: whoever asked can't reply, and there's no Chief of Staff. "
+                           "Answer it in your own words instead.")
+        if text not in q.asked_back():
+            self._add_to_thread(q, "human", text, self.ASK_MAX)
+            self.audit("human", "ask_back", q.id, {"asked_by": q.from_id, "question": q.text[:300], "text": text[:2000]})
+        whose = "your question" if a.id == q.from_id else f"{self.name_of(q.from_id)}'s question"
+        self._drop_ask_back(q)
+        self.notify(a.id, {"kind": "ask_back", "ref": q.id, "text":
+            f"The boss doesn't follow {whose} {q.id} yet and asks: " + "\n".join(q.asked_back())[-2000:] +
+            "\nCall explain_question now. Answer what they asked in plain words, for someone who hasn't seen the work: what "
+            "is being decided, why it matters, what each option leads to, and what you recommend. The question stays open "
+            "and they answer it after reading: don't ask it again and don't withdraw it.\n"
+            f"The question was: {q.text[:1500]}"})
+        return q
+
+    def explain_question(self, qid: str, *, by: str, text: str) -> Question:
+        """The asker or the Chief of Staff answers what the boss asked back. It shows on the question's card."""
+        q = self._open_for_boss(qid)
+        a = self.live(by)
+        if by != q.from_id and not self._is_comms(by):
+            raise OrgError(f"{qid} isn't your question to explain.")
+        if not any(m["by"] == "human" for m in q.thread):
+            raise OrgError(f"The boss hasn't asked anything about {qid}.")
+        text = (text or "").strip()
+        if not text:
+            raise OrgError("Write the explanation.")
+        self._add_to_thread(q, by, text, self.EXPLAIN_MAX)
+        self._drop_ask_back(q)
+        head = next((ln.strip() for ln in q.text.splitlines() if ln.strip()), "")[:160]
+        self._feed("report", f"Explained \"{head}\" (still waiting for your answer)\n{q.thread[-1]['text']}", from_id=by,
+                   question_id=q.id)
+        self.log(a, "system", f"Explained {q.id} to the boss")
         return q
 
     def pass_to_boss(self, qid: str, *, by: str) -> Question:
@@ -1587,26 +1662,69 @@ class Org:
             self.log(comms, "system", f"Passed {q.id} to the boss: it waited here too long")
             self.notify(comms.id, {"kind": "passed_on", "ref": q.id, "text":
                 f"Workforce passed question {q.id} (\"{q.text[:160]}\") to the boss, because it was still waiting with "
-                "you. The answer goes straight to whoever asked: don't ask the boss about it yourself."}, wake=False)
+                "you. The answer goes straight to whoever asked: don't ask the boss about it yourself."})
         else:
             self.log(comms, "system", f"Passed {q.id} to the boss")
         self.emit_agent(comms)
         return q
 
+    def _put_to_boss(self, q: Question, asked: list[Question]) -> list[Question]:
+        """The Chief of Staff's own questions to the boss that are about q: those linked to it (about_question, or its id
+        in the text), and any asked within 5 minutes of one (a long question split in parts). One that's linked to
+        nothing counts if it's on the topic."""
+        from .decisions import same_topic
+        later = [x for x in asked if x.ts >= q.ts]
+        unnamed = [x for x in later if not x.about and not re.search(r"\bq_[0-9a-f]{6}\b", x.text)]
+        named = [x for x in later if q.id in x.about or q.id in x.text]
+        return named + [x for x in unnamed if same_topic(q, x) or any(abs(x.ts - n.ts) <= 300 for n in named)]
+
     def pass_overdue(self, now: float | None = None) -> None:
-        """A question left with the Chief of Staff goes to the boss: nobody else will ever answer it, and the boss
-        can't see it there. Not when the Chief of Staff already put it to the boss in their own words."""
+        """A question left with the Chief of Staff: the boss can't see it there, and nobody else will answer it. After
+        question_pass_s the Chief of Staff is reminded; after as long again it goes to the boss. The wait starts over
+        while the boss has the Chief of Staff's own question about it, so there's time to relay the answer. Reminders
+        are kept in memory: after a restart they get a new one first, so old questions never reach the boss in a burst."""
         after = float(self.cfg["limits"].get("question_pass_s", 1800) or 0)
         comms = self.comms_agent()
+        waits = self.__dict__.setdefault("_question_waits", {})     # question id -> [waiting since, reminded at]
         if not after or not comms:
             return
+        from .decisions import asker_gone
         now = now or time.time()
-        from .decisions import asker_gone, same_topic
-        asked = [x for x in self.questions.values() if x.from_id == comms.id and x.status != "cancelled"]
-        for q in list(self.questions.values()):
-            if q.status == "open" and q.to_id == comms.id and now - q.ts > after and not asker_gone(self, q) and \
-                    not any(x.ts >= q.ts and same_topic(q, x) for x in asked):
-                self.pass_to_boss(q.id, by="system")
+        waiting = [q for q in self.questions.values() if q.status == "open" and q.to_id == comms.id and not asker_gone(self, q)]
+        for qid in set(waits) - {q.id for q in waiting}:
+            del waits[qid]
+        asked = [x for x in self.questions.values() if x.from_id == comms.id and x.to_id == "human"] if waiting else []
+        remind = []
+        for q in waiting:
+            wait = waits.setdefault(q.id, [q.ts, 0.0])
+            about = self._put_to_boss(q, asked)
+            if any(x.status == "open" for x in about):
+                wait[:] = [now, 0.0]
+            elif not wait[1]:
+                if now - wait[0] > after:
+                    wait[1] = now
+                    remind.append(q)
+            elif now - wait[1] > after:
+                if any(x.status == "cancelled" and x.answered_by == "human" for x in about) and \
+                        not any(x.status == "answered" for x in about):
+                    self._drop_dismissed(q)       # the boss already said they won't decide this: never ask again
+                else:
+                    self.pass_to_boss(q.id, by="system")
+        if remind:
+            self.notify(comms.id, {"kind": "reminder", "text":
+                "Still waiting for YOUR answer; the boss can't see these:\n"
+                + "\n".join(f"- {q.id} from {self.name_of(q.from_id)}: {q.text.strip()[:160]}" for q in remind)
+                + "\nFor each: if it's settled, or the boss already answered you about it, call answer_question now. If only "
+                f"the boss can decide, call pass_question_to_boss. Any left in {max(1, round(after / 60))} minutes go to "
+                "the boss."})
+
+    def _drop_dismissed(self, q: Question) -> None:
+        waited_on = q.future is not None and not q.future.done()      # withdraw_question wakes whoever waits on it
+        self.withdraw_question(q.id, by="system", reason="the boss dismissed it when the Chief of Staff asked")
+        if not waited_on and q.from_id in self.agents:
+            self.notify(q.from_id, {"kind": "withdrawn", "ref": q.id, "text":
+                f"The boss won't decide your question {q.id} (\"{q.text[:200]}\"). Use your judgment and carry on; "
+                "don't ask it again."})
 
     def open_questions_from(self, agent_id: str) -> list[Question]:
         return sorted((q for q in self.questions.values() if q.from_id == agent_id and q.status == "open"),
@@ -1623,7 +1741,9 @@ class Org:
         if q.status != "open":
             raise OrgError(f"Question {qid} is already {q.status}.")
         reason = (reason or "").strip() or "no longer needed"
-        q.status, q.withdraw_reason, q.answered_by = "cancelled", reason, "system"
+        q.status, q.withdraw_reason = "cancelled", reason
+        self._drop_ask_back(q)
+        q.answered_by = "human" if by == "human" else "system"      # "human": the boss dismissed it
         self.bus.emit("question", q.to_dict())
         self._dirty = True
         if q.future and not q.future.done():   # a worker blocked on it carries on
@@ -1661,9 +1781,13 @@ class Org:
             self.bus.emit("question", q.to_dict())
 
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
-                       needs_reply: bool = False, images=None, pairs=None, approval: bool = False) -> list[str]:
-        """Returns the pictures attached."""
+                       needs_reply: bool = False, images=None, pairs=None, approval: bool = False,
+                       about: list | None = None) -> list[str]:
+        """Returns the pictures attached. about: ids of the questions a needs_reply question is about."""
         a = self.live(by)
+        about = list(dict.fromkeys(about or [])) if needs_reply else []
+        if unknown := [x for x in about if x not in self.questions]:
+            raise OrgError(f"No question {', '.join(unknown)} (about_question takes the ids of questions asked to you).")
         imgs, prs = self.check_images(text, images, pairs)
         if approval and not imgs:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
@@ -1678,7 +1802,7 @@ class Org:
         if d and d.origin_id and comms and comms.id != by:
             # The boss's Chief of Staff owns the conversation with the boss: report to them instead.
             if needs_reply:
-                self.ask(by, text, to_id=comms.id, images=imgs, pairs=prs, approval=approval)
+                self.ask(by, text, to_id=comms.id, images=imgs, pairs=prs, approval=approval, about=about)
             else:
                 shown = (f"\nImages attached (pass them on to the boss with images=[...]): {', '.join(imgs)}"
                          if imgs else "")
@@ -1692,7 +1816,7 @@ class Org:
             return imgs
         qid = None
         if needs_reply:
-            q = Question(new_id("q"), by, "human", text, images=imgs, pairs=prs, approval=approval)
+            q = Question(new_id("q"), by, "human", text, images=imgs, pairs=prs, approval=approval, about=about)
             self.questions[q.id] = q
             self.bus.emit("question", q.to_dict())
             qid = q.id
