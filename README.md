@@ -4,7 +4,7 @@ A self-managing AI company that runs on your own machine. You say what you want;
 work, check it and report back.
 
 <p align="center">
-  <img src="docs/images/dashboard.png" alt="The Workforce dashboard: the org chart, with the directive box and the feed on the right" width="900">
+  <img src="docs/images/dashboard.png" alt="The Workforce dashboard in demo mode: a made-up coffee business, its org chart, the directive box and the feed" width="900">
 </p>
 
 ## What it does
