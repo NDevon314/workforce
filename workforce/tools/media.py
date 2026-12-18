@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from ..artifacts import record_from_tool
 from ..compute import comfyui_restart_msg
 from .base import I, S, ToolError, make_registry, safe_path
 
@@ -396,6 +397,7 @@ async def generate_image(rt, args):
                     target = out if i == 0 else out.with_name(f"{out.stem}_{i}{out.suffix or '.png'}")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(v.content)
+                    record_from_tool(rt, target)
                     saved.append(target.relative_to(rt.org.root).as_posix())
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise ToolError(f"ComfyUI unreachable: {e}")

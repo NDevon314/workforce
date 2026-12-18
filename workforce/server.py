@@ -204,6 +204,7 @@ def create_app(cfg: dict) -> FastAPI:
     from .routines_api import routines_router; app.include_router(routines_router(cur_org, same_site))  # noqa: E702
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     from .brain_api import brain_router; app.include_router(brain_router(cur_org, same_site))  # noqa: E702
+    from .artifacts_api import artifacts_router; app.include_router(artifacts_router(cur_org, same_site))  # noqa: E702
     # Phone notifications: real push (Web Push) to saved devices when pywebpush is installed; see push.py.
     from .push import PushHub, push_router  # noqa: E402
     push_hub = PushHub(cfg)
