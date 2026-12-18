@@ -88,12 +88,18 @@ State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A r
 - The leader acts with tools, then calls `end_turn`. Because context never grows without bound, a leader can run for days.
 - Leaders don't do hands-on work. Their tools:
   - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
-  - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`
+  - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`,
+    `withdraw_question`
   - oversight: `team_status`, `read_file`, `list_files`, `update_notebook`, `end_turn`
   - reporting to you: `report_to_boss`
 - **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
   - `insert_layer` puts a new head over existing teams.
   - To add a level above the CEO, hire a new top-level leader from the dashboard and **Move** the CEO under it.
+- **Questions.** Each leader (and the Chief of Staff) sees its own open questions (id, age, first line) in every
+  briefing. Any agent can take one back with `withdraw_question` and a short reason, or pass `replaces: [ids]` to
+  `ask_boss`, `ask_manager` or `report_to_boss` (with `needs_reply`) so older questions on the same topic are withdrawn
+  in the same step. A worker waiting on a withdrawn question carries on with its best judgment. Answering one question
+  never closes the asker's other questions; the agent decides.
 - **Directives** go to the CEO by default. You can also give a *direct order* to any leader; the top executive is told for awareness.
 
 **Workers** take tasks one at a time and run a tool loop until they call `finish`. Their tools:
@@ -101,7 +107,7 @@ State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A r
 - shell: `run_command`, run inside the workspace
 - local models: `ask_local_model`, `list_local_models` (Ollama)
 - images: `generate_image`, `list_workflows` (ComfyUI)
-- communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout)
+- communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout), `withdraw_question`
 
 Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their output streams into the dashboard, and they're killed when fired. Pause sends SIGSTOP/SIGCONT.
 
@@ -171,6 +177,8 @@ CEO. It:
 - writes a structured brief (objective, deliverables, constraints, success criteria, assumptions) and sends it to the CEO
   or to the department that owns the work
 - asks you one short question, with a proposed default, only when an ambiguity would really change the outcome
+- withdraws its questions that events have settled, and replaces an old question with a new one instead of adding
+  another. Withdrawn questions leave your panel; the feed shows "Withdrawn" with the reason
 - turns the CEO's reports back into plain summaries: outcome first, where the files are, what needs your decision
 
 You can see each brief in the feed. You can still give a direct order to any leader from the directive box or the drawer.

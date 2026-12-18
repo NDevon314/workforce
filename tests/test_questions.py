@@ -1,0 +1,87 @@
+"""Agents withdraw their own stale questions: by tool, or by replacing them with a newer question."""
+import asyncio
+
+import pytest
+
+from conftest import make_cfg, run
+
+from workforce import prompts
+from workforce.org import Org, OrgError
+from workforce.tools import ToolError
+
+
+async def _org(tmp_path):
+    org = Org(make_cfg(tmp_path))
+    await org.start(load=False)
+    return org, org.top_leaders()[0], org.comms_agent()
+
+
+async def _call(org, agent, tool, args):
+    rt = org.runtimes[agent.id]
+    return await rt.tools[tool].handler(rt, args)
+
+
+def test_chief_of_staff_replaces_and_withdraws_questions_to_the_boss(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        r1 = await _call(org, zoe, "report_to_boss", {"message": "Name pick: a, b or c?", "needs_reply": True})
+        q1 = r1.split("(")[1].split(")")[0]
+        crash = await _call(org, zoe, "report_to_boss", {"message": "ComfyUI crashed. Restart it?", "needs_reply": True})
+        q_crash = crash.split("(")[1].split(")")[0]
+        assert "Your open questions" in prompts.comms_briefing(org, zoe, [])
+        assert "Keep at most ONE open question per topic" in prompts.comms_briefing(org, zoe, [])
+        r2 = await _call(org, zoe, "report_to_boss", {"message": "Name pick needed: d or e?", "needs_reply": True,
+                                                       "replaces": [q1]})
+        q2 = r2.split("(")[1].split(")")[0]
+        assert f"Withdrew {q1}" in r2
+        assert org.questions[q1].status == "cancelled" and org.questions[q1].withdraw_reason == f"replaced by {q2}"
+        out = await _call(org, zoe, "withdraw_question", {"question_ids": [q_crash], "reason": "ComfyUI is back up"})
+        assert out == f"Withdrew {q_crash}."
+        open_to_boss = [q.id for q in org.questions.values() if q.status == "open" and q.to_id == "human"]
+        assert open_to_boss == [q2], "only the live question is left for the boss"
+        lines = [f.text for f in org.feed if f.kind == "withdrawn"]
+        assert len(lines) == 2 and "Reason: ComfyUI is back up" in lines[1] and "ComfyUI crashed" in lines[1]
+        with pytest.raises(ToolError, match="already cancelled"):
+            await _call(org, zoe, "withdraw_question", {"question_ids": q_crash, "reason": "again"})
+        with pytest.raises(OrgError, match="cancelled"):
+            org.answer(q1, by="human", answer="b")
+        await org.stop()
+    run(go())
+
+
+def test_leader_question_to_its_boss_is_withdrawn_from_the_inbox(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        lead = org.hire(kind="leader", tier="manager", title="Head of Art", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[ceo.id].pause()              # keep the CEO from taking its turn during the test
+        r = await _call(org, lead, "ask_boss", {"question": "Matte or gloss?"})
+        q = r.split("(")[1].split(")")[0]
+        assert any(ev.get("ref") == q for ev in ceo.inbox)
+        assert "Your open questions" in prompts.briefing(org, lead, []) and q in prompts.briefing(org, lead, [])
+        with pytest.raises(ToolError, match="isn't your question"):
+            await _call(org, zoe, "withdraw_question", {"question_ids": [q], "reason": "not mine"})
+        await _call(org, lead, "withdraw_question", {"question_ids": [q], "reason": "decided: matte"})
+        assert not any(ev.get("ref") == q for ev in ceo.inbox), "an unread question just disappears"
+        assert "Your open questions" not in prompts.briefing(org, lead, [])
+        r = await _call(org, lead, "ask_boss", {"question": "Print run size?"})
+        q2 = r.split("(")[1].split(")")[0]
+        ceo.inbox.clear()                         # the CEO already read it
+        await _call(org, lead, "ask_boss", {"question": "Print run: 500 or 1000?", "replaces": q2})
+        assert any(ev.get("kind") == "withdrawn" and ev.get("ref") == q2 for ev in ceo.inbox)
+        await org.stop()
+    run(go())
+
+
+def test_withdrawing_unblocks_a_waiting_worker(tmp_path):
+    async def go():
+        org, ceo, zoe = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[ceo.id].pause()
+        waiting = asyncio.ensure_future(org.runtimes[w.id].ask_and_wait("Which font?"))
+        await asyncio.sleep(0.05)
+        q = org.open_questions_from(w.id)[0]
+        org.withdraw_question(q.id, by="system", reason="the brief now names the font")
+        text = await asyncio.wait_for(waiting, 2)
+        assert "withdrawn" in text and "the brief now names the font" in text
+        await org.stop()
+    run(go())

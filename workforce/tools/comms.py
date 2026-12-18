@@ -1,7 +1,7 @@
 """Worker-side communication tools."""
 from __future__ import annotations
 
-from .base import B, I, S, ToolError, make_registry
+from .base import REPLACES, B, I, S, ToolError, id_list, make_registry, withdraw_replaced
 
 WORKER_COMMS, tool = make_registry()
 
@@ -17,9 +17,25 @@ async def report_progress(rt, args):
 
 @tool("ask_manager",
       "Ask your manager a question and wait for the answer (up to ~15 min). Only for decisions you truly can't make yourself.",
-      {"question": S("A specific question, with the options you see.")}, ["question"])
+      {"question": S("A specific question, with the options you see."), "replaces": REPLACES}, ["question"])
 async def ask_manager(rt, args):
-    return await rt.ask_and_wait(args["question"])
+    note = withdraw_replaced(rt, args.get("replaces"), "replaced by a newer question")
+    return await rt.ask_and_wait(args["question"]) + note
+
+
+@tool("withdraw_question", "Take back your own open question(s) when they're no longer needed.",
+      {"question_ids": {"type": "array", "items": {"type": "string"}, "description": "Your open question ids."},
+       "reason": S("Short reason.")}, ["question_ids", "reason"])
+async def withdraw_question(rt, args):
+    from ..org import OrgError
+    ids = id_list(args.get("question_ids") or args.get("question_id"))
+    if not ids:
+        raise ToolError("Give the ids of your open questions to withdraw.")
+    try:
+        return "Withdrew " + ", ".join(rt.org.withdraw_question(q, by=rt.agent.id, reason=args.get("reason", "")).id
+                                       for q in ids) + "."
+    except OrgError as e:
+        raise ToolError(str(e))
 
 
 @tool("finish", "Finish your current task and report the result to your manager. This ends the task.",

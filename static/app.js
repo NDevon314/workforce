@@ -239,15 +239,17 @@ function renderQuestions() {
 }
 function renderFeed() {
   const el = $("#feed");
-  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
+  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
   const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
-  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id;
+  const gone = (f) => f.kind === "question" && f.question_id && (S.questions[f.question_id] || {}).status === "cancelled";
+  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length;
   if (el.dataset.k === key) return;
   el.dataset.k = key;
-  const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
+  const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
   el.innerHTML = items.length ? items.map((f) => `<div class="fi ${f.kind}">
       <div class="h"><span class="k">${label[f.kind] || f.kind}</span>${f.kind !== "directive" && f.from_id && f.from_id !== "human" ? "· " + esc(nameOf(f.from_id)) : ""}
       ${f.directive_id && S.directives[f.directive_id] ? `<span class="badge">${S.directives[f.directive_id].status === "closed" ? "✓ closed" : "open"}</span>` : ""}
+      ${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}
       <span style="margin-left:auto">${clock(f.ts)}</span></div>
       <div class="t">${esc(f.text)}</div></div>`).join("")
     : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;

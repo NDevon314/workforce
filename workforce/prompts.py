@@ -151,6 +151,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     if qs:
         parts.append("## Questions waiting for your answer\n" + "\n".join(
             f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+    mine = my_open_questions(org, a)
+    if mine:
+        parts.append(mine)
     parts.append(f"## New events ({len(events)})\n" + render_events(events))
     parts.append("Handle the new events with tools, then call end_turn.")
     return "\n\n".join(parts)
@@ -254,10 +257,34 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
 6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear; otherwise ask the boss.
+   Don't let questions pile up: withdraw your own stale questions (withdraw_question) and use replaces when a new
+   question supersedes an old one. The boss should only ever see questions that still need an answer.
 7. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 {_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief')}
 Be concise. Never invent results."""
+
+
+def _ago(ts: float) -> str:
+    s = max(0, time.time() - ts)
+    return f"{int(s // 60)} min ago" if s < 3600 else f"{s / 3600:.1f} h ago" if s < 86400 else f"{s / 86400:.1f} days ago"
+
+
+def my_open_questions(org: "Org", a: "Agent", comms: bool = False) -> str:
+    """The agent's own unanswered questions, so it withdraws or replaces stale ones instead of piling up new ones."""
+    qs = org.open_questions_from(a.id)
+    if not qs:
+        return ""
+    lines = [f"- {q.id} to {org.name_of(q.to_id)}, {_ago(q.ts)}: {_clip(q.text.strip().splitlines()[0], 160)}" for q in qs]
+    if comms:
+        rule = ("Each of these is a card the boss has to deal with. Keep at most ONE open question per topic. Withdraw "
+                "(withdraw_question, with a short reason) any that events have settled, e.g. a crash that's been fixed or a "
+                "choice the boss already made elsewhere. When you ask again about the same topic, pass the old ids in "
+                "replaces so they're withdrawn; never leave an older version open.")
+    else:
+        rule = ("If one is stale (settled, overtaken, or superseded), withdraw it with withdraw_question, or pass its id in "
+                "replaces when you ask a newer one. Don't ask the same thing twice.")
+    return "## Your open questions (asked, not answered yet)\n" + "\n".join(lines) + "\n" + rule
 
 
 def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
@@ -275,6 +302,9 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
     if qs:
         parts.append("## Questions waiting for you\n" + "\n".join(f"- {q.id} from {org.name_of(q.from_id)}: {q.text}" for q in qs))
+    mine = my_open_questions(org, a, comms=True)
+    if mine:
+        parts.append(mine)
     parts.append(f"## New events ({len(events)})\n" + render_events(events))
     parts.append("Handle the new events with tools, then call end_turn.")
     return "\n\n".join(parts)

@@ -50,6 +50,34 @@ def B(desc: str) -> dict:
     return {"type": "boolean", "description": desc}
 
 
+def A(desc: str) -> dict:
+    return {"type": "array", "items": {"type": "string"}, "description": desc}
+
+
+def id_list(raw) -> list[str]:
+    """Question ids given as a list, or (local models) as one string: "q_1, q_2"."""
+    if not raw:
+        return []
+    items = raw if isinstance(raw, list) else str(raw).replace(";", ",").replace(" ", ",").split(",")
+    return [str(x).strip() for x in items if str(x).strip()]
+
+
+REPLACES = A("Ids of your own earlier open questions that this one replaces; they're withdrawn in the same step.")
+
+
+def withdraw_replaced(rt, raw, why: str) -> str:
+    """Withdraw the questions a new question replaces. Returns a note for the tool result."""
+    from ..org import OrgError
+    done, errs = [], []
+    for qid in id_list(raw):
+        try:
+            rt.org.withdraw_question(qid, by=rt.agent.id, reason=why)
+            done.append(qid)
+        except OrgError as e:
+            errs.append(str(e))
+    return (f" Withdrew {', '.join(done)}." if done else "") + (f" Not withdrawn: {'; '.join(errs)}" if errs else "")
+
+
 def safe_path(root: Path, rel: str) -> Path:
     rel = (rel or ".").strip()
     p = (root / rel.lstrip("/")).resolve() if not Path(rel).is_absolute() else Path(rel).resolve()

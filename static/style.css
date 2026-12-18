@@ -496,3 +496,4 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
   .comenu { position: fixed; top: 56px; left: 8px; right: 8px; min-width: 0; max-width: none; max-height: 70vh; overflow-y: auto; }
   .coswitch { max-width: 46vw; }
 }
+.fi.withdrawn { opacity: .75; }

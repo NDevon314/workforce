@@ -125,8 +125,9 @@ class Question:
     text: str
     answer: str = ""
     answered_by: str = ""
-    status: str = "open"      # open | answered | cancelled | expired
+    status: str = "open"      # open | answered | cancelled (withdrawn by the asker) | expired
     ts: float = field(default_factory=time.time)
+    withdraw_reason: str = ""
     future: Any = None
 
     def to_dict(self) -> dict:

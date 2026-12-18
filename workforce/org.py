@@ -1035,6 +1035,43 @@ class Org:
             self.log(self.agents[by], "system", f"Answered {qid}")
         return q
 
+    def open_questions_from(self, agent_id: str) -> list[Question]:
+        return sorted((q for q in self.questions.values() if q.from_id == agent_id and q.status == "open"),
+                      key=lambda q: q.ts)
+
+    def withdraw_question(self, qid: str, *, by: str, reason: str) -> Question:
+        """The asker takes back an open question (settled, overtaken, or replaced by a newer one). The card leaves the
+        boss's panel, the reason goes to the feed, and anyone waiting on the answer carries on."""
+        q = self.questions.get(qid)
+        if not q:
+            raise OrgError(f"No question {qid}")
+        if by not in ("human", "system") and q.from_id != by:
+            raise OrgError(f"{qid} isn't your question; you can only withdraw your own.")
+        if q.status != "open":
+            raise OrgError(f"Question {qid} is already {q.status}.")
+        reason = (reason or "").strip() or "no longer needed"
+        q.status, q.withdraw_reason, q.answered_by = "cancelled", reason, "system"
+        self.bus.emit("question", q.to_dict())
+        self._dirty = True
+        if q.future and not q.future.done():   # a worker blocked on it carries on
+            q.future.set_result(f"Question withdrawn ({reason}). Use your best judgment and continue.")
+        who = self.name_of(q.from_id)
+        if q.to_id == "human":
+            self._feed("withdrawn", f"{who} withdrew a question: \"{q.text.strip().splitlines()[0][:160]}\"\n"
+                                    f"Reason: {reason}", from_id=q.from_id, question_id=q.id)
+        else:
+            target = self.agents.get(q.to_id)
+            if target:
+                before = len(target.inbox)
+                target.inbox[:] = [ev for ev in target.inbox if ev.get("ref") != q.id]
+                if len(target.inbox) == before:   # already seen: tell them not to answer it
+                    self.notify(target.id, {"kind": "withdrawn", "ref": q.id, "text":
+                        f"{who} withdrew question {q.id} (\"{q.text[:160]}\"): {reason}. No answer needed."}, wake=False)
+                self.emit_agent(target)
+        if q.from_id in self.agents:
+            self.log(self.agents[q.from_id], "system", f"Withdrew {q.id}: {reason}")
+        return q
+
     def expire_question(self, qid: str) -> None:
         q = self.questions.get(qid)
         if q and q.status == "open":

@@ -1,7 +1,7 @@
 """Tools for leaders (any level): staffing, delegation, restructuring, reporting."""
 from __future__ import annotations
 
-from .base import B, S, ToolError, make_registry
+from .base import REPLACES, A, B, S, ToolError, id_list, make_registry, withdraw_replaced
 
 LEADER_TOOLS, tool = make_registry()
 
@@ -140,11 +140,25 @@ async def send_message(rt, args):
 
 
 @tool("ask_boss", "Ask your own boss a question. Their answer arrives as an event in a later turn; keep working meanwhile.",
-      {"question": S("Specific question with options.")}, ["question"])
+      {"question": S("Specific question with options."), "replaces": REPLACES}, ["question"])
 @_org_err
 async def ask_boss(rt, args):
     q = rt.org.ask(rt.agent.id, args["question"], blocking=False)
-    return f"Asked ({q.id})."
+    return f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")
+
+
+@tool("withdraw_question",
+      "Take back your own open question(s) when they're no longer needed: already settled, overtaken by events, or "
+      "replaced by a newer question. The card leaves the boss's panel and the reason is shown.",
+      {"question_ids": {"type": "array", "items": {"type": "string"}, "description": "Your open question ids."},
+       "reason": S("Short reason, e.g. 'ComfyUI is back up' or 'replaced by q_123'.")}, ["question_ids", "reason"])
+@_org_err
+async def withdraw_question(rt, args):
+    ids = id_list(args.get("question_ids") or args.get("question_id"))
+    if not ids:
+        raise ToolError("Give the ids of your open questions to withdraw.")
+    out = [rt.org.withdraw_question(qid, by=rt.agent.id, reason=args.get("reason", "")).id for qid in ids]
+    return f"Withdrew {', '.join(out)}."
 
 
 @tool("answer_question", "Answer a question someone asked you.",
@@ -160,13 +174,19 @@ async def answer_question(rt, args):
       "(close_directive=true), or a question that needs their decision (needs_reply=true).",
       {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
        "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
-       "needs_reply": B("True if you need a decision from the boss.")},
+       "needs_reply": B("True if you need a decision from the boss."),
+       "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn.")},
       ["message"])
 @_org_err
 async def report_to_boss(rt, args):
+    before = {q.id for q in rt.org.open_questions_from(rt.agent.id)}
     rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"),
                           close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")))
-    return "Reported to the boss."
+    new = [q.id for q in rt.org.open_questions_from(rt.agent.id) if q.id not in before]
+    if not new:
+        return "Reported to the boss."
+    replaced = [x for x in id_list(args.get("replaces")) if x not in new]
+    return f"Asked the boss ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}")
 
 
 @tool("team_status", "Live view of your whole organization below you: who's doing what, who's stuck, task states.")

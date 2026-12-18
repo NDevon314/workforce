@@ -11,7 +11,7 @@ from .workspace import READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS
 
 def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
     if role_tag == "comms":
-        keep = {"report_to_boss", "answer_question", "update_notebook", "end_turn", "send_message"}
+        keep = {"report_to_boss", "answer_question", "update_notebook", "end_turn", "send_message", "withdraw_question"}
         return [*COMMS_TOOLS, *[t for t in LEADER_TOOLS if t.name in keep], *LESSON_TOOLS, *READ_TOOLS]
     lessons_only = [t for t in LESSON_TOOLS if t.name == "record_lesson"]
     if kind == "worker":

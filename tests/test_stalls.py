@@ -44,10 +44,12 @@ def test_stalled_leader_is_woken_then_escalated(tmp_path):
     async def go():
         org, ceo, comms, lead, brain = await _setup(tmp_path, [], stall_retries=2)
         d = org.directive("Green light: publish the colouring book.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
-        assert await wait_for(lambda: lead.stuck)
+        # flagged stuck (the demo CEO may fire it right away, which clears the flag, so read the log)
+        assert await wait_for(lambda: lead.times_stuck >= 1)
         assert lead.turns == 3 and lead.stalls == 3, "first turn plus two retries"
         assert sum("SYSTEM CHECK" in m and d.id in m and comms.name in m for m in brain.seen) == 2
-        assert "Stalled on directive" in lead.stuck_reason and "local model" in lead.stuck_reason
+        why = next(e.text for e in lead.log if e.text.startswith("STUCK:"))
+        assert "Stalled on directive" in why and "local model" in why
         # its boss gets the stuck alert and the usual flow acts on it (the demo CEO fires and replaces)
         assert await wait_for(lambda: bool(lead.replaced_by)), "its boss acted on the alert"
         assert org.directives[d.id].to_id == lead.replaced_by, "the replacement inherits the open directive"
