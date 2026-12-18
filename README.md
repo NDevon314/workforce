@@ -304,6 +304,15 @@ The **Import** tab brings earlier work into the company.
   - **Lessons…** suggests lessons from the corrections you made in the session (and how it ended). Tick and edit them, then
     save them to the playbook.
   - **Copy transcript** saves a readable Markdown copy under `imports/claude-code/` in the workspace.
+- **Nimbalyst share links:** paste a link from Nimbalyst's Share menu
+  (`https://share.nimbalyst.com/share/…#key=…`) and choose **Preview**. Nimbalyst encrypts a share on the sharer's
+  computer, and the `#key=…` part of the link is the key. Workforce downloads the encrypted share from Nimbalyst and
+  decrypts it on the computer running Workforce. The key is never sent to Nimbalyst or anywhere else, and Workforce
+  doesn't log or save it; only the share id is kept. A shared session (or file) offers the same actions as a local
+  session: **Continue as a task** (with the transcript copied to `imports/nimbalyst-share/`; it can't be resumed with
+  `claude --resume`, since the session isn't on this computer), **Lessons…**, **Save transcript** and **Start a business**.
+  This needs Workforce to reach `share.nimbalyst.com`. Deleted or expired shares, and a link copied without its key, get a
+  plain error.
 - **claude.ai conversations:** on claude.ai, open Settings, then Privacy, and choose Export data. Upload the `.zip` you're
   emailed (or the `conversations.json` inside it). Each conversation can be copied to `imports/claude-ai/` or mined for lessons.
 
@@ -311,7 +320,7 @@ Everything shown or saved passes through secret redaction, session ids are check
 files inside the Claude projects folder are opened.
 
 
-**Start a business from a session.** Every Claude Code session and claude.ai conversation on the Import tab has a
+**Start a business from a session.** Every Claude Code session, Nimbalyst share and claude.ai conversation on the Import tab has a
 **Start a business** button. Workforce creates a new business, copies the full (redacted) transcript into its
 `imports/` folder, and briefs its Chief of Staff to turn it into a plan that fits Workforce:
 
