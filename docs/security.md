@@ -30,4 +30,8 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
 - Workers run real shell commands (`run_command`) and edit files inside the workspace, on your machine. Set `tools.allow_shell: false` to disable this.
 - The PC running Workforce needs no sign-in. Every other device, and anything coming through a proxy (including `tailscale serve`), must sign in with the password from Setup. See [Using Workforce from your phone](phone.md).
 - `claude_code.permission_mode: acceptEdits` is the conservative setting. `bypassPermissions` lets Claude Code run any command unattended. Hermes with `--yolo` is similar.
+- Claude Code workers run headless, so they can't answer permission prompts. With `tools.allow_shell` on (the default),
+  they're allowed shell commands up front (`--allowedTools Bash,PowerShell`), the same access other workers get through
+  `run_command`; otherwise every command they try is refused and they can't run their own scripts or tests. Set
+  `claude_code.allowed_tools` to narrow it (for example `["Bash(python *)"]`) or to `[]` for none.
 - Ollama and ComfyUI on a second machine are unauthenticated. Expose them to your LAN only.

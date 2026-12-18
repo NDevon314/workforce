@@ -367,6 +367,18 @@ class LeaderRuntime(BaseRuntime):
         return True
 
 
+
+def claude_code_allowed_tools(cfg: dict) -> list[str]:
+    """Shell tools a headless Claude Code worker may use without asking.
+
+    Headless (`-p`) runs can't answer permission prompts, so with only `acceptEdits` every shell command is refused and
+    a coder can't run its own scripts or tests. Other workers get `run_command` when `tools.allow_shell` is on; Claude
+    Code workers get the same here. `claude_code.allowed_tools` overrides the list ([] for none)."""
+    cc = cfg.get("claude_code", {})
+    if cc.get("allowed_tools") is not None:
+        return [str(x) for x in cc["allowed_tools"]]
+    return ["Bash", "PowerShell"] if cfg.get("tools", {}).get("allow_shell", True) else []
+
 class WorkerRuntime(BaseRuntime):
     """Takes queued tasks one at a time and runs a tool loop until finish()."""
 
@@ -550,6 +562,9 @@ class WorkerRuntime(BaseRuntime):
                "--permission-mode", cc.get("permission_mode", "acceptEdits")]
         if tier.get("model"):
             cmd += ["--model", str(tier["model"])]
+        allowed = claude_code_allowed_tools(self.cfg)
+        if allowed:
+            cmd += ["--allowedTools", ",".join(allowed)]
         if cc.get("max_turns"):
             cmd += ["--max-turns", str(cc["max_turns"])]
         cmd += list(cc.get("extra_args") or [])

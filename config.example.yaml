@@ -89,6 +89,7 @@ gpu:
 claude_code:
   bin: claude                          # Claude Code CLI; must be installed and logged in
   permission_mode: acceptEdits         # bypassPermissions lets it run any shell command unattended
+  # allowed_tools: ["Bash", "PowerShell"]   # shell commands it may run without asking (default when tools.allow_shell is on; [] for none)
   max_turns: 80
   extra_args: []
   use_subscription: true               # hide ANTHROPIC_API_KEY from Claude Code so it bills your Pro/Max login, not the API
