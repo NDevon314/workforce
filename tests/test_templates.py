@@ -229,7 +229,8 @@ def test_hand_written_template_is_made_safe(tmp_path, monkeypatch):
 def test_import_skips_tooling_folders_at_any_depth_and_windows_device_names(tmp_path, monkeypatch):
     bad = ["files/.GIT/config", "files/.git./config", "files/.git /hooks/pre-commit", "files/sub/.Workforce/x",
            "files/a/b/.git/config", "files/NUL.txt", "files/docs/con", "files/com1.log", "files/LPT9 .md",
-           "files/node_modules/x.js"]
+           "files/node_modules/x.js", "files/.claude/settings.json", "files/.Claude/agents/x.md", "files/.mcp.json",
+           "files/CLAUDE.md", "files/.vscode/tasks.json", "files/CONIN$", "files/COM0.txt"]
     company, files = tpl.open_zip(_zip({"company.json": GOOD, "files/ok.md": "hi", "files/sub/notes.md": "n",
                                         **{n: "boom" for n in bad}}))
     assert sorted(rel for rel, _ in files) == ["ok.md", "sub/notes.md"]

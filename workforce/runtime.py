@@ -188,6 +188,7 @@ class BaseRuntime:
 
     def attach_process(self, proc) -> None:
         self._proc = proc
+        self._finished = False   # set when the run reports its final result
 
     def kill_process(self) -> None:
         p = self._proc
@@ -521,7 +522,7 @@ class WorkerRuntime(BaseRuntime):
         spending) and put its task back at the front of the queue, where it waits for the resume instead of failing.
         True when a run was stopped."""
         t, p = self.current_task, self._proc
-        if not t or not p or p.returncode is not None or not self.job or self.job.done():
+        if not t or not p or p.returncode is not None or not self.job or self.job.done() or getattr(self, "_finished", False):
             return False
         self._hold = (t.id, why)
         self.kill_process()
@@ -744,6 +745,7 @@ class WorkerRuntime(BaseRuntime):
             elif etype == "rate_limit_event" and isinstance(ev.get("rate_limit_info"), dict):
                 self.org.note_plan(ev["rate_limit_info"])
             elif etype == "result":
+                self._finished = True   # the work is done: a budget stop now must not throw it away and redo it
                 result_text = ev.get("result") or ""
                 ok = ev.get("subtype") == "success" and not ev.get("is_error")
                 if ev.get("total_cost_usd"):

@@ -206,3 +206,53 @@ def test_claude_blocked_work_retries_right_after_the_plan_resets(tmp_path):
         assert org._service_back(t, now + 1801) and not org._service_back(t, now + 1700)   # capped at 30 min
         await org.stop()
     run(go())
+
+
+def test_claude_retry_ignores_warning_windows_and_backs_off(tmp_path):
+    """Only a rejected window holds work back; an 'allowed_warning' weekly window must not stall it for days."""
+    import time as _t
+    from conftest import make_cfg, run
+    from workforce.org import Org
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        now = _t.time()
+        org.ledger.plan = {"seen_at": now, "status": "allowed_warning",
+                           "windows": {"seven_day": {"pct": 85, "resets_at": now + 4 * 86400, "status": "allowed_warning"}}}
+        assert not org._svc_back("claude", now, 0, now + 300)
+        assert org._svc_back("claude", now, 0, now + 601)        # 10 min backoff, not 4 days
+        await org.stop()
+    run(go())
+
+
+def test_leader_retries_on_a_service_that_looks_up_back_off_then_stop(tmp_path):
+    import time as _t
+    from conftest import make_cfg, run
+    from workforce.models import ERROR
+    from workforce.org import Org
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        lead = next(a for a in org.agents.values() if a.kind == "leader" and a.role_tag != "comms")
+        rt = org.runtimes[lead.id]
+        host = next(h for h in org.compute.hosts if h.kind == "ollama")
+        t = _t.time()
+        retried = 0
+        for i in range(10):                                   # Ollama is up, but every turn fails the same way
+            rt.set_status(ERROR, "Brain unavailable")
+            lead.stuck = False
+            org.flag_stuck(lead, "Provider error: Ollama error: no Ollama machine reachable")
+            org._held[lead.id] = ("ollama", t)
+            host.up, host.last_check = True, t + 1
+            t += 3600                                         # long after any backoff
+            if org.resume_held(t):
+                retried += 1
+            else:
+                break
+        assert 3 <= retried <= 6, retried                     # capped, then left for the boss
+        assert any("keeps failing" in f.text for f in org.feed)
+        await org.stop()
+    run(go())
+

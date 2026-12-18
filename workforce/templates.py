@@ -40,9 +40,13 @@ SECRET_FILE = re.compile(r"(?i)(^|/)(\.env(\..*)?|secrets?\.(env|json|ya?ml|toml
                          r"|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|credentials?(\..*)?|\.npmrc|\.pypirc|\.netrc"
                          r"|\.git-credentials|config\.yaml|.*token.*\.json)$")
 SKIP_DIRS = {".workforce", ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".ssh", ".aws",
-             ".gnupg"}
+             ".gnupg",
+             # Agent and editor config that would run commands or steer agents in the new business (hooks, MCP servers)
+             ".claude", ".mcp.json", "claude.md", "claude.local.md", "agents.md", ".vscode", ".idea", ".cursor",
+             ".github", ".gitattributes", ".gitmodules", ".gitconfig"}
 # Names Windows keeps for devices, with or without an extension ("NUL.txt" is the NUL device too).
-RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"com{i}" for i in "0123456789¹²³"),
+            *(f"lpt{i}" for i in "0123456789¹²³")}
 
 
 def _norm_part(part: str) -> str:

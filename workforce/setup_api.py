@@ -132,6 +132,15 @@ async def _probe(url: str, kind: str) -> dict:
         return {"url": url, "up": False, "error": f"{type(e).__name__}: {e}"[:200]}
 
 
+def _listening(host: str, port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            return True
+    except OSError:
+        return False
+
+
 def setup_router(get_org, all_orgs=None) -> APIRouter:
     """get_org: the business the request is for. all_orgs: every running business (installs and keys affect them all)."""
     r = APIRouter()
@@ -523,6 +532,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         local = [h for h in org.compute.hosts if h.kind == kind and discover.is_local_url(h.url)]
         if cfg.get("mock_mode") or not local or any(h.up for h in local):
             return ""
+        u = urlparse(local[0].url)
+        if await asyncio.to_thread(_listening, u.hostname or "127.0.0.1", u.port or (11434 if kind == "ollama" else 8188)):
+            return ""   # something answers on its port but is broken or hung: a second copy wouldn't help
         if kind == "ollama":
             found = await asyncio.to_thread(discover.find_ollama)
             if not cfg["ollama"].get("autostart", True) or not (found["bin"] or found["app"]):

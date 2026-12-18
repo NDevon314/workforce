@@ -261,7 +261,8 @@ class ComputePool:
     async def clear_for_reservation(self, max_wait_s: float = 900) -> None:
         """Once the running jobs end, unload Ollama's models and free ComfyUI's memory, so the card is really free."""
         end = time.monotonic() + max_wait_s
-        while self.reserved() and any(h.inflight for h in self.hosts) and time.monotonic() < end:
+        while (self.reserved() and time.monotonic() < end
+               and (self.local_runs or any(h.inflight for h in self.hosts) or any(g.llm or g.images for g in self.leases.values()))):
             await asyncio.sleep(3)
         if not self.reserved() or self.cfg.get("mock_mode"):
             return
@@ -307,7 +308,7 @@ class ComputePool:
                 on_wait(f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}" if res
                         else f"Waiting for {'Ollama' if kind == 'ollama' else 'ComfyUI'} to come back (starting it if it's installed)")
             await asyncio.sleep(5)
-            await self.refresh()
+            await self._shared_refresh()
 
     def busy(self) -> bool:
         """Any local model or image work running or waiting, on any machine, from any business."""
@@ -545,6 +546,10 @@ class ComputePool:
         talks to Ollama itself. Image jobs wait for it, and it waits for a running image job. `model` (when known)
         groups it with requests for the same model."""
         leases = self._local_llm_leases()
+        while (res := self.reserved()):           # the GPU is reserved: a local agent run waits like any other job
+            if on_wait:
+                on_wait(f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}")
+            await asyncio.sleep(5)
         if not leases:
             self.local_runs += 1
             try:
@@ -750,6 +755,16 @@ class ComputePool:
                     self.on_alert(text)
 
     # ------------------------------------------------------------------ health
+    async def _shared_refresh(self) -> None:
+        """For waiters: one health check at a time, and none if one finished in the last 4 s."""
+        if self._refreshing.locked():
+            async with self._refreshing:          # someone is checking: use their result
+                return
+        if time.monotonic() - getattr(self, "_refreshed_at", 0.0) < 4:
+            return
+        await self.refresh()
+        self._refreshed_at = time.monotonic()
+
     async def refresh(self) -> None:
         async with self._refreshing:    # one check at a time, so a found machine is moved (and reported) once
             await self._refresh()

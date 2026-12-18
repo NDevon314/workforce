@@ -749,11 +749,11 @@ class Org:
             # The plan says when its limit resets: retry a minute after that, not on a guess.
             try:
                 resets = [float(w["resets_at"]) for w in self.ledger.plan_view(now)["windows"].values()
-                          if w.get("resets_at") and w.get("status") not in ("", "allowed") and float(w["resets_at"]) > blocked_ts]
+                          if w.get("resets_at") and w.get("status") == "rejected" and float(w["resets_at"]) > now]
             except Exception:  # noqa: BLE001
                 resets = []
             if resets:
-                return now >= min(resets) + 60
+                return False                      # still limited: wait for that window's reset, then the backoff below
             step = float(lim.get("infra_retry_claude_s", 600))
             return now - blocked_ts >= min(step * (retries + 1), 3 * step)   # every 10, 20, then 30 min at most
         return now - blocked_ts >= wait
@@ -1928,9 +1928,19 @@ class Org:
             if not a or not a.alive or not a.stuck or not a.stuck_infra:
                 held.pop(aid, None)
                 continue
-            if a.kind == "worker" or a.status != ERROR or not self._svc_back(service, ts, 0, now):
+            tries = self.__dict__.setdefault("_held_tries", {}).get(aid, 0)
+            if a.kind == "worker" or a.status != ERROR or not self._svc_back(service, ts, tries, now):
                 continue
+            if tries and now - ts < float(self.cfg["limits"].get("infra_retry_s", 60)) * (2 ** (tries - 1)):
+                continue                          # it failed again right after a retry: back off 1, 2, 4... minutes
             held.pop(aid, None)
+            if tries >= int(self.cfg["limits"].get("infra_max_retries", 3)) + 2:
+                self._feed("alert", f"{a.name} ({a.title}) keeps failing on {a.stuck_infra} even though it looks back up. "
+                                    f"Retried {tries} times; leaving it for you: check that service, then press Retry.",
+                           from_id="system")
+                self._held_tries.pop(aid, None)
+                continue
+            self._held_tries[aid] = tries + 1
             why = a.stuck_infra
             self.resume(a.id, by="system", reason=f"{why} is over")
             self.log(a, "system", f"Trying again: {why} is over.")
@@ -2004,6 +2014,7 @@ class Org:
         """A leader's turn ended. If it left an open directive with nothing moving and didn't report, wake it again
         (up to limits.stall_retries times), then escalate as stuck. An empty reply (a local model ending its turn
         with nothing) counts toward the same cap."""
+        self.__dict__.get("_held_tries", {}).pop(a.id, None)   # a turn ran: a later outage starts its retries afresh
         if not a.alive:
             return
         stalled = [] if "report_to_boss" in tools_used or "ask_boss" in tools_used else self.stalled_directives(a)

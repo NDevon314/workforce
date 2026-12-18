@@ -90,7 +90,7 @@ class OllamaProvider(Provider):
         tried: set[str] = set()
         last: Exception | None = None
         waited = False
-        for _ in range(4):
+        for _ in range(2 * max(1, len(pool.hosts)) + 2):   # each host once, one wait for a restart, each host again
             try:
                 who = getattr(getattr(self.rt, "agent", None), "name", "") or ""
                 async with pool.use("ollama", self.model, pin=self.pin, on_wait=self._on_wait, exclude=tried, who=who,
