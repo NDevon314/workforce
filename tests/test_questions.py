@@ -567,3 +567,20 @@ def test_a_correction_after_the_boss_s_job_is_done_still_reaches_the_boss(tmp_pa
         assert briefs[0].status == "open"
         await org.stop()
     run(go())
+
+
+def test_a_question_naming_the_wrong_directive_is_still_a_question(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        ads = org.hire(kind="leader", tier="manager", title="Head of Ads", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[ads.id].pause()
+        raw = org.directive("Sell more.", to_id=zoe.id)
+        brief = org.directive("Run ads.", to_id=ads.id, by=zoe.id, origin_id=raw.id)
+        r = await _call(org, ads, "report_to_boss", {"message": "Spend $50 on ads?\nA) Yes (recommended)\nB) No", "needs_reply": True,
+                                                      "directive_id": raw.id})      # the boss's original, not their own brief
+        q, = org.open_questions_from(ads.id)
+        assert q.to_id == "human" and r == f"Asked the boss ({q.id})."
+        org._close_directive(brief, ads.id)
+        assert org.report_line(ads.id) is zoe, "a correction to a brief just finished"
+        await org.stop()
+    run(go())

@@ -1812,8 +1812,8 @@ class Org:
                 or any(t.assignee_id == by and t.assigned_by == "human" and (t.open or t.updated_ts > since)
                        for t in self.tasks.values())):
             return None
-        # Several briefs open and none named: the Chief of Staff wrote them, and tells the boss.
-        return comms if comms and any(x.origin_id and x.status == "open" for x in got) else parent
+        # Several briefs open and none named, or just finished: the Chief of Staff wrote them, and tells the boss.
+        return comms if comms and any(x.origin_id and (x.status == "open" or (x.closed_ts or 0) > since) for x in got) else parent
 
     def report_to_boss(self, by: str, text: str, directive_id: str | None = None, close: bool = False,
                        needs_reply: bool = False, images=None, pairs=None, approval: bool = False,
@@ -1828,9 +1828,9 @@ class Org:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         if directive_id and directive_id not in self.directives:
             raise OrgError(f"No directive {directive_id}")
+        comms = reader = self.report_line(by, directive_id, question=needs_reply)
         directive_id = self._report_directive(by, directive_id)
         d = self.directives.get(directive_id or "")
-        comms = reader = self.report_line(by, directive_id, question=needs_reply)
         if reader and not (d and d.origin_id):      # their own boss. Somebody else's directive isn't theirs to close
             shown = f"\nImages attached: {', '.join(imgs)}" if imgs else ""
             self.notify(reader.id, {"kind": "report", "from": by, "text": f"Report from {a.name} ({a.title}):\n{text}{shown}"})
