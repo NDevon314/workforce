@@ -10,10 +10,15 @@ from pathlib import Path
 
 import httpx
 
+from ..compute import comfyui_restart_msg
 from .base import I, S, ToolError, make_registry, safe_path
 
 OLLAMA_TOOLS, otool = make_registry()
 COMFY_TOOLS, ctool = make_registry()
+
+
+def _who(rt) -> str:
+    return getattr(getattr(rt, "agent", None), "name", "") or ""
 
 
 @otool("ask_local_model",
@@ -28,7 +33,7 @@ async def ask_local_model(rt, args):
     if args.get("system"):
         payload["system"] = args["system"]
     try:
-        async with rt.org.compute.use("ollama", model, on_wait=rt.note_wait) as host:
+        async with rt.org.compute.use("ollama", model, on_wait=rt.note_wait, who=_who(rt)) as host:
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
                     r = await c.post(f"{host.url}/api/generate", json=payload)
@@ -89,20 +94,34 @@ async def generate_image(rt, args):
         "checkpoint": cc["checkpoint"],
     }
     workflow = render_workflow(wf_path.read_text(encoding="utf-8"), values)
+    pool = rt.org.compute
+    # Fail in seconds, before the GPU is cleared for this job, when ComfyUI is down or broken.
+    ready, why = await pool.comfyui_ready(cc.get("host"))
+    if not ready:
+        raise ToolError(why or "No ComfyUI machine is reachable.")
+    not_ready = {h.name for h in pool.candidates("comfyui", pin=cc.get("host"))} - {h.name for h in ready}
     try:
-        async with rt.org.compute.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait) as host:
+        async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt)) as host:
             base = host.url
             rt.note_activity(f"Rendering on {host.name}")
             async with httpx.AsyncClient(timeout=30) as c:
                 r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": uuid.uuid4().hex})
+                if r.status_code >= 500:
+                    pool.mark_down(host, comfyui_restart_msg(host, r.status_code))
+                    raise ToolError(comfyui_restart_msg(host, r.status_code))
                 if r.status_code != 200:
                     raise ToolError(f"ComfyUI rejected the workflow: {r.text[:800]}")
                 prompt_id = r.json()["prompt_id"]
                 rt.note_activity(f"ComfyUI rendering {args['output_path']}")
                 deadline = time.time() + int(cc["timeout_s"])
                 entry = None
+                errors = 0
                 while time.time() < deadline:
                     h = await c.get(f"{base}/history/{prompt_id}")
+                    errors = errors + 1 if h.status_code >= 500 else 0
+                    if errors >= 3:      # ComfyUI crashed mid-job: it answers 500 to everything until restarted
+                        pool.mark_down(host, comfyui_restart_msg(host, h.status_code))
+                        raise ToolError(comfyui_restart_msg(host, h.status_code))
                     data = h.json() if h.status_code == 200 else {}
                     if prompt_id in data:
                         entry = data[prompt_id]

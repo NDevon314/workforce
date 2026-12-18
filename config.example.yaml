@@ -72,6 +72,16 @@ comfyui:
     # On the GPU box run ComfyUI with:  python main.py --listen 0.0.0.0
     # - {name: gpu-box, url: http://192.168.1.50:8188, max_concurrent: 1}
 
+# ---------------------------------------------------------------- one graphics card for Ollama and ComfyUI
+# An Ollama and a ComfyUI on the same machine (or with the same `gpu_group` on their hosts) take turns on the card:
+# before an image job, Ollama's models are unloaded; before model work resumes, ComfyUI frees its memory.
+gpu:
+  share: auto              # off: never take turns
+  max_image_batch: 3       # images in a row before waiting model work goes first
+  image_batch_s: 300       # or this many seconds of images
+  unload_ollama: true
+  free_comfyui: true
+
 # ---------------------------------------------------------------- Claude Code workers (tier provider: claude_code)
 claude_code:
   bin: claude                          # Claude Code CLI; must be installed and logged in

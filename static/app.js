@@ -188,8 +188,16 @@ function renderSettings() {
       h.models && h.models.length && "Models: " + h.models.join(", "), h.served && `Served: ${h.served}`, h.error && "Error: " + h.error].filter(Boolean).join("\n");
     return `<span class="host ${state}" title="${esc(tip)}"><span class="hdot"></span>${esc(h.name)} · ${esc(h.kind)} · ${esc(busy)}</span>`;
   }).join("");
+  // A graphics card shared by an Ollama and a ComfyUI: who holds it (local models or an image job) and who waits.
+  const seen = new Set();
+  const cards = mock ? "" : (S.compute || []).filter((h) => h.gpu_lease && !seen.has(h.gpu_group) && seen.add(h.gpu_group)).map((h) => {
+    const l = h.gpu_lease, state = l.mode || l.switching ? "up" : "unk";
+    const tip = `Ollama and ComfyUI share this graphics card, so they take turns.\nHolding it: ${l.holders.join(", ") || "nobody"}` +
+      `\nWaiting: ${l.image_waiting} image job(s), ${l.llm_waiting} model request(s)`;
+    return `<span class="host ${state}" title="${esc(tip)}"><span class="hdot"></span>GPU ${esc(l.group)} · ${esc(l.text)}</span>`;
+  }).join("");
   const el = $("#computeStrip");
-  const html = chips ? `<span class="section-h">Compute</span>${chips}` : "";
+  const html = chips ? `<span class="section-h">Compute</span>${chips}${cards}` : "";
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.hidden = !chips; }
 }
 function renderStats() {

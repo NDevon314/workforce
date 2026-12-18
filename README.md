@@ -153,7 +153,8 @@ The business menu at the top left (next to the Workforce logo) switches between 
   folder (`workspaces/<name>`). You can give it a first directive right away.
 - Every business keeps running while you look at another. The menu shows each one's working, stuck and
   question counts, and a red dot on the menu button means another business needs your attention.
-- All businesses share your GPU machines (one queue, so two busy businesses don't overload a graphics card), the
+- All businesses share your GPU machines (one queue, so two busy businesses don't overload a graphics card, and image
+  jobs and local models take turns on a shared card), the
   Claude daily budget (when it's reached, every business switches to Local), installed agents and settings. Each has its
   own brain mode switch.
 - **Rename** and **Archive** are in the same menu. Archiving stops a business's staff and keeps its files and memory;
@@ -323,6 +324,54 @@ How requests are routed:
 
 OpenClaw and Hermes use their own model settings. Point their Ollama provider at the box, `http://192.168.1.50:11434`, so they use its GPU too.
 
+## Ollama and ComfyUI on one graphics card
+
+Ollama and ComfyUI each try to fill the graphics card. On one card (for example a 16 GB RX 9070 XT), an image model
+such as Krea 2 (about 12.5 GB plus its 5 GB text model) and a 12B Ollama model (about 11.5 GB) don't fit together, and
+ComfyUI crashes. Workforce makes them take turns:
+
+1. When an Ollama and a ComfyUI run on the same machine, they share one GPU lease. Local-model work (Ollama requests,
+   OpenClaw and Hermes runs) or image jobs hold it, never both.
+2. Before an image job, Workforce waits for running model requests to finish, holds new ones back, and unloads Ollama's
+   models from the card. Ollama loads them again on the next request.
+3. Before model work resumes, Workforce asks ComfyUI to free its memory. If that fails, the work runs anyway.
+4. An OpenClaw or Hermes run holds the model side for its whole run. Image jobs wait for it, and it waits for a running
+   image job.
+5. Once an image job is waiting, new model requests queue behind it. After 3 images in a row (or 5 minutes of images),
+   waiting model work goes first.
+
+Waiting agents show it on their card, for example "Waiting for the GPU: an image job is running". This doesn't count as
+stuck. The dashboard header shows who holds each shared card.
+
+If ComfyUI is down, or answers with HTTP 500 (it does after a GPU driver crash, until restarted), image jobs fail in
+seconds with "ComfyUI needs a restart" instead of waiting for the timeout. Models aren't unloaded for a job that can't run.
+
+Settings in `config.yaml` (defaults shown):
+
+```yaml
+gpu:
+  share: auto              # off: never take turns
+  max_image_batch: 3       # images in a row before waiting model work goes first
+  image_batch_s: 300       # or this many seconds of images
+  unload_ollama: true      # unload Ollama's models before an image job
+  free_comfyui: true       # ask ComfyUI to free its memory before model work resumes
+```
+
+Hosts are on the same card when they're on the same machine (`localhost`, `127.0.0.1` and `0.0.0.0` all count as this
+computer). For machines with several cards, or two addresses for one machine, set the same `gpu_group` on the hosts that
+share a card:
+
+```yaml
+ollama:
+  hosts:
+    - {name: main, url: http://localhost:11434, gpu_group: rx9070}
+comfyui:
+  hosts:
+    - {name: main, url: http://127.0.0.1:8188, gpu_group: rx9070}
+```
+
+OpenClaw and Hermes take turns on this computer's card (the one under a local Ollama).
+
 ## Installing agents and models from Workforce
 
 Setup → **Agents and models** installs and manages everything without a terminal:
@@ -450,7 +499,7 @@ Nimbalyst is a desktop app for running and steering Claude Code and Codex sessio
   - tokens and Claude Code cost
   - questions waiting for you
   - the local-only toggle and the Claude usage meter
-  - GPU machine status
+  - GPU machine status, and who holds each card that Ollama and ComfyUI share
   - **+ New division**, to hire a top-level leader
 - **Org chart:** a collapsible tree of any depth. Each card shows status, tier and brain, current activity and task, progress, tokens, and time since last activity. Stuck cards pulse red. Fired agents are listed under *Former staff*.
 - **Agent drawer** (click a card): live activity log, assignments, notebook and task history. Actions:

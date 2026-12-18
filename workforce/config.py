@@ -23,6 +23,9 @@ DEFAULTS: dict = {
         "checkpoint": "sd_xl_base_1.0.safetensors",
         "timeout_s": 300,
     },
+    # An Ollama and a ComfyUI on the same graphics card take turns (see compute.py). share: auto | off.
+    # Hosts are on the same card when they're on the same machine, or when they have the same `gpu_group`.
+    "gpu": {"share": "auto", "max_image_batch": 3, "image_batch_s": 300, "unload_ollama": True, "free_comfyui": True},
     # Claude API (paid per token, separate from a Pro/Max subscription). Key comes from this env var.
     "anthropic": {"api_key_env": "ANTHROPIC_API_KEY", "max_concurrent": 4},
     # use_subscription: run Claude Code on your logged-in Claude subscription (`claude login`), not the API key.

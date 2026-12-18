@@ -91,7 +91,8 @@ class OllamaProvider(Provider):
         last: Exception | None = None
         for _ in range(3):
             try:
-                async with pool.use("ollama", self.model, pin=self.pin, on_wait=self._on_wait, exclude=tried) as host:
+                who = getattr(getattr(self.rt, "agent", None), "name", "") or ""
+                async with pool.use("ollama", self.model, pin=self.pin, on_wait=self._on_wait, exclude=tried, who=who) as host:
                     if self.rt:
                         self.rt.agent.activity = f"Thinking on {host.name}"
                     try:
