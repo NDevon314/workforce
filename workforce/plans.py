@@ -75,12 +75,43 @@ def state(org, d) -> str:
     return st
 
 
+def offered(org, a) -> bool:
+    """Show the leader submit_plan? Not when plan approval is off and none of its open directives asked for a plan."""
+    if mode(org) != "off":
+        return True
+    return any(d.to_id == a.id and d.status == "open" and (d.plan_first or state(org, d) in WAITING)
+               for d in org.directives.values())
+
+
 def waiting(org, d) -> bool:
     return d is not None and d.status == "open" and state(org, d) in WAITING
 
 
 def pending(org, d) -> bool:
     return d is not None and d.status == "open" and state(org, d) == "pending"
+
+
+def gate_assign(org, by: str, d, research_only: bool) -> None:
+    """Org.assign's check for work from an agent: no build work goes out for a big directive before the boss's Go.
+    Besides the directive the work is for (gate), work that names no directive, or another one, is refused while one
+    of the assigner's own directives waits on a plan, unless it's for a directive they own or an assignment they hold."""
+    if by in ("human", "system"):
+        return
+    gate(org, d, research_only)
+    if research_only:
+        return
+    mine = [x for x in org.directives.values() if x.to_id == by and waiting(org, x)]
+    if not mine:
+        return
+    ids = ", ".join(x.id for x in mine)
+    if d is None:
+        raise _err(f"Which directive is this for? Your directive(s) {ids} wait on a plan the boss approves, so give "
+                   f"directive_id. Work for them goes out only after the boss's Go; research_only=true can go now.")
+    allowed = {x.id for x in org.directives.values() if x.to_id == by and x.status == "open"}
+    allowed |= {t.directive_id for t in org.tasks.values() if t.open and t.assignee_id == by and t.directive_id}
+    if d.id not in allowed:
+        raise _err(f"Directive {d.id} isn't one of your open directives or assignments, and {ids} still wait on a "
+                   f"plan. Give the directive_id this work is really for; work for {ids} goes out after the boss's Go.")
 
 
 def gate(org, d, research_only: bool) -> None:
@@ -207,28 +238,58 @@ def _changed(org, d) -> None:
 
 
 # ------------------------------------------------------------------ the boss's answer
-_OPT = re.compile(r"^\s*\(?([abc])\s*(?:[).:\-\u2013\u2014]|$)", re.I)
-_B_PREFIX = re.compile(r"^\s*\(?b\s*(?:[).:\-\u2013\u2014]\s*|$)", re.I)
+_OPT = re.compile(r"^\s*(?:option\s+)?\(?([abc])\s*(?:[).:,\-\u2013\u2014]\s*|$)", re.I)
 _CHANGE_PREFIX = re.compile(r"^\s*change(?: it)?\s*(?:[:\-\u2013\u2014]\s*|$)|^\s*change it\s+", re.I)
+# Words that mean "not as it is": any of them makes an answer a change request (unless it leads with Stop).
+CHANGE_WORDS = {"change", "changes", "changed", "instead", "but", "except", "revise", "add", "remove", "swap", "replace",
+                "don't", "dont", "rather", "first", "without", "only", "not", "less", "more", "fewer", "skip"}
+GO_WORDS = {"go", "yes", "yep", "yeah", "ok", "okay", "approve", "approved", "lgtm", "sure", "good", "great", "cool",
+            "fine", "perfect", "proceed", "ahead", "looks", "look", "sounds", "do", "it", "for", "please", "a",
+            "option", "let's", "lets", "thanks", "thank", "you", "alright", "yup", "plan", "the", "this", "that",
+            "all", "right", "nice", "now", "with"}
+STOP_WORDS = {"stop", "cancel", "abort", "drop", "halt", "kill"}
+STOP_LEAD = {"no", "nope", "please", "just", "ok", "okay", "nah"}               # may come before the stop word
+STOP_REST = {"it", "this", "that", "please", "now", "all", "the", "plan", "directive", "thanks", "everything", "for",
+             "whole", "thing", "work", "project"}                              # may come after it
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z]+(?:['\u2019][a-z]+)?", (text or "").lower().replace("\u2019", "'"))
+
+
+def _leads_with_stop(words: list[str]) -> bool:
+    i = 0
+    while i < len(words) and words[i] in STOP_LEAD:
+        i += 1
+    return i < len(words) and words[i] in STOP_WORDS and all(w in STOP_REST for w in words[i + 1:])
 
 
 def verdict(answer: str) -> tuple[str, str]:
-    """(go | change | stop, note). A plain A / go / yes approves and C / stop stops; anything else is a change request,
-    with the boss's words as the note."""
+    """(go | change | stop, note).
+    - B (or "Change it:") first, or any change word ("but", "instead", "add", ...), is a change request.
+    - C, or a stop word leading the answer ("No, stop", "Cancel that"), stops.
+    - A, "Option A", or only approving words ("Yes, go ahead", "Looks good", "lgtm") is Go.
+    - Anything else is a change request too, with the boss's words as the note."""
     a = (answer or "").strip()
     m = _OPT.match(a)
-    if m and m.group(1).lower() == "a":
-        return "go", ""
-    if m and m.group(1).lower() == "c":
+    letter = m.group(1).lower() if m else ""
+    rest = a[m.end():].strip() if m else a
+    if letter == "c":
         return "stop", ""
-    if not m:
-        if re.fullmatch(r"(?i)(a\)? ?go|go|go ahead|yes|yep|ok|okay|approve|approved|sure|lgtm|do it)[.!]*", a):
-            return "go", ""
-        if re.fullmatch(r"(?i)(stop|stop it|cancel|cancel it|drop it|abort)[.!]*", a):
-            return "stop", ""
-    note = _CHANGE_PREFIX.sub("", _B_PREFIX.sub("", a, count=1), count=1).strip()
-    if note.lower() in ("<your note>", "your note"):
+    words = _words(rest)
+    note = _CHANGE_PREFIX.sub("", rest, count=1).strip()
+    if note.lower().strip("<>") in ("your note",):
         note = ""
+    if letter == "b":
+        return "change", note[:1000]
+    if not letter and _leads_with_stop(words):
+        return "stop", ""
+    if any(w in CHANGE_WORDS for w in words):
+        return "change", note[:1000]
+    if letter == "a" or (words and all(w in GO_WORDS for w in words) and any(w not in ("a", "it", "the", "this", "that",
+                                                                                         "for", "please", "plan", "with",
+                                                                                         "you", "all", "now") for w in words)):
+        return "go", ""
     return "change", note[:1000]
 
 

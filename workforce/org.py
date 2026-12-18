@@ -560,8 +560,7 @@ class Org:
         parent = self.tasks.get(parent_task_id or "")
         research_only = bool(research_only or (parent and parent.research_only))
         for_d = self.directives.get(directive_id or "")
-        if by not in ("human", "system"):   # a big directive's plan waits for the boss's Go first (plans.py)
-            plans.gate(self, for_d, research_only)
+        plans.gate_assign(self, by, for_d, research_only)   # a big directive's plan waits for the boss's Go first
         if research_only and plans.waiting(self, for_d) and not instructions.startswith("Research only"):
             instructions = ("Research only: read, search and report back what you find. Build, buy, send or publish "
                             "nothing yet; the plan for this work is still waiting for the boss.\n\n" + instructions)

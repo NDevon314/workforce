@@ -322,14 +322,15 @@ approve it before any work goes out. A team never spends a day on the wrong appr
   - **A · Go**: the work goes out. The plan stays on the directive and shows in its
     [task tree](#directive-task-tree), and the leader's briefing keeps it as "Approved plan".
   - **B · Change it…**: puts "B) Change it:" in the answer box. Type what to change and press **Answer**. The leader
-    gets your note, revises the plan and sends it again. Anything you type that isn't a plain Go or Stop counts as a
-    change note too.
+    gets your note, revises the plan and sends it again. Anything you type that isn't clearly Go ("Yes, go ahead",
+    "Looks good") or Stop ("No, stop", "Cancel that") counts as a change note too, and so does "yes, but …".
   - **C · Stop**: closes the directive as stopped and cancels anything already given out for it. If it was a brief
     from the Chief of Staff, your original directive closes too, unless other briefs from it are still going.
 - **While you decide**, the leader can't hand out work for that directive: `assign_task` is refused with a message
   saying to wait for your Go. Read-only research is the exception. A leader can give out up to 2 tasks marked
   `research_only` at a time, to inform the plan. Those tasks are told to read, search and report back, and to build,
-  buy, send or publish nothing. You can still give tasks out yourself.
+  buy, send or publish nothing. Until then the leader's other work must say which directive it's for, so build work
+  can't slip out unlabelled. You can still give tasks out yourself.
 - **Not a stall**: a directive waiting on your answer counts as moving, so the leader isn't woken to "report or
   assign" while you think. If the plan question is withdrawn or lost, the directive needs a plan again, and the
   wake-up asks for one.

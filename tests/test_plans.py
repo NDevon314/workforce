@@ -273,3 +273,89 @@ def test_no_stall_nags_while_the_plan_waits(tmp_path):
     org.check_idle_directives(t0 + 6000)
     org.check_idle_directives(t0 + 6400)
     assert any("submit_plan" in e["text"] for e in ceo.inbox)
+
+
+@pytest.mark.parametrize("answer,kind", [
+    *[(a, "go") for a in ("yes please go", "Yes, go ahead", "go for it", "ok go", "yes go", "Approved, go ahead",
+                          "approve it", "Looks good", "lgtm", "Option A", "cool, go", "A", "a)", "Approve", "A) Go")],
+    *[(a, "stop") for a in ("No, stop", "stop please", "Cancel that", "abort", "drop it", "C", "C) Stop", "Option C")],
+    *[(a, "change") for a in ("B) Change it: use Shopify", "B", "yes but change X", "go, but add a FAQ",
+                              "Looks good, but remove step 3", "A) but swap steps 2 and 3", "do the copy first",
+                              "replace the engineer with a contractor", "use Etsy instead", "rather keep it local",
+                              "don't use Claude", "everything except the email", "revise the cost", "no",
+                              "Make it cheaper", "Can we do two?", "drop the checkout step", "cancel the email step",
+                              "yes stop")],
+])
+def test_answer_parser(answer, kind):
+    assert plans.verdict(answer)[0] == kind, answer
+
+
+def test_change_notes_keep_the_boss_words():
+    assert plans.verdict("B) Change it: use Shopify") == ("change", "use Shopify")
+    assert plans.verdict("B: fewer steps") == ("change", "fewer steps")
+    assert plans.verdict("change it: one page only") == ("change", "one page only")
+    assert plans.verdict("yes but change X") == ("change", "yes but change X")
+    assert plans.verdict("B) Change it: <your note>") == ("change", "")
+
+
+def test_work_without_the_right_directive_is_refused_while_a_plan_waits(tmp_path):
+    async def go():
+        org, ceo, cos, worker = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        other = org.directive("Fix the typo on the about page.", to_id=ceo.id)
+        # Two open directives: the task names none, so it can't be told apart from the big one's work.
+        with pytest.raises(ToolError, match=f"give directive_id.*{d.id}|{d.id}.*directive_id"):
+            await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Build", "instructions": "x"})
+        assert not org.tasks
+        # Research with no directive is still fine; so is work for the small directive the CEO owns.
+        await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Look around", "instructions": "x",
+                                              "research_only": True})
+        await _call(org, ceo, "assign_task", _assign(worker, other))
+        # A directive that isn't the CEO's own (or behind an assignment it holds) can't carry the work either.
+        sales = org.hire(kind="leader", tier=None, title="Head of Sales", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[sales.id].pause()
+        foreign = org.directive("Sales push for December.", to_id=sales.id)
+        with pytest.raises(ToolError, match=f"{foreign.id} isn't one of your"):
+            await _call(org, ceo, "assign_task", _assign(worker, foreign))
+        # A closed directive of its own doesn't open a side door.
+        org._close_directive(other)
+        with pytest.raises(ToolError, match=f"{other.id} isn't one of your"):
+            await _call(org, ceo, "assign_task", _assign(worker, other))
+        # The Sales lead holds an assignment for the foreign directive: its own work for it is fine,
+        # since nothing of its own waits on a plan.
+        t = org.assign(by="human", assignee_id=sales.id, title="Sales", instructions="x", directive_id=foreign.id)
+        rep = org.hire(kind="worker", tier="junior", title="Rep", specialty="", parent_id=sales.id, by="human")
+        org.runtimes[rep.id].pause()
+        assert org.assign(by=sales.id, assignee_id=rep.id, title="Calls", instructions="x", parent_task_id=t.id)
+        # Once the boss says Go, work without a directive goes out again.
+        await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS})
+        org.answer(d.plan["qid"], by="human", answer="Yes, go ahead")
+        assert d.plan_state == "approved"
+        await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Build", "instructions": "x",
+                                              "directive_id": d.id})
+        await _call(org, ceo, "assign_task", {"agent_id": worker.id, "title": "Odd job", "instructions": "x"})
+        await org.stop()
+    run(go())
+
+
+def test_submit_plan_is_offered_only_when_a_plan_can_be_needed(tmp_path):
+    async def go():
+        org, ceo, _, _ = await _org(tmp_path, plan_approval="off")
+        specs = {}
+
+        class Spy:
+            async def chat(self, system, messages, tools):
+                specs["names"] = [t["name"] for t in tools]
+                from workforce.providers.base import Reply
+                return Reply()
+        rt = org.runtimes[ceo.id]
+        rt.provider_for = lambda tier: Spy()
+        await rt.llm("sys", [{"role": "user", "content": "hi"}])
+        assert "submit_plan" not in specs["names"] and "assign_task" in specs["names"]
+        org.directive("Small, but plan it first.", to_id=ceo.id, plan=True)
+        await rt.llm("sys", [{"role": "user", "content": "hi"}])
+        assert "submit_plan" in specs["names"], "a ticked Plan first brings it back"
+        org.cfg["limits"]["plan_approval"] = "big"
+        assert plans.offered(org, ceo)
+        await org.stop()
+    run(go())

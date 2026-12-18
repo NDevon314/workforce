@@ -97,10 +97,17 @@ what you see.
 - **The gate.** `Org.assign` refuses work from an agent for a directive in `needed`, `pending` or `changes`, with a
   message naming what to do. The only exception is `research_only: true`, for read-only research (at most 2 open at
   a time per directive; sub-tasks of a research task are research too). Those tasks get a "Research only: build, buy,
-  send or publish nothing" preamble. Work you assign yourself, and directives that don't need a plan, are never
-  gated. A plan question that's withdrawn or expired puts the directive back to `needed`.
-- **Your answer.** A plain A, "go", "yes" or "ok" approves. C, "stop" or "cancel" stops. Anything else is a change
-  request, with your words (minus a leading "B) Change it:") as the note.
+  send or publish nothing" preamble. While any of a leader's own directives waits on a plan, its other work must name
+  a directive it owns or one behind an assignment it holds: a task with no directive, or for someone else's, is
+  refused and the leader is asked for `directive_id`. Work you assign yourself, and leaders with nothing waiting on a
+  plan, are never gated. A plan question that's withdrawn or expired puts the directive back to `needed`.
+- **Prompt size.** `submit_plan` is offered to a leader only while plan approval is on, or one of its open directives
+  asked for a plan ("Plan first"), so a business with it off doesn't spend context on it.
+- **Your answer.** A, "Option A", or only approving words ("Yes, go ahead", "go for it", "Looks good", "lgtm")
+  approve. C, or a stop word leading the answer ("No, stop", "Cancel that", "drop it"), stops. B, any change word
+  (change, instead, but, except, revise, add, remove, swap, replace, don't, rather, first, ...), and anything else is a
+  change request, with your words (minus a leading "B) Change it:") as the note. So "yes but swap steps 2 and 3" is a
+  change, and "drop the checkout step" is a change, not a stop.
   - **Go** sets `approved` and sends the leader the steps to follow.
   - **Change** sets `changes` with your note; the leader revises and calls `submit_plan` again.
   - **Stop** sets `stopped`, cancels any open (research) tasks for the directive and closes it. Your original

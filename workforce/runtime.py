@@ -220,7 +220,9 @@ class BaseRuntime:
     async def llm(self, system: str, messages: list[dict]):
         last_err = None
         tier = self._pinned_tier or self.effective_tier()
-        specs = [t.spec() for t in self.tools.values()]
+        from .plans import offered
+        specs = [t.spec() for t in self.tools.values()   # submit_plan only when a plan can be needed (small prompts)
+                 if t.name != "submit_plan" or offered(self.org, self.agent)]
         for attempt in range(3):
             try:
                 reply = await self.provider_for(tier).chat(system, messages, specs)
