@@ -373,6 +373,8 @@ a.btn { text-decoration: none; color: var(--text); }
 
 /* playbook add form */
 .pbform { display: grid; grid-template-columns: auto 200px 1fr auto; gap: 8px; align-items: center; max-width: 900px; margin-bottom: 16px; }
+.pbmem { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 900px; margin: -6px 0 16px; }
+.pbmem .muted { font-size: 12px; }
 
 .toprow { display: flex; gap: 36px; align-items: flex-start; }
 .orgfit { width: max-content; }

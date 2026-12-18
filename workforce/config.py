@@ -113,6 +113,11 @@ DEFAULTS: dict = {
         "briefing_max_items": 25,         # leaders' briefings list at most this many tasks, questions and events in full
         "runaway_steps": 40,              # model calls on a task without reporting progress: flagged as a runaway
         "runaway_token_factor": 5,        # a task using this many times the median task's tokens: flagged as a runaway
+        # Memory clean-up (memory.py): merge duplicate lessons and shorten long notebooks on a free local model.
+        "consolidate_idle_s": 600,        # ...once the GPU has had no model or image work for this long (0 = off)
+        "consolidate_every_s": 14400,     # ...at most this often per business (4 hours)
+        "consolidate_notebook_pct": 70,   # ...shortening leader notebooks over this % of notebook_max_chars
+        "consolidate_model": "",          # ...on this Ollama model ("" = the local tier's model)
     },
     # require_approval: tool names or categories (shell, delete, web_post, hire, fire, spend) that wait for the boss's yes.
     "tools": {"allow_shell": True, "shell_timeout_s": 180, "require_approval": []},
