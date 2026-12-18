@@ -110,6 +110,22 @@ Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their outp
 - the same tool call `repeat_call_limit` times in a row
 - persistent provider errors
 - hitting its step cap
+- a leader stalling on an open directive (below)
+
+A leader is also caught when it *stalls*: it holds an open directive, nothing is moving for it (no open tasks in its
+team, no briefs out with other leaders, no question waiting for an answer, nobody below it busy), and it ends its turn
+without reporting or assigning the next tasks. An empty reply (a local model ending its turn with nothing) counts too.
+Workforce wakes it again with a note: report to its boss or the Chief of Staff, or assign the next tasks. After
+`limits.stall_retries` (default 2) wake-ups it's flagged stuck. A leader on a local model also gets a suggestion to move
+it to a stronger tier; nothing is upgraded automatically.
+
+A whole-company check covers what slips past that: if a directive is open but there are no open tasks, no open
+questions and nobody busy for `limits.directive_idle_after_s` (default 300; 0 = off), the leader holding the oldest
+such directive is woken once. If nothing moves after another interval, one alert goes to your feed. Directives older
+than `limits.directive_stale_after_s` (3 days) are left alone.
+
+When the Chief of Staff sends the boss's directive straight to someone below the CEO, the CEO is told too, so it
+doesn't keep waiting for an approval that was already given.
 
 The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. With `auto_replace_stuck: true` the system replaces stuck agents itself.
 

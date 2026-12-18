@@ -276,6 +276,8 @@ class LeaderRuntime(BaseRuntime):
         super().__init__(org, agent)
         self._end_turn: str | None = None
         self.current_events: list[dict] = []
+        self.turn_tools: list[str] = []
+        self.empty_end = False
 
     def end_turn(self, summary: str) -> None:
         self._end_turn = summary
@@ -309,15 +311,20 @@ class LeaderRuntime(BaseRuntime):
         a = self.agent
         a.turns += 1
         self._end_turn = None
+        self.turn_tools = []
+        self.empty_end = False
         self.recent_sigs.clear()
         self.current_events = events
         kinds = ", ".join(sorted({e.get("kind", "event") for e in events}))
         self.org.log(a, "system", f"Turn {a.turns} started with {len(events)} event(s): {kinds}")
         self._pinned_tier = self.effective_tier()
         try:
-            return await self._turn(a, events, kinds)
+            ok = await self._turn(a, events, kinds)
         finally:
             self._pinned_tier = None
+        if ok and not self.stopped:
+            self.org.after_turn(a, self.turn_tools, self.empty_end)
+        return ok
 
     async def _turn(self, a, events, kinds) -> bool:
         if a.role_tag == "comms":
@@ -341,8 +348,10 @@ class LeaderRuntime(BaseRuntime):
             if reply.text:
                 self.org.log(a, "thought", reply.text)
             if not reply.tool_calls:
+                self.empty_end = not reply.text   # a soft failure: counts toward the stall retries
                 self._end_turn = reply.text or "(ended turn without summary)"
                 break
+            self.turn_tools += [c.name for c in reply.tool_calls]
             results = [await self.exec_tool(c) for c in reply.tool_calls]
             messages.append({"role": "tool", "results": results})
             if self._end_turn is not None:

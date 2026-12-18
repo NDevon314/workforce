@@ -72,6 +72,7 @@ class Agent:
     tasks_done: int = 0
     tasks_failed: int = 0
     times_stuck: int = 0
+    stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
     token_budget: int | None = None      # leaders: cap on tokens used by their whole subtree
     budget_alerted: bool = False
     tokens_in: int = 0

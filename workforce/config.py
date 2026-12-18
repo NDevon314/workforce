@@ -86,6 +86,9 @@ DEFAULTS: dict = {
         "tool_output_chars": 12000,
         "question_timeout_s": 900,
         "auto_replace_stuck": False,
+        "stall_retries": 2,               # wake a leader this many times when it leaves a directive with nothing moving
+        "directive_idle_after_s": 300,    # whole company idle with a directive open this long: wake its owner (0 = off)
+        "directive_stale_after_s": 259200,  # ...but leave directives older than this (3 days) alone
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
         "claude_plan_local_pct": 0,       # 0 = off; switch to local when the Claude plan's 5-hour use reaches this %
         "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback

@@ -67,7 +67,8 @@ def test_businesses_are_separate(tmp_path, monkeypatch):
         with c.websocket_connect("/ws?company=bike-shop") as ws:
             msg = ws.receive_json()
             assert msg["type"] == "snapshot" and msg["data"]["company"]["name"] == "Bike Shop"
-            assert {a["id"] for a in msg["data"]["agents"]} == set(o2.agents)
+            ids = {a["id"] for a in msg["data"]["agents"]}   # the demo CEO may hire more right after the snapshot
+            assert ids and ids <= set(o2.agents) and ids.isdisjoint(o1.agents)
         # The CEO's prompt names its business.
         from workforce.prompts import leader_system
         ceo = next(a for a in o2.agents.values() if a.title == "CEO")

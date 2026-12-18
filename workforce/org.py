@@ -12,7 +12,7 @@ from pathlib import Path
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
-from .models import (ACTIVE_STATES, ERROR, FIRED, IDLE, PAUSED, Agent, Directive, FeedItem, LogEntry,
+from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, Agent, Directive, FeedItem, LogEntry,
                      Question, Task, new_id)
 
 NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jade", "Kai", "Lena", "Milo", "Nia",
@@ -971,12 +971,20 @@ class Org:
             prefix = "" if target.parent_id is None else "DIRECT ORDER from the boss (bypassing your chain of command). Report back with report_to_boss. "
             msg = f"{prefix}Directive {d.id} from the boss:\n{text}"
         self.notify(target.id, {"kind": "directive", "ref": d.id, "text": msg})
-        if target.parent_id and by == "human":
+        via_comms = by in self.agents and self.agents[by].role_tag == "comms"
+        if target.parent_id and (by == "human" or via_comms):
             top = target
             while top.parent_id:
                 top = self.agents[top.parent_id]
             if top.alive and top.id != target.id:
-                self.notify(top.id, {"kind": "fyi", "text": f"FYI: the boss gave {target.name} ({target.title}) a direct order: {text[:400]}"}, wake=False)
+                if via_comms:
+                    # The boss's word (often a go-ahead) skipped the CEO: say so, so it doesn't keep waiting for it.
+                    self.notify(top.id, {"kind": "fyi", "ref": d.id, "text":
+                        f"FYI: {self.name_of(by)} passed the boss's directive straight to {target.name} ({target.title}) "
+                        f"in your organization as brief {d.id}. The boss has decided this; don't wait for approval on it. "
+                        f"{target.name} reports on it to {self.name_of(by)}.\n{text[:600]}"})
+                else:
+                    self.notify(top.id, {"kind": "fyi", "text": f"FYI: the boss gave {target.name} ({target.title}) a direct order: {text[:400]}"}, wake=False)
         return d
 
     def forward_directive(self, by: str, brief: str, origin_id: str | None = None, to_id: str | None = None) -> Directive:
@@ -1234,6 +1242,114 @@ class Org:
                 limit = default if self.cfg.get("mock_mode") else float(tc.get("stuck_after_s", default))
                 if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
+            self.check_idle_directives(now)
+
+    # ------------------------------------------------------------------ stalls: open directives nobody is moving
+    def directive_moving(self, d: Directive) -> bool:
+        """Is anything still happening for this directive? Open tasks in the owner's team, briefs out with other
+        leaders, a question waiting for an answer, or someone in the team busy."""
+        owner = d.to_id
+        below = {x.id for x in self.subtree(owner)}
+        team = below | {owner}
+        if any(t.open and (t.directive_id == d.id or t.assigned_by in team or t.assignee_id in below)
+               for t in self.tasks.values()):
+            return True
+        if any(b.status == "open" and b.origin_id == d.id for b in self.directives.values()):
+            return True
+        if any(q.status == "open" and q.from_id in team for q in self.questions.values()):
+            return True
+        return any(self.agents[x].status in (*ACTIVE_STATES, BLOCKED) or self.agents[x].inbox for x in below)
+
+    def _stale(self, d: Directive, now: float | None = None) -> bool:
+        too_old = float(self.cfg["limits"].get("directive_stale_after_s", 3 * 86400) or 0)
+        return bool(too_old) and (now or time.time()) - d.ts > too_old   # long-forgotten directives aren't chased
+
+    def stalled_directives(self, a: Agent) -> list[Directive]:
+        return [d for d in self.directives.values() if d.to_id == a.id and d.status == "open"
+                and not self._stale(d) and not self.directive_moving(d)]
+
+    def _report_target(self, a: Agent, d: Directive) -> str:
+        comms = self.comms_agent()
+        if d.origin_id and comms and comms.id != a.id:
+            return f"{comms.name} ({comms.title}) with report_to_boss"
+        return "the boss with report_to_boss"
+
+    def stall_note(self, a: Agent, d: Directive) -> str:
+        return (f"SYSTEM CHECK: your team's tasks are all done and your directive {d.id} is still open: review the "
+                f"results and report to {self._report_target(a, d)} (close_directive=true if it's delivered), or "
+                f"assign the next tasks. Don't end your turn without one of those.\nDirective {d.id}: {d.text[:600]}")
+
+    def after_turn(self, a: Agent, tools_used: list[str], empty: bool) -> None:
+        """A leader's turn ended. If it left an open directive with nothing moving and didn't report, wake it again
+        (up to limits.stall_retries times), then escalate as stuck. An empty reply (a local model ending its turn
+        with nothing) counts toward the same cap."""
+        if not a.alive:
+            return
+        stalled = [] if "report_to_boss" in tools_used or "ask_boss" in tools_used else self.stalled_directives(a)
+        if not stalled and not empty:
+            a.stalls = 0
+            if a.stuck and a.stuck_reason.startswith("Stalled"):
+                self.unflag_stuck(a)
+            return
+        a.stalls += 1
+        self._dirty = True
+        retries = int(self.cfg["limits"].get("stall_retries", 2))
+        if not stalled:
+            return   # an empty reply while work is still moving: counted, nothing to nudge
+        d = stalled[0]
+        if a.stalls <= retries:
+            self.log(a, "system", f"Turn ended with directive {d.id} open and nothing moving: waking it again "
+                                  f"({a.stalls}/{retries}).")
+            self.notify(a.id, {"kind": "nudge", "ref": d.id, "text": self.stall_note(a, d)})
+            return
+        self._escalate_stall(a, d)
+
+    def _escalate_stall(self, a: Agent, d: Directive) -> None:
+        tier = a.effective_tier or a.tier
+        local = self.cfg["tiers"].get(tier, {}).get("real_provider", self.cfg["tiers"].get(tier, {}).get("provider")) == "ollama"
+        why = (f"Stalled on directive {d.id}: its team has nothing open, but it ended {a.stalls} turns in a row "
+               f"without reporting or assigning the next tasks")
+        if local:
+            why += (f". It runs on a local model ({tier}: {self.cfg['tiers'][tier].get('model', '?')}); a stronger "
+                    f"tier (set_tier to manager, or fire with replace on a Claude tier) may fix this")
+        self.flag_stuck(a, why)
+
+    def check_idle_directives(self, now: float | None = None) -> None:
+        """Org-wide: open directives, but no open tasks, no open questions and nobody busy for
+        limits.directive_idle_after_s. Wake the owner of the oldest such directive once, then post one alert."""
+        after = float(self.cfg["limits"].get("directive_idle_after_s", 300) or 0)
+        if not after:
+            return
+        now = now or time.time()
+        live = [d for d in self.directives.values() if d.status == "open" and d.to_id in self.agents
+                and self.agents[d.to_id].alive and self.agents[d.to_id].status != PAUSED and not self._stale(d, now)]
+        busy = (any(t.open for t in self.tasks.values()) or any(q.status == "open" for q in self.questions.values())
+                or any(a.alive and (a.status in (*ACTIVE_STATES, BLOCKED) or a.inbox) for a in self.agents.values()))
+        if not live or busy:
+            self._idle_since = None
+            return
+        if getattr(self, "_idle_since", None) is None:
+            self._idle_since = now
+            return
+        if now - self._idle_since < after:
+            return
+        # the oldest open directive with no open briefs below it: the leader that actually holds the work
+        leaves = [d for d in live if not any(b.status == "open" and b.origin_id == d.id for b in self.directives.values())]
+        d = min(leaves or live, key=lambda x: x.ts)
+        handled = self.__dict__.setdefault("_idle_handled", {})
+        stage = handled.get(d.id, 0)
+        self._idle_since = now
+        owner = self.agents[d.to_id]
+        if stage == 0:
+            handled[d.id] = 1
+            self.log(owner, "system", f"Directive {d.id} idle for {int(after)}s with nothing open: waking its owner.")
+            self.notify(owner.id, {"kind": "nudge", "ref": d.id, "text": self.stall_note(owner, d)})
+        elif stage == 1:
+            handled[d.id] = 2
+            self._feed("alert", f"Directive {d.id} has been open with nothing happening for a while: {owner.name} "
+                                f"({owner.title}) was woken to report or assign the next step, but nothing moved. "
+                                f"Message {owner.name}, or close the directive.\n{d.text[:300]}", from_id="system",
+                       directive_id=d.id)
 
     # ------------------------------------------------------------------ persistence
     async def _saver(self) -> None:
