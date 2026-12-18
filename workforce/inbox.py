@@ -494,7 +494,7 @@ def draft_verdict(answer: str) -> tuple[str, str]:
     # Only a plain yes sends. "Yes, but change Friday to Monday" is an edit: it must never go out unchanged.
     if re.fullmatch(r"(?i)(send|send it|yes|yes,? send( it)?|approve|approved|ok|okay|go ahead)[.!]*", a):
         return "send", ""
-    if re.fullmatch(r"(?i)(don'?t send( it)?|do not send( it)?|no|nope|cancel|stop|discard)[.!]*", a):
+    if re.fullmatch(r"(?i)(don['’]?t send( it)?|do not send( it)?|no|nope|cancel|stop|discard)[.!]*", a):
         return "stop", ""
     return "edit", a
 

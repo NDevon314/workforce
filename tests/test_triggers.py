@@ -554,7 +554,7 @@ def test_only_a_plain_yes_sends_a_draft():
     for a in ("Yes but change Friday to Monday", "ok, drop the last line", "Send it but say Monday",
               "Approve after fixing typo"):
         assert draft_verdict(a) == ("edit", a), a
-    for a in ("no", "Don't send", "C"):
+    for a in ("no", "Don't send", "Don’t send", "C"):
         assert draft_verdict(a)[0] == "stop", a
 
 
