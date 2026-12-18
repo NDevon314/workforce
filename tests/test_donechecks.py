@@ -327,3 +327,17 @@ def test_complete_task_cancels_subtasks_only_once_the_task_closes(tmp_path):
         assert t.status == "done" and sub.status == "cancelled" and "subtasks were still open" in out
         await org.stop()
     run(go())
+
+
+def test_a_long_queued_task_tells_the_worker_to_check_it_isnt_already_done(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Draw 7 pages", instructions="seeds 1006-1012")
+        assert "already exists" not in prompts.worker_task_message(org, w, t)     # fresh: no note
+        t.created_ts -= 2 * 3600                                                  # it waited 2 hours in the queue
+        assert "Check the workspace first" in prompts.worker_task_message(org, w, t)
+        assert "Check the workspace first" in prompts.claude_code_prompt(org, w, t, [])
+        org.cfg["limits"]["stale_task_s"] = 0                                     # 0 turns it off
+        assert "Check the workspace first" not in prompts.worker_task_message(org, w, t)
+        await org.stop()
+    run(go())

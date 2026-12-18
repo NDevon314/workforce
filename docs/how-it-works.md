@@ -458,3 +458,10 @@ build real things, spend nothing, and ask you only if something truly can't move
 every 2 hours, and only while the Claude plan has room. When the business has open [goals](features.md#goals), the
 note names the most urgent one (overdue first, then the soonest due). Settings: `limits.self_direct_after_s` (0 turns it off) and
 `limits.self_direct_every_s`.
+
+### Tasks that waited a long time
+
+A task can sit in a worker's queue for hours while the plan moves on. For example, an artist's queued "make 7 more
+pages" can become pointless once a bigger batch already drew those pages. When a task starts more than an hour after it was
+given, the worker is told so and asked to check the workspace first: if what the task asks for already exists, it
+doesn't redo it and finishes by saying where the work is. Setting: `limits.stale_task_s` (3600; 0 turns it off).
