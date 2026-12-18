@@ -351,3 +351,34 @@ def test_a_long_queued_task_tells_the_worker_to_check_it_isnt_already_done(tmp_p
         assert "Check the workspace first" not in prompts.worker_task_message(org, w, t3)
         await org.stop()
     run(go())
+
+
+def test_tasks_from_older_saved_state_dont_get_the_stale_note(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        started = org.assign(by=ceo.id, assignee_id=w.id, title="Half done", instructions="x")
+        org.start_task(started, w)
+        waiting = org.assign(by=ceo.id, assignee_id=w.id, title="Never started", instructions="y")
+        for t in (started, waiting):
+            t.created_ts -= 2 * 3600
+        org.save_state()
+        await org.stop()
+        path = org.meta / "state.json"            # as saved by a version without the new fields
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for d in data["tasks"]:
+            d.pop("first_started_ts", None)
+            d.pop("stale_check", None)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        org2 = Org(make_cfg(tmp_path))
+        await org2.start(load=True)
+        for a in org2.agents.values():
+            org2.pause(a.id)
+        a2 = org2.agents[w.id]
+        s, q = org2.tasks[started.id], org2.tasks[waiting.id]
+        assert s.first_started_ts and not q.first_started_ts
+        org2.start_task(s, a2)                    # the restart re-runs it: no "check it isn't done" next to its own files
+        assert "Check the workspace first" not in prompts.worker_task_message(org2, a2, s)
+        org2.start_task(q, a2)                    # a task that really waited 2 hours still gets it
+        assert "Check the workspace first" in prompts.worker_task_message(org2, a2, q)
+        await org2.stop()
+    run(go())

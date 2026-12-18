@@ -213,7 +213,7 @@ def _search(pattern: str, text: str) -> str | None:
     except subprocess.TimeoutExpired:
         raise TimeoutError("regex too slow")
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or "regex failed")
+        raise RuntimeError((r.stderr.decode("utf-8", "replace").strip().splitlines() or ["regex failed"])[-1])
     return json.loads(r.stdout.decode("utf-8") or "null")
 
 

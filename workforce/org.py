@@ -2361,6 +2361,9 @@ class Org:
             self.agents[a.id] = a
         for d in data.get("tasks", []):
             t = Task(**d)
+            if "first_started_ts" not in d and (t.status != "queued" or t.bounces or t.handoff_notes or t.result
+                                                or t.restarts or t.recovery):
+                t.first_started_ts = t.updated_ts or t.created_ts   # saved before this field: it had started already
             self.tasks[t.id] = t
         for d in data.get("questions", []):
             q = Question(**d)
