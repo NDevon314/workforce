@@ -127,6 +127,7 @@ class Org:
         self.tasks: dict[str, Task] = {}
         self.questions: dict[str, Question] = {}
         self.directives: dict[str, Directive] = {}
+        self.routines: dict = {}             # recurring tasks (routines.py)
         self.feed: deque[FeedItem] = deque(maxlen=1000)
         self._dirty = False
         self._bg: list[asyncio.Task] = []
@@ -175,6 +176,8 @@ class Org:
         self._bg = [loop.create_task(self._watchdog()), loop.create_task(self._saver())]
         if not self.cfg.get("mock_mode") and self.owns_compute:
             self._bg.append(loop.create_task(self.compute.run_forever()))
+        from .routines import run_forever as run_routines
+        self._bg.append(loop.create_task(run_routines(self)))
         self.started = True
 
     async def stop(self) -> None:
@@ -1801,6 +1804,7 @@ class Org:
             "directives": [d.to_dict() for d in self.directives.values()],
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
+            "routines": [r.to_dict() for r in self.routines.values()],
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
@@ -1831,6 +1835,8 @@ class Org:
         for d in data.get("feed", []):
             self.feed.append(FeedItem(**d))
         self.lessons = data.get("lessons", [])
+        from .routines import load as load_routines
+        self.routines = load_routines(data.get("routines"))
         st = data.get("settings") or {}
         if st:
             saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")
@@ -1906,5 +1912,6 @@ class Org:
             "settings": self.settings(),
             "compute": self.compute.status(),
             "lessons": self.lessons[-300:],
+            "routines": [r.to_dict() for r in self.routines.values()],
             "config": self.config_view(),
         }

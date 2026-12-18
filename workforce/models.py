@@ -186,3 +186,25 @@ class FeedItem:
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
+
+
+@dataclass
+class Routine:
+    """A recurring task: on its schedule, the assignee gets a fresh task with this brief (see routines.py)."""
+    id: str
+    title: str
+    brief: str
+    assignee_id: str
+    schedule: str             # "daily 09:00", "weekdays 09:00", "weekly mon 09:00", "every 4 hours", "every 30 minutes"
+    created_by: str = "human"  # agent id or "human": the task's assigned_by, who gets the report
+    enabled: bool = True
+    last_run_ts: float | None = None
+    last_task_id: str | None = None
+    next_ts: float | None = None
+    created_ts: float = field(default_factory=time.time)
+    runs: int = 0
+    skips: int = 0
+    noted: str = ""           # the skip already reported in the feed, so it's said once
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)

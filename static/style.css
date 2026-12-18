@@ -626,3 +626,17 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
   .gal.big .thumb img { height: 140px; }
   .gal.big .strip .thumb { width: 150px; }
 }
+
+/* Routines (recurring tasks), above the task board */
+.routines { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; margin-bottom: 12px; overflow-x: auto; }
+.routines .rhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.routines h4 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); }
+.routines h4 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.routines table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.routines th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11px; padding: 4px 6px; }
+.routines td { padding: 6px; border-top: 1px solid var(--line); vertical-align: top; }
+.routines td .muted { font-size: 11.5px; }
+.routines td [data-task] { cursor: pointer; text-decoration: underline dotted; }
+.routines tr.off td { opacity: .55; }
+.routines .ra { white-space: nowrap; text-align: right; }
+.routines .ra .cb { display: inline-flex; gap: 4px; align-items: center; margin-right: 6px; }

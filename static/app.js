@@ -1,11 +1,11 @@
 // Workforce dashboard: live org chart, task board, files, directives and HR controls.
-const S = { agents: {}, tasks: {}, questions: {}, directives: {}, feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+const S = { agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
             settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
             metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } };
 const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "all", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
              logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false,
              company: localStorage.getItem("wf.company") || null, companies: [], wsGen: 0 };
-const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
   settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
   metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } });
 
@@ -65,6 +65,7 @@ function loadSnapshot(d) {
   S.questions = Object.fromEntries(d.questions.map((q) => [q.id, q]));
   S.directives = Object.fromEntries(d.directives.map((x) => [x.id, x]));
   S.feed = d.feed; S.logs = d.logs; S.config = d.config;
+  S.routines = d.routines || [];
   if (d.settings) S.settings = d.settings;
   S.compute = d.compute || [];
   if (d.metrics) S.metrics = d.metrics;
@@ -83,6 +84,7 @@ function apply(ev) {
     case "task": S.tasks[d.id] = d; break;
     case "question": S.questions[d.id] = d; break;
     case "directive": S.directives[d.id] = d; break;
+    case "routines": S.routines = d.list || []; break;
     case "feed":
       S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
       if (!UI.seenFeed.has(d.id)) {
@@ -547,8 +549,56 @@ function renderTasks() {
       </div>`).join("")}</div>`;
   }).join("")}</div>`;
   const el = $("#view-tasks");
-  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+  if (!el) return;
+  const all = routinesBlock() + html;
+  if (el.dataset.h !== all) { el.innerHTML = all; el.dataset.h = all; }
 }
+
+// ---------------------------------------------------------------- routines: recurring tasks
+const when = (ts) => {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000), today = new Date().toDateString() === d.toDateString();
+  return (today ? "" : d.toLocaleDateString([], { weekday: "short" }) + " ") + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+};
+function routinesBlock() {
+  const rs = [...(S.routines || [])].sort((a, b) => (a.next_ts || 0) - (b.next_ts || 0));
+  const rows = rs.map((r) => {
+    const last = r.last_task_id && S.tasks[r.last_task_id];
+    return `<tr class="${r.enabled ? "" : "off"}"><td><b>${esc(r.title)}</b><div class="muted" title="${esc(r.brief)}">${esc(r.brief.slice(0, 90))}${r.brief.length > 90 ? "…" : ""}</div></td>
+      <td>${esc(nameOf(r.assignee_id))}<div class="muted">from ${esc(nameOf(r.created_by))}</div></td>
+      <td>${esc(r.schedule)}</td>
+      <td>${r.enabled ? when(r.next_ts) : "off"}</td>
+      <td>${r.last_run_ts ? ago(r.last_run_ts) + " ago" : "never"}${last ? `<div class="muted" data-task="${last.id}">${esc(last.status.replace("_", " "))}</div>` : ""}</td>
+      <td class="ra"><label class="cb" title="On: runs on schedule"><input type="checkbox" data-rt-toggle="${r.id}" ${r.enabled ? "checked" : ""}> on</label>
+        <button class="btn small" data-rt="run" data-id="${r.id}" title="Give the task out now">Run now</button>
+        <button class="btn small danger" data-rt="del" data-id="${r.id}" title="Delete this routine">×</button></td></tr>`;
+  }).join("");
+  return `<div class="routines"><div class="rhead"><h4>Routines <span class="muted">recurring tasks</span></h4>
+    <button class="btn small" data-rt="add">+ Add routine</button></div>
+    ${rs.length ? `<table><thead><tr><th>Task</th><th>Who</th><th>Schedule</th><th>Next</th><th>Last run</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="muted">None yet. A routine gives someone the same task on a schedule: a daily summary, a weekly check. Leaders set them up too.</div>`}</div>`;
+}
+function addRoutine() {
+  const people = Object.values(S.agents).filter((a) => alive(a) && a.role_tag !== "comms").sort((a, b) => a.hired_ts - b.hired_ts);
+  form({ title: "Add a routine", submit: "Add routine", fields: [
+    { type: "info", text: "On the schedule, they get a fresh task with this brief. A run is skipped while the last one is still open." },
+    { name: "title", label: "Task title", placeholder: "e.g. Daily sales summary" },
+    { name: "assignee_id", type: "select", label: "Who does it", options: people.map((a) => ({ value: a.id, label: `${a.name} (${a.title})` })) },
+    { name: "schedule", label: "When (24-hour, this computer's time)", value: "daily 09:00", placeholder: "daily 09:00 · weekdays 08:30 · weekly mon 10:00 · every 4 hours" },
+    { name: "brief", type: "textarea", label: "Brief", placeholder: "What to do each time, and where to put the result." }],
+    onSubmit: (v) => post("/api/routines", v) });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-rt]"); if (!b) return;
+  const id = b.dataset.id;
+  if (b.dataset.rt === "add") addRoutine();
+  else if (b.dataset.rt === "run") post(`/api/routines/${id}/run`).then(() => toast("Routine task given out", "report")).catch(() => {});
+  else if (b.dataset.rt === "del" && confirm("Delete this routine? Tasks it already gave out stay.")) api("DELETE", `/api/routines/${id}`).catch(() => {});
+});
+document.addEventListener("change", (e) => {
+  const c = e.target.closest && e.target.closest("[data-rt-toggle]");
+  if (c) api("PATCH", `/api/routines/${c.dataset.rtToggle}`, { enabled: c.checked }).catch(() => {});
+});
 
 // ---------------------------------------------------------------- render: files
 const isText = (f) => !/\.(png|jpe?g|webp|gif|bmp|ico|pdf|zip|gz|7z|rar|exe|dll|bin|mp3|wav|ogg|mp4|mov|webm|safetensors|ckpt|pt|onnx)$/i.test(f);
