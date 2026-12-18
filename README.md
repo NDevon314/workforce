@@ -427,7 +427,7 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
 
 ## Using Workforce from your phone
 
-Workforce works in your phone's browser (Android or iPhone). On a narrow screen it switches to a phone layout with a bottom bar: **Org, Tasks, Files, Talk** (the directive box and feed) and **More** (Insights, Playbook, brain mode, Setup, sign out).
+Workforce works in your phone's browser (Android or iPhone). On a narrow screen it switches to a phone layout with a bottom bar: **Org, Tasks, Files, Talk** (the directive box and feed) and **More** (Insights, Playbook, Import, brain mode, Setup, sign out). The business switcher stays at the top, so you can change business from the phone too.
 
 Only this PC can open Workforce until you turn on remote access. Other devices then have to sign in with a password.
 
