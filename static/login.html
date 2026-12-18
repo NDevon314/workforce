@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141922">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/workforce.ico">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <title>Workforce · Sign in</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    body { overflow: auto; display: grid; place-items: center; min-height: 100vh; padding: 20px; }
+    .box { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px 22px;
+           display: grid; gap: 14px; }
+    .box h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+    .box img { width: 34px; height: 34px; }
+    .box p { margin: 0; color: var(--muted); line-height: 1.5; }
+    .box input { font-size: 16px; padding: 12px; }
+    .box .btn { font-size: 16px; padding: 12px; min-height: 46px; }
+    .err { color: var(--red); min-height: 18px; }
+  </style>
+</head>
+<body>
+  <form class="box" id="form" autocomplete="on">
+    <h1><img src="/static/icon-192.png" alt="">Workforce</h1>
+    <p id="lead">Sign in to manage your company from this device.</p>
+    <input id="pw" type="password" name="password" autocomplete="current-password" placeholder="Password" required>
+    <button class="btn primary" id="go" type="submit">Sign in</button>
+    <div class="err" id="err" role="alert"></div>
+  </form>
+<script>
+const next = (() => {
+  const n = new URLSearchParams(location.search).get("next") || "/";
+  return n.startsWith("/") && !n.startsWith("//") && !n.includes("\\") ? n : "/";
+})();
+(async () => {
+  try {
+    const s = await fetch("/api/auth/status").then((r) => r.json());
+    if (s.allowed) { location.replace(next); return; }
+    if (!s.has_password) {
+      document.getElementById("lead").textContent =
+        "No password has been set yet. On the PC running Workforce, open Setup → Phone and remote access and choose a password, then come back here.";
+      document.getElementById("pw").disabled = true; document.getElementById("go").disabled = true;
+    }
+  } catch {}
+})();
+document.getElementById("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const err = document.getElementById("err"), go = document.getElementById("go");
+  err.textContent = ""; go.disabled = true;
+  try {
+    const r = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: document.getElementById("pw").value }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { location.replace(next); return; }
+    err.textContent = d.detail || "Couldn't sign in.";
+  } catch { err.textContent = "Can't reach Workforce. Is the PC on and Workforce running?"; }
+  go.disabled = false;
+};
+</script>
+</body>
+</html>

@@ -19,6 +19,8 @@ def main() -> None:
     ap.add_argument("--fresh", action="store_true", help="Ignore saved state and start a new company")
     ap.add_argument("--workspace", help="Override the company workspace folder")
     ap.add_argument("--app", action="store_true", help="Desktop mode: open Workforce in its own window (falls back to your browser)")
+    ap.add_argument("--remote", action="store_true",
+                    help="Allow your phone and other devices to connect (sign-in required; set a password in Setup)")
     ap.add_argument("--host")
     ap.add_argument("--port", type=int)
     args = ap.parse_args()
@@ -38,13 +40,24 @@ def main() -> None:
     found = {k: v for k, v in cfg.get("detected_agents", {}).items() if v}
     if found and not args.mock:
         print("Local agents detected: " + ", ".join(found))
-    host = args.host or cfg["server"]["host"]
+    from .remote import bind_plan
+    plan = bind_plan(cfg, cli_remote=args.remote, cli_host=args.host, cli_port=args.port, app_mode=args.app)
+    host, port = plan["host"], plan["port"]
+    cfg["server"]["remote_access"] = plan["remote"]
+    cfg["server"]["bound_host"] = host
+    if plan["remote"]:
+        from .auth import STORE
+        print("Remote access is on: other devices can connect after signing in."
+              + ("" if STORE.has_password() else " No password is set yet, so nobody can sign in: set one in Setup."))
     if args.app:
-        from .app import run_app
-        run_app(create_app(cfg), host=host, port=args.port)
+        from .app import free_port, run_app
+        port = port or free_port("127.0.0.1")
+        cfg["server"]["bound_port"] = port
+        run_app(create_app(cfg), host=host, port=port)
         return
-    port = args.port or cfg["server"]["port"]
-    print(f"Workforce {'(MOCK MODE) ' if args.mock else ''}dashboard: http://{host}:{port}   workspace: {cfg['workspace_root']}")
+    cfg["server"]["bound_port"] = port
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    print(f"Workforce {'(MOCK MODE) ' if args.mock else ''}dashboard: http://{shown}:{port}   workspace: {cfg['workspace_root']}")
     uvicorn.run(create_app(cfg), host=host, port=port, log_level="warning")
 
 

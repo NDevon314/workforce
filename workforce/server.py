@@ -104,6 +104,10 @@ def create_app(cfg: dict) -> FastAPI:
     app.state.org = org
     from .setup_api import same_site, setup_router; app.include_router(setup_router(lambda: org))  # noqa: E702
     from .files_api import files_router; app.include_router(files_router(lambda: org, same_site))  # noqa: E702
+    # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).
+    from .auth import AuthMiddleware  # noqa: E402
+    from .remote import remote_router; app.include_router(remote_router(lambda: cfg, same_site))  # noqa: E702
+    app.add_middleware(AuthMiddleware)
     app.state.metrics = metrics
 
     def guard(fn):

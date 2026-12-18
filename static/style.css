@@ -371,3 +371,83 @@ a.btn { text-decoration: none; color: var(--text); }
 .stafflink { font-size: 11px; color: var(--purple); }
 .tree > li:only-child { padding-top: 0; }
 .tree > li:only-child > .card::before { display: none; }
+
+/* ---------------------------------------------------------------- phone layout (bottom bar; see mobile.js) */
+#mnav, #mmore { display: none; }
+#mnav .ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 760px) {
+  html, body { font-size: 14px; }
+  input, textarea, select { font-size: 16px; }
+  #app { height: 100vh; height: 100dvh; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
+
+  /* header: name and status on one line, the counters scroll sideways below; other controls live under "More" */
+  header { flex-wrap: wrap; gap: 8px; padding: 8px 10px; padding-top: max(8px, env(safe-area-inset-top)); }
+  header .spacer { display: none; }
+  header .conn { margin-left: auto; }
+  .stats { order: 5; flex: 1 1 100%; min-width: 0; margin: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  header > * { min-width: 0; }
+  .stats::-webkit-scrollbar { display: none; }
+  .stat { flex: none; }
+  #claudeMeter, #brainMode, #newDivision, header a.btn[href="/setup"] { display: none; }
+  body[data-mpane="more"] #claudeMeter, body[data-mpane="more"] #brainMode,
+  body[data-mpane="more"] #newDivision, body[data-mpane="more"] header a.btn[href="/setup"] { display: inline-flex; order: 6; }
+
+  /* one pane at a time */
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  #right, #mmore { min-width: 0; }
+  #right { display: none; border: 0; }
+  body[data-mpane="feed"] #left, body[data-mpane="more"] #left { display: none; }
+  body[data-mpane="feed"] #right { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); }
+  body[data-mpane="more"] #mmore { display: grid; align-content: start; gap: 10px; padding: 16px; overflow: auto; }
+  #mmore .btn { text-align: left; text-decoration: none; color: inherit; justify-content: flex-start; }
+  .tabs { padding: 6px 10px; border-bottom: 0; flex-wrap: wrap; }
+  .tabs .tab { display: none; }
+  .tabs .tools { margin-left: 0; flex-wrap: wrap; padding-bottom: 0; }
+  body:not([data-mpane="org"]) .tabs { display: none; }
+  .view { padding: 10px; }
+  #questions { max-height: none; }
+
+  /* org chart: an indented list of full-width cards */
+  .tree { gap: 14px; align-items: stretch; }
+  .tree, .tree ul, .tree li { display: block; }
+  .tree ul { padding: 8px 0 0 10px; margin-left: 6px; border-left: 1px solid var(--line2); }
+  .tree li, .tree li:only-child, .tree > li { padding: 0; margin-bottom: 8px; }
+  .tree li::before, .tree li::after, .tree ul::before, .tree li:only-child > .card::before { display: none; }
+  .card { width: 100%; }
+  .card .collapse { position: static; transform: none; justify-self: start; margin-top: 2px; min-height: 32px; padding: 4px 12px; }
+
+  /* other views */
+  .board { grid-template-columns: 1fr; }
+  .files { grid-template-columns: 1fr; }
+  .fprev { min-height: 40vh; }
+  .two { grid-template-columns: 1fr; }
+  .tiles.sm { grid-template-columns: 1fr 1fr; }
+  .insights table { display: block; overflow-x: auto; }
+
+  /* drawer and dialogs fill the screen */
+  #drawer { width: 100vw; border-left: 0; bottom: calc(58px + env(safe-area-inset-bottom)); }  /* keep the bottom bar tappable */
+  .dh { padding-top: max(14px, env(safe-area-inset-top)); }
+  .dh .x { min-width: 44px; min-height: 44px; font-size: 24px; }
+  .kv { grid-template-columns: 96px 1fr; }
+  .mbox { width: 100vw; max-height: 100dvh; border-radius: 12px 12px 0 0; align-self: end; }
+
+  /* finger-sized targets */
+  .btn, .btn.small, .seg button { min-height: 40px; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; }
+  .chip { min-height: 36px; padding: 4px 12px; }
+  .fitem { min-height: 44px; }
+  .ib { min-width: 40px; min-height: 40px; font-size: 16px; }
+  .colorby select { min-height: 40px; }
+
+  /* bottom bar */
+  #mnav { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--panel); border-top: 1px solid var(--line);
+          padding-bottom: env(safe-area-inset-bottom); position: relative; z-index: 25; }
+  #mnav button { background: none; border: 0; min-height: 58px; display: grid; justify-items: center; align-content: center; gap: 3px;
+                 color: var(--muted); font-size: 11.5px; position: relative; }
+  #mnav button.on { color: var(--text); }
+  #mnav button.on .ic { stroke: var(--blue); }
+  #mnav .nb { position: absolute; top: 6px; left: calc(50% + 6px); background: var(--red); color: #fff; border-radius: 99px;
+              font-size: 10.5px; font-weight: 700; padding: 0 5px; min-width: 17px; line-height: 17px; }
+  #toasts { left: 10px; right: 10px; bottom: calc(70px + env(safe-area-inset-bottom)); }
+  .toast { max-width: none; }
+}

@@ -9,7 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS: dict = {
-    "server": {"host": "127.0.0.1", "port": 8765},
+    "server": {"host": "127.0.0.1", "port": 8765, "remote_access": False},
     "workspace_root": "./workspaces/company",
     "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384},
     "comfyui": {
@@ -117,6 +117,11 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     from .installer import merge_custom_agents, read_custom_agents
     merge_custom_agents(cfg, read_custom_agents(candidate.parent / "custom_agents.yaml"))
     cfg["mock_mode"] = bool(mock)
+    # Remote access switched on or off from the Setup page overrides config.yaml (saved in ~/.workforce/auth.json).
+    from .auth import STORE
+    saved_remote = STORE.saved_remote()
+    if saved_remote is not None:
+        cfg["server"]["remote_access"] = saved_remote
     if mock:
         # Demo mode: every employee runs on the scripted mock brain; no keys, GPU or network needed.
         for tier in cfg["tiers"].values():

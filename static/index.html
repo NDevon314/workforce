@@ -2,7 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141922">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/workforce.ico">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
   <title>Workforce</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -57,11 +61,29 @@
       <div class="ffilter"><span class="section-h">Feed</span><button class="chip on" data-ff="all">All</button><button class="chip" data-ff="reports">Directives &amp; reports</button><button class="chip" data-ff="hr">HR &amp; alerts</button></div>
       <div id="feed"></div>
     </aside>
+    <!-- phone layout: the "More" panel (shown by the bottom bar below; hidden on wider screens) -->
+    <section id="mmore">
+      <h3 class="section-h">More</h3>
+      <button class="btn" data-mview="insights">Insights</button>
+      <button class="btn" data-mview="playbook">Playbook</button>
+      <a class="btn" href="/setup">Setup</a>
+      <div class="hint">Brain mode, the Claude budget and + New division are in the header above while this panel is open.</div>
+      <button class="btn" id="mSignOut" hidden>Sign out of this device</button>
+    </section>
   </main>
+  <!-- phone layout: bottom navigation bar -->
+  <nav id="mnav" aria-label="Sections">
+    <button data-mview="org"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg>Org</button>
+    <button data-mview="tasks"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Tasks</button>
+    <button data-mview="files"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>Files</button>
+    <button data-mview="feed"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Talk<span class="nb" id="mQ" hidden></span></button>
+    <button data-mview="more"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</button>
+  </nav>
 </div>
 <div id="drawer"></div>
 <div id="modal"></div>
 <div id="toasts"></div>
 <script src="/static/app.js"></script>
+<script src="/static/mobile.js"></script>
 </body>
 </html>

@@ -30,13 +30,15 @@ def wait_ready(url: str, timeout: float = 30.0) -> bool:
 
 def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = "Workforce") -> None:
     port = port or free_port(host)
-    url = f"http://{host}:{port}"
+    # Listening on every network (remote access) still opens this computer's own window on 127.0.0.1.
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}"
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, name="workforce-server", daemon=True)
     thread.start()
     if not wait_ready(url):
         server.should_exit = True
-        raise SystemExit(f"Workforce server didn't start on {url}")
+        raise SystemExit(f"Workforce server didn't start on {url}. Is another copy of Workforce, or another program, "
+                         f"already using port {port}? Close it, or start with --port <another number>.")
 
     try:
         import webview  # pywebview: optional native window
