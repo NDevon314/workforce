@@ -146,6 +146,7 @@ class Org:
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
+        self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
         self._review_counts: dict[str, int] = {}
 
     @property
@@ -1913,6 +1914,7 @@ class Org:
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
             "routines": [r.to_dict() for r in self.routines.values()],
+            "artifacts": self.artifacts,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
@@ -1946,6 +1948,8 @@ class Org:
         self.lessons = data.get("lessons", [])
         from .routines import load as load_routines
         self.routines = load_routines(data.get("routines"))
+        from .artifacts import load as load_artifacts
+        self.artifacts = load_artifacts(data.get("artifacts"))
         st = data.get("settings") or {}
         if st:
             saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")

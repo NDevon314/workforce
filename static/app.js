@@ -22,7 +22,7 @@ const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digi
 const alive = (a) => a && a.status !== "fired";
 // "Name (Title)", or just the name when staff are named by their title (no "Copywriter (Copywriter)")
 const titled = (a) => a.name === a.title || a.name.startsWith(a.title + " ");
-const who = (a) => titled(a) ? a.name : who(a);
+const who = (a) => titled(a) ? a.name : `${a.name} (${a.title})`;
 const nameOf = (id) => id === "human" ? "you" : id === "system" ? "system" : (S.agents[id] ? S.agents[id].name : (id || "—"));
 const kids = (id) => Object.values(S.agents).filter((a) => alive(a) && a.parent_id === id).sort((a, b) => a.hired_ts - b.hired_ts);
 const provOf = (a) => (S.config.tiers[a.tier] || {}).provider || a.provider;
@@ -107,6 +107,7 @@ function apply(ev) {
       toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
       if (UI.view === "playbook") renderPlaybook();
       break;
+    case "artifact": if (UI.view === "gallery") { clearTimeout(UI.galT); UI.galT = setTimeout(() => renderGallery(), 400); } break;
     case "log": (S.logs[d.agent_id] ||= []).push(d); if (S.logs[d.agent_id].length > 600) S.logs[d.agent_id].shift(); break;
   }
 }
@@ -306,9 +307,11 @@ function showLightbox() {
   $("#lbImg").src = imgUrl(p);
   $("#lbCap").textContent = `${baseName(p)}  ·  ${LB.i + 1} / ${LB.list.length}`;
   $("#lightbox").classList.toggle("single", LB.list.length < 2);
+  const acts = lbActs();
+  if (acts) { const a = LB.arts && LB.arts[LB.i]; acts.hidden = !a; acts.innerHTML = a ? galActs(a, "lb") : ""; $("#lightbox").classList.toggle("acting", !!a); }
 }
-function openLightbox(list, i) {
-  LB.list = list; LB.i = i;
+function openLightbox(list, i, arts) {
+  LB.list = list; LB.i = i; LB.arts = arts || null;   // arts: gallery outputs, for Approve / Reject in the viewer
   const box = $("#lightbox");
   if (box.hidden) { box.hidden = false; history.pushState({ lightbox: 1 }, ""); }
   showLightbox();
@@ -988,10 +991,10 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "insights", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "files", "gallery", "insights", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
-    else if (UI.view === "audit") renderAudit(); else render();
+    else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
     return;
   }
   if (t.dataset.answer) { const inp = t.closest(".q").querySelector("[data-qin]"); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
@@ -1062,9 +1065,10 @@ function switchCompany(id) {
   Object.assign(S, freshState());
   Object.assign(UI, { sel: null, openTask: null, filesPath: ".", filePreview: null, fileMode: null, playbook: null,
                       seenFeed: new Set(), logRendered: { id: null, n: 0 }, ready: false, collapsed: new Set() });
-  UI.auditAgent = ""; UI.auditAction = "";
+  UI.auditAgent = ""; UI.auditAction = ""; UI.gal = { status: "", agent: "", task: "", images: false };
   closeCoMenu(); render();
   if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
+  else if (UI.view === "gallery") renderGallery(true);
   connect();
 }
 function coBadges(c) {
@@ -1124,6 +1128,10 @@ setInterval(() => { document.querySelectorAll("[data-ago]").forEach((el) => (el.
 setInterval(() => { if (UI.view === "files" && !UI.filePreview && !UI.fileMode && !UI.dragging) renderFiles(); }, 5000);
 setInterval(() => { if (UI.view === "playbook") renderPlaybook(); }, 10000);
 setInterval(() => { if (UI.view === "audit") renderAudit(); }, 10000);
+setInterval(() => {   // not while a picture or preview is open
+  const lb = $("#lightbox"), md = $("#modal");
+  if (UI.view === "gallery" && (!lb || lb.hidden) && !(md && md.classList.contains("open"))) renderGallery();
+}, 15000);
 $("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
 connect();
 
@@ -1376,7 +1384,8 @@ async function openDirectiveTree(id) {
 const AUDIT_ACTIONS = { hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
-  reassign_task: "Task reassigned", budget: "Team budget", claude_budget: "Claude budget", brain_mode: "Brain mode" };
+  reassign_task: "Task reassigned", budget: "Team budget", claude_budget: "Claude budget", brain_mode: "Brain mode",
+  approve_output: "Output approved", reject_output: "Output rejected" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
@@ -1429,4 +1438,147 @@ async function renderAudit() {
   const ag = $("#audAgent"), ac = $("#audAction");
   if (ag) ag.onchange = () => { UI.auditAgent = ag.value; renderAudit(); };
   if (ac) ac.onchange = () => { UI.auditAction = ac.value; renderAudit(); };
+}
+
+// ---------------------------------------------------------------- render: gallery (outputs to approve or reject)
+// Every file an agent writes through Workforce's tools shows up here. Approve it, or reject it with a reason: the
+// reason goes back to whoever made it as a follow-up task. Works on a phone: big buttons, and in the picture viewer
+// swipe between pictures with Approve / Reject right there.
+const GAL_ICON = { pdf: "📕", html: "🌐", text: "📝", other: "📄", image: "🖼" };
+const galState = () => UI.gal || (UI.gal = { status: "", agent: "", task: "", images: false });
+function galQuery() {
+  const g = galState(), q = new URLSearchParams({ limit: "300" });
+  if (g.status) q.set("status", g.status);
+  if (g.agent) q.set("agent", g.agent);
+  if (g.task) q.set("task", g.task);
+  if (g.images) q.set("kind", "image");
+  return q.toString();
+}
+// Approve / Reject buttons for one output; where = "lb" (picture viewer), "modal" (preview) or a tile index.
+function galActs(a, where) {
+  const st = a.status === "approved" ? `<span class="abadge approved">✓ Approved</span>`
+    : a.status === "rejected" ? `<span class="abadge rejected" title="${esc(a.reason)}">✕ Rejected${a.reason ? `: ${esc(a.reason.slice(0, 80))}` : ""}</span>` : "";
+  const cap = where === "lb" ? `<span class="lb-who">${esc(a.agent_name || "")}${a.task_title ? " · " + esc(a.task_title) : ""}</span>` : "";
+  return `${cap}${st}<span class="aacts"><button type="button" class="btn danger" data-gno="${esc(where)}">Reject</button>
+    <button type="button" class="btn ok" data-gok="${esc(where)}" ${a.status === "approved" ? "disabled" : ""}>Approve</button></span>`;
+}
+function galTile(a, i) {
+  const name = baseName(a.path);
+  const thumb = a.kind === "image" && a.exists
+    ? `<img src="${esc(imgUrl(a.path))}&v=${Math.round(a.ts)}" loading="lazy" alt="${esc(name)}">`
+    : `<span class="galicon">${GAL_ICON[a.kind] || "📄"}<b>${esc(String(a.kind).toUpperCase())}</b></span>`;
+  return `<div class="atile st-${esc(a.status)}">
+    <button type="button" class="athumb" data-gopen="${i}" title="${esc(a.path)}"${a.exists ? "" : " disabled"}>${thumb}</button>
+    <div class="ameta"><b title="${esc(a.path)}">${esc(name)}</b>
+      <span class="hint">${esc(a.agent_name || "unknown")} · ${ago(a.ts)} ago${a.exists ? "" : " · file is gone"}</span>
+      ${a.task_title ? `<span class="hint atask" title="${esc(a.task_id)}">${esc(a.task_title)}</span>` : ""}</div>
+    <div class="arow">${galActs(a, String(i))}</div></div>`;
+}
+async function renderGallery(force) {
+  const el = $("#view-gallery");
+  if (!el) return;
+  const g = galState();
+  let r;
+  try {
+    const res = await fetch("/api/artifacts?" + galQuery(), { headers: coHeaders() });
+    if (res.ok) r = await res.json();
+  } catch {}
+  if (!r) { el.innerHTML = `<div class="empty">The gallery isn't available yet.</div>`; return; }
+  UI.galItems = r.artifacts || [];
+  const c = r.counts || {}, total = (c.new || 0) + (c.approved || 0) + (c.rejected || 0);
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
+  const fresh = UI.galItems.filter((a) => a.status === "new").length;
+  const bar = `<div class="galbar">
+    <select id="galStatus" title="Status">${opt("", `All (${total})`, g.status)}${opt("new", `To review (${c.new || 0})`, g.status)}${opt("approved", `Approved (${c.approved || 0})`, g.status)}${opt("rejected", `Rejected (${c.rejected || 0})`, g.status)}</select>
+    <select id="galAgent" title="Who made it">${opt("", "Everyone", g.agent)}${(r.agents || []).map((a) => opt(a.id, a.name, g.agent)).join("")}</select>
+    <select id="galTask" title="For which task">${opt("", "All tasks", g.task)}${(r.tasks || []).map((t) => opt(t.id, t.title, g.task)).join("")}</select>
+    <label class="galimg"><input type="checkbox" id="galImages" ${g.images ? "checked" : ""}> Images only</label>
+    <button type="button" class="btn ok" id="galApproveAll" ${fresh ? "" : "disabled"} title="Approve every output shown here that is still waiting for review">Approve all shown (${fresh})</button></div>`;
+  const grid = UI.galItems.length ? `<div class="agrid">${UI.galItems.map(galTile).join("")}</div>`
+    : `<div class="empty">${total ? "Nothing matches this filter." : "No outputs yet. Files your team writes (pictures, PDFs, pages, documents) show up here for you to approve or reject."}</div>`;
+  const html = bar + grid;
+  if (!force && el.dataset.h === html) return;
+  el.innerHTML = html; el.dataset.h = html;
+  const on = (id, fn) => { const x = $("#" + id); if (x) x.onchange = () => { fn(x); renderGallery(true); }; };
+  on("galStatus", (x) => (g.status = x.value));
+  on("galAgent", (x) => (g.agent = x.value));
+  on("galTask", (x) => (g.task = x.value));
+  on("galImages", (x) => (g.images = x.checked));
+}
+async function galDecide(a, ok, inViewer) {
+  if (!a) return;
+  let reason = "";
+  if (!ok) {
+    reason = (prompt(`Why reject ${baseName(a.path)}? A short reason: it goes back to whoever made it.`) || "").trim();
+    if (!reason) return;
+  }
+  try {
+    if (ok) await post("/api/artifacts/approve", { paths: [a.path] });
+    else { const r = await post("/api/artifacts/reject", { path: a.path, reason }); a.followup_task_id = r.task_id; }
+  } catch { return; }
+  a.status = ok ? "approved" : "rejected"; a.reason = ok ? "" : reason;
+  if (inViewer) { if (LB.arts && LB.i < LB.arts.length - 1) lbStep(1); else showLightbox(); }
+  else toast(ok ? `Approved ${baseName(a.path)}` : `Rejected ${baseName(a.path)}: sent back to fix`, "report");
+  renderGallery(true);
+}
+function galPreview(a) {
+  const url = co("/api/file?path=" + encodeURIComponent(a.path));
+  if (a.kind === "image") {
+    const pics = (UI.galItems || []).filter((x) => x.kind === "image" && x.exists);
+    openLightbox(pics.map((x) => x.path), Math.max(0, pics.indexOf(a)), pics);
+    return;
+  }
+  if (a.kind === "pdf") { window.open(url, "_blank", "noopener"); return; }
+  const m = $("#modal");
+  if (!m) return;
+  // Pages show in a sandboxed frame (no scripts, its own origin): nothing in them runs as the dashboard.
+  const body = a.kind === "html" ? `<iframe class="galframe" id="galFrame" sandbox title="${esc(baseName(a.path))}"></iframe>`
+    : a.kind === "text" ? `<pre class="galtext" id="galText">Loading…</pre>` : `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
+  m.innerHTML = `<div class="mbox galbox"><h3>${esc(baseName(a.path))}</h3><div class="hint">${esc(a.path)} · ${esc(a.agent_name || "")}</div>${body}
+    <div class="foot"><a class="btn" href="${esc(co("/api/file/download?path=" + encodeURIComponent(a.path)))}">Download</a>
+      <button type="button" class="btn" data-close>Close</button>${galActs(a, "modal")}</div></div>`;
+  m.classList.add("open");
+  UI.galModal = a;
+  if (a.kind === "text" || a.kind === "html") fetch(url, { headers: coHeaders() }).then((r) => r.ok ? r.text() : "(cannot read)")
+    .then((t) => {
+      const pre = $("#galText"), fr = $("#galFrame");
+      if (pre) pre.textContent = t.slice(0, 200000);
+      if (fr) fr.srcdoc = t.slice(0, 2000000);
+    }).catch(() => {});
+}
+if ($("#view-gallery")) $("#view-gallery").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-gopen],[data-gok],[data-gno],#galApproveAll");
+  if (!b) return;
+  const items = UI.galItems || [];
+  if (b.id === "galApproveAll") {
+    const fresh = items.filter((a) => a.status === "new");
+    if (!fresh.length || !confirm(`Approve all ${fresh.length} output${fresh.length > 1 ? "s" : ""} shown?`)) return;
+    try { await post("/api/artifacts/approve", { paths: fresh.map((a) => a.path) }); } catch { return; }
+    toast(`Approved ${fresh.length}`, "report");
+    return renderGallery(true);
+  }
+  if (b.dataset.gopen !== undefined) return galPreview(items[+b.dataset.gopen]);
+  const a = items[+(b.dataset.gok ?? b.dataset.gno)];
+  return galDecide(a, b.dataset.gok !== undefined, false);
+});
+// Approve / Reject inside the picture viewer and the preview window.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-gok='lb'],[data-gno='lb'],[data-gok='modal'],[data-gno='modal']");
+  if (!b) return;
+  e.stopPropagation();
+  const ok = b.dataset.gok !== undefined, where = b.dataset.gok || b.dataset.gno;
+  if (where === "lb") galDecide(LB.arts && LB.arts[LB.i], ok, true);
+  else { const a = UI.galModal; closeModal(); galDecide(a, ok, false); }
+}, true);
+document.addEventListener("keydown", (e) => {
+  const box = $("#lightbox");
+  if (!box || box.hidden || !LB.arts || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "a" || e.key === "A") galDecide(LB.arts[LB.i], true, true);
+  else if (e.key === "r" || e.key === "R") galDecide(LB.arts[LB.i], false, true);
+});
+function lbActs() {
+  let el = $("#lbActs");
+  const box = $("#lightbox");
+  if (!el && box) { el = document.createElement("div"); el.id = "lbActs"; el.className = "lb-acts"; el.hidden = true; box.appendChild(el); }
+  return el;
 }

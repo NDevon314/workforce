@@ -42,6 +42,9 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
 | GET | `/api/audit.csv?agent=&action=&since=&limit=` | the same, as a CSV download |
 | GET | `/api/directives/{id}/tree` | every task done for a directive, nested by delegation (see below) |
+| GET | `/api/artifacts?status=&agent=&task=&kind=&limit=` | outputs for the Gallery, newest first (see below) |
+| POST | `/api/artifacts/approve` | `{paths: [...]}` |
+| POST | `/api/artifacts/reject` | `{path, reason}`: sends the work back with the reason |
 
 ## Audit log
 
@@ -56,7 +59,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 - `actor.id` is an agent id, `human` (you) or `system` (automatic, like a context compaction).
 - `action` is one of: `hire`, `fire`, `move`, `promote`, `insert_layer`, `coach`, `tier`, `restart`, `compact`,
   `pause`, `resume`, `retry`, `directive`, `brief`, `directive_closed`, `answer`, `cancel_task`, `reassign_task`,
-  `budget`, `claude_budget`, `brain_mode`.
+  `budget`, `claude_budget`, `brain_mode`, `approve_output`, `reject_output`.
 - `detail` has `before` and `after` where a value changed, and reasons where there is one.
 
 Filters: `agent` matches who acted or who it was done to; `action` takes one action or a comma-separated list;
@@ -76,3 +79,36 @@ The CSV has the columns `time, actor_id, actor, action, entity_id, entity, task_
 
 Every task has a `directive_id`. It's set when a leader assigns work for a directive and passed down when the work is
 delegated further. Tasks saved before this existed load with `directive_id: null`.
+
+## Outputs (Gallery)
+
+Every file an agent creates or overwrites with `write_file`, `edit_file` or `generate_image` is recorded as an output.
+
+`GET /api/artifacts` returns `{"artifacts": [...], "agents": [...], "tasks": [...], "counts": {...}}`. Each artifact:
+
+```json
+{"path": "art/hero.png", "task_id": "tk_1a2b3c", "agent_id": "ag_4d5e6f", "ts": 1797588516.2, "kind": "image",
+ "status": "new", "reason": "", "decided_ts": null, "followup_task_id": null,
+ "agent_name": "Illustrator", "agent_title": "Illustrator", "task_title": "Hero art", "exists": true}
+```
+
+- `kind` is `image`, `pdf`, `html`, `text` or `other`, from the file extension.
+- `status` is `new`, `approved` or `rejected`. `reason` is the rejection reason.
+- `exists` is false when the file has since been moved or deleted.
+- Filters: `status`; `agent` (an agent id); `task` (a task id); `kind` (one kind, or a comma-separated list such as
+  `pdf,html`); `limit` defaults to 200.
+- `agents` and `tasks` list who and which tasks have outputs, for filter menus. `counts` has the number of outputs
+  with each status.
+
+One entry per path: a new write of the same file replaces the old entry and sets it back to `new`. Only the last
+2,000 are kept. They're saved in the business's state; state saved before this existed loads with none.
+
+`POST /api/artifacts/approve` with `{"paths": [...]}` returns `{"ok": true, "approved": [...]}`. An unknown path is a 404.
+
+`POST /api/artifacts/reject` with `{"path": "...", "reason": "..."}` returns `{"ok": true, "task_id", "assignee_id",
+"artifact"}`. The reason is required (400 without one). The work goes back to the agent who made it, or whoever replaced
+them, or their leader. If that agent's original task (or an earlier follow-up for this file) is still open, the
+reason is added to it; otherwise a follow-up task is created with `parent_task_id` set to the original task. Either way
+`task_id` names it, the feed gets a line, and the action is in the audit log (`approve_output`, `reject_output`).
+
+Both POSTs are refused (403) when sent from another website, like every other change.

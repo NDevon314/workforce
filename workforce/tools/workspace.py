@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 
+from ..artifacts import record_from_tool
 from ..secrets import redact, scrubbed_env
 from .base import B, I, S, ToolError, make_registry, safe_path
 
@@ -93,6 +94,7 @@ async def write_file(rt, args):
     p.parent.mkdir(parents=True, exist_ok=True)
     content = redact(args["content"])
     p.write_text(content, encoding="utf-8")
+    record_from_tool(rt, p)
     note = " (secret values were redacted; never write credentials into files)" if content != args["content"] else ""
     return f"Wrote {len(content)} chars to {args['path']}.{note}"
 
@@ -110,6 +112,7 @@ async def edit_file(rt, args):
         raise ToolError(f"old_text found {n} times; it must match exactly once. Include more context.")
     new_text = redact(args["new_text"])
     p.write_text(text.replace(args["old_text"], new_text), encoding="utf-8")
+    record_from_tool(rt, p)
     return f"Edited {args['path']}." + (" (secret values were redacted)" if new_text != args["new_text"] else "")
 
 

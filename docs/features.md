@@ -15,6 +15,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Audit](#audit)
 - [Insights](#insights)
 - [Files](#files)
+- [Gallery](#gallery)
 - [Playbook](#playbook)
 - [Import](#import)
 - [Setup](#setup)
@@ -387,6 +388,32 @@ The business's workspace folder.
 - Each row has **⬇** download (a zip for folders), **✎** rename and **✕** delete.
 - Drag a file onto a folder to move it.
 
+## Gallery
+
+Everything your team made, newest first, for you to approve or reject. Every file an agent creates or overwrites with
+Workforce's tools shows up here: pictures from ComfyUI, pages, PDFs, documents. (Files you upload yourself don't.)
+
+- **Pictures** show as thumbnails. Tap one to open the picture viewer: swipe (or ←/→) between pictures, and
+  **Approve** or **Reject** right there. After a decision it moves on to the next picture. On a keyboard, **A**
+  approves and **R** rejects.
+- **Pages, PDFs and documents** show an icon. Tap it to preview: a PDF opens in a new tab; a page opens in a safe
+  frame (its scripts don't run); a document shows its text. The preview has **Approve** and **Reject** too.
+- **Filters**: status (To review, Approved, Rejected), who made it, which task, and **Images only**.
+- **Approve all shown** approves every output on screen that is still waiting for review.
+- Each tile has **Approve** and **Reject**.
+
+**Approve** marks it approved. The leader of whoever made it sees "Boss approved: art/x.png" in their next briefing,
+and treats it as final.
+
+**Reject** asks for a short reason. Then:
+- whoever made it gets the work back with your reason and the file's path. If they're still on the task that made it,
+  the note is added to that task. Otherwise they get a new follow-up task, linked to the original one.
+- if they've been fired, it goes to whoever replaced them, or else to their leader.
+- the feed shows "Rejected art/x.png: ..." and the leader's briefing lists it.
+
+When the file is written again, it's back to **To review**. Only the latest version of each file is listed, and only
+the last 2,000 outputs are kept. The list is saved with the business, so it survives a restart.
+
 ## Playbook
 
 What the company has learned.
@@ -479,7 +506,7 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **Org**, **Tasks**, **Files**.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
+- **More**: Gallery (approve outputs), Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
   **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.
 

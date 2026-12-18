@@ -232,6 +232,10 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     decided = boss_decisions(org)
     if decided:
         parts.append(decided)
+    from .artifacts import verdicts_for
+    verdicts = verdicts_for(org, a.id) if getattr(org, "artifacts", None) else ""
+    if verdicts:
+        parts.append(verdicts)
     mine = my_open_questions(org, a)
     if mine:
         parts.append(mine)

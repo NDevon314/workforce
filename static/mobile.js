@@ -4,7 +4,7 @@
   const body = document.body;
   const nav = document.getElementById("mnav");
   if (!nav) return;
-  const VIEWS = ["org", "tasks", "files", "insights", "playbook", "import", "audit"];
+  const VIEWS = ["org", "tasks", "files", "gallery", "insights", "playbook", "import", "audit"];
 
   function closeDrawer() {
     const dr = document.getElementById("drawer");
@@ -14,7 +14,7 @@
   function setPane(p) {
     body.dataset.mpane = p;
     nav.querySelectorAll("[data-mview]").forEach((b) => {
-      const tab = ["insights", "playbook", "import", "audit"].includes(p) ? "more" : p;
+      const tab = ["gallery", "insights", "playbook", "import", "audit"].includes(p) ? "more" : p;
       b.classList.toggle("on", b.dataset.mview === tab);
     });
     if (VIEWS.includes(p)) {
