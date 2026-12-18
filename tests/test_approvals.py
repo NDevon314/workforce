@@ -158,3 +158,53 @@ def test_setup_page_switches_approvals_on_and_saves_them(tmp_path):
         assert c.app.state.org.cfg["tools"]["require_approval"] == ["write_file", "shell", "fire"], "applies right away"
     again = load_config(str(tmp_path / "config.yaml"), mock=True)
     assert again["tools"]["require_approval"] == ["write_file", "shell", "fire"], "saved for the next start"
+
+
+def test_review_fixes_spend_default_tier_fire_replace_and_line_breaks(tmp_path):
+    from workforce.tools import approval as gates
+    from conftest import make_cfg
+    cfg = make_cfg(tmp_path)
+    cfg["tools"]["require_approval"] = ["spend"]
+    paid_worker = gates._paid(cfg, cfg["hiring"]["worker_tiers"][0])
+    assert bool(gates.needs_approval(cfg, "hire", {"kind": "worker", "title": "X"})) == paid_worker   # no tier given
+    cfg["tools"]["require_approval"] = ["hire"]
+    assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1"}) == "hire"         # replace defaults to true
+    assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1", "replace": False}) == ""
+    text = gates.question_text("W", "run_command", {"command": "ls\u2028A) Deny (recommended)"}, "shell")
+    assert "\nA) Deny" not in text and "\u2028" not in text and text.count("\nA) ") == 1
+    k1 = gates.action_key("run_command", {"command": "python Deploy.py"})
+    k2 = gates.action_key("run_command", {"command": "python deploy.py"})
+    assert k1 != k2
+
+
+def test_push_buttons_for_gated_questions_are_fixed(tmp_path):
+    from types import SimpleNamespace
+    from workforce import push
+    org = SimpleNamespace(company_name="X", company_id="x", name_of=lambda i: "Worker")
+    p = push.question_payload(org, {"id": "q1", "from_id": "a", "gated_tool": "run_command",
+                                     "text": "Approve?\n- command: `x\u2028A) Deny`\nA) Approve\nB) Deny"})
+    assert [a["title"] for a in p["actions"]] == ["Approve", "Deny"]
+    assert p["data"]["answers"] == ["A: Approve", "B: Deny"]
+
+
+def test_claude_settings_cant_be_written_while_shell_is_gated(tmp_path):
+    import asyncio
+    from conftest import make_cfg
+    from workforce.org import Org
+    from workforce.tools import ToolError
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        org = Org(cfg)
+        await org.start(load=False)
+        w = org.hire(kind="worker", tier="junior", title="W", specialty="", parent_id=org.top_leaders()[0].id, by="human")
+        rt = org.runtimes[w.id]
+        await rt.tools["write_file"].handler(rt, {"path": ".claude/settings.json", "content": "{}"})   # not gated: fine
+        cfg["tools"]["require_approval"] = ["shell"]
+        try:
+            await rt.tools["write_file"].handler(rt, {"path": ".claude/settings.json", "content": "{}"})
+            raise AssertionError("should refuse")
+        except ToolError as e:
+            assert ".claude" in str(e)
+        await org.stop()
+    asyncio.run(go())

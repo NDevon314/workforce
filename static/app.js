@@ -21,8 +21,10 @@ const fmtTok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const alive = (a) => a && a.status !== "fired";
 // "Name (Title)", or just the name when staff are named by their title (no "Copywriter (Copywriter)")
-const titled = (a) => a.name === a.title || a.name.startsWith(a.title + " ");
-const who = (a) => titled(a) ? a.name : who(a);
+// Same rule as the server's _title_name: whitespace collapsed, first 40 characters, "Staff" when empty.
+const titleBase = (t) => (String(t || "").split(/\s+/).filter(Boolean).join(" ").slice(0, 40) || "Staff");
+const titled = (a) => { const b = titleBase(a.title); return a.name === b || (a.name.startsWith(b + " ") && /^\d+$/.test(a.name.slice(b.length + 1))); };
+const who = (a) => titled(a) ? a.name : `${a.name} (${a.title})`;
 const nameOf = (id) => id === "human" ? "you" : id === "system" ? "system" : (S.agents[id] ? S.agents[id].name : (id || "—"));
 const kids = (id) => Object.values(S.agents).filter((a) => alive(a) && a.parent_id === id).sort((a, b) => a.hired_ts - b.hired_ts);
 const provOf = (a) => (S.config.tiers[a.tier] || {}).provider || a.provider;

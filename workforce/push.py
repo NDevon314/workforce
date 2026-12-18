@@ -209,7 +209,8 @@ def _clip(s: str, n: int) -> str:
 def question_payload(org, q: dict) -> dict:
     text = redact(str(q.get("text") or ""))
     company = org.company_name or "Workforce"
-    answers = quick_answers(text)[:2]
+    # Approval gates: fixed buttons, never parsed from text an agent's arguments could shape.
+    answers = [("A: Approve", "Approve"), ("B: Deny", "Deny")] if q.get("gated_tool") else quick_answers(text)[:2]
     plain = re.sub(r"(?m)^\s*#+\s*", "", text).replace("**", "")
     return {"title": _clip(f"{org.name_of(q.get('from_id'))} asks · {company}", 80),
             "body": _clip(plain, 240),

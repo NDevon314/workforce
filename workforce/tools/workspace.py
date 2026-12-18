@@ -86,10 +86,22 @@ async def search_files(rt, args):
     return "\n".join(hits) or "No matches."
 
 
+def _refuse_claude_settings(rt, p) -> None:
+    """With shell gated, no agent may write Claude Code settings in the workspace (hooks there run commands)."""
+    from . import approval as gates
+    try:
+        rel = p.resolve().relative_to(rt.org.root.resolve())
+    except ValueError:
+        return
+    if gates.shell_gated(rt.cfg) and rel.parts and rel.parts[0].lower() == ".claude":
+        raise ToolError("Files under .claude/ can't be written while shell commands need the boss's approval.")
+
+
 @wtool("write_file", "Create or overwrite a file in the workspace. Parent folders are created.",
        {"path": S("File path relative to the workspace root."), "content": S("Full file content.")}, ["path", "content"])
 async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
+    _refuse_claude_settings(rt, p)
     p.parent.mkdir(parents=True, exist_ok=True)
     content = redact(args["content"])
     p.write_text(content, encoding="utf-8")
@@ -102,6 +114,7 @@ async def write_file(rt, args):
        ["path", "old_text", "new_text"])
 async def edit_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
+    _refuse_claude_settings(rt, p)
     if not p.is_file():
         raise ToolError(f"{args['path']} does not exist.")
     text = p.read_text(encoding="utf-8", errors="replace")

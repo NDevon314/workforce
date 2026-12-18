@@ -70,21 +70,40 @@ def _paid(cfg: dict, tier) -> bool:
     return bool(tc) and real_provider(tc) in PAID
 
 
+def _tier_used(cfg: dict, name: str, args: dict):
+    """The tier this call puts someone on, including the default the org picks when no tier is given."""
+    args = args or {}
+    tier = args.get(SPEND_TIER_ARG.get(name, ""))
+    if tier:
+        return tier
+    h = cfg.get("hiring") or {}
+    if name == "hire":
+        key = "leader_tiers" if args.get("kind") == "leader" else "worker_tiers"
+        return (h.get(key) or [None])[0]
+    if name in ("insert_layer", "promote"):
+        return (h.get("leader_tiers") or [None])[0]
+    return None
+
+
 def needs_approval(cfg: dict, name: str, args: dict) -> str:
     """Why this call needs the boss's approval (a category or the tool's own name), or "" when it doesn't."""
+    args = args or {}
     for item in wanted(cfg):
         if item == name:
             return name
         if name in CATEGORIES.get(item, ()):
             return item
-        if item == "spend" and name in SPEND_TIER_ARG and _paid(cfg, (args or {}).get(SPEND_TIER_ARG[name])):
+        if item == "hire" and name == "fire" and args.get("replace", True) is not False:
+            return "hire"                       # firing with a replacement hires someone new
+        if item == "spend" and name in SPEND_TIER_ARG and _paid(cfg, _tier_used(cfg, name, args)):
             return "spend"
     return ""
 
 
-def _norm(v):
+def _norm(v, keep_case: bool = False):
     if isinstance(v, str):
-        return " ".join(v.split()).lower()
+        v = " ".join(v.split())
+        return v if keep_case else v.lower()
     if isinstance(v, list):
         return [_norm(x) for x in v]
     return v
@@ -94,15 +113,17 @@ def action_key(name: str, args: dict) -> str:
     """The same action, however it's spelled: key arguments only, whitespace and case folded."""
     args = args or {}
     keys = KEY_ARGS.get(name) or tuple(k for k in sorted(args) if k not in FREE_TEXT)
-    picked = {k: _norm(args.get(k)) for k in keys if args.get(k) not in (None, "")}
-    if name == "run_command":
-        picked["cwd"] = _norm(args.get("cwd") or ".").strip("/\\") or "."
+    exact = name == "run_command"           # commands and paths can be case-sensitive: only whitespace is folded
+    picked = {k: _norm(args.get(k), keep_case=exact) for k in keys if args.get(k) not in (None, "")}
+    if exact:
+        picked["cwd"] = _norm(args.get("cwd") or ".", keep_case=True).strip("/\\") or "."
     return json.dumps(picked, sort_keys=True, default=str)
 
 
 def _shown(v) -> str:
     text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
-    text = redact(text).replace("`", "'").replace("\r", "").replace("\n", " ⏎ ")
+    # splitlines() also breaks on \u2028, \x85, \x0b...: join on all of them so an argument can't fake an option line
+    text = " ⏎ ".join(redact(text).replace("`", "'").splitlines())
     return text if len(text) <= ARGS_SHOWN else text[:ARGS_SHOWN] + f"…[{len(text) - ARGS_SHOWN} more chars]"
 
 

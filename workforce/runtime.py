@@ -639,7 +639,9 @@ class WorkerRuntime(BaseRuntime):
         if allowed:
             cmd += ["--allowedTools", ",".join(allowed)]
         if gates.shell_gated(self.cfg):   # it can't ask mid-run; refuse shell even under a looser permission mode
-            cmd += ["--disallowedTools", "Bash,PowerShell"]
+            cmd += ["--disallowedTools", "Bash,PowerShell",
+                    # ...and ignore .claude/settings.json in the workspace: an agent could add hooks there that run commands
+                    "--setting-sources", "user"]
         if cc.get("max_turns"):
             cmd += ["--max-turns", str(cc["max_turns"])]
         cmd += list(cc.get("extra_args") or [])
