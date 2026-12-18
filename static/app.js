@@ -408,7 +408,7 @@ function renderFeed() {
     const pics = (f.images || []).length;
     const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
     return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}</div>
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span><button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}</div>
       ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
 }
@@ -535,6 +535,19 @@ new ResizeObserver(() => { clearTimeout(UI.fitT); UI.fitT = setTimeout(fitOrg, 8
 })();
 
 // ---------------------------------------------------------------- render: tasks
+// "For directive: ..." on an open task card: the directive (and the boss's words it came from) and the chain of
+// assignments from it down to this task.
+function taskChain(t) {
+  const d = t.directive_id && S.directives[t.directive_id];
+  const up = [];
+  for (let p = S.tasks[t.parent_task_id], n = 0; p && n < 12; p = S.tasks[p.parent_task_id], n++) up.unshift(p);
+  if (!d && !up.length) return "";
+  const origin = d && d.origin_id && S.directives[d.origin_id];
+  const short = (x) => esc(x.length > 90 ? x.slice(0, 90) + "…" : x);
+  const steps = up.map((p) => `${short(p.title)} <span class="muted">(${esc(p.assignee_id ? nameOf(p.assignee_id) : "nobody")})</span>`);
+  return `<div class="tchain">${d ? `<div>For directive: <a href="#" data-dtree="${esc(origin ? origin.id : d.id)}">${short(origin ? origin.text : d.text)}</a>${origin ? ` <span class="muted">(brief: ${short(d.text)})</span>` : ""}</div>` : ""}
+    ${steps.length ? `<div class="muted">Via: ${steps.join(" › ")} › <b>this task</b></div>` : ""}</div>`;
+}
 function renderTasks() {
   const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Blocked (not their fault)", ["blocked"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
   const ts = Object.values(S.tasks).sort((a, b) => b.updated_ts - a.updated_ts);
@@ -544,7 +557,7 @@ function renderTasks() {
       <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)}</div>
       <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
-      ${UI.openTask === t.id ? `<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
+      ${UI.openTask === t.id ? `${taskChain(t)}<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
         ${["pending", "queued", "in_progress", "blocked"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
       </div>`).join("")}</div>`;
   }).join("")}</div>`;
@@ -946,6 +959,8 @@ function toast(text, kind = "") {
 
 // ---------------------------------------------------------------- events
 document.addEventListener("click", (e) => {
+  const dt = e.target.closest("[data-dtree]");
+  if (dt) { e.preventDefault(); e.stopPropagation(); openDirectiveTree(dt.dataset.dtree); return; }
   const qr = e.target.closest("[data-qreply]");
   if (qr) { post(`/api/questions/${qr.dataset.qreply}/answer`, { answer: qr.dataset.send }); return; }
   const mo = e.target.closest("[data-more]");
@@ -968,9 +983,10 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "insights", "playbook", "import"].forEach((v) => ($("#view-" + v).hidden = v !== UI.view));
+    ["org", "tasks", "files", "insights", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
-    if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport(); else render();
+    if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
+    else if (UI.view === "audit") renderAudit(); else render();
     return;
   }
   if (t.dataset.answer) { const inp = t.closest(".q").querySelector("[data-qin]"); if (inp.value.trim()) post(`/api/questions/${t.dataset.answer}/answer`, { answer: inp.value.trim() }); return; }
@@ -1041,8 +1057,9 @@ function switchCompany(id) {
   Object.assign(S, freshState());
   Object.assign(UI, { sel: null, openTask: null, filesPath: ".", filePreview: null, fileMode: null, playbook: null,
                       seenFeed: new Set(), logRendered: { id: null, n: 0 }, ready: false, collapsed: new Set() });
+  UI.auditAgent = ""; UI.auditAction = "";
   closeCoMenu(); render();
-  if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook();
+  if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
   connect();
 }
 function coBadges(c) {
@@ -1101,6 +1118,7 @@ setInterval(refreshCompanies, 5000);
 setInterval(() => { document.querySelectorAll("[data-ago]").forEach((el) => (el.textContent = ago(+el.dataset.ago))); }, 1000);
 setInterval(() => { if (UI.view === "files" && !UI.filePreview && !UI.fileMode && !UI.dragging) renderFiles(); }, 5000);
 setInterval(() => { if (UI.view === "playbook") renderPlaybook(); }, 10000);
+setInterval(() => { if (UI.view === "audit") renderAudit(); }, 10000);
 $("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
 connect();
 
@@ -1205,7 +1223,7 @@ function renderInsights() {
       <td class="${d.stuck ? "red" : ""}">${d.stuck}</td></tr>`).join("") || `<tr><td colspan="11" class="muted">No departments yet.</td></tr>`}
   </tbody></table>`;
 
-  const dirs = (M.directives || []).map((d) => `<div class="dirrow">
+  const dirs = (M.directives || []).map((d) => `<div class="dirrow" data-dtree="${esc(d.id)}" title="Click to see its task tree">
       <div class="dt"><span class="badge ${d.status === "closed" ? "ok" : ""}">${d.status === "closed" ? "✓ closed" : "open"}</span> ${esc(d.text.length > 140 ? d.text.slice(0, 140) + "…" : d.text)}</div>
       <div class="dm">${bar(d.progress_pct, d.status === "closed" ? BAND.green : null)} <b>${Math.round(d.progress_pct)}%</b>
         <span class="muted">${d.done}/${d.tasks} tasks${d.failed ? ` · <span class="red">${d.failed} failed</span>` : ""}${d.open ? ` · ${d.open} open` : ""} · ${fmtDur(d.age_s)} · owner ${esc(nameOf(d.owner))}${d.origin_id ? (String(d.origin_id).startsWith("dr_") ? " · refined from your request" : " · via " + esc(nameOf(d.origin_id))) : ""}</span></div></div>`).join("")
@@ -1278,7 +1296,7 @@ async function renderPlaybook() {
   const el = $("#view-playbook");
   let pb = null;
   try {
-    const r = await fetch("/api/playbook");
+    const r = await fetch("/api/playbook", { headers: coHeaders() });
     if (r.ok) pb = await r.json();
   } catch {}
   if (!pb) { el.innerHTML = `<div class="empty">Playbook not available yet.</div>`; return; }
@@ -1325,3 +1343,85 @@ async function quitWorkforce() {
   document.body.appendChild(cover);
 }
 for (const id of ["quitBtn", "mQuit"]) { const b = document.getElementById(id); if (b) b.addEventListener("click", quitWorkforce); }
+
+// ---------------------------------------------------------------- directive task tree
+const TASK_LABEL = { pending: "unassigned", queued: "queued", in_progress: "in progress", blocked: "blocked", done: "done", failed: "failed", cancelled: "cancelled" };
+function treeNode(n) {
+  const kids = n.children || [];
+  const head = `<span class="tstat ${esc(n.status)}">${esc(TASK_LABEL[n.status] || n.status)}</span> <b>${esc(n.title)}</b>
+    <span class="muted">${esc(n.assignee || "nobody")} · from ${esc(n.assigned_by === "human" ? "you" : n.assigned_by_name || "")}${n.tokens_total ? " · " + fmtTok(n.tokens_total) + " tok" : ""}</span>`;
+  if (!kids.length) return `<div class="tnode leaf ${esc(n.status)}">${head}</div>`;
+  return `<details class="tnode ${esc(n.status)}" open><summary>${head} <span class="muted">· ${kids.length} sub</span></summary>${kids.map(treeNode).join("")}</details>`;
+}
+async function openDirectiveTree(id) {
+  let r;
+  try { r = await api("GET", `/api/directives/${encodeURIComponent(id)}/tree`); } catch { return; }
+  const d = r.directive, tot = r.totals;
+  const m = $("#modal");
+  m.innerHTML = `<div class="mbox wide dtree"><h3>Directive task tree</h3>
+    <div class="box">${esc(d.text.length > 600 ? d.text.slice(0, 600) + "…" : d.text)}</div>
+    ${d.origin_text ? `<div class="hint">Brief written from your request: ${esc(d.origin_text.slice(0, 200))}</div>` : ""}
+    <div class="muted">${d.status === "closed" ? "✓ closed" : "open"} · owner ${esc(d.to)} · ${tot.done}/${tot.tasks} tasks done${tot.open ? ` · ${tot.open} open` : ""}${tot.failed ? ` · <span class="red">${tot.failed} failed</span>` : ""}${tot.tokens ? ` · ${fmtTok(tot.tokens)} tokens` : ""}${d.briefs.length ? ` · includes ${d.briefs.length} brief${d.briefs.length > 1 ? "s" : ""}` : ""}</div>
+    <div class="ttree">${r.tasks.length ? r.tasks.map(treeNode).join("") : `<div class="empty">No tasks yet. Leadership is still planning it.</div>`}</div>
+    <div class="foot"><button type="button" class="btn" data-close>Close</button></div></div>`;
+  m.classList.add("open");
+}
+
+// ---------------------------------------------------------------- audit tab
+const AUDIT_ACTIONS = { hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+  tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
+  directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
+  reassign_task: "Task reassigned", budget: "Team budget", claude_budget: "Claude budget", brain_mode: "Brain mode" };
+function auditQuery() {
+  const q = new URLSearchParams();
+  if (UI.auditAgent) q.set("agent", UI.auditAgent);
+  if (UI.auditAction) q.set("action", UI.auditAction);
+  return q.toString();
+}
+function auditDetail(e) {
+  const x = e.detail || {};
+  const who = (id) => id ? (id === "human" ? "you" : nameOf(id)) : "top level";
+  const cut = (v) => { const t = typeof v === "string" ? v : JSON.stringify(v); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
+  if ("before" in x && "after" in x) {
+    const b = e.action === "move" || e.action === "reassign_task" ? who(x.before) : cut(x.before ?? "—");
+    const a = e.action === "move" || e.action === "reassign_task" ? who(x.after) : cut(x.after ?? "—");
+    return `${esc(b || "(none)")} → ${esc(a || "(none)")}${x.reason ? " · " + esc(cut(x.reason)) : ""}`;
+  }
+  const bits = [];
+  if (x.reason) bits.push(cut(x.reason));
+  if (x.title) bits.push(cut(x.title));
+  if (x.answer) bits.push("“" + cut(x.answer) + "”");
+  if (x.to_id) bits.push("to " + who(x.to_id));
+  if (x.how) bits.push(x.how);
+  return esc(bits.join(" · "));
+}
+async function renderAudit() {
+  const el = $("#view-audit");
+  if (!el) return;
+  let r;
+  try {
+    const res = await fetch("/api/audit?limit=500" + (auditQuery() ? "&" + auditQuery() : ""), { headers: coHeaders() });
+    if (res.ok) r = await res.json();
+  } catch {}
+  if (!r) { el.innerHTML = `<div class="empty">The audit log isn't available yet.</div>`; return; }
+  const people = Object.values(S.agents).sort((a, b) => (alive(b) - alive(a)) || a.name.localeCompare(b.name));
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
+  const tools = `<div class="audbar"><span class="section-h">Audit log</span>
+    <select id="audAgent" title="Who did it, or who it was done to">${opt("", "Everyone", UI.auditAgent || "")}${opt("human", "You", UI.auditAgent || "")}${opt("system", "Workforce (automatic)", UI.auditAgent || "")}
+      ${people.map((a) => opt(a.id, `${a.name} (${a.title})${alive(a) ? "" : " · fired"}`, UI.auditAgent || "")).join("")}</select>
+    <select id="audAction" title="Kind of action">${opt("", "All actions", UI.auditAction || "")}${Object.entries(AUDIT_ACTIONS).map(([k, v]) => opt(k, v, UI.auditAction || "")).join("")}</select>
+    <a class="btn small" href="${esc(co("/api/audit.csv" + (auditQuery() ? "?" + auditQuery() : "")))}" download="workforce-audit.csv" title="Download what's shown, as a spreadsheet">⬇ CSV</a></div>`;
+  const rows = r.entries.map((e) => `<tr><td title="${esc(new Date(e.ts * 1000).toLocaleString())}">${dayHhmm(e.ts)}</td>
+    <td>${esc(e.actor.id === "human" ? "You" : e.actor.id === "system" ? "Workforce" : e.actor.name)}</td>
+    <td><span class="badge">${esc(AUDIT_ACTIONS[e.action] || e.action)}</span></td>
+    <td>${e.action.startsWith("directive") || e.action === "brief" ? `<a href="#" data-dtree="${esc(e.entity.id)}">${esc(e.entity.name)}</a>` : esc(e.entity.name)}</td>
+    <td class="auddet">${auditDetail(e)}</td></tr>`).join("");
+  const html = `${tools}<p class="muted">Every hire, firing, move, promotion, coaching change, tier change, restart, pause, directive, answer and task cancellation, newest first. Saved in <code>.workforce/audit.jsonl</code> in the workspace.</p>
+    ${rows ? `<table class="grid audit"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>On</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="empty">Nothing recorded${UI.auditAgent || UI.auditAction ? " for this filter" : " yet"}.</div>`}`;
+  if (el.dataset.h === html) return;
+  el.innerHTML = html; el.dataset.h = html;
+  const ag = $("#audAgent"), ac = $("#audAction");
+  if (ag) ag.onchange = () => { UI.auditAgent = ag.value; renderAudit(); };
+  if (ac) ac.onchange = () => { UI.auditAction = ac.value; renderAudit(); };
+}

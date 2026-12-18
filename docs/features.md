@@ -12,6 +12,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Questions panel](#questions-panel)
 - [Tasks](#tasks)
 - [Routines](#routines)
+- [Audit](#audit)
 - [Insights](#insights)
 - [Files](#files)
 - [Playbook](#playbook)
@@ -235,6 +236,8 @@ compaction and restarts, so nobody asks you the same thing twice.
 
 - Click a line to expand it.
 - Badges show whether a directive is still **open** or done (**✓**), **withdrawn** questions, and **🖼 N** pictures.
+- Lines about a directive (yours, a brief, a report) have a **tasks** button: it opens the
+  [directive's task tree](#directive-task-tree).
 - Filters: **All**, **Directives & reports**, **HR & alerts**.
 - The latest 250 items are shown.
 - Reports, alerts, questions and new lessons also pop up briefly in the corner.
@@ -253,7 +256,9 @@ A board with columns **Unassigned**, **Queued**, **In progress**, **Blocked (not
 - Each card shows who assigned it to whom, how long ago, and "attempt N" when it has been handed on.
 - Blocked cards say what they're waiting on (Ollama, ComfyUI or the Claude limit). They're retried automatically and
   don't count against the worker.
-- Click a card to see its brief, result and handoff notes.
+- Click a card to see its brief, result and handoff notes. It also says **For directive:** and which of your
+  directives the task is for, plus **Via:** the chain of assignments from that directive down to this task (for
+  example CEO's task › Head of Art's task › this task). Click the directive to see its whole task tree.
 - **Cancel task** asks why, then stops the work.
 - Each column shows its 80 most recent tasks.
 
@@ -293,6 +298,40 @@ Leaders set up routines too (tools `create_routine`, `list_routines`, `cancel_ro
 the org. They're told to use one for anything the boss wants done regularly, and they see their routines in every
 briefing.
 
+### Directive task tree
+
+Every task remembers which of your directives it's for. A task a leader hands down keeps the same directive, all the
+way to the workers, and so do tasks made from a Chief of Staff brief.
+
+Open the tree from the **tasks** button on a feed line, from **For directive:** on a task card, from a directive row in
+**Insights**, or from a directive in **Audit**. It shows:
+- the directive, who owns it, and (for a brief) the words you originally sent
+- tasks done out of all its tasks, open and failed counts, and the tokens spent on it
+- every task as a tree, nested the way the work was handed down, with its status (colour-coded), who has it, who gave
+  it, and the tokens it and its sub-tasks used. Click a row with sub-tasks to fold or unfold it.
+
+## Audit
+
+A record of who did what, newest first. Every line has the time, who did it (you, an agent, or Workforce itself for
+automatic actions), what they did, who or what it was done to, and the details.
+
+Recorded:
+- hiring, firing (with the reason), moving, promoting and inserting a layer
+- coaching changes, with the old and new notes
+- tier changes, with the reason
+- restarts and automatic context compactions
+- pausing, resuming and retrying an agent
+- directives, Chief of Staff briefs, and directives being closed
+- your answers to questions
+- cancelled and reassigned tasks
+- team token budgets, the daily Claude budget and brain mode changes
+
+**Filters:** pick a person (shows what they did and what was done to them) and an action. **⬇ CSV** downloads what the
+filters show as a spreadsheet. The tab refreshes every 10 seconds.
+
+The log is saved as `.workforce/audit.jsonl` in each business's workspace, one line per action. Keys and passwords are
+replaced with `[REDACTED]` before anything is written.
+
 ## Insights
 
 **Tiles:**
@@ -314,7 +353,7 @@ briefing.
   to sort, click again to reverse. Click a row to open that leader.
 - **Directives**: each directive with a progress bar. Progress is the tasks done out of all its tasks, including those
   from briefs written for it; a closed directive is 100%. Each one shows the owner, its age, and "refined from your
-  request" when it's a Chief of Staff brief.
+  request" when it's a Chief of Staff brief. Click one to see its [task tree](#directive-task-tree).
 - **Top performers**: the 8 agents with the most tasks done.
 - **Needs attention**: the 8 lowest health scores.
 - **Tiers**: staff, tokens, done, failed and success for each tier in use, marked paid or free.
@@ -411,7 +450,7 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **Org**, **Tasks**, **Files**.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Insights, Playbook, Import, Setup, **Sign out of this device** (other devices only) and **Quit Workforce**.
+- **More**: Insights, Playbook, Audit, Import, Setup, **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.
 
 Over https (for example Tailscale's https address) it can be added to the home screen as an app. See
