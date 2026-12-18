@@ -732,6 +732,46 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .goal .gnotes { font-size: 12px; color: var(--muted); }
 .goal .gnotes div { white-space: pre-wrap; padding-top: 4px; }
 .stat.goalchip { cursor: pointer; font: inherit; }
+/* Inbox: every business's questions (app.js renderInbox) */
+.stat.ibxchip { cursor: pointer; font: inherit; border-color: #3a2f55; color: #cdb8f6; }
+.ibx { display: grid; gap: 14px; max-width: 900px; }
+.ibx > p { margin: 0; }
+.ibgroup { display: grid; gap: 10px; }
+.ibhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.ibhead .section-h { margin-right: auto; }
+.ibq .qh { flex-wrap: wrap; }
+.ibq.stale { opacity: .55; border-left-color: var(--dim); }
+.ibq.stale:hover, .ibq.stale:focus-within { opacity: .85; }
+.ibq .ibstale { font-size: 12px; color: var(--amber); }
+.ibq .ibmore summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.ibq .ibmore .qbody { padding-top: 4px; }
+.ibq .ibacts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ibq .ibacts .linkbtn { margin-left: auto; }
+.ibpics { display: flex; gap: 8px; overflow-x: auto; }
+.ibpics img { height: 130px; border-radius: 6px; display: block; }
+.ibform { display: grid; gap: 6px; }
+.ibrow { display: grid; grid-template-columns: 26px minmax(120px, 200px) 1fr; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid #ffffff0d; }
+.ibrow .ibn { font-weight: 700; color: var(--muted); text-align: right; }
+.ibrow .ibt { line-height: 1.35; word-break: break-word; }
+.ibradios { display: flex; flex-wrap: wrap; gap: 6px; }
+.ibr { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--line2); border-radius: 99px; cursor: pointer; font-size: 12.5px; }
+.ibr input { width: auto; margin: 0; }
+.ibr.rec { border-color: var(--blue); }
+.ibr:has(input:checked) { background: #1d2a44; border-color: var(--blue); }
+@media (max-width: 760px) {
+  /* one-handed: full-width, thumb-sized buttons */
+  .ibx { gap: 12px; }
+  .stat.ibxchip { order: -1; }
+  .ibq .qfirst { font-size: 17px; }
+  .ibq .ibopts { display: grid; gap: 8px; }
+  .ibq .ibopts .btn, .ibq .ibacts .btn, .ibhead .btn, .ibform .btn, .ibq .row .btn { min-height: 48px; font-size: 16px; padding: 10px 14px; }
+  .ibq .ibacts { display: grid; gap: 8px; }
+  .ibq .ibacts .linkbtn { margin: 4px 0 0; justify-self: center; font-size: 15px; }
+  .ibhead .btn { flex: 1 1 100%; }
+  .ibrow { grid-template-columns: 22px 1fr; }
+  .ibradios, .ibrow input[type="text"] { grid-column: 1 / -1; }
+  .ibr { min-height: 44px; padding: 8px 12px; font-size: 15px; flex: 1 1 auto; }
+}
 .evals { display: grid; gap: 12px; max-width: 980px; }
 .evals section { display: grid; gap: 8px; margin-top: 6px; }
 .evals .up { color: var(--green); }

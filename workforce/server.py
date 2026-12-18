@@ -219,6 +219,8 @@ def create_app(cfg: dict) -> FastAPI:
     from .tables_api import tables_router; app.include_router(tables_router(cur_org, same_site))  # noqa: E702
     from .artifacts_api import artifacts_router; app.include_router(artifacts_router(cur_org, same_site))  # noqa: E702
     from .search_api import search_router; app.include_router(search_router(cur_org, companies))  # noqa: E702
+    # The decision inbox: open questions to the boss in every business, with "accept recommended" (decisions.py).
+    from .decisions_api import decisions_router; app.include_router(decisions_router(companies, same_site))  # noqa: E702
     from .guardrails_api import guardrails_router; app.include_router(guardrails_router(cur_org, same_site))  # noqa: E702
     # Event triggers: webhooks that start routines (POST /hooks/..., token-checked) and the watched email inbox.
     from .triggers_api import triggers_router; app.include_router(triggers_router(cur_org, same_site, companies))  # noqa: E702

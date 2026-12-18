@@ -357,6 +357,21 @@ The business menu at the top left (next to the Workforce logo) switches between 
 
 Inside one business, **+ New division** still adds another top-level leader (a division with its own head).
 
+### The decision inbox
+
+The [Inbox](features.md#inbox) collects the open questions to you from every running business (`decisions.py`).
+
+- **Reading the options**: lines like `A) …`, `B: …` or `A · …`, and several on one line. An option is recommended only
+  when its own text says "(recommended" or "recommended:". Nothing is guessed, because accepting acts on it.
+- **Several decisions**: numbered lines that have their own options are items. An item without options needs typed
+  input. If the numbering restarts partway, "1A" would be ambiguous, so the question is left for you to answer in words.
+- **Questions Workforce writes itself** (plans, proposals, exceptions, approvals, budgets, email drafts) end with their
+  options. Only that last block is read, so text inside a drafted email or a plan step can't pass for a real option.
+- **Accepting** goes through the same path as answering the card yourself, so a goal is added, a plan gets its Go, and
+  the asker hears back. Anything that can't be accepted is skipped with the reason.
+- **Asked again**: a question counts as replaced when the same agent has a newer open one that names it, or whose first
+  line shares most of its words. Agents that use `replaces` have already withdrawn the old one.
+
 ## Internet research
 
 Workers have `web_search` and `fetch_url`. Fetched pages are cleaned to readable text, and long pages can be read in chunks.

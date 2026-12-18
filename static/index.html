@@ -41,6 +41,7 @@
       <nav class="tabs">
         <button class="tab on" data-view="org">Org chart</button>
         <button class="tab" data-view="tasks">Tasks</button>
+        <button class="tab" data-view="inbox" title="Every open question to you, from every business, with one-tap answers and Accept recommended">Inbox</button>
         <button class="tab" data-view="audit" title="Who did what: hires, firings, coaching, answers, cancellations">Audit</button>
         <button class="tab" data-view="insights">Insights</button>
         <button class="tab" data-view="files">Files</button>
@@ -61,6 +62,7 @@
       <div class="compute" id="computeStrip" hidden></div>
       <div class="view" id="view-org"></div>
       <div class="view" id="view-tasks" hidden></div>
+      <div class="view" id="view-inbox" hidden></div>
       <div class="view" id="view-audit" hidden></div>
       <div class="view" id="view-insights" hidden></div>
       <div class="view" id="view-files" hidden></div>
@@ -94,6 +96,7 @@
     <!-- phone layout: the "More" panel (shown by the bottom bar below; hidden on wider screens) -->
     <section id="mmore">
       <h3 class="section-h">More</h3>
+      <button class="btn" data-mview="inbox">Inbox: questions from every business</button>
       <button class="btn" data-mview="gallery">Gallery: approve outputs</button>
       <button class="btn" data-mview="insights">Insights</button>
       <button class="btn" data-mview="brain">Brain</button>

@@ -112,6 +112,7 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 | **Tokens** | All tokens used by all staff, past and present. |
 | **Claude Code $** | Shown once there's a cost: the summed list-price cost of all staff. |
 | **Goals: 2/5 met** | Shown once the business has a goal: goals met out of all goals that aren't dropped, and "· N late" for overdue ones. Opens [Goals](#goals). |
+| **Inbox N** | Questions waiting for you in every business together. Opens the [Inbox](#inbox). |
 | **Questions for you N** | Red. Opens the [Questions panel](#questions-panel). |
 | **Claude today** | Claude tokens used today across all your businesses, with the cost. With a daily budget set it shows "used / budget" and a bar, and turns red once over. Click to set the budget (0 = unlimited). When the budget is reached, every business switches to Local. The same box sets this business's **company budget**: tokens (and an optional dollar cap) per day, week, month or in total. When the company budget runs out, everyone in the business is paused until you raise it. See [Budgets](how-it-works.md#budgets). |
 | **Plan 5h N%** | Shown when Claude runs on your subscription. Your plan's 5-hour use, when it resets, the weekly %, and Workforce's own tokens in this 5-hour window. It turns red at your switch-to-Local % (90% if none is set) or when Claude refuses calls. Click to set the switch-to-Local % (0 = off). See [Brains and tokens](brains-and-tokens.md#saving-claude-tokens). |
@@ -307,6 +308,30 @@ has questions too, a link takes you there. Close it with **×**, Esc or Back.
 
 Requests to approve a risky action show up here too, with **Approve**, **Deny** and **Approve always** buttons. See
 [Approvals](#approvals).
+
+## Inbox
+
+Every open question to you, from every business, in one list. Open it from the **Inbox** tab, the **Inbox N** count in
+the header, or **More → Inbox** on a phone, where the buttons are full width. Cards are grouped by business, and each
+answer goes to the business that asked. You don't have to switch.
+
+- **Option buttons** answer the question in one tap. The recommended one is blue. An option that needs your words (a
+  plan's "Change it") asks for them first. You can also type any answer.
+- **Several decisions in one question** ("29 open site decisions, reply '1A 2A…'") become a short form: one row per
+  item, with the recommended choice already picked, and a text box for items you type in, such as a legal name.
+  **Send these answers** sends "1A 2B …" plus what you typed. It asks first if you left an item empty.
+- **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card, and at the top of each
+  business for all its questions at once. You see the list of answers and confirm before anything is sent. If a form
+  needs something typed, the card's button asks for just that item.
+- **What it won't accept**: a question with no option marked recommended, or with two. The card says why. Workforce's
+  own questions (plans, goal and eval proposals, guardrail exceptions, budgets, approvals, email drafts) don't mark an
+  option, so you always choose those yourself.
+- **Stale** cards are dimmed and say why: waiting over 24 hours, the asker was fired, or the same person has asked
+  about it again. **Dismiss (withdraw)** takes the question back, and anyone waiting on it carries on. The business
+  button still includes questions that are only old, but not ones asked again or from someone who was fired.
+
+Accepting and dismissing are in the [Audit](#audit) log (`inbox_accept`, `inbox_dismiss`), next to the usual `answer`.
+This isn't the [Email inbox](#email-inbox), which turns incoming mail into tasks.
 
 ## Plan approval
 
@@ -987,7 +1012,7 @@ On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 - **🔍** (top bar): [Search](#search) across the business.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).
-- **More**: Gallery (approve outputs), Brain, Goals, Evals, Tables (each row is a card; tap a value to edit it),
+- **More**: [Inbox](#inbox) (questions from every business), Gallery (approve outputs), Brain, Goals, Evals, Tables (each row is a card; tap a value to edit it),
   Insights, Playbook, Audit, Import, Setup, **🔔 Notify me** (see [Notifications](phone.md#notifications)),
   **Sign out of this device** (other devices only) and **Quit Workforce**.
   Brain mode, the Claude budget and **+ New division** are in the header while More is open.

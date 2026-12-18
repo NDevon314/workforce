@@ -96,7 +96,7 @@ function apply(ev) {
   switch (ev.type) {
     case "agent": S.agents[d.id] = d; break;
     case "task": S.tasks[d.id] = d; break;
-    case "question": S.questions[d.id] = d; break;
+    case "question": S.questions[d.id] = d; if (UI.view === "inbox") { clearTimeout(UI.ibxT); UI.ibxT = setTimeout(() => renderInbox(), 600); } break;
     case "directive": S.directives[d.id] = d; break;
     case "routines": S.routines = d.list || []; break;
     case "brain": S.brain = d.list || []; if (UI.view === "brain") renderBrain(); break;
@@ -280,6 +280,7 @@ function renderStats() {
     `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
     cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
     goalChip(),
+    inboxChip(),
     openQ ? `<button class="stat alert qbubble" data-openq title="Show only the questions waiting for you">Questions for you <b>${openQ}</b></button>` : "",
   ].join("");
 }
@@ -1217,11 +1218,12 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
+    else if (UI.view === "inbox") renderInbox();
     else if (UI.view === "evals") renderEvals();
     else if (UI.view === "tables") renderTables();
     else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
@@ -1316,6 +1318,7 @@ function switchCompany(id) {
   if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
   else if (UI.view === "brain") renderBrain();
   else if (UI.view === "goals") renderGoals();
+  else if (UI.view === "inbox") renderInbox();
   else if (UI.view === "evals") { UI.evalSet = null; renderEvals(); }
   else if (UI.view === "tables") { UI.tbl = null; UI.tblData = null; renderTables(); }
   else if (UI.view === "gallery") renderGallery(true);
@@ -2005,6 +2008,175 @@ document.addEventListener("click", (e) => {
   else if (kind === "del" && confirm(`Delete the goal "${g.text}"? Leaders stop seeing it. To keep it on record, Edit it and set Status to Dropped instead.`))
     api("DELETE", "/api/goals?id=" + encodeURIComponent(g.id)).catch(() => {});
 });
+
+// ---------------------------------------------------------------- Inbox tab: every business's questions in one list
+// GET /api/decisions lists the open questions to you in every business (decisions.py). Each card answers in place, in
+// its own business; "✓ Accept recommended" answers with the option the asker marked (recommended), per card or for a
+// whole business. Stale cards (over a day old, asker fired, asked again since) are dimmed and can be withdrawn.
+const IBX_KIND = { plan: "plan", goal: "goal proposal", eval: "eval case", exception: "guardrail exception", multi: "several decisions" };
+// Header chip: open questions across every business (this one live, the others from the business list).
+function inboxCount() {
+  const here = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").length;
+  return here + (UI.companies || []).filter((c) => c.id !== UI.company && !c.archived).reduce((n, c) => n + (c.questions || 0), 0);
+}
+function inboxChip() {
+  const n = inboxCount();
+  if (!n) return "";
+  return `<button class="stat ibxchip" data-mview="inbox" title="Questions for you in every business: open the Inbox">Inbox <b>${n}</b></button>`;
+}
+const ibxColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(c || "") ? c : "#4f8cff");
+const ibxShort = (s, n = 60) => (String(s).length > n ? String(s).slice(0, n - 1) + "…" : String(s));
+const ibxHead = (e) => String(e.text || "").trim().split("\n").find((l) => l.trim()) || "";
+// An option that asks you to type something ("B) Change it: <your note>", "B) Edit: type your own reply text").
+const ibxNeedsText = (o) => /<your [^>]+>|: type your /i.test(o.label);
+function ibxForm(e) {
+  const rows = e.items.map((it) => it.options.length
+    ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><span class="ibradios">${it.options.map((o) =>
+        `<label class="ibr${o.recommended ? " rec" : ""}"><input type="radio" name="ib-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.key)}</b> ${esc(o.label)}</label>`).join("")}</span></div>`
+    : `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><input type="text" data-ibfill="${esc(it.n)}" placeholder="Type it in" maxlength="2000"></div>`).join("");
+  return `<div class="ibform">${rows}<div class="row"><button class="btn primary" data-ibsubmit>Send these answers</button></div></div>`;
+}
+function ibxCard(e) {
+  const head = ibxHead(e), rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
+  const kind = IBX_KIND[e.kind];
+  const opts = e.items.length ? "" : e.options.map((o) => `<button class="btn ${o.recommended ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="Answer: ${esc(o.send)}">${esc(o.key)} · ${esc(ibxShort(o.label))}</button>`).join("");
+  const canAccept = !!e.recommended_answer || (e.items.length && e.missing.length && e.missing.every((m) => m.type === "text"));
+  return `<div class="q ibq${e.stale ? " stale" : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
+    <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
+    ${e.stale ? `<div class="ibstale">Stale: ${esc(e.stale_reasons.join("; "))}</div>` : ""}
+    <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
+    ${rest ? `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest)}</div></details>` : ""}
+    ${e.images.length ? `<div class="ibpics">${e.images.map((x) => { const u = esc(`/api/file?path=${encodeURIComponent(x)}&company=${encodeURIComponent(e.business_id)}`); return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" loading="lazy" alt="${esc(baseName(x))}"></a>`; }).join("")}</div>` : ""}
+    ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
+    ${e.items.length ? ibxForm(e) : `<div class="row"><textarea rows="1" placeholder="Or answer in your own words…" data-ibtext></textarea><button class="btn" data-ibfree>Answer</button></div>`}
+    <div class="ibacts">${canAccept ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
+      ${e.stale ? `<button class="btn" data-ibdismiss title="Withdraw it for the asker: anyone waiting carries on with their best judgment">Dismiss (withdraw)</button>` : ""}
+      <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
+}
+function inboxHtml(d) {
+  if (!d.count) return `<div class="empty">Nothing is waiting on you in any business.</div>`;
+  return d.businesses.filter((b) => b.count).map((b) => {
+    const rows = d.questions.filter((e) => e.business_id === b.id);
+    return `<section class="ibgroup" data-ibbiz="${esc(b.id)}"><div class="ibhead"><span class="codot" style="background:${esc(ibxColor(b.color))}"></span>
+      <h3 class="section-h">${esc(b.name)} <span class="muted">· ${esc(b.count)}${b.stale ? ` · ${esc(b.stale)} stale` : ""}</span></h3>
+      ${b.ready ? `<button class="btn primary" data-ibbulk="${esc(b.id)}">✓ Accept recommended (${esc(b.ready)})</button>` : ""}</div>
+      ${rows.map(ibxCard).join("")}</section>`;
+  }).join("");
+}
+async function renderInbox() {
+  const el = $("#view-inbox");
+  if (!el) return;
+  if (!$("#ibxBody", el)) {
+    el.innerHTML = `<div class="ibx"><p class="muted">Every open question to you, from every business. A tap on an option answers it there. <b>✓ Accept recommended</b> answers with the option the asker marked "(recommended)"; a question without one waits for you. Dimmed cards are stale: over a day old, from someone who was fired, or asked again since.</p><div id="ibxBody"><div class="empty">Loading…</div></div></div>`;
+  }
+  const n = (UI.ibxN = (UI.ibxN || 0) + 1);
+  let d; try { d = await api("GET", "/api/decisions"); } catch { return; }
+  if (n !== UI.ibxN) return;   // a newer request is on its way
+  UI.ibx = d;
+  const body = $("#ibxBody"), key = JSON.stringify({ ...d, questions: d.questions.map((e) => ({ ...e, age_s: 0 })) });
+  if (body.dataset.h === key) return;
+  const kept = ibxKeep(body);
+  body.innerHTML = inboxHtml(d); body.dataset.h = key;
+  kept();
+}
+// Remember what you typed, picked or opened on each card; returns a function that puts it back after a redraw.
+function ibxKeep(body) {
+  const fields = (card) => [...card.querySelectorAll("input, textarea, details")];
+  const was = new Map([...body.querySelectorAll("[data-ibq]")].map((c) => [c.dataset.ibco + "/" + c.dataset.ibq,
+    fields(c).map((f) => ({ v: f.value, on: f.checked, open: f.open, focus: f === document.activeElement, at: f.type === "radio" ? null : f.selectionStart }))]));
+  return () => body.querySelectorAll("[data-ibq]").forEach((c) => {
+    const old = was.get(c.dataset.ibco + "/" + c.dataset.ibq);
+    if (old) fields(c).forEach((f, i) => {
+      const o = old[i]; if (!o) return;
+      if (f.tagName === "DETAILS") { f.open = o.open; return; }
+      if (f.type === "radio") f.checked = o.on; else f.value = o.v;
+      if (o.focus) { f.focus({ preventScroll: true }); if (o.at != null) f.setSelectionRange(o.at, o.at); }
+    });
+  });
+}
+const ibxEntry = (card) => ((UI.ibx || {}).questions || []).find((e) => e.id === card.dataset.ibq && e.business_id === card.dataset.ibco);
+const ibxCardEl = (e) => [...document.querySelectorAll("#view-inbox [data-ibq]")].find((c) => c.dataset.ibq === e.id && c.dataset.ibco === e.business_id);
+function ibxFill(e) {   // free-text items typed into the card's form
+  const card = ibxCardEl(e), fill = {};
+  if (card) card.querySelectorAll("[data-ibfill]").forEach((i) => { if (i.value.trim()) fill[i.dataset.ibfill] = i.value.trim(); });
+  return fill;
+}
+// What "accept recommended" sends for a card: the server's answer, or a multi-item one once its typed items are in.
+function ibxPlan(e, ask) {
+  if (e.recommended_answer) return { answer: e.recommended_answer, fill: {} };
+  if (!e.items.length || !e.missing.length || !e.missing.every((m) => m.type === "text")) return null;
+  const fill = ibxFill(e);
+  for (const m of e.missing) {
+    if (fill[m.n]) continue;
+    if (!ask) return null;
+    const v = prompt(`${e.business.name}: item ${m.n}, ${m.title}`);
+    if (v === null || !v.trim()) return null;
+    fill[m.n] = v.trim();
+  }
+  const picks = e.recommended.join(" "), typed = e.missing.map((m) => `${m.n}: ${fill[m.n]}`).join("\n");
+  return { answer: [picks, typed].filter(Boolean).join("\n"), fill };
+}
+function ibxResult(r) {
+  const n = r.answered.length, sk = r.skipped;
+  toast(`Answered ${n}.${sk.length ? ` Skipped ${sk.length}: ${sk.map((s) => s.reason).slice(0, 3).join("; ")}` : ""}`, sk.length ? "alert" : "report");
+}
+async function ibxAccept(list) {
+  if (!list.length) return;
+  const lines = list.map(({ e, plan }) => `• ${e.business.name}, ${e.from_name}: ${ibxShort(ibxHead(e), 70)}\n   → ${ibxShort(plan.answer.replace(/\n/g, " · "), 90)}`);
+  if (!confirm(`Answer ${list.length === 1 ? "this question" : `these ${list.length} questions`} with the recommended option?\n\n${lines.join("\n")}`)) return;
+  const fill = Object.fromEntries(list.filter(({ plan }) => Object.keys(plan.fill).length).map(({ e, plan }) => [e.id, plan.fill]));
+  try { ibxResult(await post("/api/decisions/accept_recommended", { business: list[0].e.business_id, ids: list.map(({ e }) => e.id), fill })); } catch { /* api() said why */ }
+  renderInbox();
+}
+async function ibxAnswer(e, answer) {
+  try { await post("/api/decisions/answer", { id: e.id, business: e.business_id, answer }); toast(`Answered: ${ibxShort(answer.replace(/\n/g, " · "), 80)}`, "report"); } catch { /* api() said why */ }
+  renderInbox();
+}
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-ibopt],[data-ibfree],[data-ibsubmit],[data-ibaccept],[data-ibbulk],[data-ibdismiss],[data-ibopen]");
+  if (!t || !t.closest("#view-inbox")) return;
+  if (t.dataset.ibbulk) {
+    const list = ((UI.ibx || {}).questions || []).filter((e) => e.business_id === t.dataset.ibbulk && e.ready)
+      .map((e) => ({ e, plan: ibxPlan(e, false) })).filter((x) => x.plan);
+    ibxAccept(list); return;
+  }
+  const card = t.closest("[data-ibq]"), e = card && ibxEntry(card);
+  if (!e) return;
+  if (t.dataset.ibopt) {
+    const o = e.options.find((x) => x.key === t.dataset.ibopt);
+    if (!o) return;
+    if (ibxNeedsText(o)) {
+      const v = prompt(`${o.key}) ${o.label}`);
+      if (v === null || !v.trim()) return;
+      ibxAnswer(e, `${o.key}: ${v.trim()}`); return;
+    }
+    ibxAnswer(e, o.send); return;
+  }
+  if (t.dataset.ibfree !== undefined) { const v = card.querySelector("[data-ibtext]").value.trim(); if (v) ibxAnswer(e, v); else toast("Type an answer first.", "error"); return; }
+  if (t.dataset.ibsubmit !== undefined) {
+    const picks = [], typed = [], blank = [];
+    for (const it of e.items) {
+      if (it.options.length) {
+        const r = card.querySelector(`[data-ibitem="${CSS.escape(String(it.n))}"]:checked`);
+        if (r) picks.push(`${it.n}${r.value}`); else blank.push(it.n);
+      } else {
+        const i = card.querySelector(`[data-ibfill="${CSS.escape(String(it.n))}"]`), v = i ? i.value.trim() : "";
+        if (v) typed.push(`${it.n}: ${v}`); else blank.push(it.n);
+      }
+    }
+    if (!picks.length && !typed.length) { toast("Pick or type an answer first.", "error"); return; }
+    if (blank.length && !confirm(`Item ${blank.join(", ")} has no answer yet. Send the rest without it? The question closes.`)) return;
+    ibxAnswer(e, [picks.join(" "), ...typed].filter(Boolean).join("\n")); return;
+  }
+  if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e, true); if (plan) ibxAccept([{ e, plan }]); return; }
+  if (t.dataset.ibdismiss !== undefined) {
+    if (!confirm(`Withdraw this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\nAnyone waiting on it carries on with their best judgment.`)) return;
+    post("/api/decisions/dismiss", { id: e.id, business: e.business_id }).catch(() => {}).then(renderInbox);
+    return;
+  }
+  if (t.dataset.ibopen !== undefined) { switchCompany(e.business_id); openQPanel(); }
+});
+setInterval(() => { if (UI.view === "inbox" && !document.hidden) renderInbox(); }, 5000);
 
 // ---------------------------------------------------------------- Evals tab: saved test cases, re-run to compare
 // A set is a few test cases for one role. Run it on a tier; each run is compared with the one before it, so a change
@@ -2837,7 +3009,7 @@ function goView(v) {
   if (UI.view !== v && tab) { tab.click(); return; }
   if (was !== v) return;                            // the bottom bar just switched to it
   if (v === "files") renderFiles(); else if (v === "brain") renderBrain(); else if (v === "playbook") renderPlaybook();
-  else if (v === "tables") renderTables(); else render();
+  else if (v === "tables") renderTables(); else if (v === "inbox") renderInbox(); else render();
 }
 function flash(el) {
   if (!el) return;

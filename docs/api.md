@@ -41,6 +41,8 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/tier` | `{tier, reason}` changes the tier without firing |
 | GET/POST | `/api/setup/...`, `/setup` | setup: API key, machines, config editor |
 | POST | `/api/questions/{id}/answer` | `{answer}` |
+| GET | `/api/decisions` | open questions to you in every business (see [Decision inbox](#decision-inbox)) |
+| POST | `/api/decisions/accept_recommended` · `/answer` · `/dismiss` | answer with the recommended option, answer one, or withdraw one |
 | GET | `/api/push/status?device_id=` | Whether real push works on this PC (`available`), the public VAPID key, devices saved |
 | POST | `/api/push/subscribe` | `{device_id, subscription, label}`: save this device's Web Push subscription |
 | POST | `/api/push/unsubscribe` | `{device_id}` or `{endpoint}` |
@@ -224,6 +226,26 @@ Tasks in `/api/state` and the `task` live event carry three fields for [wide res
 - `fanout_item`: on each row, the item it answers for.
 
 Temporary research assistants are agents with `role_tag: "temp"`.
+
+## Decision inbox
+
+These cover every running business and ignore `X-Company`. (`/api/inbox` is the watched email inbox.)
+
+- `GET /api/decisions` returns `{count, stale, businesses, questions}`. A business is `{id, name, color, count, stale,
+  ready}`. A question is:
+  - `business_id`, `business`, `id`, `from` (the asker's title), `from_name`, `from_id`, `ts`, `age_s`, `text`, `images`
+  - `kind`: `plan`, `goal`, `eval`, `exception`, `multi` or `plain`
+  - `options`: `[{key, label, recommended, send}]`, where `send` is the answer to post for that option
+  - `items`: `[{n, title, options}]` for a `multi` question. No options means typed input
+  - `recommended`: the marked keys, such as `["A"]` or `["1A", "2B"]`
+  - `recommended_answer`, or `""` with a `skip_reason` and `missing`
+  - `ready`: accepting a whole business includes it. `stale` and `stale_reasons`
+- `POST /api/decisions/accept_recommended` `{ids, business?, fill?}` answers up to 200 questions. `fill` is `{question id:
+  {item number: text}}` for typed items. It returns `{answered: [{id, business_id, answer, kind}], skipped: [{id,
+  business_id, reason, missing}]}`. `missing` lists `{n, title, type}`, with type `text` (type it in) or `choice` (no
+  recommended option).
+- `POST /api/decisions/answer` `{id, answer, business?}` and `POST /api/decisions/dismiss` `{id, business?, reason?}`.
+- `business` is needed only when two businesses hold the same question id (a copy made by export and import).
 
 ## Plan approval
 

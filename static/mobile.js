@@ -4,7 +4,7 @@
   const body = document.body;
   const nav = document.getElementById("mnav");
   if (!nav) return;
-  const VIEWS = ["org", "tasks", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
+  const VIEWS = ["org", "tasks", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
 
   function closeDrawer() {
     const lh = document.getElementById("lhist");   // a lesson's history (Playbook): closes when you switch panes
@@ -16,7 +16,7 @@
   function setPane(p) {
     body.dataset.mpane = p;
     nav.querySelectorAll("[data-mview]").forEach((b) => {
-      const tab = ["gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].includes(p) ? "more" : p;
+      const tab = ["inbox", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].includes(p) ? "more" : p;
       b.classList.toggle("on", b.dataset.mview === tab);
     });
     if (VIEWS.includes(p)) {
