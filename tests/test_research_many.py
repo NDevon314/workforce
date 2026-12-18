@@ -308,3 +308,163 @@ def test_parse_row():
     assert bad["status"] == "unparsed" and bad["notes"] == "[1, 2]"
     assert research.clean_columns("Price, price, notes, ") == ["Price"]
     assert research.clean_columns(None) == ["answer"]
+
+
+# ---------------------------------------------------------------------------------------------- review fixes
+def test_rows_dont_count_toward_performance_reviews(tmp_path):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        org.cfg["improvement"]["review_every_tasks"] = 1                  # any counted task would trigger a review
+        sent = _record_notify(org)
+        t = research.start(org, ceo.id, "Q", ["Alpha", "Beta", "Gamma"])
+        assert await wait_for(lambda: not t.open)
+        assert not any(ev.get("kind") == "review" for target, ev in sent if target == ceo.id)
+        assert org._review_counts.get(ceo.id, 0) == 0
+        await org.stop()
+    run(go())
+
+
+def test_temps_sit_outside_max_reports_and_keep_the_other_limits(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path, think_min_s=5, think_max_s=5)
+        org.cfg["hiring"]["max_reports"] = 3
+        for title in ("Writer", "Editor"):                                # two of the leader's own, on another tier
+            org.hire(kind="worker", tier="senior", title=title, specialty="", parent_id=ceo.id, by="human")
+        t = research.start(org, ceo.id, "Q", ITEMS[:6])
+        temps = [org.agents[a] for a in t.fanout["temps"]]
+        assert len(temps) == 2 and all(a.hired_by == ceo.id for a in temps)   # hired as the leader's own hires
+        assert len(org.reports(ceo.id)) == 4                              # over max_reports, by the temps only
+        org.hire(kind="worker", tier="senior", title="Designer", specialty="", parent_id=ceo.id, by=ceo.id)  # slot 3
+        with pytest.raises(OrgError, match="already has 3 direct reports"):
+            org.hire(kind="worker", tier="senior", title="Fourth", specialty="", parent_id=ceo.id, by=ceo.id)
+        # Re-staffing after the temps are gone does the same budget check as starting.
+        for a in temps:
+            org.fire(a.id, by="human", reason="test")
+        assert all(c.status == "pending" for c in _kids(org, t) if c.open)
+        monkeypatch.setattr(org, "_over_budget", lambda agent_id: object())
+        research.dispatch(org, t)
+        assert not [a for a in org.agents.values() if a.alive and a.role_tag == "temp"]
+        assert not _active(org, t)
+        monkeypatch.undo()
+        research.dispatch(org, t)
+        assert len([a for a in org.agents.values() if a.alive and a.role_tag == "temp"]) == 2
+        assert len(_active(org, t)) == 2
+        await org.stop()
+    run(go())
+
+
+def test_temps_cap_per_leader(tmp_path):
+    async def go():
+        org, ceo = await _org(tmp_path, think_min_s=5, think_max_s=5)
+        got, _ = research._hire_temps(org, ceo.id, "local", 20)
+        assert len(got) == research.MAX_PARALLEL
+        assert research._hire_temps(org, ceo.id, "local", 1)[0] == []
+        await org.stop()
+    run(go())
+
+
+def test_research_while_the_plan_waits_is_read_only_capped_and_hires_no_one(tmp_path):
+    async def go():
+        org, ceo = await _org(tmp_path, think_min_s=5, think_max_s=5)
+        org.claude_via = "login"                                          # would be junior, 6 at a time, with temps
+        d = org.directive("Plan this one first.", to_id=ceo.id, plan=True)
+        assert d.plan_state == "needed"
+        mine = [org.hire(kind="worker", tier="junior", title=f"Analyst {i}", specialty="", parent_id=ceo.id, by="human")
+                for i in range(3)]
+        t = research.start(org, ceo.id, "Q", ITEMS[:6], max_parallel=6, directive_id=d.id)
+        assert t.fanout["max_parallel"] == 2 and t.fanout["temps"] == [] and t.fanout["no_temps"]
+        assert not [a for a in org.agents.values() if a.role_tag == "temp"]
+        assert set(t.fanout["workers"]) <= {a.id for a in mine} and len(_active(org, t)) == 2
+        kids = _kids(org, t)
+        assert all(c.research_only and c.instructions.startswith("Research only:") for c in kids)
+        org.cancel_task(t.id, by=ceo.id, reason="x")
+        await asyncio.sleep(0.05)
+        # Nobody idle on that tier: one after another on one of the leader's workers, still nobody hired.
+        for a in mine:
+            org.assign(by="human", assignee_id=a.id, title="Busy", instructions="x")
+        t2 = research.start(org, ceo.id, "Q2", ITEMS[:3], directive_id=d.id)
+        assert t2.fanout["sequential"] and t2.fanout["max_parallel"] == 1
+        assert not [a for a in org.agents.values() if a.role_tag == "temp"]
+        await org.stop()
+    run(go())
+
+
+def test_web_off_means_no_research_many(tmp_path):
+    from workforce.tools import tools_for
+    async def go():
+        org, ceo = await _org(tmp_path)
+        assert "research_many" in {t.name for t in tools_for("leader", org.cfg)}
+        org.cfg["web"]["enabled"] = False
+        assert "research_many" not in {t.name for t in tools_for("leader", org.cfg)}
+        with pytest.raises(OrgError, match="web access is turned off"):
+            research.start(org, ceo.id, "Q", ["a"])
+        await org.stop()
+    run(go())
+
+
+def test_an_unclear_row_fails_quietly_instead_of_escalating(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(MockProvider, "_research_answer", _script({
+            "Vague": ("The instructions are unclear: which product line do you mean?", False)}))
+        org, ceo = await _org(tmp_path)
+        t = research.start(org, ceo.id, "Price", ["Vague", "Clear"])
+        assert await wait_for(lambda: not t.open)
+        row = next(c for c in _kids(org, t) if c.fanout_item == "Vague")
+        assert row.status == "failed" and [r["action"] for r in row.recovery] == ["none"]
+        assert "Escalated to the leader" not in row.handoff_notes
+        assert not any("went back to" in f.text for f in org.feed)
+        assert "which product line" in (org.root / t.fanout["path"]).read_text(encoding="utf-8")
+        await org.stop()
+    run(go())
+
+
+def test_a_row_stuck_behind_other_work_moves_to_a_free_worker(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path, think_min_s=5, think_max_s=5)
+        busy = org.hire(kind="worker", tier="local", title="Busy", specialty="", parent_id=ceo.id, by="human")
+        org.assign(by="human", assignee_id=busy.id, title="Long job", instructions="x")
+        assert await wait_for(lambda: busy.current_task_id)
+        monkeypatch.setattr(research, "_hire_temps", lambda *a, **k: ([], "nobody"))
+        t = research.start(org, ceo.id, "Q", ["Alpha"])                 # queued behind the long job
+        row = _kids(org, t)[0]
+        assert row.assignee_id == busy.id and row.status == "queued"
+        free = org.hire(kind="worker", tier="local", title="Free", specialty="", parent_id=ceo.id, by="human")
+        t.fanout["workers"].append(free.id)
+        assert await wait_for(lambda: free.status == "idle")
+        research.dispatch(org, t)
+        assert row.assignee_id == busy.id                                  # not waiting long enough yet
+        row.updated_ts -= research.QUEUED_TOO_LONG_S + 1
+        research.dispatch(org, t)
+        assert row.assignee_id == free.id and row.id not in busy.queue
+        await org.stop()
+    run(go())
+
+
+def test_watchdog_carries_on_when_a_tick_fails(tmp_path, monkeypatch):
+    from workforce import budgets
+
+    def boom(*a, **k):
+        raise RuntimeError("tick exploded")
+    async def go():
+        org, ceo = await _org(tmp_path)
+        calls = []
+        real_retry = org.retry_blocked
+        monkeypatch.setattr(org, "retry_blocked", lambda now=None: calls.append(now) or real_retry(now))
+        monkeypatch.setattr(budgets, "tick", boom)
+        monkeypatch.setattr(research, "tick", boom)
+        assert await wait_for(lambda: len(calls) >= 2, timeout=8)          # the loop kept going
+        alerts = [f.text for f in org.feed if "Watchdog" in f.text]
+        assert len(alerts) == 2 and all("tick exploded" in x for x in alerts)   # each said once, not every 2 s
+        await org.stop()
+    run(go())
+
+
+def test_tick_survives_a_temp_that_cant_be_let_go(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        research._hire_temps(org, ceo.id, "local", 1)
+        monkeypatch.setattr(research, "_dismiss", lambda *a: (_ for _ in ()).throw(RuntimeError("no")))
+        research.tick(org)                                                 # doesn't raise
+        assert any("letting temporary research staff go" in f.text for f in org.feed)
+        await org.stop()
+    run(go())

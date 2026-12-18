@@ -381,11 +381,21 @@ sites", "trademark conflicts for each of these 20 names". It calls
 - **Who runs the rows.** The leader's own idle workers on that tier first. The rest of the slots go to temporary
   **Research Assistant** workers, hired for the fan-out and let go (quietly, not counted as a firing) once it's over
   or cancelled. They show as one 🔎 line on the leader's card, not as cards of their own, and never on improvement
-  plans. If nobody can be hired (a budget freeze, say), the rows run one after another on one of the leader's workers
-  on that tier. Starting is refused while the leader's team is over its budget; with `hire` in
-  `tools.require_approval`, `research_many` waits for your yes like a hire.
-- **Failures.** A failed row gets the usual [automatic recovery](#automatic-recovery) first; infrastructure outages
-  are retried as for any task. A row whose answer isn't valid JSON keeps its raw text in `notes` and counts as "not in
+  plans. Temps are hired as the leader's own hires (worker tiers, org depth and the team's budget all apply, also when
+  a fan-out has to find staff again later), but they sit outside `hiring.max_reports`: they never take one of the
+  leader's slots, and the leader's own hires are never refused because of them. A leader has at most 8 temps at once.
+  If nobody can be hired (a budget freeze, say), the rows run one after another on one of the leader's workers on
+  that tier. Rows go to workers with nothing else queued first; a row still waiting behind someone's other work after
+  2 minutes moves to a free worker of the fan-out. Starting is refused while the leader's team is over its budget;
+  with `hire` in `tools.require_approval`, `research_many` waits for your yes like a hire.
+- **Before the plan is approved.** When the directive it serves is still waiting for its
+  [plan](features.md#plan-approval), the rows are read-only research (`research_only`, with the "build nothing yet" note), at most 2 run at a time, and no
+  one is hired: the leader's idle workers run them, or one worker runs them one after another.
+- **Web off.** With `web.enabled: false` leaders aren't offered `research_many`, and it refuses if called.
+- **Failures.** A failed row gets the usual [automatic recovery](#automatic-recovery) first (a retry, or a stronger
+  tier); infrastructure outages are retried as for any task. A row that would be escalated (unclear brief, missing
+  input) just fails: its reason, question included, goes into the table's notes. Rows don't count toward
+  performance reviews, and their send-backs and blocked notices stay out of the leader's inbox. A row whose answer isn't valid JSON keeps its raw text in `notes` and counts as "not in
   the asked format"; it never fails the whole thing.
 - **Merging.** When every row has finished, failed or been cancelled, the rows go into `research/<slug>.md` (a table)
   and `research/<slug>.csv` in the workspace (`<slug>` comes from the question; a repeat gets `-2`, `-3`). The parent

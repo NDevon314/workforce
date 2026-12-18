@@ -187,6 +187,11 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
     if not d:
         return False, ""
     summary = " ".join((result or "(no result)").split())[:600]
+    if d.action == "escalate" and t.fanout_of:
+        # A wide research row: nobody is asked about one item. It closes as failed, and its reason (the worker's own
+        # words, question included) goes into the merged table's notes; the leader hears once, from the parent.
+        _record(org, t, a, d, "none", note=f"wide research row: {d.why}")
+        return False, ""
     if d.action == "escalate":
         ask = (f" Their question: {d.question}" if d.question else "")
         fix = "the missing file or permission" if d.kind == "missing_input" else "clearer instructions"
