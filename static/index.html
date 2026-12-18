@@ -40,7 +40,7 @@
         <button class="tab" data-view="import">Import</button>
         <div class="tools" id="orgTools">
           <label class="colorby">Colour by <select id="colorBy"><option value="status">Status</option><option value="health">Health</option><option value="utilization">Utilization</option><option value="success">Success rate</option><option value="cost">Token cost</option></select></label>
-          <button class="btn small" id="fitOrg" title="Shrink the chart to fit, or show it at full size">Actual size</button>
+          <span class="zoomctl" title="Zoom: Ctrl+wheel or pinch also work. Drag empty space to move around."><button class="btn small" id="orgZoomOut" aria-label="Zoom out">−</button><button class="btn small" id="orgZoomPct" title="Show at 100%">100%</button><button class="btn small" id="orgZoomIn" aria-label="Zoom in">+</button><button class="btn small" id="orgZoomFit" title="Shrink the chart to fit the screen">Fit</button></span>
           <button class="btn small" id="expandAll">Expand all</button>
           <button class="btn small" id="collapseWorkers">Hide workers</button>
         </div>

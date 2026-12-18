@@ -374,6 +374,14 @@ a.btn { text-decoration: none; color: var(--text); }
 
 .toprow { display: flex; gap: 36px; align-items: flex-start; }
 .orgfit { width: max-content; }
+#view-org { cursor: grab; }
+#view-org.panning { cursor: grabbing; user-select: none; }
+#view-org .card, #view-org button, #view-org summary { cursor: pointer; }
+.zoomctl { display: inline-flex; gap: 0; }
+.zoomctl .btn { border-radius: 0; margin-left: -1px; min-width: 30px; }
+.zoomctl .btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.zoomctl .btn:last-child { border-radius: 0 6px 6px 0; }
+.zoomctl .btn.on { background: var(--blue); border-color: var(--blue); color: #fff; }
 .staffcol { display: grid; gap: 6px; justify-items: center; flex: none; }
 .stafflink { font-size: 11px; color: var(--purple); }
 .tree > li:only-child { padding-top: 0; }

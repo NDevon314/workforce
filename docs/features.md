@@ -121,9 +121,12 @@ that Ollama and ComfyUI share (local models or an image job) and what's waiting.
   - **Utilization**: dark to bright blue for 0–100% busy in the last 10 minutes.
   - **Success rate**: green 90%+, amber 70–89%, red under 70%, grey when nothing has finished.
   - **Token cost**: dim to bright orange, relative to the agent who has used the most tokens.
-- **Actual size / Fit to width**: by default a wide chart shrinks (down to 50%) to fit beside the right panel, so
-  nobody is cut off; past that it scrolls sideways. **Actual size** shows it full size; **Fit to width** turns
-  shrinking back on. The choice is remembered on this device.
+- **Zoom (− 100% + Fit)**: **Fit** (the default, shown in blue) shrinks a wide chart to fit beside the right panel,
+  down to 30%, so nobody is cut off. **−** and **+** zoom out and in (30%–200%); the percentage shows the current zoom,
+  and clicking it goes to 100%. **Ctrl + mouse wheel**, a trackpad pinch, or a two-finger pinch on a phone zoom around
+  the point you're pointing at. The zoom is remembered on this device.
+- **Moving around**: drag any empty part of the chart to move it (the cursor shows a hand), or use the scrollbars. On
+  a phone, drag with one finger. Dragging that starts on a card doesn't move the chart, so clicking cards still works.
 - **Expand all**: opens every collapsed team and shows workers again.
 - **Hide workers / Show workers**: shows only leaders, to see the structure of a big company.
 

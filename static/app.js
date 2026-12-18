@@ -460,20 +460,77 @@ function renderOrg() {
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; fitOrg(); }
 }
 
-// Shrink a wide org chart to fit the space beside the right panel (down to 50%), so nobody is cut off. Below that it
-// scrolls sideways. "Actual size" turns it off; the choice is remembered.
+// ---------------------------------------------------------------- org chart: zoom and pan
+// Zoom: "Fit" (default) shrinks a wide chart to the space beside the right panel (down to 30%); − / + / Ctrl+wheel /
+// trackpad or touch pinch set a zoom of your own, 30%–200%, kept around the point under the mouse or fingers. Clicking
+// the % shows 100%. Pan: drag empty space (or use the scrollbars; one finger on a phone). The choice is remembered.
+const ORG_ZMIN = 0.3, ORG_ZMAX = 2;
+function orgZoomPref() { const v = localStorage.getItem("wf.orgZoom"); return v && v !== "fit" ? Math.min(ORG_ZMAX, Math.max(ORG_ZMIN, +v || 1)) : "fit"; }
+function orgZoomNow() { const b = $("#orgFit"); return b ? +(b.style.zoom || 1) : 1; }
 function fitOrg() {
-  const box = $("#orgFit"), view = $("#view-org");
-  const on = localStorage.getItem("wf.orgFit") !== "0";
-  const b = $("#fitOrg"); if (b) b.textContent = on ? "Actual size" : "Fit to width";
-  if (!box || !view || view.hidden) return;
-  box.style.zoom = 1;
-  if (!on) return;
-  const avail = view.clientWidth - 32, need = box.scrollWidth;
-  box.style.zoom = need > avail && avail > 0 ? Math.max(0.5, avail / need).toFixed(3) : 1;
+  const box = $("#orgFit"), view = $("#view-org"), pref = orgZoomPref();
+  if (box && view && !view.hidden) {
+    let z = pref;
+    if (pref === "fit") {
+      box.style.zoom = 1;
+      const avail = view.clientWidth - 32, need = box.scrollWidth;
+      z = need > avail && avail > 0 ? Math.max(ORG_ZMIN, avail / need) : 1;
+    }
+    box.style.zoom = (+z).toFixed(3);
+  }
+  const pct = $("#orgZoomPct"); if (pct) pct.textContent = Math.round(orgZoomNow() * 100) + "%";
+  const fb = $("#orgZoomFit"); if (fb) fb.classList.toggle("on", pref === "fit");
+}
+// Set a zoom and keep the chart point under (cx, cy) — view coordinates — in place.
+function setOrgZoom(z, cx, cy) {
+  const box = $("#orgFit"), view = $("#view-org"); if (!box || !view) return;
+  z = Math.min(ORG_ZMAX, Math.max(ORG_ZMIN, z));
+  const old = orgZoomNow();
+  if (cx == null) { cx = view.clientWidth / 2; cy = view.clientHeight / 2; }
+  const px = (view.scrollLeft + cx) / old, py = (view.scrollTop + cy) / old;
+  localStorage.setItem("wf.orgZoom", z.toFixed(3));
+  fitOrg();
+  view.scrollLeft = px * z - cx; view.scrollTop = py * z - cy;
 }
 // Refit when the space changes: window resize, the right panel widened, or the org tab shown again.
 new ResizeObserver(() => { clearTimeout(UI.fitT); UI.fitT = setTimeout(fitOrg, 80); }).observe($("#view-org"));
+(() => {
+  const view = $("#view-org");
+  view.addEventListener("wheel", (e) => {          // Ctrl+wheel, and trackpad pinch (which browsers send as Ctrl+wheel)
+    if (!e.ctrlKey || !$("#orgFit")) return;
+    e.preventDefault();
+    const r = view.getBoundingClientRect();
+    setOrgZoom(orgZoomNow() * Math.exp(-e.deltaY * 0.0025), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  let drag = null;                                  // drag empty space to pan; a short click still clicks
+  view.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.target.closest(".card, button, a, input, select, textarea, summary, .alum, .banner")) return;
+    drag = { x: e.clientX, y: e.clientY, l: view.scrollLeft, t: view.scrollTop, moved: false };
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true; view.classList.add("panning");
+    view.scrollLeft = drag.l - dx; view.scrollTop = drag.t - dy;
+    e.preventDefault();
+  });
+  window.addEventListener("mouseup", () => { drag = null; view.classList.remove("panning"); });
+  let pinch = null;                                 // two-finger pinch on a phone or touch screen
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  view.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 2 || !$("#orgFit")) return;
+    const r = view.getBoundingClientRect();
+    pinch = { d: dist(e.touches), z: orgZoomNow(), cx: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
+              cy: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top };
+  }, { passive: true });
+  view.addEventListener("touchmove", (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    setOrgZoom(pinch.z * dist(e.touches) / pinch.d, pinch.cx, pinch.cy);
+  }, { passive: false });
+  view.addEventListener("touchend", (e) => { if (e.touches.length < 2) pinch = null; });
+})();
 
 // ---------------------------------------------------------------- render: tasks
 function renderTasks() {
@@ -880,7 +937,13 @@ function sendLabel() {
   const a = S.agents[$("#dirTarget").value];
   $("#dirSend").textContent = a ? `Send to ${a.name}` : "Send";
 }
-if ($("#fitOrg")) $("#fitOrg").onclick = () => { localStorage.setItem("wf.orgFit", localStorage.getItem("wf.orgFit") === "0" ? "1" : "0"); fitOrg(); };
+// Zoom buttons (absent on a page cached from before they existed).
+if ($("#orgZoomOut")) {
+  $("#orgZoomOut").onclick = () => setOrgZoom(orgZoomNow() / 1.25);
+  $("#orgZoomIn").onclick = () => setOrgZoom(orgZoomNow() * 1.25);
+  $("#orgZoomPct").onclick = () => setOrgZoom(1);
+  $("#orgZoomFit").onclick = () => { localStorage.setItem("wf.orgZoom", "fit"); fitOrg(); };
+}
 $("#expandAll").onclick = () => { UI.collapsed.clear(); UI.hideWorkers = false; $("#collapseWorkers").textContent = "Hide workers"; render(); };
 $("#collapseWorkers").onclick = (e) => { UI.hideWorkers = !UI.hideWorkers; e.target.textContent = UI.hideWorkers ? "Show workers" : "Hide workers"; render(); };
 $("#brainMode").onclick = async (e) => {
