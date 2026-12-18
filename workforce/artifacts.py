@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .org import OrgError
+from .models import OrgError
 
 MAX_ARTIFACTS = 2000
 STATUSES = ("new", "approved", "rejected")

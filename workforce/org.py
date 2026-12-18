@@ -26,8 +26,7 @@ NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jad
 WORKER_ONLY = {"claude_code", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
 
 
-class OrgError(Exception):
-    pass
+from .models import OrgError  # noqa: E402,F401 - re-exported: org.OrgError is used everywhere
 
 
 class ClaudeLedger:

@@ -220,3 +220,7 @@ class Routine:
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
+
+
+class OrgError(Exception):
+    """A request the organization refuses (lives here so modules org.py imports can raise it too)."""
