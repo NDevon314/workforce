@@ -238,7 +238,8 @@ These cover every running business and ignore `X-Company`. (`/api/inbox` is the 
   - `options`: `[{key, label, recommended, send}]`, where `send` is the answer to post for that option
   - `items`: `[{n, title, options}]` for a `multi` question. No options means typed input
   - `multi`: it holds several decisions. `ambiguous`: no reliable form can be built, so `items` and `options` are empty.
-    Questions in `/api/state` and `/ws` events have both fields too
+    Questions in `/api/state` and `/ws` events have both fields too, and `choices` (`[{key, label, recommended}]`) while
+    they're open
   - `recommended`: the marked keys, such as `["A"]` or `["1A", "2B"]`
   - `recommended_answer`, or `""` with a `skip_reason` and `missing`
   - `can_dismiss`, and `dismiss_effect` (what dismissing it does). `bulk_skip`: why a whole-business accept leaves it out
@@ -250,7 +251,7 @@ These cover every running business and ignore `X-Company`. (`/api/inbox` is the 
   recommended option).
 - `POST /api/decisions/answer` `{id, answer, business?}` and `POST /api/decisions/dismiss` `{id, business?, reason?}`.
 - An answer of codes to a `multi` question, by any route, is stored spelled out ("1A Currency: USD") and saved in
-  `docs/decisions/<question id>.md`.
+  `docs/boss-decisions/<question id>.md`.
 - `business` is needed only when two businesses hold the same question id (a copy made by export and import).
 
 ## Plan approval

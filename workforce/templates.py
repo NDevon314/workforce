@@ -46,7 +46,7 @@ SKIP_DIRS = {".workforce", ".git", ".hg", ".svn", "node_modules", ".venv", "venv
              ".claude", ".mcp.json", "claude.md", "claude.local.md", "agents.md", ".vscode", ".idea", ".cursor",
              ".github", ".gitattributes", ".gitmodules", ".gitconfig"}
 # Answers the boss typed into questions (decisions.py): legal names, emails, addresses. Never in an exported template.
-BOSS_ANSWERS = "docs/decisions/"
+BOSS_ANSWERS = "docs/boss-decisions/"
 # Names Windows keeps for devices, with or without an extension ("NUL.txt" is the NUL device too).
 RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"com{i}" for i in "0123456789¹²³"),
             *(f"lpt{i}" for i in "0123456789¹²³")}

@@ -187,10 +187,11 @@ class Question:
     gated_tool: str = ""                           # set when a tool call waits on this approval (tools.require_approval)
     plan_for: str = ""                             # a leader's plan for this directive, waiting for Go (plans.py)
     fixed: bool = False                            # Workforce wrote the options (a proposal, an email draft): one choice
+    recorded: bool = False                         # the boss's answer is saved in docs/boss-decisions/ (decisions.py)
     future: Any = None
 
     def to_dict(self) -> dict:
-        """As the dashboard sees it: with `multi` and `ambiguous` (several decisions in one question; decisions.py)."""
+        """As the dashboard sees it: with `multi`, `ambiguous` and the one-tap `choices` (decisions.py)."""
         from .decisions import flags
         return {**self.to_saved(), **flags(self)}
 

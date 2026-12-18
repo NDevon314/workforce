@@ -317,20 +317,18 @@ function md(text) {
   return out.join("");
 }
 const firstLine = (t) => String(t || "").trim().split("\n").find((l) => l.trim()) || "";
-// One-tap replies: "A) ...", "B: ...", "1. ..." option lines (two or more), and phrases like Reply "approve all".
-// A question with several decisions (q.multi, decided on the server) gets none: one tap would answer one item and
+// One-tap replies: the question's choices (read on the server: decisions.py), or a plain numbered list ("1. ..."), and
+// phrases like Reply "approve all". A question with several decisions (q.multi) gets none: one tap would answer one and
 // close them all. It's answered in the Inbox form, or by number when the form can't be built (q.ambiguous).
 const BY_NUMBER = "Several decisions in one question. Answer by number (1A, 2B, 3: your own words), or by name if they have no numbers.";
 function quickReplies(q) {
   if (q.multi) return [];
   const text = q.text;
-  let opts = [];
-  for (const l of String(text || "").split("\n")) {
-    const m = l.match(/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([A-H]|[1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$/i);
-    if (m && !opts.some((o) => o.key === m[1].toUpperCase())) opts.push({ key: m[1].toUpperCase(), label: m[2].replace(/\*\*/g, "").trim(), rec: /recommend/i.test(l) });
+  const opts = (q.choices || []).map((o) => ({ key: o.key, label: o.label, rec: o.recommended }));
+  if (!opts.length) for (const l of String(text || "").split("\n")) {
+    const m = l.match(/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$/i);
+    if (m && !opts.some((o) => o.key === m[1])) opts.push({ key: m[1], label: m[2].replace(/\*\*/g, "").trim(), rec: false });
   }
-  const lettered = opts.filter((o) => /[A-H]/.test(o.key));
-  if (lettered.length >= 2) opts = lettered;   // numbered lines are context, not choices
   const out = opts.length >= 2 ? opts.slice(0, 6).map((o) => ({ send: `${o.key}: ${o.label}`, text: `${o.key} · ${o.label.length > 38 ? o.label.slice(0, 36) + "…" : o.label}`, rec: o.rec })) : [];
   for (const m of String(text || "").matchAll(/\breply(?:\s+with)?\s+["“'`]?((?:approve|yes|no|go|ok|skip|stop|continue)[\w ]{0,24}?)["”'`]?(?=[.,;:!)]|$|\s+(?:to|if|for|and|or)\b)/gim))
     if (!out.some((o) => o.send.toLowerCase() === m[1].toLowerCase())) out.push({ send: m[1], text: m[1], rec: false });

@@ -327,7 +327,7 @@ async def generate_image(rt, args):
     if not wf_path.is_file():
         raise ToolError(f"Workflow {wf_path.name} not found. Use list_workflows.")
     out = safe_path(rt.org.root, args["output_path"])
-    refuse_boss_answers(rt, out)
+    refuse_boss_answers(rt, args["output_path"])
     values = {
         "prompt": args["prompt"], "negative": args.get("negative_prompt", "blurry, low quality, watermark, text"),
         "width": int(args.get("width", 1024)), "height": int(args.get("height", 1024)),

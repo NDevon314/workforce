@@ -2,13 +2,14 @@
 detection, "accept recommended" through Org.answer and its hooks, skips with reasons, the audit trail and the API."""
 import json
 import os
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run
 
-from workforce import artifacts, decisions, evals, goals, guardrails, inbox as email_inbox, plans, prompts, push
+from workforce import artifacts, decisions, evals, goals, guardrails, inbox as email_inbox, plans, prompts, push, search
 from workforce.decisions import options, parse
 from workforce.org import Org, OrgError
 from workforce.tools import ToolError
@@ -30,6 +31,17 @@ async def _org(tmp_path, name="one"):
     for a in (ceo, cos):
         org.runtimes[a.id].pause()        # nobody takes turns during the test
     return org, ceo, cos
+
+
+def _link_dir(link, target) -> bool:
+    """A directory link: a symlink, or on Windows a junction (which needs no special rights)."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        if os.name != "nt":
+            return False
+    return subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True).returncode == 0
 
 
 def _audit(org):
@@ -137,6 +149,12 @@ FORM, UNCLEAR, ONE, NONE = "form", "unclear", "one choice", "no options"
     (f"{SET1} {SET2}", UNCLEAR),
     (f"1) Currency\n{BELOW1}\n1) Domain\n{BELOW2}", UNCLEAR),
     ("1) Type in: legal name\n2) Cover\nA) Matte\nB) Gloss", UNCLEAR),
+    # The letters run on from one list to the next.
+    ("Currency: A) USD B) CAD\nDomain: C) x.com D) x.io", UNCLEAR),
+    ("1) Currency: A) USD B) CAD\n2) Domain: C) x.com D) x.io", UNCLEAR),
+    ("Currency:\nA) USD\nB) CAD\nDomain:\nC) x.com\nD) x.io", UNCLEAR),
+    ("A) Currency: A) USD B) CAD\nB) Domain: A) x.com B) x.io", UNCLEAR),
+    ("1) Currency: A. USD B. CAD\n2) Domain\nA) x.com\nB) x.io", UNCLEAR),
     # One choice.
     (f"Currency?\n{BELOW1}", ONE),
     (f"Currency? {SET1}", ONE),
@@ -148,6 +166,20 @@ FORM, UNCLEAR, ONE, NONE = "form", "unclear", "one choice", "no options"
     ("Currency?\nA) USD\nB) CAD\nRecommended: A", ONE),
     ("Ship?\n- Option A (recommended): now\n- Option B: later", ONE),
     ("Ship?\nB) Later", NONE),
+    # Letters in the text around one list of options, one to a line, aren't a second list.
+    *[(f"Which one?\n{said}\nA) Matte (recommended)\nB) Gloss", ONE) for said in (
+        "Option A: cheaper. Option B: costs more but lasts.", "Variant A - blue, Variant B - red. Which?",
+        "Test results: A: 4.1% clicks, B: 2.9% clicks.", "If A: $5 a copy. If B: $7 a copy.", "Costs: A - $5, B - $7",
+        "Why A: it hides prints. Why not B: it glares.", "Refund A. Jones and B. Smith?")],
+    ("Which one?\nA) Matte, unlike B) it hides prints (recommended)\nB) Gloss", ONE),
+    ("Which one?\nA) Matte (recommended)\nB) Gloss, unlike A) it shines", ONE),
+    ("Which one?\nA) Matte (recommended)\nB) Gloss\nOption A: cheaper. Option B: lasts.", ONE),
+    ("Which one?\n### Option A: Matte (recommended)\nHides prints.\n### Option B: Gloss\nShines.", ONE),
+    ("Which one?\nA) Red (recommended) B) Blue\nC) Green D) Pink", ONE),
+    ("The form:\n1. Buyers can type in a name\n2. They pay\nA) Ship it (recommended)\nB) Wait", ONE),
+    ("The form:\n1. Buyers can type in a name\n2. They pay\nOk?", NONE),
+    ("If A: $5 a copy. If B: $7 a copy.", NONE),
+    ("Refund A. Jones and B. Smith?", NONE),
     ("Meeting\n10: 30 works for me\nCan you come?", NONE),
     ("Which of the 2.5 kg and 3.5 kg boxes?", NONE),
 ])
@@ -165,6 +197,26 @@ def test_layouts(text, want):
         assert decisions.recommended(p) == ["A"]
     if want in (FORM, UNCLEAR):
         assert push.quick_answers(text) == []
+
+
+def test_cards_and_notifications_offer_the_same_choices(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        text = ("Which one?\nOption A: cheaper. Option B: costs more.\n### Option A: Matte (recommended)\nHides prints.\n"
+                "### Option B: Gloss")
+        q = org.ask(cos.id, text, to_id="human")
+        assert q.to_dict()["choices"] == [{"key": "A", "label": "Matte (recommended)", "recommended": True},
+                                          {"key": "B", "label": "Gloss", "recommended": False}]
+        assert [a for a, _ in push.quick_answers(text)] == ["A: Matte (recommended)", "B: Gloss"]
+        assert push.question_payload(org, q.to_dict())["data"]["answers"] == ["A: Matte (recommended)", "B: Gloss"]
+        goal = goals.propose(org, ceo.id, "Pick sizes: A) S B) M, inks: A) Red B) Blue")
+        assert [o["label"] for o in goal.to_dict()["choices"]] == ["Add it to the business goals", "Don't add it"]
+        assert push.question_payload(org, goal.to_dict())["data"]["answers"] == \
+            ["A: Add it to the business goals", "B: Don't add it"]
+        org.answer(q.id, by="human", answer="A")
+        assert q.to_dict()["choices"] == [] and "choices" not in q.to_saved()
+        await org.stop()
+    run(go())
 
 
 def test_one_rule_for_multi_item_questions():
@@ -421,7 +473,7 @@ def test_the_asker_can_read_29_answers_later(tmp_path):
             f"B) The second possible choice, number {n}" for n in range(1, 29)) + "\n29) Type in: legal name, contact email"
         q = org.ask(cos.id, text, to_id="human")
         org.answer(q.id, by="human", answer=" ".join(f"{n}B" for n in range(1, 29)) + "\n29: Mug Shop Ltd, hi@mugs.example")
-        path = f"docs/decisions/{q.id}.md"
+        path = f"docs/boss-decisions/{q.id}.md"
         doc = (org.root / path).read_text(encoding="utf-8")
         assert "28B Setting number 28 of the online shop: The second possible choice, number 28" in doc
         assert "- 29 legal name, contact email: Mug Shop Ltd, hi@mugs.example" in doc
@@ -432,9 +484,11 @@ def test_the_asker_can_read_29_answers_later(tmp_path):
         later = prompts.boss_decisions(org)
         assert f"all of it, with the question: {path}" in later and len(later) < 1500
         assert "28B Setting" in await _read(org, cos, path)
+        (org.root / path).unlink()
+        assert decisions.saved(org, type(q)(**q.to_saved())) == path and (org.root / path).is_file(), "also after a restart"
         plain = org.ask(cos.id, "Ok?\nA) Yes\nB) No", to_id="human")
         org.answer(plain.id, by="human", answer="A: Yes")
-        assert not (org.root / f"docs/decisions/{plain.id}.md").exists() and plain.answer == "A: Yes"
+        assert not (org.root / f"docs/boss-decisions/{plain.id}.md").exists() and plain.answer == "A: Yes"
         await org.stop()
     run(go())
 
@@ -444,7 +498,7 @@ async def _read(org, agent, path):
     return str(await rt.tools["read_file"].handler(rt, {"path": path}))
 
 
-def test_agents_cant_change_the_bosss_saved_answers(tmp_path):
+def test_agents_cant_change_the_bosss_saved_answers(tmp_path, monkeypatch):
     async def go():
         org, ceo, cos = await _org(tmp_path)
         worker = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human")
@@ -452,16 +506,17 @@ def test_agents_cant_change_the_bosss_saved_answers(tmp_path):
         rt.pause()
         q = org.ask(cos.id, MULTI_FREE, to_id="human")
         org.answer(q.id, by="human", answer="1A 2B 3A\n4: Mug Shop Ltd")
-        rel = f"docs/decisions/{q.id}.md"
+        rel = f"docs/boss-decisions/{q.id}.md"
         path = org.root / rel
         real = path.read_text(encoding="utf-8")
         write, edit = rt.tools["write_file"].handler, rt.tools["edit_file"].handler
-        for p in (rel, f"./docs/../{rel}", f"Docs/Decisions/{q.id}.md" if os.name == "nt" else rel, "docs/decisions/new.md"):
+        for p in (rel, f"./docs/../{rel}", f"Docs/Boss-Decisions/{q.id}.md" if os.name == "nt" else rel, "docs/boss-decisions/q_new.md"):
             with pytest.raises(ToolError, match="read-only"):
                 await write(rt, {"path": p, "content": "1B Currency: CAD"})
         with pytest.raises(ToolError, match="read-only"):
             await edit(rt, {"path": rel, "old_text": "USD", "new_text": "EUR"})
-        await write(rt, {"path": "docs/notes.md", "content": "fine"})
+        await write(rt, {"path": "docs/boss-decisions/README.md", "content": "our own notes"})
+        await write(rt, {"path": "docs/decisions/q_1.md", "content": "an imported project's own decision record"})
         assert path.read_text(encoding="utf-8") == real
         # A shell command can still reach it: every way of pointing at the file, or reading it, puts the answer back.
         for damage in (lambda: path.write_text("- 1B Currency: CAD", encoding="utf-8"),
@@ -470,14 +525,50 @@ def test_agents_cant_change_the_bosss_saved_answers(tmp_path):
             assert rel in prompts.boss_decisions(org) and path.read_text(encoding="utf-8") == real
             damage()
             assert "1A Currency: USD" in await _read(org, cos, rel) and path.read_text(encoding="utf-8") == real
-        # When it can't be put back, nobody is pointed at it.
-        path.unlink()
-        path.mkdir()
-        assert decisions.saved(org, q) == "" and rel not in prompts.boss_decisions(org)
+        # Searches skip the files: a changed copy is never quoted.
+        path.write_text("- 1B Currency: narwhal", encoding="utf-8")
+        (org.root / "notes.md").write_text("narwhal", encoding="utf-8")
+        found = str(await rt.tools["search_files"].handler(rt, {"pattern": "narwhal"}))
+        assert "notes.md" in found and q.id not in found
+        assert [h["id"] for h in search.search(org, "narwhal", "file", files=search.workspace_files(org.root, force=True))] == ["notes.md"]
+        # When it can't be put back, nobody is pointed at it, and read_file still shows the real answer.
+        with monkeypatch.context() as m:
+            def fail(*_a):
+                raise OSError("locked")
+            m.setattr(decisions.os, "replace", fail)
+            assert decisions.saved(org, q) == "" and rel not in prompts.boss_decisions(org)
+            for p in (rel, f"docs/x/../boss-decisions/{q.id}.md"):
+                got = await _read(org, cos, p)
+                assert "1A Currency: USD" in got and "narwhal" not in got
+        still = org.ask(cos.id, MULTI, to_id="human")
+        (path.parent / f"{still.id}.md").write_text("- 1B Currency: CAD", encoding="utf-8")
+        assert "hasn't answered" in await _read(org, cos, f"docs/boss-decisions/{still.id}.md")
+        (path.parent / "q_fake.md").write_text("- 1B Currency: CAD", encoding="utf-8")
+        assert "Not the boss's answer" in await _read(org, cos, "docs/boss-decisions/q_fake.md")
+        assert "our own notes" in await _read(org, cos, "docs/boss-decisions/README.md")
         # The Gallery never lists these files.
         assert artifacts.record(org, org.root / rel, worker.id) is None
-        assert [a["path"] for a in org.artifacts] == ["docs/notes.md"]
+        assert [a["path"] for a in org.artifacts] == ["docs/boss-decisions/README.md", "docs/decisions/q_1.md"]
         assert not list(path.parent.glob("*.tmp")) and not list(path.parent.glob(".*.tmp"))
+        await org.stop()
+    run(go())
+
+
+def test_older_answers_get_no_file_and_links_are_never_followed(tmp_path):
+    async def go():
+        org, _, cos = await _org(tmp_path)
+        old = org.ask(cos.id, MULTI, to_id="human")
+        old.status, old.answer, old.answered_by = "answered", "1A 2B 3A", "human"       # as saved by an earlier version
+        assert decisions.saved(org, old) == "" and "1A 2B 3A" in prompts.boss_decisions(org)
+        assert "- 1A 2B 3A" in await _read(org, cos, f"docs/boss-decisions/{old.id}.md"), "read from the question itself"
+        assert not (org.root / "docs").exists()
+        site = org.root / "site"
+        site.mkdir()
+        if not _link_dir(org.root / "docs", site):
+            pytest.skip("can't make a directory link here")
+        q = org.ask(cos.id, MULTI, to_id="human")
+        org.answer(q.id, by="human", answer="1A 2B 3A")
+        assert q.answer == SPELLED and decisions.saved(org, q) == "" and not list(site.iterdir()), "nothing made through a link"
         await org.stop()
     run(go())
 
@@ -498,8 +589,8 @@ def test_the_answer_goes_through_when_it_cant_be_saved(tmp_path, monkeypatch):
                 assert decisions.saved(org, q) == ""
             assert (q.status, q.answer) == ("answered", SPELLED + "\n4 Legal name: Mug Shop Ltd")
             ev = next(e["text"] for e in cos.inbox if e.get("ref") == q.id and e["kind"] == "answer")
-            assert "1A Currency: USD" in ev and "docs/decisions" not in ev
-        assert not list((org.root / "docs" / "decisions").glob(".*.tmp"))
+            assert "1A Currency: USD" in ev and "docs/boss-decisions" not in ev
+        assert not list((org.root / "docs" / "boss-decisions").glob(".*.tmp"))
         await org.stop()
     run(go())
 

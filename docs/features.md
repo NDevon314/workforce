@@ -321,7 +321,7 @@ answer goes to the business that asked. You don't have to switch.
   item, with the recommended choice already picked, and a text box for items you type in, such as a legal name.
   **Send these answers** sends "1A 2B …" plus what you typed. It asks first if you left an item empty.
   The team gets it spelled out ("1A Currency: USD"), and the question with your answers is saved in
-  `docs/decisions/` in the business's files, which agents can read but not change. If the decisions aren't clearly
+  `docs/boss-decisions/` in the business's files, which agents can read but not change. If the decisions aren't clearly
   numbered, there's no form and no buttons: answer by number or by name in the text box.
 - **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card, and at the top of each
   business for all its questions at once. First a dialog lists every answer in full, and exactly those are sent. If you

@@ -276,9 +276,9 @@ def test_export_never_follows_links_out_of_the_workspace(tmp_path):
 
 def test_the_boss_answers_never_go_into_a_template(tmp_path):
     root = tmp_path / "ws"
-    (root / "docs" / "decisions").mkdir(parents=True)
-    (root / "docs" / "decisions" / "q_1.md").write_text("29 Legal name: Jane Example, jane@example.com", encoding="utf-8")
+    (root / "docs" / "boss-decisions").mkdir(parents=True)
+    (root / "docs" / "boss-decisions" / "q_1.md").write_text("29 Legal name: Jane Example, jane@example.com", encoding="utf-8")
     (root / "docs" / "README.md").write_text("hi", encoding="utf-8")
     keep, skipped = tpl._workspace_files(root)
     assert [r for _, r in keep] == ["docs/README.md"]
-    assert skipped and skipped[0][0] == "docs/decisions/q_1.md" and "boss's answers" in skipped[0][1]
+    assert skipped and skipped[0][0] == "docs/boss-decisions/q_1.md" and "boss's answers" in skipped[0][1]

@@ -100,19 +100,17 @@ def vapid_public_key() -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-def quick_answers(text: str, multi: bool | None = None) -> list[tuple[str, str]]:
-    """(answer to send, button label) for each option line, as the dashboard's one-tap replies do. A numbered
-    multi-item question ("1) Currency: A) USD B) CAD") gets none: one tap would answer one item and close them all."""
-    from .decisions import parse
-    if parse(text)["multi"] if multi is None else multi:
-        return []
-    opts: list[tuple[str, str]] = []
-    for line in str(text or "").splitlines():
-        m = OPTION.match(line)
-        if m and not any(k == m.group(1).upper() for k, _ in opts):
-            opts.append((m.group(1).upper(), m.group(2).replace("**", "").strip()))
-    if sum(k.isalpha() for k, _ in opts) >= 2:      # lettered options: numbered lines are context, not choices
-        opts = [o for o in opts if o[0].isalpha()]
+def quick_answers(text: str, own: bool = False) -> list[tuple[str, str]]:
+    """(answer to send, button label) for each choice, as the dashboard's one-tap replies do. The choices come from
+    decisions.py; a question with several decisions has none, because one tap would answer one and close them all.
+    own: Workforce wrote the question's options."""
+    from . import decisions
+    opts = decisions.choices(text, own)
+    if not opts and not decisions.is_multi(text, own):      # a plain numbered list: "1. Ship it"
+        for line in str(text or "").splitlines():
+            m = OPTION.match(line)
+            if m and m.group(1).isdigit() and not any(k == m.group(1) for k, _ in opts):
+                opts.append((m.group(1), m.group(2).replace("**", "").strip()))
     if len(opts) < 2:
         return []
     return [(f"{k}: {label}", f"{k} · {label[:34] + '…' if len(label) > 36 else label}") for k, label in opts]
@@ -213,10 +211,11 @@ def _clip(s: str, n: int) -> str:
 
 # ---------------------------------------------------------------- what gets pushed
 def question_payload(org, q: dict) -> dict:
+    from .decisions import by_workforce
     text = redact(str(q.get("text") or ""))
     company = org.company_name or "Workforce"
     # Approval gates: fixed buttons, never parsed from text an agent's arguments could shape.
-    answers = [("A: Approve", "Approve"), ("B: Deny", "Deny")] if q.get("gated_tool") else quick_answers(text, q.get("multi"))[:2]
+    answers = [("A: Approve", "Approve"), ("B: Deny", "Deny")] if q.get("gated_tool") else quick_answers(text, by_workforce(q))[:2]
     plain = re.sub(r"(?m)^\s*#+\s*", "", text).replace("**", "")
     return {"title": _clip(f"{org.name_of(q.get('from_id'))} asks · {company}", 80),
             "body": _clip(plain, 240),

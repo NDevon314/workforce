@@ -5,7 +5,7 @@ import os
 import re
 
 from ..artifacts import record_from_tool
-from ..decisions import refresh
+from ..decisions import is_record, record_id, record_text
 from ..secrets import redact, scrubbed_env
 from .base import B, I, S, ToolError, make_registry, refuse_boss_answers, safe_path
 
@@ -46,20 +46,24 @@ async def list_files(rt, args):
       {"path": S("File path relative to the workspace root."), "start_line": I("First line (1-based). Default 1."),
        "max_lines": I("Max lines to return. Default 400.")}, ["path"])
 async def read_file(rt, args):
-    p = safe_path(rt.org.root, args["path"])
-    refresh(rt.org, p)      # a saved answer of the boss always reads as they gave it
-    if not p.is_file():
+    text = record_text(rt.org, args["path"])      # a saved answer of the boss reads as they gave it, whatever the file says
+    note = ""
+    if text is None and record_id(rt.org, args["path"]):
+        note = "(Not the boss's answer: there's no question with this id.)\n"
+    p = safe_path(rt.org.root, args["path"]) if text is None else None
+    if p is not None and not p.is_file():
         raise ToolError(f"{args['path']} is not a file.")
-    if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+    if p is not None and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
         return f"{args['path']} is an image ({p.stat().st_size} bytes); it can't be read as text."
-    text = p.read_text(encoding="utf-8", errors="replace")
+    if p is not None:
+        text = p.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
     start = max(1, int(args.get("start_line", 1)))
     n = max(1, int(args.get("max_lines", 400)))
     chunk = lines[start - 1:start - 1 + n]
     body = "\n".join(f"{i:5d}  {l}" for i, l in enumerate(chunk, start))
     more = f"\n... ({len(lines) - (start - 1 + n)} more lines)" if len(lines) > start - 1 + n else ""
-    return body + more if body else "(empty file)"
+    return note + (body + more if body else "(empty file)")
 
 
 @tool("search_files", "Search workspace files for a regex (like grep).",
@@ -75,6 +79,8 @@ async def search_files(rt, args):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for f in filenames:
             fp = os.path.join(dirpath, f)
+            if is_record(os.path.relpath(fp, rt.org.root)):
+                continue        # the boss's saved answers: read_file shows them as given
             try:
                 if os.path.getsize(fp) > 2_000_000:
                     continue
@@ -138,7 +144,7 @@ def _guardrails(rt, p, text: str, before: str | None = None, read_before: bool =
 async def write_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     _refuse_claude_settings(rt, p)
-    refuse_boss_answers(rt, p)
+    refuse_boss_answers(rt, args["path"])
     content = redact(args["content"])
     guard = _guardrails(rt, p, content, read_before=True)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +160,7 @@ async def write_file(rt, args):
 async def edit_file(rt, args):
     p = safe_path(rt.org.root, args["path"])
     _refuse_claude_settings(rt, p)
-    refuse_boss_answers(rt, p)
+    refuse_boss_answers(rt, args["path"])
     if not p.is_file():
         raise ToolError(f"{args['path']} does not exist.")
     text = p.read_text(encoding="utf-8", errors="replace")

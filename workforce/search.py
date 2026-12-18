@@ -174,6 +174,7 @@ def _read_text(p: Path, size: int) -> str | None:
 def workspace_files(root, force: bool = False) -> dict[str, dict]:
     """The workspace's files, from the cache: walked again at most every WALK_EVERY_S, and a file is read again only
     when its modification time or size changed."""
+    from .decisions import is_record
     from .templates import SECRET_FILE
     base = Path(root).resolve()
     key = str(base)
@@ -200,6 +201,8 @@ def workspace_files(root, force: bool = False) -> dict[str, dict]:
                 except OSError:
                     continue
                 rel = p.relative_to(base).as_posix()
+                if is_record(rel):
+                    continue        # the boss's saved answers: found under questions, from the real answer
                 old = cache.files.get(rel)
                 if old and old["mtime"] == st.st_mtime and old["size"] == st.st_size:
                     entry = old

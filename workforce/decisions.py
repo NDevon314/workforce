@@ -11,8 +11,8 @@
   or is missing, or it's unclear whose options they are): no buttons and no form, the boss answers in words.
 - `settle` runs on every answer from the boss to such a question. Codes ("1A 2B") mean nothing to an agent reading
   them later, so they're spelled out ("1A Currency: USD"), and the question with its answer is saved in
-  docs/decisions/<question id>.md. Agents can't edit it with their file tools, and `saved` puts it back if a command
-  changed it: the answer on the question is the truth, the file a copy. The asker's event and later briefings give that path. Raising the briefing's clip
+  docs/boss-decisions/<question id>.md. Agents can't edit it with their file tools, `saved` puts it back if a command
+  changed it, and read_file builds the text from the question: the answer there is the truth, the file a copy. The asker's event and later briefings give that path. Raising the briefing's clip
   instead would repeat up to 15 long answers in every turn of a local model with a 16k context; a file costs one line
   and loses nothing.
 - Questions Workforce writes itself (plans, goal and eval proposals, guardrail exceptions, budgets, approvals, email
@@ -36,9 +36,9 @@ MAX_ACCEPT = 200
 FILL_MAX = 2000
 BOSS = (None, "", "human")
 
-# "A) Go", "B: Change it", "- C) Stop", "**A)** Matte", "Option B - Gloss", "A · Go", "A. Matte", "Option A (recommended): now".
-# Keys A to H.
-_OPT_LINE = re.compile(r"^(?P<ind>\s*)(?P<bul>[-*\u2022]\s+)?(?:\*\*)?(?:(?i:option)\s+)?\(?(?P<key>[A-Ha-h])(?:\*\*)?"
+# "A) Go", "B: Change it", "- C) Stop", "**A)** Matte", "Option B - Gloss", "A · Go", "A. Matte", "Option A (recommended): now",
+# "### Option A: Matte". Keys A to H.
+_OPT_LINE = re.compile(r"^(?P<ind>\s*)(?P<bul>[-*\u2022]\s+)?(?:#{1,6}\s+)?(?:\*\*)?(?:(?i:option)\s+)?\(?(?P<key>[A-Ha-h])(?:\*\*)?"
                        r"(?:\s*(?:\)|:|\u00b7)|\.(?=\s)|\s+[-\u2013\u2014](?=\s)"
                        r"|(?=\s*\(\s*(?i:recommended)[^()]*\)\s*:))\s*(?:\*\*)?\s*(?P<label>\S.*)$")
 # "1) Currency", "2. Domain", "3: Host", "- **3)** Legal name", "(4) Ink"; not "2.5 kg".
@@ -60,6 +60,9 @@ _MORE = re.compile(r"(?:[/,&+]|or\b|and\b)\s*\(?[A-H](?![\w'\u2019])")   # "A or
 _WHY = re.compile(r"(?:because|since|as|for|if|unless|so)\b")             # "A because ...", not "A good match"
 _CODES = re.compile(r"(?:\d{1,3}\s*[A-Ha-h]\b[\s,;.]*)+")
 _TYPE_IN = re.compile(r"^\W*type\s+in\b\W*", re.I)
+# An item that asks the boss to type: "Type in: name", "Your email (type in)", "Legal name: type in: the registered one".
+# Not "Buyers can type in a name".
+_ASKS_TYPING = re.compile(r"(?:^\W*|[:(\u2013\u2014]\s*|\s-\s+)type\s+in\b|\btype\s+in\W*$", re.I)
 
 
 def _remarks(text: str):
@@ -165,22 +168,26 @@ def _is_set(opts: list[dict]) -> bool:
 _MARKER = re.compile(r"(?:^|(?<=[\s:;,/|\[(]))[(\[]?\**(?P<key>[A-Ha-h])\**(?P<sep>[)\]]|\s?[.:=\u00b7](?=\s)|\s[-\u2013\u2014](?=\s))")
 
 
-def _sets_seen(text: str) -> int:
-    """How many lists of options the text seems to hold: how often both "A" and "B" turn up as markers. Used only to
-    notice a list the rules above missed, so it errs towards seeing more."""
+def _bare(text: str) -> str:
+    """The text without a mention of the choices themselves: "Reply A) or B)"."""
+    return re.sub(r"\b([A-H])\)?\s*(?:,|/|or|and)\s*\(?[A-H]\b\)?", " ", text)
+
+
+def _sets_seen(lines: list[str], loose: bool = True) -> int:
+    """How many lists of options the lines seem to hold: how often both "A" and "B" turn up as markers. Used only to
+    notice a list the rules below missed. loose: count "A:", "A." and "A -" too, not just "A)" and "[A]"."""
     count = {"A": 0, "B": 0}
-    for line in text.splitlines():
+    for line in lines:
         if _REC_LINE.match(line):
             continue
         om, start = _OPT_LINE.match(line), 0
-        line = re.sub(r"\bA\)?\s*(?:,|/|or|and)\s*\(?B\b\)?", " ", line)       # "Reply A) or B)"
         own = om["key"].upper() if om else ""
+        line = _bare(line)
         for m in _MARKER.finditer(line):
             key, before = m["key"].upper(), line[start:m.start()]
             if before.count("(") > before.count(")") or _REC_TAIL.search(before):
                 continue
-            hard = m["sep"] in (")", "]")
-            if not hard and (m["key"].islower() or (key == own and start)):
+            if m["sep"] not in (")", "]") and (not loose or m["key"].islower() or (key == own and start)):
                 continue        # "a - b"; "A) Plan A: the cheap one"
             start = m.end()
             if key in count:
@@ -188,62 +195,118 @@ def _sets_seen(text: str) -> int:
     return min(count.values())
 
 
+def _run(text: str) -> str:
+    """The first letter of two choices in a row on one line ("Domain: C) x.com D) x.io" -> "C"), or ""."""
+    text, last, start = _bare(text), "", 0
+    for m in _INLINE.finditer(text):
+        before = text[start:m.start()]
+        if before.count("(") > before.count(")"):
+            continue
+        if last and ord(m["key"].upper()) == ord(last) + 1 and before.strip():
+            return last
+        last, start = m["key"].upper(), m.end()
+    return ""
+
+
+def _section(rows: list[dict]) -> dict:
+    """One run of option lines, read together: {opts, twice, odd, single, lines}. twice: it holds more than one list.
+    single: one option a line. lines: what's left to check for lists that were missed."""
+    out = {"opts": [], "twice": False, "odd": False, "single": True, "lines": []}
+    keys = [r["key"] for r in rows]
+    if len(set(keys)) < len(keys):
+        # "Option A: cheaper. Option B: costs more." explains the list that has a line for each: not an option itself.
+        about = [r for r in rows if not r["hard"] and _sets_seen([r["line"]]) and keys.count(r["key"]) > 1]
+        if about and len(about) < len(rows):
+            rows = [r for r in rows if r not in about]
+            keys = [r["key"] for r in rows]
+            out["lines"] += [r["line"] for r in about]
+    blocks = [r["block"] for r in rows]
+    out["twice"] = sum(blocks.count(b) > 1 for b in set(blocks)) > 1       # two lists, a title between them
+    for r in rows:
+        inner = {m["key"].upper() for m in _INLINE.finditer(r["label"])}
+        if _is_set(_split(_bare(r["label"]))[1]):
+            out["twice"] = True                 # "A) Currency: A) USD B) CAD"
+        if inner and inner <= set(keys):        # "A) Matte, unlike B) it hides prints": B has its own line
+            opts, odd = [{"key": r["key"], "raw": r["label"], "shared": False}], False
+            out["lines"].append(f"{r['key']}) -")
+        else:
+            _, opts, odd = _split(r["label"], r["key"])
+            out["lines"].append(r["line"])
+        out["single"] &= len(opts) == 1
+        out["odd"] |= odd
+        out["twice"] |= _add(out["opts"], opts)
+    return out
+
+
 def parse(text: str) -> dict:
     """{"options": [{key, label, recommended}], "items": [{n, title, options}], "multi": bool, "ambiguous": bool}.
     multi: the question holds more than one list of options, or a numbered line has its own ("1) Currency: A) USD B)
-    CAD") or says "type in". `items` is filled only when every list belongs to a number; otherwise it's ambiguous.
-    Numbered lines without options are context ("We finished: 1. Cover 2. Interior" and then "A) Ship  B) Wait" is one
-    choice), or typed-input items of a multi question."""
-    text = str(text or "")
-    top: list[dict] = []
+    CAD") or asks for typing ("Type in: ..."). `items` is filled only when every list belongs to a number; otherwise
+    it's ambiguous. Numbered lines without options are context ("We finished: 1. Cover 2. Interior" and then "A) Ship
+    B) Wait" is one choice), or typed-input items of a multi question."""
+    top: list[dict] = []                # option lines before any numbered line
     items: list[dict] = []
     said: list[str] = []
     codes: dict[int, str] = {}
     prose: list[tuple] = []             # lists inside a line that's neither an option nor numbered: "Currency: A) USD B) CAD"
-    odd = doubled = False
-    for line in text.splitlines():
+    runs: list[str] = []
+    other: list[str] = []
+    block = 0
+    for line in str(text or "").splitlines():
         om = _OPT_LINE.match(line)
         im = None if om else _ITEM_LINE.match(line)
         if om:
-            _, opts, skipped = _split(om["label"], om["key"])
-            if not items:
-                doubled |= _add(top, opts)
-                odd |= skipped
-            else:
-                it = items[-1]
-                doubled |= _add(it["after"], opts)
-                it["odd"] |= skipped
-                it["indented"] |= bool(om["ind"])
-        elif im:
-            title, opts, skipped = _split(im["body"])
-            if _TYPE_IN.match(title):
-                title, opts, skipped = im["body"], [], False      # "29) Type in: a) legal name b) email"
-            items.append({"n": int(im["p"] or im["b"]), "title": title, "inline": opts, "after": [], "odd": skipped,
-                          "indented": False, "said": []})
-        elif rm := _REC_LINE.match(line):
+            row = {"key": om["key"].upper(), "label": om["label"], "line": line, "block": block,
+                   "hard": line[om.end("key"):].lstrip("* ").startswith(")"), "indented": bool(om["ind"])}
+            (items[-1]["rows"] if items else top).append(row)
+            continue
+        if rm := (None if im else _REC_LINE.match(line)):
             if _CODES.fullmatch(rm["rest"]):
                 codes = {int(n): k.upper() for n, k in re.findall(r"(\d{1,3})\s*([A-Ha-h])\b", rm["rest"])}
-            elif items and (items[-1]["inline"] or items[-1]["after"]):
+            elif items and (items[-1]["inline"] or items[-1]["rows"]):
                 items[-1]["said"].append(_named(rm["rest"]))
             else:
                 said.append(_named(rm["rest"]))
-        else:
-            found = _split(line)
-            if _is_set(found[1]):
-                prose.append(found)
-            elif items and not items[-1]["title"].strip():
-                items[-1]["title"] = line.strip()                  # "Q1." with its title on the next line
+            continue
+        other.append(line)
+        if im:
+            title, opts, skipped = _split(im["body"])
+            if _TYPE_IN.match(title):
+                title, opts, skipped = im["body"], [], False      # "29) Type in: a) legal name b) email"
+            else:
+                runs.append(_run(im["body"]))
+            items.append({"n": int(im["p"] or im["b"]), "title": title, "inline": opts, "rows": [], "odd": skipped,
+                          "loose": not opts and _sets_seen([line]) > 0, "said": []})
+            continue
+        found = _split(line)
+        runs.append(_run(line))
+        if _is_set(found[1]):
+            prose.append(found)
+        elif items and not items[-1]["title"].strip():
+            items[-1]["title"] = line.strip()                  # "Q1." with its title on the next line
+        if re.match(r"#|\*\*|\S.*[:?]\W*$", line):
+            block += 1                                         # a title: options after it may be another list
     plain = {"options": [], "items": [], "multi": False, "ambiguous": False}
     unclear = {**plain, "multi": True, "ambiguous": True}
+    head = _section(top)
+    for it in items:
+        it["sec"] = _section(it["rows"])
+        it["after"] = it["sec"]["opts"]
+        it["odd"] |= it["sec"]["odd"]
     inline = [it for it in items if it["inline"]]
     after = [it for it in items if it["after"]]
-    typed = [it for it in items if not it["inline"] and re.search(r"\btype\s+in\b", it["title"], re.I)]
+    typed = [it for it in items if not it["inline"] and _ASKS_TYPING.search(it["title"])]
     last_only = not inline and bool(after) and after[0] is items[-1]     # only the last numbered line has options under it
-    lists = [*(x[1] for x in prose), top, *(it["inline"] or it["after"] for it in items)]
-    if doubled or (prose and sum(map(bool, lists)) > 1) or _sets_seen(text) > sum(_is_set(x) for x in lists):
+    secs = [x for x in (head, *(it["sec"] for it in items)) if x["opts"]]
+    lists = [*(x[1] for x in prose), *(x["opts"] for x in secs), *(it["inline"] for it in inline)]
+    runs = [r for r in runs if r]
+    clean = len(lists) == len(secs) == 1 and secs[0]["single"] and _is_set(secs[0]["opts"]) and not any(it["loose"] for it in items)
+    seen = _sets_seen(other + [x for sec in (head, *(it["sec"] for it in items)) for x in sec["lines"]], loose=not clean)
+    if (any(x["twice"] for x in secs) or (prose and len(lists) > 1) or seen > max(1, sum(map(_is_set, lists)))
+            or (any(r != "A" for r in runs) and len(runs) + len(secs) > 1)):
         return unclear                  # more lists of options than the numbers account for
-    if not inline and not typed and (not after or (last_only and (len(items) == 1 or not items[-1]["indented"]))):
-        raws = list(top)
+    if not inline and not typed and (not after or (last_only and (len(items) == 1 or not items[-1]["rows"][0]["indented"]))):
+        raws, odd = list(head["opts"]), head["odd"]
         for it in after:        # they're the question's own
             if _add(raws, it["after"]):
                 return unclear
@@ -282,16 +345,30 @@ def closing_options(text: str) -> dict:
 
 
 @lru_cache(maxsize=4096)
-def _flags(text: str) -> tuple[bool, bool]:
-    p = parse(text)
-    return p["multi"], p["ambiguous"]
+def _read_text(text: str, own: bool) -> tuple[bool, bool, tuple]:
+    p = closing_options(text) if own else parse(text)
+    return p["multi"], p["ambiguous"], tuple((o["key"], o["label"], o["recommended"]) for o in p["options"])
+
+
+def by_workforce(q: dict) -> bool:
+    """Did Workforce write the question's options itself? Then it's one choice, whatever the text above them says."""
+    return bool(q.get("fixed") or q.get("plan_for") or q.get("gated_tool") or q.get("from_id") == "system")
 
 
 def flags(q) -> dict:
-    """{"multi", "ambiguous"} for a question as the dashboard sees it. Questions Workforce writes are one choice."""
-    own = q.fixed or q.plan_for or q.gated_tool or q.from_id == "system"
-    multi, ambiguous = (False, False) if own else _flags(q.text or "")
-    return {"multi": multi, "ambiguous": ambiguous}
+    """What the dashboard is told about a question: multi, ambiguous, and choices (the one-tap options) while it's open."""
+    multi, ambiguous, opts = _read_text(q.text or "", by_workforce(q.__dict__))
+    return {"multi": multi, "ambiguous": ambiguous, "choices": [
+        {"key": k, "label": label, "recommended": rec} for k, label, rec in opts] if q.status == "open" else []}
+
+
+def is_multi(text: str, own: bool = False) -> bool:
+    return _read_text(text or "", own)[0]
+
+
+def choices(text: str, own: bool = False) -> list[tuple[str, str]]:
+    """[(key, label)] of a question that's one choice (phone notifications)."""
+    return [(k, label) for k, label, _ in _read_text(text or "", own)[2]]
 
 
 # ------------------------------------------------------------------ what to send
@@ -393,43 +470,60 @@ def explain(text: str, answer: str) -> str:
     return "\n".join([got[n] for n in items if n in got] + ([f"Not answered: {', '.join(left)}"] if left else []))
 
 
+RECORDS = ("docs", "boss-decisions")
+_RECORD_NAME = re.compile(r"q_[^/\\]*\.md", re.I)
+
+
 def record_path(qid: str) -> str:
-    return f"docs/decisions/{qid}.md"
+    return "/".join((*RECORDS, f"{qid}.md"))
 
 
-def in_records(org, path) -> bool:
-    """Is this path in docs/decisions/, the boss's saved answers? Agents read them and never write them."""
-    try:
-        parts = Path(path).resolve().relative_to(Path(org.root).resolve()).parts
-    except (OSError, ValueError):
-        return False
-    return [x.lower().rstrip(". ") for x in parts[:2]] == ["docs", "decisions"]
+def is_record(rel) -> bool:
+    """Is this workspace path one of the boss's saved answers (docs/boss-decisions/q_*.md)? Other files there are the
+    team's own. Spellings Windows treats as the same file count too ("Docs/", "q_1.md.", "q_1.md::$DATA")."""
+    parts = [x.split(":")[0].rstrip(". ").lower() for x in str(rel).replace("\\", "/").split("/") if x not in ("", ".")]
+    return len(parts) == 3 and tuple(parts[:2]) == RECORDS and bool(_RECORD_NAME.fullmatch(parts[2]))
+
+
+def record_id(org, path) -> str:
+    """The question id when this path (as written, or where it really leads) is a saved answer, else ""."""
+    root = Path(org.root).resolve()
+    for full in (lambda: Path(os.path.normpath(root / str(path))), lambda: (root / str(path)).resolve()):
+        try:
+            rel = full().relative_to(root).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if is_record(rel):
+            return rel.split("/")[2].split(":")[0].rstrip(". ")[:-3].lower()
+    return ""
+
+
+def _render(q, answer: str) -> str:
+    from .secrets import redact
+    return redact(f"# The boss's decisions ({q.id})\n\nThese are settled. Workforce keeps this file: changes to it are "
+                  "undone.\n\n## Answers\n\n" + "\n".join(f"- {x}" for x in answer.splitlines() if x.strip())
+                  + f"\n\n## The question\n\n{q.text.strip()}\n")
 
 
 def _store(org, q, answer: str) -> str:
-    """Make docs/decisions/<question id>.md say exactly what the boss answered. Returns its path, or "" when it can't
-    be written (the answer itself never depends on it)."""
-    from .secrets import redact
-    body = (f"# The boss's decisions ({q.id})\n\nThese are settled. Workforce keeps this file: changes to it are undone.\n\n"
-            "## Answers\n\n" + "\n".join(f"- {x}" for x in answer.splitlines() if x.strip())
-            + f"\n\n## The question\n\n{q.text.strip()}\n")
-    rel, tmp = record_path(q.id), None
+    """Make docs/boss-decisions/<question id>.md say exactly what the boss answered. Returns its path, or "" when it
+    can't be written (the answer itself never depends on it)."""
+    tmp = None
     try:
-        data = redact(body).encode("utf-8", "replace")
-        root = Path(org.root).resolve()
-        folder = root / "docs" / "decisions"
-        path = folder / f"{q.id}.md"
-        folder.mkdir(parents=True, exist_ok=True)
+        data = _render(q, answer).encode("utf-8", "replace")
+        folder = Path(org.root).resolve().joinpath(*RECORDS)
         if folder.resolve() != folder:
-            return ""               # a link to somewhere else, maybe a published folder: don't write there
+            return ""               # a link to somewhere else, maybe a published folder: make nothing there
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{q.id}.md"
         if not path.is_symlink() and path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
-            return rel
+            return record_path(q.id)
         tmp = folder / f".{q.id}.{uuid4().hex[:8]}.tmp"
         with open(tmp, "xb") as f:
             f.write(data)
         os.replace(tmp, path)
-        return rel
-    except (OSError, ValueError):
+        return record_path(q.id)
+    except (OSError, ValueError, RuntimeError):
         if tmp is not None:
             try:
                 tmp.unlink(missing_ok=True)
@@ -440,16 +534,22 @@ def _store(org, q, answer: str) -> str:
 
 def saved(org, q) -> str:
     """The workspace path of the boss's saved answer to this question, or "". The answer on the question is the truth:
-    a file that was changed or deleted is put back first, so nobody is ever pointed at words the boss didn't say."""
-    if q.status != "answered" or q.answered_by != "human" or q.to_id not in BOSS or not flags(q)["multi"]:
-        return ""
-    return _store(org, q, q.answer)
+    a file that was changed or deleted is put back first, so nobody is ever pointed at words the boss didn't say.
+    Questions answered before answers were saved have no file, and don't get one."""
+    return _store(org, q, q.answer) if q.recorded and q.status == "answered" else ""
 
 
-def refresh(org, path) -> None:
-    """Before an agent reads a saved answer: put back the boss's words if something changed them."""
-    if in_records(org, path) and (q := org.questions.get(Path(path).stem)) is not None:
-        saved(org, q)
+def record_text(org, path) -> str | None:
+    """What read_file shows for a saved answer: built from the question, never from the file, so a copy somebody
+    changed is never read. None when the path isn't one, or no question has that id."""
+    qid = record_id(org, path)
+    q = org.questions.get(qid) if qid else None
+    if q is None:
+        return None
+    saved(org, q)
+    if q.status != "answered" or q.answered_by != "human":
+        return f"The boss hasn't answered {q.id} (it's {q.status}), so there's no decision here."
+    return _render(q, q.answer)
 
 
 def settle(org, q, answer: str) -> tuple[str, str]:
@@ -458,6 +558,7 @@ def settle(org, q, answer: str) -> tuple[str, str]:
     if q.to_id not in BOSS or not flags(q)["multi"] or not read(org, q)[2]["multi"]:
         return answer, ""
     answer = explain(q.text, answer)
+    q.recorded = True
     return answer, _store(org, q, answer)
 
 
