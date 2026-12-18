@@ -19,7 +19,8 @@ from pydantic import BaseModel
 from . import agent_setup, discover
 from . import installer as inst
 from .providers import claude_login
-from .config import DEFAULTS, ROOT, detect_agents, load_config, validate
+from .config import DEFAULTS, ROOT, detect_agents, load_config, validate, write_approvals
+from .tools import approval as gates
 from .secrets import read_secrets, secrets_path, write_secret
 
 STATIC = ROOT / "static"
@@ -36,6 +37,10 @@ class ConfigIn(BaseModel):
 
 class UrlIn(BaseModel):
     url: str
+
+
+class ApprovalsIn(BaseModel):
+    categories: list[str]
 
 
 class InstallIn(BaseModel):
@@ -225,6 +230,32 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             shutil.copy2(p, p.with_suffix(".yaml.bak"))
         p.write_text(body.text, encoding="utf-8")
         return {"ok": True, "saved": True, "path": str(p), "message": "Saved. Restart Workforce to apply."}
+
+    def approvals_view(org) -> dict:
+        def covers(k: str) -> list[str]:
+            return sorted(gates.SPEND_TIER_ARG if k == "spend" else gates.CATEGORIES[k])
+        return {"selected": gates.wanted(org.cfg), "always_allowed": len(org.always_allowed),
+                "claude_code_no_shell": gates.shell_gated(org.cfg),
+                "categories": [{"key": k, "label": gates.CATEGORY_LABELS[k], "tools": covers(k)} for k in gates.CATEGORIES]}
+
+    @r.get("/api/setup/approvals")
+    async def get_approvals():
+        return approvals_view(get_org())
+
+    @r.post("/api/setup/approvals", dependencies=[Depends(same_site)])
+    async def put_approvals(body: ApprovalsIn):
+        """Which actions wait for the boss's yes. Applies right away to every business, and is saved in approvals.yaml."""
+        org = get_org()
+        cats = [c.strip().lower() for c in body.categories if c.strip()]
+        bad = [c for c in cats if c not in gates.CATEGORIES]
+        if bad:
+            raise HTTPException(400, f"Unknown category: {', '.join(bad)}")
+        keep = [x for x in gates.wanted(org.cfg) if x not in gates.CATEGORIES]   # tool names set in config.yaml
+        items = keep + [c for c in gates.CATEGORIES if c in cats]
+        for o in {id(o.cfg): o for o in [org, *all_orgs()]}.values():
+            o.cfg.setdefault("tools", {})["require_approval"] = list(items)
+        write_approvals(org.cfg, items)
+        return approvals_view(org)
 
     @r.post("/api/setup/restart_hint")
     async def restart_hint():

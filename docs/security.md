@@ -34,4 +34,14 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
   they're allowed shell commands up front (`--allowedTools Bash,PowerShell`), the same access other workers get through
   `run_command`; otherwise every command they try is refused and they can't run their own scripts or tests. Set
   `claude_code.allowed_tools` to narrow it (for example `["Bash(python *)"]`) or to `[]` for none.
+- **Approval gates.** You can make risky actions wait for your yes: on the Setup page under **Approvals**, or with
+  `tools.require_approval` in `config.yaml` (empty by default, so nothing changes until you switch it on). Choose from
+  `shell`, `delete`, `web_post`, `hire`, `fire` and `spend`, or name single tools. A gated action asks you in Questions
+  (Approve / Deny / Approve always) and only runs on a yes. The question shows the action's details with secrets
+  hidden. "Approve always" remembers that one exact action for that business; it's kept in the business's saved state.
+  No answer in time means no.
+- **Gated shell means no shell for Claude Code workers.** Claude Code runs headless and can't stop mid-run to ask you.
+  So when `shell` is gated, Workforce leaves Bash and PowerShell out of `--allowedTools` (even ones you listed in
+  `claude_code.allowed_tools`) and passes `--disallowedTools Bash,PowerShell`. Those workers can still read and edit
+  files. OpenClaw and Hermes run their own tools, so gates don't reach inside them.
 - Ollama and ComfyUI on a second machine are unauthenticated. Expose them to your LAN only.

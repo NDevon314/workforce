@@ -1,0 +1,130 @@
+"""Approval gates: risky tool calls wait for the boss to say yes.
+
+`tools.require_approval` lists tool names and/or categories. A gated call asks the boss a one-tap question
+(A) Approve / B) Deny / C) Approve always) and waits. "Approve always" remembers that exact action for the company."""
+from __future__ import annotations
+
+import json
+import re
+
+from ..config import PAID, real_provider
+from ..secrets import redact
+
+# Category -> the tools it covers. Some categories have no tool yet; they still mean something for Claude Code
+# workers (shell) or are kept so a config that names them stays valid.
+CATEGORIES: dict[str, set[str]] = {
+    "shell": {"run_command"},                       # any shell command (which can also delete files or post to the web)
+    "delete": {"cancel_task", "cancel_routine"},    # throwing away work; there is no file-delete tool (that's shell)
+    "web_post": set(),                              # no tool sends data to websites today (shell `curl` is under shell)
+    "hire": {"hire", "insert_layer"},               # adding people to the org chart
+    "fire": {"fire"},
+    "spend": set(),                                 # moving someone onto a paid Claude tier: see SPEND_TIER_ARG
+}
+# spend: these tools put someone on the tier named by this argument; gated when that tier is billed (Claude).
+SPEND_TIER_ARG = {"set_tier": "tier", "hire": "tier", "insert_layer": "tier", "promote": "tier", "fire": "new_tier"}
+CATEGORY_LABELS = {
+    "shell": "Run shell commands",
+    "delete": "Cancel tasks or routines",
+    "web_post": "Send data to websites",
+    "hire": "Hire people",
+    "fire": "Fire people",
+    "spend": "Put someone on a paid Claude tier",
+}
+# Arguments that identify "the same action" for "approve always". Other tools: every argument except free text.
+KEY_ARGS = {
+    "run_command": ("command", "cwd"),
+    "hire": ("kind", "title", "tier"),
+    "insert_layer": ("title", "tier", "over"),
+    "fire": ("agent_id", "replace", "new_tier"),
+    "set_tier": ("agent_id", "tier"),
+    "promote": ("agent_id", "tier"),
+    "cancel_task": ("task_id",),
+    "cancel_routine": ("routine_id",),
+}
+FREE_TEXT = {"reason", "description", "charter", "brief", "override_reason", "message", "text"}
+ARGS_SHOWN = 600      # characters of each argument shown to the boss
+
+
+def known_names() -> set[str]:
+    """Categories plus every tool name Workforce has."""
+    from . import (COACH_TOOLS, COMFY_TOOLS, COMMS_TOOLS, LEADER_TOOLS, LESSON_TOOLS, OLLAMA_TOOLS, READ_TOOLS,
+                   SHELL_TOOLS, WEB_TOOLS, WORKER_COMMS, WRITE_TOOLS)
+    every = [*COACH_TOOLS, *COMFY_TOOLS, *COMMS_TOOLS, *LEADER_TOOLS, *LESSON_TOOLS, *OLLAMA_TOOLS, *READ_TOOLS,
+             *SHELL_TOOLS, *WEB_TOOLS, *WORKER_COMMS, *WRITE_TOOLS]
+    return set(CATEGORIES) | {t.name for t in every}
+
+
+def wanted(cfg: dict) -> list[str]:
+    raw = (cfg.get("tools") or {}).get("require_approval") or []
+    if isinstance(raw, str):
+        raw = [x for x in re.split(r"[,\s]+", raw) if x]
+    return [str(x).strip().lower() for x in raw if str(x).strip()]
+
+
+def shell_gated(cfg: dict) -> bool:
+    return any(x in ("shell", "run_command") for x in wanted(cfg))
+
+
+def _paid(cfg: dict, tier) -> bool:
+    tc = (cfg.get("tiers") or {}).get(str(tier or ""))
+    return bool(tc) and real_provider(tc) in PAID
+
+
+def needs_approval(cfg: dict, name: str, args: dict) -> str:
+    """Why this call needs the boss's approval (a category or the tool's own name), or "" when it doesn't."""
+    for item in wanted(cfg):
+        if item == name:
+            return name
+        if name in CATEGORIES.get(item, ()):
+            return item
+        if item == "spend" and name in SPEND_TIER_ARG and _paid(cfg, (args or {}).get(SPEND_TIER_ARG[name])):
+            return "spend"
+    return ""
+
+
+def _norm(v):
+    if isinstance(v, str):
+        return " ".join(v.split()).lower()
+    if isinstance(v, list):
+        return [_norm(x) for x in v]
+    return v
+
+
+def action_key(name: str, args: dict) -> str:
+    """The same action, however it's spelled: key arguments only, whitespace and case folded."""
+    args = args or {}
+    keys = KEY_ARGS.get(name) or tuple(k for k in sorted(args) if k not in FREE_TEXT)
+    picked = {k: _norm(args.get(k)) for k in keys if args.get(k) not in (None, "")}
+    if name == "run_command":
+        picked["cwd"] = _norm(args.get("cwd") or ".").strip("/\\") or "."
+    return json.dumps(picked, sort_keys=True, default=str)
+
+
+def _shown(v) -> str:
+    text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
+    text = redact(text).replace("`", "'").replace("\r", "").replace("\n", " ⏎ ")
+    return text if len(text) <= ARGS_SHOWN else text[:ARGS_SHOWN] + f"…[{len(text) - ARGS_SHOWN} more chars]"
+
+
+def question_text(who: str, name: str, args: dict, why: str) -> str:
+    """One line per argument (redacted, truncated), then the one-tap answers the Questions panel turns into buttons."""
+    lines = [f"- {k}: `{_shown(v)}`" for k, v in (args or {}).items() if v not in (None, "")]
+    label = CATEGORY_LABELS.get(why, why)
+    return "\n".join([f"Approve this action? {who} wants to use {name} ({label}).", *lines,
+                      "A) Approve", "B) Deny", "C) Approve always (this exact action, in this company)"])
+
+
+_OPT = r"(?:\s*[).:,-]|\s*$)"      # "A)", "A:", "A" alone; not "A lot of..."
+_ALWAYS = re.compile(r"^\s*(?:c" + _OPT + r"|approve[ds]?\s+always|always\s+(?:approve|allow)|allow\s+always)", re.I)
+_YES = re.compile(r"^\s*(?:a" + _OPT + r"|approved?\b|yes\b|y\b|ok\b|okay\b|allow(?:ed)?\b|go ahead\b|go\b|sure\b"
+                  r"|do it\b)", re.I)
+
+
+def verdict(answer: str) -> str:
+    """approve | always | deny"""
+    a = (answer or "").strip()
+    if _ALWAYS.search(a):
+        return "always"
+    if _YES.match(a):
+        return "approve"
+    return "deny"

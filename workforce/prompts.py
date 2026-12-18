@@ -87,6 +87,8 @@ def leader_system(org: "Org", a: "Agent") -> str:
                    "the service is back.\n")
     if org.cfg["tools"].get("allow_shell"):
         tools_note += "- Workers can run shell commands in the workspace.\n"
+    if approval_note(org):
+        tools_note += approval_note(org) + "\n"
     if org.cfg.get("web", {}).get("enabled", True):
         tools_note += "- Workers have internet access (web_search, fetch_url) for research. Ask for cited sources.\n"
     local_note = {
@@ -243,6 +245,17 @@ def _company(org) -> str:
     return f'the AI-run company "{name}"' if name else "an AI-run company"
 
 
+APPROVAL_NOTE = ("- Some actions need the boss's yes first ({what}). The call waits while the boss decides; you don't need to "
+                 "ask separately. If the answer is no, the call returns an error with the boss's reason: don't try the "
+                 "same thing again, work around it or report it.")
+
+
+def approval_note(org: "Org") -> str:
+    from .tools.approval import wanted
+    what = wanted(org.cfg)
+    return APPROVAL_NOTE.format(what=", ".join(what)) if what else ""
+
+
 def worker_system(org: "Org", a: "Agent") -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     t = org.cfg["tiers"].get(a.tier, {})
@@ -252,6 +265,8 @@ def worker_system(org: "Org", a: "Agent") -> str:
     if org.cfg.get("web", {}).get("enabled", True):
         extras.append("- For research, use web_search then fetch_url to read sources. Cite URLs, prefer primary/recent "
                       "sources, and save notes to files as you go.")
+    if approval_note(org):
+        extras.append(approval_note(org))
     if os.name == "nt":
         extras.append("- This computer runs Windows: run_command uses cmd.exe, so use Windows commands "
                       "(dir, type, copy, python, git), not bash.")

@@ -128,6 +128,7 @@ class Org:
         self.questions: dict[str, Question] = {}
         self.directives: dict[str, Directive] = {}
         self.routines: dict = {}             # recurring tasks (routines.py)
+        self.always_allowed: set[tuple[str, str]] = set()   # (tool, action key) the boss approved for good
         self.feed: deque[FeedItem] = deque(maxlen=1000)
         self._dirty = False
         self._bg: list[asyncio.Task] = []
@@ -1168,14 +1169,14 @@ class Org:
         return seen[:24], good_pairs
 
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
-            images=None, pairs=None, approval: bool = False) -> Question:
+            images=None, pairs=None, approval: bool = False, gated_tool: str = "") -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
-        imgs, prs = self.check_images(text, images, pairs)
-        if approval and not imgs:
+        imgs, prs = self.check_images(text, images, pairs) if not gated_tool else ([], [])
+        if approval and not imgs and not gated_tool:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
-        q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval)
+        q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool)
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q
@@ -1244,6 +1245,15 @@ class Org:
         if q.from_id in self.agents:
             self.log(self.agents[q.from_id], "system", f"Withdrew {q.id}: {reason}")
         return q
+
+    def is_always_allowed(self, tool: str, key: str) -> bool:
+        return (tool, key) in self.always_allowed
+
+    def allow_always(self, tool: str, key: str) -> None:
+        """The boss answered "approve always": this exact action skips the approval gate in this company from now on."""
+        self.always_allowed.add((tool, key))
+        self._dirty = True
+        self._feed("system", f"Always allowed in this company from now on: {tool} {key[:300]}", from_id="system")
 
     def expire_question(self, qid: str) -> None:
         q = self.questions.get(qid)
@@ -1808,7 +1818,8 @@ class Org:
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
-                         "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0)},
+                         "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
+                         "always_allowed": sorted([t, k] for t, k in self.always_allowed)},
         }
         tmp = self.meta / "state.json.tmp"
         tmp.write_text(redact(json.dumps(data, default=str)), encoding="utf-8")
@@ -1846,6 +1857,7 @@ class Org:
                 last = next((f.text for f in reversed(self.feed) if f.text.startswith("LOCAL mode (")), "")
                 self.local_reason = last[len("LOCAL mode ("):].split("):", 1)[0]
             self.ledger.merge_saved(st.get("claude_usage"))
+            self.always_allowed = {(str(t), str(k)) for t, k in st.get("always_allowed") or []}
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
             self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
@@ -1853,8 +1865,8 @@ class Org:
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
         # Recover from the restart.
         for q in self.questions.values():
-            if q.status == "open" and q.from_id in self.agents and self.agents[q.from_id].kind == "worker":
-                q.status = "expired"
+            if q.status == "open" and (q.gated_tool or (q.from_id in self.agents and self.agents[q.from_id].kind == "worker")):
+                q.status = "expired"   # nobody is waiting on it any more (a gated call asks again if still wanted)
         for a in self.agents.values():
             if not a.alive:
                 continue

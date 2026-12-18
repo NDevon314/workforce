@@ -189,3 +189,7 @@ limits:
 tools:
   allow_shell: true               # workers may run shell commands inside the workspace
   shell_timeout_s: 180
+  # Actions that wait for your yes in Questions (Approve / Deny / Approve always). Categories: shell, delete, web_post,
+  # hire, fire, spend; or tool names such as write_file. Empty = no gates. The Setup page's Approvals section
+  # saves its choice in approvals.yaml, which wins over this. Gated shell means no shell for Claude Code workers.
+  require_approval: []

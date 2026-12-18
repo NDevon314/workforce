@@ -56,6 +56,9 @@
     .form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
     .form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
     .form label.wide { grid-column: 1 / -1; }
+    .checks { display: grid; gap: 6px; }
+    .checks label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+    .checks .hint { font-size: 12px; }
     .row.wrap { flex-wrap: wrap; }
     .row.wrap input { min-width: 180px; }
     .urls { display: grid; gap: 6px; }
@@ -209,8 +212,17 @@ comfyui:
     </details>
   </section>
 
+  <section class="sec" id="apprSec">
+    <h2>5 · Approvals <span id="apprBadge" class="badge">checking…</span></h2>
+    <p>Ticked actions wait for your yes. The agent asks in Questions with <b>Approve</b>, <b>Deny</b> and
+      <b>Approve always</b> (that exact action, in that business, from then on). Applies right away.</p>
+    <div id="apprList" class="checks"></div>
+    <div class="msg" id="apprMsg"></div>
+    <p style="font-size:12px">Claude Code workers can't stop mid-task to ask, so with <b>Run shell commands</b> ticked they get no shell at all.</p>
+  </section>
+
   <section class="sec">
-    <h2>5 · Advanced: configuration <span class="badge" id="cfgPath"></span></h2>
+    <h2>6 · Advanced: configuration <span class="badge" id="cfgPath"></span></h2>
     <p>Tiers (which brain each job grade uses), hiring rules, limits, GPU machines and agents. Changes apply after a restart.</p>
     <textarea id="cfgText" spellcheck="false"></textarea>
     <div class="row">

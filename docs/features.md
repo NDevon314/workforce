@@ -245,6 +245,9 @@ Click the red **Questions for you** in the header, or the number on the phone's 
 open questions, on any tab, with the same cards and buttons. Answered cards drop out as you go. If another business
 has questions too, a link takes you there. Close it with **×**, Esc or Back.
 
+Requests to approve a risky action show up here too, with **Approve**, **Deny** and **Approve always** buttons. See
+[Approvals](#approvals).
+
 ## Tasks
 
 A board with columns **Unassigned**, **Queued**, **In progress**, **Blocked (not their fault)**, **Done**, and
@@ -376,7 +379,7 @@ Open **⚙ Setup** in the header.
      **Start ComfyUI** and **Scan again**. You rarely need the buttons: Workforce starts Ollama and ComfyUI by itself
      when it starts and they aren't running ([details](installing.md#finding-whats-already-installed)).
    - **Test as Ollama** and **Test as ComfyUI** check that another machine's address answers. To use it, add it under
-     `ollama.hosts` or `comfyui.hosts` in section 5 (see [GPUs and images](gpu-and-images.md)).
+     `ollama.hosts` or `comfyui.hosts` in section 6 (see [GPUs and images](gpu-and-images.md)).
 3. **Agents and models.**
    - **Install** or **Update** Ollama, Claude Code, OpenClaw and Hermes Agent with their official installers.
    - **Run first-time setup** opens an agent's own setup.
@@ -388,8 +391,33 @@ Open **⚙ Setup** in the header.
    - **Allow through Windows Firewall**.
    - **Sign out all devices**.
    - See [Using Workforce from your phone](phone.md).
-5. **Advanced: configuration.** Edit `config.yaml`: **Validate** checks it; **Validate & save** saves it. Changes apply
+5. **Approvals.** Tick the actions that should wait for your yes: **Run shell commands**, **Cancel tasks or routines**,
+   **Send data to websites** (no tool does this yet), **Hire people**, **Fire people**, and **Put someone on a paid
+   Claude tier**. It applies right away and is saved in `approvals.yaml`. See [Approvals](#approvals) below.
+6. **Advanced: configuration.** Edit `config.yaml`: **Validate** checks it; **Validate & save** saves it. Changes apply
    after a restart.
+
+### Approvals
+
+Off by default. When an action is ticked on the Setup page (or listed in `tools.require_approval`), an agent that
+tries it stops and asks you in **Questions**. The card shows who wants to do what, with the details (secrets hidden,
+long values cut short), and three buttons:
+
+- **A · Approve** runs it once.
+- **B · Deny** (or any other answer) doesn't run it. The agent is told "The boss said no:" and your answer.
+- **C · Approve always** runs it, and from then on that exact action runs without asking, in this business only.
+  "Exact" means the same tool with the same key details, such as the same command in the same folder, or the same
+  person fired.
+
+While it waits, the agent shows as blocked. That isn't counted as stuck or as a failure. If nobody answers within
+`limits.question_timeout_s` (15 minutes), the action isn't run.
+
+`tools.require_approval` also takes tool names, for example `[shell, fire, write_file]`. The categories cover:
+`shell` (`run_command`), `delete` (`cancel_task`, `cancel_routine`), `web_post` (nothing yet), `hire` (`hire`,
+`insert_layer`), `fire` (`fire`), and `spend` (`set_tier`, `hire`, `insert_layer`, `promote` or `fire` naming a
+paid Claude tier).
+
+Claude Code workers can't stop mid-task to ask. With shell gated they get no shell at all.
 
 ## Business menu
 
