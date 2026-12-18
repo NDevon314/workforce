@@ -188,6 +188,7 @@ def create_app(cfg: dict) -> FastAPI:
     app.state.on_start = _setup.on_start
     from .files_api import files_router; app.include_router(files_router(cur_org, same_site))  # noqa: E702
     from .import_api import import_router; app.include_router(import_router(cur_org, same_site, companies))  # noqa: E702
+    from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).
     # Added after SelectCompany so it runs first: nothing reaches a business without signing in.
     from .auth import AuthMiddleware  # noqa: E402

@@ -384,6 +384,32 @@ class Org:
         self._dirty = True
         return f
 
+    def _audit_who(self, ref_id: str | None) -> dict:
+        if ref_id in (None, "", "human"):
+            return {"id": "human", "name": "the boss"}
+        if ref_id == "system":
+            return {"id": "system", "name": "system"}
+        if ref_id == "company":
+            return {"id": "company", "name": self.company_name or "company"}
+        if ref_id in self.agents:
+            a = self.agents[ref_id]
+            return {"id": a.id, "name": f"{a.name} ({a.title})"}
+        thing = self.tasks.get(ref_id) or self.directives.get(ref_id) or self.questions.get(ref_id)
+        label = getattr(thing, "title", None) or getattr(thing, "text", None) or ref_id
+        return {"id": ref_id, "name": " ".join(str(label).split())[:120]}
+
+    def audit(self, actor_id: str | None, action: str, entity_id: str | None, detail: dict | None = None,
+              task_id: str | None = None) -> None:
+        """One line in .workforce/audit.jsonl: who did what to whom, and when. Secrets are redacted; a failed write
+        never stops the action itself."""
+        line = {"ts": round(time.time(), 3), "actor": self._audit_who(actor_id), "action": action,
+                "entity": self._audit_who(entity_id), "detail": detail or {}, "task_id": task_id}
+        try:
+            with open(self.meta / "audit.jsonl", "a", encoding="utf-8") as f:
+                f.write(redact(json.dumps(line, default=str)) + "\n")
+        except OSError:
+            pass
+
     def notify(self, target: str | None, ev: dict, wake: bool = True) -> None:
         """Deliver an event to an agent (leaders: inbox; workers: next-step note) or to the human feed."""
         ev = {"ts": time.time(), **ev}
@@ -465,6 +491,8 @@ class Org:
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier})"
                          + (f" under {parent.name}" if parent else " at the top level") + ".", from_id=by)
+        self.audit(by, "hire", a.id, {"kind": kind, "title": a.title, "tier": tier, "parent_id": parent_id,
+                                      "replaces": replaces})
         return a
 
     # ------------------------------------------------------------------ tasks
@@ -484,6 +512,10 @@ class Org:
             ds = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
             if len(ds) == 1:
                 directive_id = ds[0].id
+            else:   # several open assignments, all for the same directive: that's the one
+                served = {t.directive_id for t in self.tasks.values() if t.assignee_id == by and t.open}
+                if len(served) == 1 and None not in served and not ds:
+                    directive_id = served.pop()
         t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
                  directive_id=directive_id)
         self.tasks[t.id] = t
@@ -663,6 +695,7 @@ class Org:
         t.result = f"Cancelled by {self.name_of(by)}: {reason}"
         t.updated_ts = time.time()
         self.emit_task(t)
+        self.audit(by, "cancel_task", t.id, {"reason": reason, "assignee_id": t.assignee_id}, task_id=t.id)
         a = self.agents.get(t.assignee_id or "")
         if a and a.alive:
             if t.id in a.queue:
@@ -710,6 +743,7 @@ class Org:
                 self.emit_agent(old)
         t.result = ""
         self._deliver(t, new)
+        self.audit(by, "reassign_task", t.id, {"before": old.id if old else None, "after": new.id}, task_id=t.id)
         return t
 
     # ------------------------------------------------------------------ firing & restructuring
@@ -827,6 +861,8 @@ class Org:
             # the firer gets the unassigned work back; it'll see it in its next briefing
             pass
         self._feed("hr", msg, from_id=by)
+        self.audit(by, "fire", a.id, {"reason": reason, "replaced_by": repl.id if repl else None,
+                                      "override_reason": override_reason or None, "open_tasks": [t.id for t in own_work]})
         return a, repl
 
     def insert_layer(self, over: list[str], *, title: str, specialty: str, tier: str | None, by: str,
@@ -872,6 +908,7 @@ class Org:
                 f"{self.name_of(by)} restructured: {new.name} ({title}) now leads {', '.join(p.name for p in people)}, "
                 f"reporting to you."}, wake=False)
         self._feed("hr", f"{self.name_of(by)} inserted {new.name} ({title}) over {', '.join(p.name for p in people)}.", from_id=by)
+        self.audit(by, "insert_layer", new.id, {"title": title, "over": [p.id for p in people], "parent_id": parent_id})
         return new
 
     def move(self, agent_id: str, new_parent_id: str | None, *, by: str) -> None:
@@ -898,6 +935,7 @@ class Org:
         if old and old != by and old in self.agents and self.agents[old].alive:
             self.notify(old, {"kind": "system", "text": f"{a.name} was moved off your team to {self.name_of(a.parent_id)}."}, wake=False)
         self._feed("hr", f"{self.name_of(by)} moved {a.name} under {self.name_of(a.parent_id) if newp else 'the top level'}.", from_id=by)
+        self.audit(by, "move", a.id, {"before": old, "after": a.parent_id})
 
     def promote(self, agent_id: str, *, by: str, title: str, tier: str | None = None) -> Agent:
         a = self.live(agent_id)
@@ -913,6 +951,7 @@ class Org:
         rt = self.runtimes.pop(a.id, None)
         if rt:
             rt.stop()
+        before = {"kind": a.kind, "title": a.title, "tier": a.tier}
         a.kind, a.title, a.tier = "leader", title, tier
         a.provider = self.cfg["tiers"][tier]["provider"]
         a.model = str(self.cfg["tiers"][tier].get("model", ""))
@@ -921,10 +960,12 @@ class Org:
         self._spawn(a)
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} promoted {a.name} to {title}.", from_id=by)
+        self.audit(by, "promote", a.id, {"before": before, "after": {"kind": "leader", "title": title, "tier": tier}})
         return a
 
-    def set_budget(self, agent_id: str, tokens: int | None) -> None:
+    def set_budget(self, agent_id: str, tokens: int | None, by: str = "human") -> None:
         a = self.live(agent_id)
+        self.audit(by, "budget", a.id, {"before": a.token_budget, "after": tokens or None})
         a.token_budget = tokens or None
         a.budget_alerted = False
         self.emit_agent(a)
@@ -981,6 +1022,8 @@ class Org:
             raise OrgError("Cloud mode needs a Claude API key. Add one in Setup first.")
         if self.brain_mode == mode:
             return
+        self.audit("human" if reason == "Set by the boss" else "system", "brain_mode", "company",
+                   {"before": self.brain_mode, "after": mode, "reason": reason})
         self.brain_mode = mode
         self.local_reason = reason if mode == "local" else ""
         for rt in self.runtimes.values():
@@ -1030,7 +1073,11 @@ class Org:
             o._dirty = True
 
     def set_claude_budget(self, tokens: int) -> None:
+        before = int(self.cfg["limits"].get("claude_daily_token_budget") or 0)
         self.cfg["limits"]["claude_daily_token_budget"] = max(0, int(tokens or 0))
+        if before != self.cfg["limits"]["claude_daily_token_budget"]:
+            self.audit("human", "claude_budget", "company",
+                       {"before": before, "after": self.cfg["limits"]["claude_daily_token_budget"]})
         for o in self.ledger.orgs:
             o.bus.emit("settings", o.settings())
         self._dirty = True
@@ -1042,6 +1089,7 @@ class Org:
         if rt and not rt.paused:
             rt.pause()
             self.log(a, "system", "Paused by the boss.")
+            self.audit("human", "pause", a.id)
 
     def resume(self, agent_id: str) -> None:
         a = self.live(agent_id)
@@ -1051,9 +1099,11 @@ class Org:
         if rt.paused:
             rt.resume()
             self.log(a, "system", "Resumed by the boss.")
+            self.audit("human", "resume", a.id)
         else:
             # also acts as "retry" for an agent in error state
             if a.status == ERROR:
+                self.audit("human", "retry", a.id)
                 rt.set_status(IDLE, "Retrying")
                 self.unflag_stuck(a)
             rt.wake()
@@ -1081,6 +1131,8 @@ class Org:
         d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id)
         self.directives[d.id] = d
         self.bus.emit("directive", d.to_dict())
+        self.audit(by, "directive" if by == "human" else "brief", d.id,
+                   {"to_id": target.id, "origin_id": origin_id, "text": text[:2000]})
         if by == "human":
             self._feed("directive", text, from_id="human", directive_id=d.id)
         else:
@@ -1196,6 +1248,8 @@ class Org:
         q.status, q.answer, q.answered_by = "answered", answer, by
         self.bus.emit("question", q.to_dict())
         self._dirty = True
+        if by == "human":
+            self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
         if q.future and not q.future.done():
             q.future.set_result(answer)
         else:
@@ -1274,7 +1328,7 @@ class Org:
                     f"{'FINAL report' if close else 'Progress report'} from {a.name} ({a.title}) on brief {d.id} "
                     f"(the boss's directive {d.origin_id}):\n{text}{shown}"})
             if close:
-                self._close_directive(d)
+                self._close_directive(d, by)
                 self._retro(a, d)
             self.log(a, "system", f"Reported on {d.id} to {comms.name}.")
             return imgs
@@ -1287,17 +1341,18 @@ class Org:
         self._feed("question" if needs_reply else "report", text, from_id=by, directive_id=directive_id, question_id=qid,
                    images=imgs, pairs=prs)
         if close and d:
-            self._close_directive(d)
+            self._close_directive(d, by)
             if a.role_tag != "comms":
                 self._retro(a, d)
         self.log(a, "system", f"Reported to the boss{' (directive ' + d.id + ' closed)' if close and d else ''}.")
         return imgs
 
-    def _close_directive(self, d: Directive) -> None:
+    def _close_directive(self, d: Directive, by: str = "system") -> None:
         if d.status != "closed":
             d.status, d.closed_ts = "closed", time.time()
             self.bus.emit("directive", d.to_dict())
             self._dirty = True
+            self.audit(by, "directive_closed", d.id, {"origin_id": d.origin_id})
 
     # ------------------------------------------------------------------ self-improvement
     def _retro(self, a: Agent, d: Directive) -> None:
@@ -1384,7 +1439,9 @@ class Org:
     def coach(self, by: str, agent_id: str, guidance: str) -> None:
         a = self.live(agent_id)
         self._authorize(by, a.id)
+        before = a.guidance
         a.guidance = guidance.strip()[:2500]
+        self.audit(by, "coach", a.id, {"before": before, "after": a.guidance})
         self.log(a, "note", f"Coaching notes from {self.name_of(by)}: {a.guidance}")
         rt = self.runtimes.get(a.id)
         if a.kind == "worker" and rt:
@@ -1429,6 +1486,7 @@ class Org:
         self.log(a, "system", f"Moved from tier {old} to {tier} by {self.name_of(by)}: {reason}")
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} moved {a.name} from {old} to {tier}: {reason}", from_id=by)
+        self.audit(by, "tier", a.id, {"before": old, "after": tier, "reason": reason})
         return a
 
     # ------------------------------------------------------------------ context watch and restarts
@@ -1510,6 +1568,7 @@ class Org:
         a.ctx_tokens, a.ctx_pct, a.ctx_alerted, a.runaway = 0, 0.0, False, ""
         a.progress_step = a.task_steps
         self.log(a, "system", f"COMPACTED context ({before:,} tokens) into a summary and handoff notes: {reason}")
+        self.audit("system", "compact", a.id, {"reason": reason, "tokens_before": before}, task_id=t.id)
         self.emit_agent(a)
         self.emit_task(t)
         self._feed("hr", f"Workforce compacted {a.name}'s context ({before // 1000}K tokens) on {t.id} \"{t.title}\": "
@@ -1589,12 +1648,14 @@ class Org:
             msg = self.compact(a.id, t.id, f"{reason} (asked by {self.name_of(by)})")
             if msg:
                 self._feed("hr", f"{self.name_of(by)} asked for a fresh context for {a.name}: {reason}", from_id=by)
+                self.audit(by, "restart", a.id, {"reason": reason, "how": "compact"}, task_id=t.id)
                 return msg
         old_pct = a.ctx_pct
         a.ctx_tokens, a.ctx_pct, a.ctx_alerted, a.runaway = 0, 0.0, False, ""
         if t is None or not t.open:
             self.log(a, "system", f"Context reset by {self.name_of(by)}: {reason}")
             self.emit_agent(a)
+            self.audit(by, "restart", a.id, {"reason": reason, "how": "meter reset"})
             if a.kind == "leader":
                 return f"{a.name} is a leader: each turn already starts from a fresh briefing. Context meter reset."
             return f"{a.name} has no task running. Context meter reset; their next task starts fresh anyway."
@@ -1615,6 +1676,7 @@ class Org:
         msg = (f"{self.name_of(by)} restarted {a.name} with a fresh context on {t.id} \"{t.title}\""
                f"{f' (context was {old_pct:.0f}% full)' if old_pct else ''}: {reason}")
         self.log(a, "system", f"RESTARTED with a fresh context by {self.name_of(by)}: {reason}")
+        self.audit(by, "restart", a.id, {"reason": reason, "how": "fresh context", "context_pct": old_pct}, task_id=t.id)
         self.emit_task(t)
         self.emit_agent(a)
         self._feed("hr", msg, from_id=by)

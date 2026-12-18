@@ -626,3 +626,32 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
   .gal.big .thumb img { height: 140px; }
   .gal.big .strip .thumb { width: 150px; }
 }
+
+/* task card: the directive it serves and the chain of assignments to it */
+.tcard .tchain { font-size: 12px; display: grid; gap: 2px; padding: 6px 8px; border-radius: 6px; background: #141c2b; border: 1px solid #23304a; }
+
+/* directive task tree (modal) */
+.mbox.wide { width: min(820px, 96vw); }
+.dirrow[data-dtree] { cursor: pointer; }
+.dirrow[data-dtree]:hover { border-color: var(--line2); }
+.fi .fl .dtchip { flex: none; font-size: 10.5px; padding: 0 7px; }
+.ttree { display: grid; gap: 4px; max-height: 60vh; overflow: auto; }
+.ttree .tnode { border-left: 3px solid var(--slate); padding: 3px 0 3px 9px; margin-left: 4px; font-size: 12.5px; line-height: 1.5; }
+.ttree details.tnode > summary { cursor: pointer; }
+.ttree details.tnode > .tnode { margin-left: 14px; }
+.ttree .tnode.done { border-left-color: var(--green); }
+.ttree .tnode.failed { border-left-color: var(--red); }
+.ttree .tnode.in_progress { border-left-color: var(--blue); }
+.ttree .tnode.blocked { border-left-color: var(--amber); }
+.ttree .tnode.cancelled { border-left-color: #3b4250; opacity: .7; }
+.tstat { font-size: 10.5px; padding: 1px 6px; border-radius: 99px; border: 1px solid var(--line2); color: var(--muted); }
+.tstat.done { color: var(--green); border-color: #1f4a33; }
+.tstat.failed { color: var(--red); border-color: #5a2a2a; }
+.tstat.in_progress { color: var(--blue); border-color: #23406e; }
+.tstat.blocked { color: var(--amber); border-color: #5b4521; }
+
+/* audit tab */
+.audbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.audbar select { max-width: 260px; }
+.grid.audit td { vertical-align: top; }
+.grid.audit .auddet { color: var(--muted); font-size: 12px; word-break: break-word; white-space: normal; min-width: 240px; }

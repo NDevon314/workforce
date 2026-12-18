@@ -34,6 +34,7 @@
       <nav class="tabs">
         <button class="tab on" data-view="org">Org chart</button>
         <button class="tab" data-view="tasks">Tasks</button>
+        <button class="tab" data-view="audit" title="Who did what: hires, firings, coaching, answers, cancellations">Audit</button>
         <button class="tab" data-view="insights">Insights</button>
         <button class="tab" data-view="files">Files</button>
         <button class="tab" data-view="playbook">Playbook</button>
@@ -48,6 +49,7 @@
       <div class="compute" id="computeStrip" hidden></div>
       <div class="view" id="view-org"></div>
       <div class="view" id="view-tasks" hidden></div>
+      <div class="view" id="view-audit" hidden></div>
       <div class="view" id="view-insights" hidden></div>
       <div class="view" id="view-files" hidden></div>
       <div class="view" id="view-playbook" hidden></div>
@@ -76,6 +78,7 @@
       <h3 class="section-h">More</h3>
       <button class="btn" data-mview="insights">Insights</button>
       <button class="btn" data-mview="playbook">Playbook</button>
+      <button class="btn" data-mview="audit">Audit</button>
       <button class="btn" data-mview="import">Import</button>
       <a class="btn" href="/setup">Setup</a>
       <div class="hint">Brain mode, the Claude budget and + New division are in the header above while this panel is open.</div>
