@@ -373,6 +373,7 @@ a.btn { text-decoration: none; color: var(--text); }
 .pbform { display: grid; grid-template-columns: auto 200px 1fr auto; gap: 8px; align-items: center; max-width: 900px; margin-bottom: 16px; }
 
 .toprow { display: flex; gap: 36px; align-items: flex-start; }
+.orgfit { width: max-content; }
 .staffcol { display: grid; gap: 6px; justify-items: center; flex: none; }
 .stafflink { font-size: 11px; color: var(--purple); }
 .tree > li:only-child { padding-top: 0; }

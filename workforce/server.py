@@ -243,9 +243,17 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.get("/")
     async def index():
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    class _RevalidatedStatic(StaticFiles):
+        """The dashboard's own files: the browser checks for a newer copy on every load (a cheap 304 when unchanged),
+        so an update shows after a reload instead of an old cached app.js running against a newer server."""
+        async def get_response(self, path, scope):
+            resp = await super().get_response(path, scope)
+            resp.headers["Cache-Control"] = "no-cache"
+            return resp
+
+    app.mount("/static", _RevalidatedStatic(directory=STATIC), name="static")
 
     @app.get("/api/state")
     async def state():

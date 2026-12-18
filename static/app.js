@@ -452,13 +452,28 @@ function renderOrg() {
   const html = banner + legend() + (tops.length ? (() => {
       const staff = tops.filter((a) => a.role_tag === "comms"), rest = tops.filter((a) => a.role_tag !== "comms");
       const tree = rest.length ? `<ul class="tree">${rest.map(branch).join("")}</ul>` : "";
-      return staff.length ? `<div class="toprow"><div class="staffcol">${staff.map(card).join("")}<div class="stafflink">→ briefs the CEO</div></div>${tree}</div>` : tree;
+      return `<div class="orgfit" id="orgFit">${staff.length ? `<div class="toprow"><div class="staffcol">${staff.map(card).join("")}<div class="stafflink">→ briefs the CEO</div></div>${tree}</div>` : tree}</div>`;
     })() : `<div class="empty">No one hired yet.</div>`) +
     (fired.length ? `<details class="alumni" ${UI.alumniOpen ? "open" : ""}><summary>Former staff (${fired.length})</summary><div class="list">${fired.map((a) =>
       `<div class="alum" data-agent="${a.id}"><b>${esc(a.name)}</b><span>${esc(a.title)} · ${esc(a.tier)}</span><span>fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}</span>
       ${a.replaced_by ? `<span>→ ${esc(nameOf(a.replaced_by))}</span>` : ""}</div>`).join("")}</div></details>` : "");
-  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; fitOrg(); }
 }
+
+// Shrink a wide org chart to fit the space beside the right panel (down to 50%), so nobody is cut off. Below that it
+// scrolls sideways. "Actual size" turns it off; the choice is remembered.
+function fitOrg() {
+  const box = $("#orgFit"), view = $("#view-org");
+  const on = localStorage.getItem("wf.orgFit") !== "0";
+  const b = $("#fitOrg"); if (b) b.textContent = on ? "Actual size" : "Fit to width";
+  if (!box || !view || view.hidden) return;
+  box.style.zoom = 1;
+  if (!on) return;
+  const avail = view.clientWidth - 32, need = box.scrollWidth;
+  box.style.zoom = need > avail && avail > 0 ? Math.max(0.5, avail / need).toFixed(3) : 1;
+}
+// Refit when the space changes: window resize, the right panel widened, or the org tab shown again.
+new ResizeObserver(() => { clearTimeout(UI.fitT); UI.fitT = setTimeout(fitOrg, 80); }).observe($("#view-org"));
 
 // ---------------------------------------------------------------- render: tasks
 function renderTasks() {
@@ -865,6 +880,7 @@ function sendLabel() {
   const a = S.agents[$("#dirTarget").value];
   $("#dirSend").textContent = a ? `Send to ${a.name}` : "Send";
 }
+if ($("#fitOrg")) $("#fitOrg").onclick = () => { localStorage.setItem("wf.orgFit", localStorage.getItem("wf.orgFit") === "0" ? "1" : "0"); fitOrg(); };
 $("#expandAll").onclick = () => { UI.collapsed.clear(); UI.hideWorkers = false; $("#collapseWorkers").textContent = "Hide workers"; render(); };
 $("#collapseWorkers").onclick = (e) => { UI.hideWorkers = !UI.hideWorkers; e.target.textContent = UI.hideWorkers ? "Show workers" : "Hide workers"; render(); };
 $("#brainMode").onclick = async (e) => {

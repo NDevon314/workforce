@@ -153,3 +153,11 @@ def test_unknown_business_socket_says_so(tmp_path, monkeypatch):
             with c.websocket_connect("/ws?company=gone-for-good") as ws:
                 ws.receive_json()
         assert e.value.code == 4404
+
+
+def test_dashboard_files_are_revalidated_so_updates_show(tmp_path, monkeypatch):
+    _, c = _app(tmp_path, monkeypatch)
+    with c:
+        for path in ("/", "/static/app.js", "/static/style.css"):
+            r = c.get(path)
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
