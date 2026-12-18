@@ -96,6 +96,10 @@ gpu:
   image_batch_s: 300       # or this many seconds of images
   unload_ollama: true      # unload Ollama's models before an image job
   free_comfyui: true       # ask ComfyUI to free its memory before model work resumes
+  yield_to_outside_jobs: true   # image jobs Workforce didn't start hold the card too (see below)
+  model_switch_after_s: 120     # longest a request waits for Ollama to switch to its model
+  reload_alert_per_hour: 10     # more model loads than this in an hour: one line in the feed
+  watch_s: 5                    # how often the shared card is looked at (0 = never)
 ```
 
 Hosts are on the same card when they're on the same machine (`localhost`, `127.0.0.1` and `0.0.0.0` all count as this
@@ -112,6 +116,39 @@ comfyui:
 ```
 
 OpenClaw and Hermes take turns on this computer's card (the one under a local Ollama).
+
+### Image jobs Workforce didn't start
+
+You may run your own scripts or ComfyUI's own page against the same ComfyUI. Workforce doesn't start those jobs, but
+they fill the card just the same. If Ollama keeps a model loaded meanwhile, Windows moves Ollama's GPU buffers into
+shared system RAM: it gets slow (over PCIe) and free RAM drops to nothing. So every 5 seconds Workforce reads each
+shared ComfyUI's queue (`GET /queue`), and a running or waiting prompt that Workforce didn't submit holds the card:
+
+1. New model requests and OpenClaw/Hermes runs wait. Agents show "Waiting for the GPU: an image job outside Workforce
+   is running (ComfyUI queue: 1 running, 3 waiting)". That's infrastructure, so it doesn't count as stuck.
+2. Once model requests already running finish, Ollama's models are unloaded (`keep_alive: 0`).
+3. When ComfyUI's queue is empty, ComfyUI is asked to free its memory and model work goes again.
+
+The dashboard's GPU chip shows it too: "GPU local · image job outside Workforce (ComfyUI queue: 1 running, 3 waiting)".
+Workforce only reads the queue: it never cancels, reorders or changes those jobs. Workforce recognizes its own jobs by
+its ComfyUI client id and prompt ids. To turn this off, set `gpu.yield_to_outside_jobs: false`.
+
+### One model at a time
+
+Ollama on a 16 GB card holds one model at a time. Two tiers on different models (say `gemma4:12b` with a 16K context
+for the local tiers and `mimo-v2.6-ctx64k:9b` with 64K for Hermes) make it swap, and each swap reads 5–7 GB from disk.
+A model with a different context size counts as a different model, because Ollama reloads it.
+
+So on a shared card, requests are grouped by model and context size. While one model is loaded, its waiting requests go
+first. Workforce switches to another model only when the loaded one has no work running or waiting, or once the other
+has waited `gpu.model_switch_after_s` (120 s). An OpenClaw or Hermes run counts for its tier's `model`; set `model:` on
+the `hermes` tier so it is grouped too.
+
+Workforce also counts how often Ollama loads a model (from `GET /api/ps`). The count for the last hour is in
+`/api/state` (`compute[].gpu_lease.reloads_last_hour`, next to `loaded_model` and `outside`). Past
+`gpu.reload_alert_per_hour` (10), the feed gets one line an hour naming the two models, for example "Ollama loaded models
+23 times in the last hour on GPU local, mostly gemma4:12b and mimo-v2.6-ctx64k:9b". The fix is to put those tiers on one
+model and one context size.
 
 ## Images: models, LoRAs and samplers
 

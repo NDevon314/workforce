@@ -6,11 +6,19 @@ Machines that stop answering are skipped until they come back.
 An Ollama and a ComfyUI on the same machine share one graphics card, and both try to fill it. So they take turns:
 each card has one lease, held either by local-model work (Ollama requests, OpenClaw/Hermes runs) or by image jobs,
 never both. Before an image job, Workforce waits for running model requests to finish, holds new ones back and
-unloads Ollama's models; before model work resumes, it asks ComfyUI to free its memory."""
+unloads Ollama's models; before model work resumes, it asks ComfyUI to free its memory.
+
+Two more things keep a shared card calm:
+- Image jobs Workforce didn't start (a script posting to ComfyUI directly) are seen in ComfyUI's queue and hold the
+  card too: model work waits, and Ollama is unloaded, until that queue is empty. Those jobs are never touched.
+- Requests are grouped by model: while one model is loaded, its requests go first, and Workforce switches to another
+  model only when the loaded one has no work left, or after the other has waited `gpu.model_switch_after_s`."""
 from __future__ import annotations
 
 import asyncio
 import time
+import uuid
+from collections import Counter, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -58,15 +66,34 @@ class GpuLease:
     batch: int = 0            # image jobs since images took the card
     batch_started: float = 0.0
     tickets: int = 0          # model requests let in ahead of waiting images, when images have had their turn
+    outside: tuple | None = None   # (running, waiting) image jobs in ComfyUI's queue that Workforce didn't start
+    outside_cleared: bool = False  # Ollama was unloaded for them
+    loaded: tuple | None = None    # (model, num_ctx) of the model work let in last: what Ollama has loaded
+    active_keys: Counter = field(default_factory=Counter)    # models of the requests running now
+    long_keys: Counter = field(default_factory=Counter)      # models of the agent runs holding the card
+    waiting_keys: Counter = field(default_factory=Counter)   # models of the requests waiting
+    ps_seen: set = field(default_factory=set)                # models Ollama had loaded at the last look
+    loads: deque = field(default_factory=lambda: deque(maxlen=500))   # (time, model) each time Ollama loaded one
+    reload_alerted: float = 0.0
 
     @property
     def mode(self) -> str:
-        return "image" if self.images else "llm" if self.llm else ""
+        return "image" if self.images else "outside" if self.outside else "llm" if self.llm else ""
+
+    def reloads(self, within_s: float = 3600) -> list[str]:
+        now = time.time()
+        return [m for t, m in self.loads if now - t <= within_s]
+
+    def outside_text(self) -> str:
+        r, w = self.outside or (0, 0)
+        return f"image job outside Workforce (ComfyUI queue: {r} running, {w} waiting)"
 
     def view(self) -> dict:
         who = ", ".join(self.holders)
         if self.switching:
             text = self.switching
+        elif self.outside and not self.images:
+            text = self.outside_text() + (f"; still finishing: {who}" if who else "")
         elif self.images:
             text = f"image job: {who}"
         elif self.llm:
@@ -79,7 +106,30 @@ class GpuLease:
         if waiting:
             text += f" ({' and '.join(waiting)} waiting)"
         return {"group": self.key, "mode": self.mode, "holders": list(self.holders), "llm_waiting": self.llm_waiting,
-                "image_waiting": self.image_waiting, "switching": self.switching, "text": text}
+                "image_waiting": self.image_waiting, "switching": self.switching, "text": text,
+                "outside": {"running": self.outside[0], "waiting": self.outside[1]} if self.outside else None,
+                "loaded_model": _key_text(self.loaded) if self.loaded else "", "reloads_last_hour": len(self.reloads())}
+
+
+def model_key(model: str | None, ctx: int | None = None) -> tuple | None:
+    """(model, num_ctx) for grouping requests; None when the model isn't known."""
+    m = (model or "").strip()
+    if m.startswith("ollama/"):
+        m = m[len("ollama/"):]
+    if not m:
+        return None
+    return (m if ":" in m else m + ":latest", int(ctx) if ctx else None)
+
+
+def same_model(a: tuple | None, b: tuple | None) -> bool:
+    """Same model and context size (an unknown size matches any): Ollama would not reload between them."""
+    if a is None or b is None:
+        return True
+    return a[0] == b[0] and (a[1] is None or b[1] is None or a[1] == b[1])
+
+
+def _key_text(k: tuple) -> str:
+    return f"{k[0]}" + (f" (ctx {k[1]})" if k[1] else "")
 
 
 def _model_match(want: str, have: list[str]) -> bool:
@@ -107,6 +157,10 @@ class ComputePool:
                                        max_concurrent=int(h.get("max_concurrent", 1)), priority=int(h.get("priority", i)),
                                        gpu_group=str(h.get("gpu_group") or "")))
         self.leases: dict[str, GpuLease] = {}
+        self.client_id = "workforce-" + uuid.uuid4().hex[:12]   # ComfyUI jobs Workforce submits carry this
+        self.our_prompts: deque = deque(maxlen=500)              # ...and their prompt ids
+        self.on_alert = None      # set by the owner: a one-line note for the feed (e.g. too many model reloads)
+        self._watcher: asyncio.Task | None = None
 
     def status(self) -> list[dict]:
         out = []
@@ -123,7 +177,9 @@ class ComputePool:
         g = self.cfg.get("gpu") or {}
         return {"share": g.get("share", "auto"), "max_image_batch": int(g.get("max_image_batch", 3)),
                 "image_batch_s": float(g.get("image_batch_s", 300)), "unload_ollama": g.get("unload_ollama", True),
-                "free_comfyui": g.get("free_comfyui", True)}
+                "free_comfyui": g.get("free_comfyui", True), "yield_to_outside_jobs": g.get("yield_to_outside_jobs", True),
+                "model_switch_after_s": float(g.get("model_switch_after_s", 120)), "watch_s": float(g.get("watch_s", 5)),
+                "reload_alert_per_hour": int(g.get("reload_alert_per_hour", 10))}
 
     def group_of(self, h: Host) -> str:
         """Which graphics card a host runs on: its `gpu_group` from config, else its machine (this computer = local)."""
@@ -157,10 +213,34 @@ class ComputePool:
         gc = self._gpu_cfg()
         return g.batch >= gc["max_image_batch"] or (g.batch > 0 and time.monotonic() - g.batch_started > gc["image_batch_s"])
 
-    def _admits(self, g: GpuLease | None, side: str, long: bool = False) -> bool:
+    def _loaded_now(self, g: GpuLease) -> tuple | None:
+        """The model Ollama is busy with: an agent run's model while one holds the card, else the last one let in."""
+        held = [k for k in g.long_keys if g.long_keys[k] > 0]
+        return held[0] if held else g.loaded
+
+    def _model_ok(self, g: GpuLease, key: tuple | None, since: float) -> bool:
+        """Run requests for the loaded model first; switch models only when it has no work left, or after waiting
+        model_switch_after_s. Each switch makes Ollama read several GB from disk."""
+        cur = self._loaded_now(g)
+        if key is None or same_model(cur, key):
+            return True
+        if any(n > 0 and not same_model(k, key) for k, n in g.active_keys.items()):
+            return False          # requests for another model are running: let them finish first
+        if time.monotonic() - since >= self._gpu_cfg()["model_switch_after_s"]:
+            return True
+        busy = any(n > 0 and same_model(k, cur) for k, n in g.waiting_keys.items()) or \
+            any(n > 0 and same_model(k, cur) for k, n in g.long_keys.items())
+        return not busy
+
+    def _admits(self, g: GpuLease | None, side: str, long: bool = False, key: tuple | None = None,
+                since: float = 0.0) -> bool:
         if g is None:
             return True
         if g.switching:
+            return False
+        if side == "llm" and g.outside:
+            return False          # an image job Workforce didn't start is using the card
+        if side == "llm" and not self._model_ok(g, key, since or time.monotonic()):
             return False
         if side == "image":
             if g.llm:
@@ -177,7 +257,7 @@ class ComputePool:
             return self._batch_spent(g)    # images just had a full turn: model work goes first
         return True
 
-    def _take(self, g: GpuLease, side: str, label: str, long: bool = False) -> str:
+    def _take(self, g: GpuLease, side: str, label: str, long: bool = False, key: tuple | None = None) -> str:
         """Record that `label` now uses the card. Returns the clearing work to do first: unload | free | ''."""
         g.holders.append(label)
         if side == "image":
@@ -187,7 +267,11 @@ class ComputePool:
             g.images += 1
             g.tickets = 0
             g.last = "image"
+            g.loaded = None
             return "unload"
+        if key is not None:
+            (g.long_keys if long else g.active_keys)[key] += 1
+            g.loaded = key
         if g.image_waiting and not (g.long and not long):
             if g.tickets <= 0:       # first one in after an image turn: let in everyone already waiting
                 g.tickets = max(g.llm_waiting, 1)
@@ -202,7 +286,7 @@ class ComputePool:
         g.last = "llm"
         return ""
 
-    def _give_back(self, g: GpuLease, side: str, label: str, long: bool = False) -> None:
+    def _give_back(self, g: GpuLease, side: str, label: str, long: bool = False, key: tuple | None = None) -> None:
         if label in g.holders:
             g.holders.remove(label)
         if side == "image":
@@ -210,12 +294,23 @@ class ComputePool:
         else:
             g.llm -= 1
             g.long -= int(long)
+            if key is not None:
+                keys = g.long_keys if long else g.active_keys
+                keys[key] -= 1
+                if keys[key] <= 0:
+                    del keys[key]
 
-    def _wait_text(self, g: GpuLease | None, side: str) -> str:
+    def _wait_text(self, g: GpuLease | None, side: str, key: tuple | None = None) -> str:
         if g is None:
             return ""
         if g.switching:
             return f"Waiting for the GPU: {g.switching[0].lower()}{g.switching[1:]}"
+        if side == "llm" and g.outside:
+            return f"Waiting for the GPU: an {g.outside_text()}"
+        cur = self._loaded_now(g)
+        if side == "llm" and key and cur and not same_model(cur, key) and not g.images:
+            return (f"Waiting for the GPU: {_key_text(cur)} is loaded; switching to {_key_text(key)} when its work is "
+                    f"done (at most {int(self._gpu_cfg()['model_switch_after_s'])} s)")
         if side == "image":
             if g.llm:
                 return f"Waiting for the GPU: local models are finishing ({', '.join(g.holders)})"
@@ -282,30 +377,39 @@ class ComputePool:
         return [self._lease(k) for k in sorted(keys) if self.shared(k)]
 
     @asynccontextmanager
-    async def hold_gpu(self, who: str = "", on_wait=None):
+    async def hold_gpu(self, who: str = "", on_wait=None, model: str | None = None, ctx: int | None = None):
         """Hold the model side of this computer's shared card for a whole local agent run (OpenClaw, Hermes), which
-        talks to Ollama itself. Image jobs wait for it, and it waits for a running image job."""
+        talks to Ollama itself. Image jobs wait for it, and it waits for a running image job. `model` (when known)
+        groups it with requests for the same model."""
         leases = self._local_llm_leases()
         if not leases:
             yield
             return
+        self._ensure_watcher()
         label = who or "local agent"
+        key, since = model_key(model, ctx), time.monotonic()
         async with self._cond:
             for g in leases:
                 g.llm_waiting += 1
+                if key:
+                    g.waiting_keys[key] += 1
             try:
-                while not all(self._admits(g, "llm", long=True) for g in leases):
+                while not all(self._admits(g, "llm", long=True, key=key, since=since) for g in leases):
                     if on_wait:
-                        on_wait(next((t for g in leases if (t := self._wait_text(g, "llm"))), "Waiting for the GPU"))
+                        on_wait(next((t for g in leases if (t := self._wait_text(g, "llm", key))), "Waiting for the GPU"))
                     self.on_change()
                     try:
                         await asyncio.wait_for(self._cond.wait(), timeout=5)
                     except asyncio.TimeoutError:
                         pass
-                work = [(g, self._take(g, "llm", label, long=True)) for g in leases]
+                work = [(g, self._take(g, "llm", label, long=True, key=key)) for g in leases]
             finally:
                 for g in leases:
                     g.llm_waiting -= 1
+                    if key:
+                        g.waiting_keys[key] -= 1
+                        if g.waiting_keys[key] <= 0:
+                            del g.waiting_keys[key]
         self.on_change()
         try:
             for g, w in work:
@@ -315,9 +419,110 @@ class ComputePool:
         finally:
             async with self._cond:
                 for g in leases:
-                    self._give_back(g, "llm", label, long=True)
+                    self._give_back(g, "llm", label, long=True, key=key)
                 self._cond.notify_all()
             self.on_change()
+
+    # ------------------------------------------------------------------ watching the shared cards
+    def _ensure_watcher(self) -> None:
+        """Start looking at shared cards every few seconds (outside ComfyUI jobs, Ollama model loads)."""
+        if self.cfg.get("mock_mode") or self._gpu_cfg()["watch_s"] <= 0 or (self._watcher and not self._watcher.done()):
+            return
+        if not any(self.shared(self.group_of(h)) for h in self.hosts):
+            return
+        try:
+            self._watcher = asyncio.get_running_loop().create_task(self._watch_forever())
+        except RuntimeError:
+            pass
+
+    async def _watch_forever(self) -> None:
+        while True:
+            try:
+                await self.watch_once()
+            except Exception:
+                pass
+            await asyncio.sleep(self._gpu_cfg()["watch_s"])
+
+    def note_our_prompt(self, prompt_id: str) -> None:
+        self.our_prompts.append(prompt_id)
+
+    def _outside_jobs(self, queue: dict) -> tuple[int, int]:
+        """Running and waiting prompts in ComfyUI's queue that Workforce didn't submit."""
+        ours = set(self.our_prompts)
+
+        def outside(item) -> bool:
+            if not isinstance(item, list) or len(item) < 2:
+                return False
+            extra = item[3] if len(item) > 3 and isinstance(item[3], dict) else {}
+            return item[1] not in ours and extra.get("client_id") != self.client_id
+        return (sum(1 for i in queue.get("queue_running") or [] if outside(i)),
+                sum(1 for i in queue.get("queue_pending") or [] if outside(i)))
+
+    async def watch_once(self) -> None:
+        """One look at every shared card: image jobs in ComfyUI that Workforce didn't start (they hold the card until
+        ComfyUI's queue is empty; never touched), and which models Ollama loads (too many reloads go to the feed)."""
+        gc = self._gpu_cfg()
+        keys = sorted({self.group_of(h) for h in self.hosts if self.shared(self.group_of(h))})
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
+            for key in keys:
+                g = self._lease(key)
+                same = [h for h in self.hosts if self.group_of(h) == key]
+                if gc["yield_to_outside_jobs"]:
+                    running = waiting = 0
+                    for h in (h for h in same if h.kind == "comfyui"):
+                        try:
+                            r = await c.get(f"{h.url}/queue")
+                            if r.status_code == 200:
+                                a, b = self._outside_jobs(r.json())
+                                running, waiting = running + a, waiting + b
+                        except (httpx.HTTPError, ValueError):
+                            pass
+                    await self._set_outside(g, (running, waiting) if running + waiting else None)
+                    if g.outside and g.llm == 0 and not g.outside_cleared:
+                        g.outside_cleared = True
+                        g.loaded = None
+                        if gc["unload_ollama"]:
+                            for h in (h for h in same if h.kind == "ollama"):
+                                await self._unload_ollama(c, h)
+                for h in (h for h in same if h.kind == "ollama"):
+                    await self._count_loads(c, g, h)
+        self._reload_alert()
+
+    async def _set_outside(self, g: GpuLease, outside: tuple | None) -> None:
+        if outside == g.outside:
+            return
+        async with self._cond:
+            was, g.outside = g.outside, outside
+            if was and not outside:          # their queue is empty: model work may go again
+                g.outside_cleared = False
+                g.last = "image"             # ComfyUI has their model in memory: free it before models load
+            self._cond.notify_all()
+        self.on_change()
+
+    async def _count_loads(self, c: httpx.AsyncClient, g: GpuLease, h: Host) -> None:
+        try:
+            r = await c.get(f"{h.url}/api/ps")
+            if r.status_code != 200:
+                return
+            now = {m.get("name") or m.get("model") for m in r.json().get("models", [])} - {None}
+        except (httpx.HTTPError, ValueError):
+            return
+        for m in sorted(now - g.ps_seen):
+            g.loads.append((time.time(), m))
+        g.ps_seen = now
+
+    def _reload_alert(self) -> None:
+        limit = self._gpu_cfg()["reload_alert_per_hour"]
+        for g in self.leases.values():
+            recent = g.reloads()
+            if limit and len(recent) > limit and time.time() - g.reload_alerted > 3600:
+                g.reload_alerted = time.time()
+                top = [m for m, _ in Counter(recent).most_common(2)]
+                text = (f"Ollama loaded models {len(recent)} times in the last hour on GPU {g.key}, mostly "
+                        f"{' and '.join(top)}. Each load reads several GB from disk. Putting those tiers on one model "
+                        f"(and one context size) stops the swapping.")
+                if self.on_alert:
+                    self.on_alert(text)
 
     # ------------------------------------------------------------------ health
     async def refresh(self) -> None:
@@ -388,6 +593,7 @@ class ComputePool:
 
     async def run_forever(self, every_s: float = 20.0) -> None:
         while True:
+            self._ensure_watcher()
             try:
                 await self.refresh()
             except Exception:
@@ -412,7 +618,7 @@ class ComputePool:
 
     @asynccontextmanager
     async def use(self, kind: str, model: str | None = None, pin: str | None = None, on_wait=None, exclude: set | None = None,
-                  who: str = ""):
+                  who: str = "", ctx: int | None = None):
         """Reserve a slot on the best host, and its graphics card if an Ollama and a ComfyUI share it.
         Calls on_wait(text) every few seconds while queued."""
         cands = [h for h in self.candidates(kind, model, pin) if not exclude or h.name not in exclude]
@@ -420,7 +626,11 @@ class ComputePool:
             raise RuntimeError(f"No {kind} machines configured")
         side = "image" if kind == "comfyui" else "llm"
         label = who or ("image job" if side == "image" else "model request")
+        key = model_key(model, ctx) if side == "llm" else None
+        since = time.monotonic()
         leases = {id(g): g for g in (self._shared_lease(h) for h in cands) if g is not None}
+        if leases:
+            self._ensure_watcher()
         chosen: Host | None = None
         lease: GpuLease | None = None
         work = ""
@@ -432,18 +642,21 @@ class ComputePool:
                     g.image_waiting += 1
                 else:
                     g.llm_waiting += 1
+                    if key:
+                        g.waiting_keys[key] += 1
             try:
                 while True:
-                    free = [h for h in cands if h.inflight < h.max_concurrent and self._admits(self._shared_lease(h), side)]
+                    free = [h for h in cands if h.inflight < h.max_concurrent
+                            and self._admits(self._shared_lease(h), side, key=key, since=since)]
                     if free:
                         chosen = free[0]
                         chosen.inflight += 1
                         lease = self._shared_lease(chosen)
                         if lease is not None:
-                            work = self._take(lease, side, label)
+                            work = self._take(lease, side, label, key=key)
                         break
                     if on_wait:
-                        why = next((t for h in cands if (t := self._wait_text(self._shared_lease(h), side))), "")
+                        why = next((t for h in cands if (t := self._wait_text(self._shared_lease(h), side, key))), "")
                         on_wait(why or f"Waiting for a free GPU ({', '.join(h.name for h in cands)} busy)")
                     self.on_change()
                     try:
@@ -458,6 +671,10 @@ class ComputePool:
                         g.image_waiting -= 1
                     else:
                         g.llm_waiting -= 1
+                        if key:
+                            g.waiting_keys[key] -= 1
+                            if g.waiting_keys[key] <= 0:
+                                del g.waiting_keys[key]
         self.on_change()
         try:
             if lease is not None and work:
@@ -468,7 +685,7 @@ class ComputePool:
             async with self._cond:
                 chosen.inflight -= 1
                 if lease is not None:
-                    self._give_back(lease, side, label)
+                    self._give_back(lease, side, label, key=key)
                 self._cond.notify_all()
             self.on_change()
 

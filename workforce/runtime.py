@@ -585,7 +585,9 @@ class WorkerRuntime(BaseRuntime):
     async def _run_cli_agent(self, t: "Task", tier_name: str) -> None:
         """Run a whole local agent (OpenClaw, Hermes Agent, ...) as a subprocess for one task. It talks to this computer's
         Ollama itself, so it holds the model side of the graphics card for the whole run (image jobs take turns)."""
-        async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait):
+        tier = self.cfg["tiers"].get(tier_name, {})
+        async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait, model=tier.get("model"),
+                                             ctx=tier.get("num_ctx")):
             await self._run_cli_agent_once(t, tier_name)
 
     async def _run_cli_agent_once(self, t: "Task", tier_name: str) -> None:

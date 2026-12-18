@@ -39,6 +39,7 @@ class Companies:
         self.registry = self.base / ("companies.demo.json" if mock else "companies.json")
         self.ledger = ClaudeLedger()
         self.compute = ComputePool(cfg, on_change=self._compute_changed)
+        self.compute.on_alert = self._compute_alert
         self.meta: dict[str, dict] = {}
         self.orgs: dict[str, Org] = {}
         self.metrics: dict[str, Metrics] = {}
@@ -127,6 +128,10 @@ class Companies:
             self._compute_task.cancel()
         for cid in list(self.orgs):
             await self._stop_one(cid)
+
+    def _compute_alert(self, text: str) -> None:
+        for org in self.orgs.values():
+            org._feed("alert", text, from_id="system")
 
     def _compute_changed(self) -> None:
         hosts = self.compute.status()

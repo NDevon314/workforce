@@ -26,6 +26,7 @@ def _client(tmp_path, monkeypatch, mock=True, overrides=None):
                           overrides={"workspace_root": str(tmp_path / "ws"), **overrides})
     else:
         cfg = make_cfg(tmp_path, mock=mock)
+    cfg["gpu"]["watch_s"] = 0     # never poll a real ComfyUI queue or Ollama from tests
     cfg["config_path"] = str(tmp_path / "config.yaml")
     return TestClient(create_app(cfg))
 

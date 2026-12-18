@@ -8,7 +8,8 @@ import pytest
 
 from conftest import make_cfg, run
 
-from workforce.compute import ComputePool
+from workforce import infra
+from workforce.compute import ComputePool, model_key, same_model
 from workforce.org import Org
 from workforce.tools import media
 from workforce.tools.base import ToolError
@@ -21,6 +22,7 @@ class FakeGpuBox:
         self.calls: list[str] = []
         self.loaded = ["gemma4:12b"]
         self.comfy_status = comfy_status
+        self.queue = {"queue_running": [], "queue_pending": []}
         self.history_status = history_status
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -37,6 +39,8 @@ class FakeGpuBox:
             return httpx.Response(200, json={"models": []})
         if path == "/free":
             return httpx.Response(200)
+        if path == "/queue":
+            return httpx.Response(200, json=self.queue)
         if path == "/system_stats":
             return httpx.Response(self.comfy_status, json={"devices": []})
         if self.comfy_status >= 500:
@@ -67,7 +71,7 @@ def box(monkeypatch):
 def _shared_pool(**gpu):
     return ComputePool({"ollama": {"hosts": [{"name": "main", "url": "http://localhost:11434"}]},
                         "comfyui": {"hosts": [{"name": "main", "url": "http://127.0.0.1:8188"}]},
-                        "gpu": gpu})
+                        "gpu": {"watch_s": 0, **gpu}})
 
 
 async def _enter(pool, kind, who, waits=None):
@@ -140,7 +144,8 @@ def test_models_on_one_card_run_together_and_comfyui_free_errors_are_not_fatal(m
 
     async def go():
         pool = ComputePool({"ollama": {"hosts": [{"name": "main", "url": "http://localhost:11434", "max_concurrent": 2}]},
-                            "comfyui": {"hosts": [{"name": "main", "url": "http://localhost:8188"}]}})
+                            "comfyui": {"hosts": [{"name": "main", "url": "http://localhost:8188"}]},
+                            "gpu": {"watch_s": 0}})
         async with pool.use("comfyui", who="Iris"):
             pass
         a, ra, ga = await _enter(pool, "ollama", "A")
@@ -305,3 +310,134 @@ def test_image_job_through_the_tool_clears_the_card(tmp_path, box):
         assert box.loaded == [] and box.count("POST 11434 /api/generate") == 1
         assert rt.org.compute.status()[0]["gpu_lease"]["mode"] == ""
     run(go())
+
+
+# ------------------------------------------------------------------ image jobs outside Workforce, model grouping
+
+
+def _job(pid, client):
+    return [1, pid, {}, {"client_id": client}, ["9"]]
+
+
+def test_image_jobs_outside_workforce_hold_the_card_until_comfyuis_queue_is_empty(box):
+    async def go():
+        pool = _shared_pool()
+        pool.note_our_prompt("ours-2")
+        box.queue = {"queue_running": [_job("theirs-1", "batch_generate")],
+                     "queue_pending": [_job("theirs-2", "x"), _job("theirs-3", "x"), _job("theirs-4", None),
+                                       _job("ours-1", pool.client_id), _job("ours-2", "other")]}
+        llm, rl, gl = await _enter(pool, "ollama", "Ada")       # a request already running isn't interrupted
+        await asyncio.wait_for(gl.wait(), 5)
+        await pool.watch_once()
+        lease = pool.status()[0]["gpu_lease"]
+        assert lease["outside"] == {"running": 1, "waiting": 3}, "Workforce's own prompts aren't counted"
+        assert "image job outside Workforce (ComfyUI queue: 1 running, 3 waiting)" in lease["text"]
+        assert box.loaded == ["gemma4:12b"], "not unloaded under a running request"
+        waits: list[str] = []
+        llm2, r2, g2 = await _enter(pool, "ollama", "Bob", waits)
+        await _settle()
+        assert not g2.is_set() and any("outside Workforce" in w for w in waits)
+        assert infra.service_of(waits[-1]) == "gpu", "waiting for it counts as infrastructure, not stuck"
+        rl.set()
+        await llm
+        await pool.watch_once()
+        assert box.loaded == [] and box.count("POST 11434 /api/generate") == 1, "Ollama unloaded once the card is free"
+        assert not g2.is_set()
+        assert not [c for c in box.calls if "8188" in c and c.split()[0] != "GET"], "their jobs are never touched"
+
+        box.queue = {"queue_running": [], "queue_pending": []}
+        await pool.watch_once()
+        await asyncio.wait_for(g2.wait(), 5)
+        assert box.count("POST 8188 /free") == 1, "ComfyUI frees their model before models load again"
+        r2.set()
+        await llm2
+
+        off = _shared_pool(yield_to_outside_jobs=False)
+        box.queue = {"queue_running": [_job("theirs-9", "x")], "queue_pending": []}
+        await off.watch_once()
+        async with off.use("ollama", who="Cy"):
+            pass
+    run(go())
+
+
+def test_requests_for_the_loaded_model_go_first(box):
+    async def go():
+        pool = _shared_pool(model_switch_after_s=60)
+        order: list[str] = []
+
+        async def ask(name, model, ctx, release):
+            async with pool.use("ollama", model, who=name, ctx=ctx):
+                order.append(name)
+                await release.wait()
+        go_ = {n: asyncio.Event() for n in ("g1", "m1", "g2", "g3")}
+        tasks = [asyncio.ensure_future(ask("g1", "gemma4:12b", 16384, go_["g1"]))]
+        await _settle()
+        waits: list[str] = []
+
+        async def ask_m():
+            async with pool.use("ollama", "mimo-v2.6-ctx64k:9b", who="m1", ctx=65536, on_wait=waits.append):
+                order.append("m1")
+                await go_["m1"].wait()
+        tasks.append(asyncio.ensure_future(ask_m()))
+        await _settle()
+        tasks.append(asyncio.ensure_future(ask("g2", "gemma4:12b", 16384, go_["g2"])))
+        await _settle()
+        assert any("gemma4:12b (ctx 16384) is loaded; switching to mimo" in w for w in waits)
+        for n in ("g1", "g2"):
+            go_[n].set()
+            await _settle()
+        assert order == ["g1", "g2", "m1"], "gemma's queued request ran before the switch to mimo"
+        assert pool.status()[0]["gpu_lease"]["loaded_model"] == "mimo-v2.6-ctx64k:9b (ctx 65536)"
+        go_["m1"].set()
+        await asyncio.gather(*tasks)
+    run(go())
+
+
+def test_a_waiting_model_switches_in_after_the_limit(box):
+    async def go():
+        pool = _shared_pool(model_switch_after_s=0.2)
+        order: list[str] = []
+        rel = {n: asyncio.Event() for n in ("g1", "m1", "g2")}
+
+        async def ask(name, model):
+            async with pool.use("ollama", model, who=name, ctx=16384):
+                order.append(name)
+                await rel[name].wait()
+        t = [asyncio.ensure_future(ask("g1", "gemma4:12b"))]
+        await _settle()
+        t.append(asyncio.ensure_future(ask("m1", "mimo:9b")))
+        await asyncio.sleep(0.3)
+        t.append(asyncio.ensure_future(ask("g2", "gemma4:12b")))
+        await _settle()
+        rel["g1"].set()
+        await _settle()
+        assert order == ["g1", "m1"], "after waiting model_switch_after_s, the other model gets its turn"
+        rel["m1"].set(), rel["g2"].set()
+        await asyncio.gather(*t)
+        assert order == ["g1", "m1", "g2"]
+    run(go())
+
+
+def test_model_reloads_are_counted_and_reported(box):
+    async def go():
+        notes: list[str] = []
+        pool = _shared_pool(reload_alert_per_hour=3)
+        pool.on_alert = notes.append
+        for loaded in (["gemma4:12b"], ["mimo:9b"], ["gemma4:12b"], ["mimo:9b"], ["gemma4:12b"], []):
+            box.loaded = loaded
+            await pool.watch_once()
+        lease = pool.status()[0]["gpu_lease"]
+        assert lease["reloads_last_hour"] == 5
+        assert len(notes) == 1 and "4 times in the last hour" in notes[0], "noted as soon as it passes the limit"
+        assert "gemma4:12b" in notes[0] and "mimo:9b" in notes[0]
+        await pool.watch_once()
+        assert len(notes) == 1, "at most one note an hour"
+    run(go())
+
+
+def test_model_keys():
+    assert model_key("ollama/qwen3.5:9b") == ("qwen3.5:9b", None)
+    assert model_key("gemma4", 16384) == ("gemma4:latest", 16384)
+    assert model_key("") is None
+    assert same_model(("a:1", None), ("a:1", 65536)) and not same_model(("a:1", 16384), ("a:1", 65536))
+    assert not same_model(("a:1", None), ("b:1", None)) and same_model(None, ("b:1", None))

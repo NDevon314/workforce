@@ -34,7 +34,8 @@ async def ask_local_model(rt, args):
     if args.get("system"):
         payload["system"] = args["system"]
     try:
-        async with rt.org.compute.use("ollama", model, on_wait=rt.note_wait, who=_who(rt)) as host:
+        async with rt.org.compute.use("ollama", model, on_wait=rt.note_wait, who=_who(rt),
+                                      ctx=oc.get("num_ctx", 16384)) as host:
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
                     # A model load or long answer can take minutes: keep showing it, so it isn't taken for stuck.
@@ -355,13 +356,14 @@ async def generate_image(rt, args):
             base = host.url
             rt.note_activity(f"Rendering on {host.name}")
             async with httpx.AsyncClient(timeout=30) as c:
-                r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": uuid.uuid4().hex})
+                r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": getattr(pool, "client_id", uuid.uuid4().hex)})
                 if r.status_code >= 500:
                     pool.mark_down(host, comfyui_restart_msg(host, r.status_code))
                     raise ToolError(comfyui_restart_msg(host, r.status_code))
                 if r.status_code != 200:
                     raise ToolError(f"ComfyUI rejected the workflow: {r.text[:800]}")
                 prompt_id = r.json()["prompt_id"]
+                pool.note_our_prompt(prompt_id)     # so it isn't taken for an image job outside Workforce
                 rt.note_activity(f"ComfyUI rendering {args['output_path']}")
                 deadline = time.time() + int(cc["timeout_s"])
                 entry = None

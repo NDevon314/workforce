@@ -138,6 +138,8 @@ class Org:
         self.owns_compute = compute is None
         self._restarting: set[str] = set()     # agents with an automatic context restart scheduled
         self.compute = compute or ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
+        if self.owns_compute:
+            self.compute.on_alert = lambda text: self._feed("alert", text, from_id="system")
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
