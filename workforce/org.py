@@ -130,6 +130,7 @@ class Org:
         self.directives: dict[str, Directive] = {}
         self.routines: dict = {}             # recurring tasks (routines.py)
         self.always_allowed: set[tuple[str, str]] = set()   # (tool, action key) the boss approved for good
+        self.answer_hooks: list = []         # fn(question) -> True when it handled the answer (inbox.py: email drafts)
         self.feed: deque[FeedItem] = deque(maxlen=1000)
         self._dirty = False
         self._bg: list[asyncio.Task] = []
@@ -182,6 +183,9 @@ class Org:
             self._bg.append(loop.create_task(self.compute.run_forever()))
         from .routines import run_forever as run_routines
         self._bg.append(loop.create_task(run_routines(self)))
+        from . import inbox
+        inbox.attach(self)                   # email drafts waiting on the boss; the watched inbox, when set up
+        self._bg.append(loop.create_task(inbox.run_forever(self)))
         self.started = True
 
     async def stop(self) -> None:
@@ -1290,7 +1294,9 @@ class Org:
         self._dirty = True
         if by == "human":
             self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
-        if q.future and not q.future.done():
+        if any(hook(q) for hook in list(self.answer_hooks)):
+            pass                         # handled (e.g. an email draft the boss approved, edited or stopped)
+        elif q.future and not q.future.done():
             q.future.set_result(answer)
         else:
             self.notify(q.from_id, {"kind": "answer", "ref": q.id,
@@ -1912,7 +1918,7 @@ class Org:
             "directives": [d.to_dict() for d in self.directives.values()],
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
-            "routines": [r.to_dict() for r in self.routines.values()],
+            "routines": [r.to_state() for r in self.routines.values()],
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,

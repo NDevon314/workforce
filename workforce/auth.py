@@ -13,6 +13,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -31,6 +32,14 @@ PROXY_HEADERS = (b"x-forwarded-for", b"x-forwarded-host", b"x-forwarded-proto", 
 # Reachable without signing in: the sign-in page itself and static files (no secrets in them).
 PUBLIC_PREFIXES = ("/static/",)
 PUBLIC_PATHS = {"/login", "/api/auth/login", "/api/auth/status", "/manifest.webmanifest", "/sw.js", "/favicon.ico"}
+# Webhooks (webhooks.py): outside services call these without signing in, so the route checks its own secret token.
+# Only the exact shape POST /hooks/<routine id> gets through; nothing else under /hooks, and no other method.
+HOOK_PATH = re.compile(r"/hooks/[A-Za-z0-9_-]{1,64}")
+
+
+def is_hook_call(scope) -> bool:
+    return (scope.get("type") == "http" and scope.get("method") == "POST"
+            and HOOK_PATH.fullmatch(scope.get("path") or "") is not None)
 
 
 def auth_path() -> Path:
@@ -286,7 +295,7 @@ class AuthMiddleware:
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         path = scope.get("path", "/")
-        if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES) or allowed(scope):
+        if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES) or is_hook_call(scope) or allowed(scope):
             return await self.app(scope, receive, send)
         if scope["type"] == "websocket":
             msg = await receive()

@@ -21,6 +21,7 @@ class RoutinePatch(BaseModel):
     title: str | None = None
     brief: str | None = None
     assignee_id: str | None = None
+    hook_queue: bool | None = None     # webhook calls queue up while the last run is open, instead of being skipped
 
 
 def routines_router(cur_org, same_site) -> APIRouter:
@@ -44,8 +45,8 @@ def routines_router(cur_org, same_site) -> APIRouter:
     @r.patch("/api/routines/{rid}", dependencies=[Depends(same_site)])
     async def change(rid: str, body: RoutinePatch):
         return guard(lambda: routines.update(cur_org(), rid, by="human", enabled=body.enabled, schedule=body.schedule,
-                                             title=body.title, brief=body.brief,
-                                             assignee_id=body.assignee_id)).to_dict()
+                                             title=body.title, brief=body.brief, assignee_id=body.assignee_id,
+                                             hook_queue=body.hook_queue)).to_dict()
 
     @r.delete("/api/routines/{rid}", dependencies=[Depends(same_site)])
     async def delete(rid: str):
