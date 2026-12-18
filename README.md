@@ -101,6 +101,8 @@ Or edit it in **⚙ Setup**, which checks it before saving. The settings people 
 
 **[Every feature explained →](docs/features.md)**: every button, number and setting in the dashboard, and what it does.
 
+**[How it compares →](docs/comparison.md)**: Workforce next to Paperclip, CrewAI, MetaGPT, Devin and others.
+
 | Topic | Page |
 |---|---|
 | Leaders, workers, supervision, stalls, firing, infrastructure failures, budgets, the Chief of Staff, several businesses, self-improvement | [How it works](docs/how-it-works.md) |

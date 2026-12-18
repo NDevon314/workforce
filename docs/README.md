@@ -13,4 +13,5 @@ The [main README](../README.md) gets you started. These pages have the detail.
 | [The dashboard](dashboard.md) | Header, org chart, agent drawer, tasks, files, right panel, questions panel, insights |
 | [Using Workforce from your phone](phone.md) | Same Wi-Fi, Tailscale, https, sign-in |
 | [HTTP API](api.md) | Endpoints the dashboard uses |
+| [Compared with similar tools](comparison.md) | Paperclip, CrewAI, MetaGPT, ChatDev, AutoGen, Devin, OpenHands and others: what Workforce does that they don't, and what it's adding |
 | [Security](security.md) | Keeping keys out of git, the secret scan, what agents can reach |
