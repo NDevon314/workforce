@@ -329,7 +329,7 @@ function quickReplies(q) {
     const m = l.match(/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$/i);
     if (m && !opts.some((o) => o.key === m[1])) opts.push({ key: m[1], label: m[2].replace(/\*\*/g, "").trim(), rec: false });
   }
-  const out = opts.length >= 2 ? opts.slice(0, 6).map((o) => ({ send: `${o.key}: ${o.label}`, text: `${o.key} · ${o.label.length > 38 ? o.label.slice(0, 36) + "…" : o.label}`, rec: o.rec })) : [];
+  const out = opts.length >= 2 ? opts.slice(0, 6).map((o) => ({ send: `${o.key}: ${o.label}`, text: `${o.key} · ${o.label.length > 160 ? o.label.slice(0, 158) + "…" : o.label}`, rec: o.rec })) : [];
   for (const m of String(text || "").matchAll(/\breply(?:\s+with)?\s+["“'`]?((?:approve|yes|no|go|ok|skip|stop|continue)[\w ]{0,24}?)["”'`]?(?=[.,;:!)]|$|\s+(?:to|if|for|and|or)\b)/gim))
     if (!out.some((o) => o.send.toLowerCase() === m[1].toLowerCase())) out.push({ send: m[1], text: m[1], rec: false });
   return out;
@@ -477,7 +477,7 @@ function qCard(q) {
   if (q.plan_for) return planCard(q);
   const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
   const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
-  const long = rest.split("\n").length > 3 || rest.length > 260;
+  const long = rest.split("\n").length > 24 || rest.length > 1500;
   const qr = quickReplies(q);
   return `<div class="q" data-qid="${q.id}">
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
@@ -2116,7 +2116,7 @@ const IBX_LONG = 1500;   // a question written by the rules (prompts.TO_THE_BOSS
 function ibxCard(e) {
   const head = ibxHead(e), rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
   const kind = IBX_KIND[e.kind];
-  const opts = e.items.length ? "" : e.options.map((o) => `<button class="btn ${o.recommended ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="Answer: ${esc(o.send)}">${esc(o.key)} · ${esc(ibxShort(o.label))}</button>`).join("");
+  const opts = e.items.length ? "" : e.options.map((o) => `<button class="btn ${o.recommended ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="Answer: ${esc(o.send)}">${esc(o.key)} · ${esc(ibxShort(o.label, 160))}</button>`).join("");
   return `<div class="q ibq${e.stale ? " stale" : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
     ${e.stale ? `<div class="ibstale">Stale: ${esc(e.stale_reasons.join("; "))}</div>` : ""}

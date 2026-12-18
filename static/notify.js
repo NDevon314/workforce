@@ -148,7 +148,7 @@
       show(clip(`${who(d.from_id)} asks · ${company}`, 80), {
         body: clip(plain(d.text), 240), tag,
         data: { kind: "question", company: ui.company || null, qid: d.id, answers: answers.map((o) => o.send) },
-        actions: answers.map((o, i) => ({ action: "a" + i, title: o.text })),
+        actions: answers.map((o, i) => ({ action: "a" + i, title: clip(o.text, 40) })),
       });
     } else if (ev.type === "feed" && d.kind === "alert") {
       if (N.push || !away()) return;
