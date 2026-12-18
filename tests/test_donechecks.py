@@ -400,17 +400,25 @@ def test_notebook_lines_naming_closed_tasks_are_flagged(tmp_path):
         org, ceo, w = await _org(tmp_path)
         gone = org.assign(by=ceo.id, assignee_id=w.id, title="7 more pages", instructions="x")
         org.cancel_task(gone.id, by="human", reason="Stale: these pages already exist")
+        also = org.assign(by=ceo.id, assignee_id=w.id, title="Old QC", instructions="x")
+        org.cancel_task(also.id, by="human", reason="not needed")
         done = org.assign(by=ceo.id, assignee_id=w.id, title="Cover", instructions="x")
         org.start_task(done, w)
         org.complete(done.id, by=w.id, result="cover.png", ok=True)
         live = org.assign(by=ceo.id, assignee_id=w.id, title="QC", instructions="x")
-        ceo.notebook = (f"- Product 1 ({gone.id}): IN PROGRESS\n- Cover ({done.id}): DONE\n- QC ({live.id}): queued\n"
-                        f"- Cover again ({done.id}) waiting")
-        note = prompts._notebook_block(org, ceo, "")
-        assert gone.id in note and "cancelled" in note and "already exist" in note
-        assert live.id not in note.split("out of date")[1], "open tasks aren't flagged"
-        assert note.count(done.id) == 2 + 0, "a line that already says DONE isn't flagged (the id is seen once)"
-        ceo.notebook = f"- Product 1 ({gone.id}): cancelled"
-        assert "out of date" not in prompts._notebook_block(org, ceo, "")
+
+        def flagged(nb):
+            ceo.notebook = nb
+            note = prompts._notebook_block(org, ceo, "")
+            return note.split("out of date", 1)[1] if "out of date" in note else ""
+        f = flagged(f"- Product 1 ({gone.id}): IN PROGRESS\n- Cover ({done.id}): in progress\n- QC ({live.id}): queued")
+        assert gone.id in f and "already exist" in f
+        assert done.id not in f and live.id not in f, "done and open tasks aren't flagged"
+        # A later line that says so counts (notes are usually appended below).
+        assert not flagged(f"- Product 1 ({gone.id}): in progress\n- Update: {gone.id} dropped")
+        # Each mention is judged by the words next to it, not by another task's word on the same line.
+        f = flagged(f"- Pages ({gone.id}) in progress; Old QC {also.id} cancelled")
+        assert gone.id in f and also.id not in f
+        assert not flagged(f"- Product 1 ({gone.id}): cancelled \u274c")
         await org.stop()
     run(go())

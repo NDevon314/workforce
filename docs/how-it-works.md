@@ -483,7 +483,7 @@ note names the most urgent one (overdue first, then the soonest due). Settings: 
 
 ### Notebooks that drift
 
-A leader's notebook is its memory between turns, and it can go stale: it says a task is "in progress" after you or a manager cancelled it, and the leader re-orders the work from its own note, even after a restart. Each briefing now lists notebook lines that name a closed task (done, failed or cancelled) without saying so, with the reason it was cancelled, and asks the leader to fix its notes instead of re-ordering the work. Up to 5 are listed at a time.
+A leader's notebook is its memory between turns, and it can go stale: it says a task is "in progress" after you or a manager cancelled it, and the leader re-orders the work from its own note, even after a restart. Each briefing now lists cancelled or failed tasks that the notebook names without saying so (the words next to each mention count, on any line), with the reason, and asks the leader to fix its notes instead of re-ordering the work. Up to 5 are listed at a time.
 
 ### Tasks that waited a long time
 

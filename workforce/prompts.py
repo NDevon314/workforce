@@ -221,27 +221,34 @@ def _notebook_block(org: "Org", a: "Agent", empty: str) -> str:
     return "## Your notebook\n" + (a.notebook or empty) + note + _stale_notebook_note(org, a)
 
 
-_CLOSED_WORDS = {"done": ("done", "complete", "finished"), "failed": ("fail",), "cancelled": ("cancel",)}
+# Only cancelled and failed tasks: re-ordering those from a stale note is the costly mistake; a done task noted as
+# "shipped" or "delivered" isn't worth a note every turn.
+_CLOSED_WORDS = {"cancelled": ("cancel", "abandon", "drop", "scrap", "stop", "kill", "withdrawn", "\u274c", "\u2717"),
+                 "failed": ("fail", "broke", "error", "\u274c", "\u2717")}
 
 
 def _stale_notebook_note(org: "Org", a: "Agent", most: int = 5) -> str:
-    """Notebooks drift: a leader writes "tk_x: IN PROGRESS", the task is cancelled or finished, and next turn (or after
-    a restart) it re-orders the work from its own stale note. Flag the notebook lines that name a closed task without
-    saying so."""
+    """Notebooks drift: a leader writes "tk_x: IN PROGRESS", the task is cancelled, and next turn (or after a restart)
+    it re-orders the work from its own stale note. Flag cancelled or failed tasks the notebook names without saying so
+    anywhere: the words next to each mention (up to the next task id on that line) are what count."""
     import re
-    out, seen = [], set()
+    said: dict[str, bool] = {}
     for line in (a.notebook or "").splitlines():
-        for tid in re.findall(r"\btk_[0-9a-f]{6}\b", line):
-            t = org.tasks.get(tid)
-            if tid in seen or not t or t.open or t.status not in _CLOSED_WORDS:
+        ms = list(re.finditer(r"\btk_[0-9a-f]{6}\b", line))
+        for k, m in enumerate(ms):
+            t = org.tasks.get(m.group())
+            if not t or t.open or t.status not in _CLOSED_WORDS:
                 continue
-            seen.add(tid)
-            if any(w in line.lower() for w in _CLOSED_WORDS[t.status]):
-                continue
-            why = f": {_clip(t.result, 120)}" if t.status != "done" and t.result else ""
-            out.append(f"- {tid} \"{_clip(t.title, 60)}\" is {t.status}{why}")
-            if len(out) >= most:
-                break
+            start = ms[k - 1].end() if k else 0
+            end = ms[k + 1].start() if k + 1 < len(ms) else len(line)
+            near = line[start:end].lower()
+            said[t.id] = said.get(t.id, False) or any(w in near for w in _CLOSED_WORDS[t.status])
+    out = []
+    for tid, ok in said.items():
+        if ok:
+            continue
+        t = org.tasks[tid]
+        out.append(f"- {tid} \"{_clip(t.title, 60)}\" is {t.status}" + (f": {_clip(t.result, 120)}" if t.result else ""))
         if len(out) >= most:
             break
     if not out:
