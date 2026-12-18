@@ -111,12 +111,15 @@ async def complete_task(rt, args):
       ["agent_id", "reason"])
 @_org_err
 async def fire(rt, args):
+    from ..pip import fire_note
+    target = rt.org.agents.get(args["agent_id"])
+    note = fire_note(rt.org, target) if target and target.alive else ""   # not on an improvement plan: remind them
     fired, repl = rt.org.fire(args["agent_id"], by=rt.agent.id, reason=args["reason"],
                               replace=bool(args.get("replace", True)), new_tier=args.get("new_tier"),
                               override_reason=str(args.get("override_reason") or ""))
     if repl:
-        return f"Fired {fired.name}. {repl.name} (id={repl.id}, tier {repl.tier}) replaces them and has their work."
-    return f"Fired {fired.name}. Their open tasks are unassigned; their reports moved up. Check team_status."
+        return f"Fired {fired.name}. {repl.name} (id={repl.id}, tier {repl.tier}) replaces them and has their work.{note}"
+    return f"Fired {fired.name}. Their open tasks are unassigned; their reports moved up. Check team_status.{note}"
 
 
 @tool("insert_layer",

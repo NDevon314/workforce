@@ -84,7 +84,7 @@ class Metrics:
             health -= 40
         if a.status == "error" and not held_up:
             health -= 50
-        health -= fail_rate * 50
+        health -= fail_rate * 60          # failing everything puts you in the red, even without getting stuck
         health -= min(a.times_stuck * 8, 30)
         if len(a.queue) > 3:
             health -= 10

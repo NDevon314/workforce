@@ -144,6 +144,9 @@ Worker tiers:
 - Review results before passing them up. If something falls short, send it back with specific feedback (a new assign_task).
 - Supervision: on a stuck alert or repeated failure, first send_message with concrete guidance. If it's still stuck or clearly
   unsuited, fire it with replace=true, upgrading the tier if the work was too hard for it. Never let work rot.
+- Improvement plans: Workforce puts someone who keeps failing on a plan by itself (coaching notes plus a few test
+  tasks) and tells you. Keep giving them work while it runs. If they fail it, you get a ready-made fire call. Workforce
+  also retries a failed task once by itself (or on a stronger tier) before it tells you.
 - Answer your team's questions promptly (answer_question). Escalate to your own boss only what you can't decide.
 - Keep your notebook current (update_notebook). It is your only memory between turns, and a replacement would inherit it.
 

@@ -66,7 +66,7 @@ An agent is flagged *stuck* when any of these happens:
 - hitting its step cap
 - a leader stalling on an open directive (see [Stalls](#stalls))
 
-The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. With `auto_replace_stuck: true` the system replaces stuck agents itself.
+The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. A worker that hits its step cap first gets one automatic retry (see [Automatic recovery](#automatic-recovery)); it's only flagged stuck if that fails too. With `auto_replace_stuck: true` the system replaces stuck agents itself.
 
 ## Stalls
 
@@ -85,9 +85,56 @@ than `limits.directive_stale_after_s` (3 days) are left alone.
 When the Chief of Staff sends the boss's directive straight to someone below the CEO, the CEO is told too, so it
 doesn't keep waiting for an approval that was already given.
 
+## Automatic recovery
+
+When a worker's task fails for a reason of its own (not infrastructure, see below), Workforce looks at the failure
+before it wakes the leader. It reads the result text and a few other signals, and picks one move:
+
+| What went wrong | How it's spotted | What Workforce does |
+|---|---|---|
+| A bad tool call or a badly formatted answer | "invalid arguments", "JSON", a crash on a missing field, an empty result | Tries once more, with the failure and a tip as handoff notes |
+| Ran out of steps | "Ran out of steps", "max turns" | Tries once more, with a tip to plan and work in bigger steps |
+| Too hard | The worker says so, the task failed before, the worker failed 2 of its last 3 tasks, or a big brief (2,500+ characters) ran out of steps | Tries once more on the tier's stronger brain (for example local to junior, or junior to senior) |
+| Unclear instructions | "unclear", "not sure which", "please clarify" | Doesn't retry. The leader gets the task back with the worker's question |
+| A missing file or permission | "No such file", "Permission denied", "couldn't find the file" | Doesn't retry. The leader gets the task back and is asked for the file or the permission |
+
+Some rules:
+- The stronger brain is only used when the Claude plan has room: the same check as sending local work to Claude
+  (subscription sign-in, or an API key with `spill_with_api_key`, the plan under `spill_max_plan_pct`, and the daily
+  budget under 80%). Only that one task runs on it; the worker keeps their own tier. Without room, a bad tool call
+  still gets a plain second try, and anything else goes to the leader with the reason.
+- At most one automatic retry per task (`limits.auto_recover_max`). If the second try fails too, the leader hears
+  about it, with a note saying what was already tried.
+- The failed try still counts on the worker's record.
+- Every move is written at the top of the task's handoff notes, in the feed ("Auto-recovery: ..."), and in the audit
+  log.
+- Turn it off with `limits.auto_recover: false`.
+
+## Improvement plans
+
+Workforce gives people a fair chance before anyone fires them for their work.
+
+1. **When a plan starts.** Someone fails 3 of their own tasks in a row (`limits.pip_after_failures`) while their
+   health is under 50 (`limits.pip_health_below`). Failures that aren't their fault don't count: infrastructure,
+   unclear instructions, and missing files or permissions. A success resets the count.
+2. **What happens.** Workforce adds a section to their coaching notes: what went wrong on their last failed tasks,
+   and goals that fit those failures. Their own coaching notes stay. Their leader gets a note (without waking them up),
+   the feed gets a line, and their card shows a **PIP** badge.
+3. **The test.** Their next 3 tasks (`limits.pip_test_tasks`). Most must succeed: 2 of 3.
+   - **Passed:** the plan closes, the plan's section leaves their coaching notes, and the feed congratulates them.
+   - **Failed:** their leader is told to replace them, with a ready-made call such as
+     `fire(agent_id="ag_123", reason="Failed their improvement plan", replace=true, new_tier="junior")`. The new tier
+     is the next stronger one. With `limits.auto_replace_after_pip: true`, Workforce does the replacement itself.
+4. **Firing without a plan.** A leader can still fire someone who isn't on a plan, but the fire result reminds them
+   that a plan is the normal path. Firing someone for infrastructure problems is refused, as before.
+
+A replacement doesn't inherit the plan or its section of the coaching notes. Performance reviews show who is on a plan
+and how they're doing.
+
 ## Firing
 
-- A replacement inherits the fired agent's open work (with handoff notes from its last actions), its notebook and its team.
+- A replacement inherits the fired agent's open work (with handoff notes from its last actions), its notebook, its
+  team, and its coaching notes (without any improvement-plan section).
 - Firing without a replacement returns the work, unassigned, to the boss, and moves the team up a level.
 
 ## Infrastructure isn't the worker's fault

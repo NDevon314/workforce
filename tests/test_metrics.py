@@ -45,7 +45,7 @@ def test_health_penalizes_stuck_and_failures(tmp_path):
         w.tasks_failed, w.tasks_done = 2, 2
         org.flag_stuck(w, "test")
         am = Metrics(org).agent_metrics(w)
-        assert am["success_pct"] == 50.0 and am["health"] == 100 - 40 - 25 - 8 and am["health_band"] == "red"
+        assert am["success_pct"] == 50.0 and am["health"] == 100 - 40 - 30 - 8 and am["health_band"] == "red"
         assert band(80) == "green" and band(60) == "amber" and band(None) == "none"
         await org.stop()
     run(go())

@@ -94,6 +94,9 @@ class Agent:
     tokens_out: int = 0
     cost_usd: float = 0.0
     task_history: list[str] = field(default_factory=list)
+    # Improvement plan (pip.py): None, or {started_ts, reason, goals, until_tasks, status: active|failed, results: [...]}
+    pip: dict | None = None
+    pip_streak: int = 0       # own failures in a row with health in the red; a plan opens at limits.pip_after_failures
     log: deque = field(default_factory=lambda: deque(maxlen=2000))
 
     @property
@@ -126,6 +129,8 @@ class Task:
     tokens: int = 0           # tokens spent on it
     restarts: int = 0         # times its worker was restarted with a fresh context
     handoff_notes: str = ""
+    recovery: list = field(default_factory=list)   # automatic recoveries tried (recovery.py): [{ts, kind, action, why, tier}]
+    run_tier: str = ""        # set by an automatic recovery: run this task on a stronger tier than the worker's own
     attempts: list[str] = field(default_factory=list)
     created_ts: float = field(default_factory=time.time)
     updated_ts: float = field(default_factory=time.time)

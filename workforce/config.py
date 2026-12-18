@@ -118,6 +118,14 @@ DEFAULTS: dict = {
         "consolidate_every_s": 14400,     # ...at most this often per business (4 hours)
         "consolidate_notebook_pct": 70,   # ...shortening leader notebooks over this % of notebook_max_chars
         "consolidate_model": "",          # ...on this Ollama model ("" = the local tier's model)
+        # Improvement plans (pip.py): own failures in a row with health below this open a plan; its test is the next tasks.
+        "pip_health_below": 50,
+        "pip_after_failures": 3,
+        "pip_test_tasks": 3,              # most of them must succeed (2 of 3)
+        "auto_replace_after_pip": False,  # true: a failed plan fires and replaces them by itself (else the leader decides)
+        # Automatic recovery (recovery.py): a worker's failed task is retried once (or on a stronger tier) before the leader hears.
+        "auto_recover": True,
+        "auto_recover_max": 1,            # automatic retries per task
     },
     # require_approval: tool names or categories (shell, delete, web_post, hire, fire, spend) that wait for the boss's yes.
     "tools": {"allow_shell": True, "shell_timeout_s": 180, "require_approval": []},
