@@ -14,7 +14,7 @@ from . import budgets, donechecks, infra, pip, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
-from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, Agent, Directive, FeedItem, LogEntry,
+from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, WAITING, Agent, Directive, FeedItem, LogEntry,
                      Question, Task, new_id)
 
 NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jade", "Kai", "Lena", "Milo", "Nia",
@@ -1877,6 +1877,7 @@ class Org:
                 if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
             self.check_idle_directives(now)
+            self.check_idle_capacity(now)
             self.retry_blocked(now)
             budgets.tick(self, now)
             if not self.cfg.get("mock_mode"):
@@ -1992,6 +1993,45 @@ class Org:
                                 f"({owner.title}) was woken to report or assign the next step, but nothing moved. "
                                 f"Message {owner.name}, or close the directive.\n{d.text[:300]}", from_id="system",
                        directive_id=d.id)
+
+    def check_idle_capacity(self, now: float | None = None) -> None:
+        """No directive from the boss, yet staff sit idle for a long while: wake the top leader to pick the next steps
+        from the business plan. At most once per limits.self_direct_every_s, and only while Claude has room (the top
+        leader usually runs on Claude)."""
+        lim = self.cfg["limits"]
+        after = float(lim.get("self_direct_after_s", 1800) or 0)
+        if not after or self.cfg.get("mock_mode"):
+            return
+        now = now or time.time()
+        top = next((a for a in self.top_leaders() if a.alive and a.role_tag != "comms"), None)
+        if (not top or top.status != IDLE and top.status != WAITING or top.inbox or top.status == PAUSED
+                or any(d.status == "open" for d in self.directives.values())):
+            self._capacity_idle_since = None
+            return
+        idle = [a for a in self.agents.values() if a.alive and a.role_tag != "comms" and a.status == IDLE and not a.queue
+                and not any(t.open and t.assignee_id == a.id for t in self.tasks.values())]
+        if len(idle) < 2:
+            self._capacity_idle_since = None
+            return
+        since = getattr(self, "_capacity_idle_since", None)
+        if since is None:
+            self._capacity_idle_since = now
+            return
+        last = getattr(self, "_capacity_nudged", 0.0)
+        if now - since < after or now - last < float(lim.get("self_direct_every_s", 7200) or 7200):
+            return
+        from .recovery import claude_room
+        if self.runtimes.get(top.id) and self.runtimes[top.id].is_paid() and claude_room(self):
+            return
+        self._capacity_nudged = now
+        names = ", ".join(f"{a.name}" for a in idle[:8]) + (f" and {len(idle) - 8} more" if len(idle) > 8 else "")
+        self.log(top, "system", f"{len(idle)} people idle for {int((now - since) / 60)} min with no directive: waking the top leader.")
+        self.notify(top.id, {"kind": "nudge", "text": (
+            f"SYSTEM CHECK: {len(idle)} people on your team have had nothing to do for {int((now - since) / 60)}+ minutes "
+            f"({names}), and the boss has no open directive. Don't wait: pick the next most valuable steps toward a "
+            "finished, sellable product from your plan and assign them now, in parallel, to the idle people who fit. "
+            "Build real things (no new plans or reviews of documents), spend no money and sign up for nothing. If truly "
+            "nothing can move without the boss, ask ONE short question naming exactly what is blocked.")})
 
     # ------------------------------------------------------------------ persistence
     async def _saver(self) -> None:

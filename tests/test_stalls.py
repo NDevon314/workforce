@@ -113,3 +113,35 @@ def test_idle_company_wakes_the_directive_owner_then_alerts_once(tmp_path):
     org.check_idle_directives(t0 + 5000)
     org.check_idle_directives(t0 + 9000)
     assert not lead.inbox and not boss.inbox, "directives older than directive_stale_after_s are left alone"
+
+
+def test_idle_staff_with_no_directive_wake_the_top_leader(tmp_path):
+    import time as _t
+    from conftest import make_cfg, run
+    from workforce.org import Org
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        org = Org(cfg)
+        await org.start(load=False)
+        org.cfg["mock_mode"] = False                       # the check is off in demo mode
+        org.claude_via = "login"                           # Claude has room (subscription, plan unknown)
+        ceo = next(a for a in org.top_leaders() if a.role_tag != "comms")
+        for rt in org.runtimes.values():
+            rt.pause()
+        for a in org.agents.values():
+            a.status = "idle"
+        org.hire(kind="worker", tier="local", title="A", specialty="", parent_id=ceo.id, by="human").status = "idle"
+        org.hire(kind="worker", tier="local", title="B", specialty="", parent_id=ceo.id, by="human").status = "idle"
+        ceo.inbox.clear()
+        t0 = _t.time()
+        org.check_idle_capacity(t0)
+        assert not ceo.inbox
+        org.check_idle_capacity(t0 + 1900)
+        assert any("SYSTEM CHECK" in e.get("text", "") for e in ceo.inbox)
+        ceo.inbox.clear()
+        org.check_idle_capacity(t0 + 2000)
+        assert not ceo.inbox, "at most once per self_direct_every_s"
+        org.cfg["mock_mode"] = True
+        await org.stop()
+    run(go())

@@ -305,3 +305,11 @@ Fetching private or LAN addresses is blocked unless `web.allow_private: true`. O
   task, so the company gets better at the kinds of work it does often.
 - **Coaching notes.** Standing instructions a manager (or you, from the drawer) gives someone. They persist, and a
   replacement inherits them.
+
+### Idle staff with no directive
+
+When you haven't given a business a directive and 2 or more of its staff have had nothing to do for 30 minutes, the CEO
+is woken to pick the next steps toward a finished, sellable product from its own plan and hand them out. It's told to
+build real things, spend nothing, and ask you only if something truly can't move without you. This happens at most
+every 2 hours, and only while the Claude plan has room. Settings: `limits.self_direct_after_s` (0 turns it off) and
+`limits.self_direct_every_s`.
