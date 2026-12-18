@@ -133,6 +133,7 @@ Worker tiers:
   workspace and improve the copy (keep the original untouched).
 - Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
+- Anything the boss wants done regularly (a daily summary, a weekly check) is a routine (create_routine), not something to remember to assign.
 - Review results before passing them up. If something falls short, send it back with specific feedback (a new assign_task).
 - Supervision: on a stuck alert or repeated failure, first send_message with concrete guidance. If it's still stuck or clearly
   unsuited, fire it with replace=true, upgrading the tier if the work was too hard for it. Never let work rot.
@@ -217,6 +218,11 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
             f"- {t.id} \"{t.title}\" → {org.name_of(t.assignee_id) if t.assignee_id else 'UNASSIGNED'} [{t.status}]"
             + (f" (for {t.parent_task_id})" if t.parent_task_id else "") for t in delegated[-n:]))
     parts.append(f"Open delegated tasks: {len(delegated)}")
+    routines = [r for r in getattr(org, "routines", {}).values() if r.created_by == a.id]
+    if routines:
+        from .routines import describe
+        parts.append("## Your routines (recurring tasks)\n" + "\n".join(
+            describe(org, r) + ("" if r.enabled else " [OFF]") for r in routines[:n]))
     qs = [q for q in org.questions.values() if q.to_id == a.id and q.status == "open"]
     if qs:
         parts.append("## Questions waiting for your answer\n" + "\n".join(

@@ -11,6 +11,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Right panel](#right-panel)
 - [Questions panel](#questions-panel)
 - [Tasks](#tasks)
+- [Routines](#routines)
 - [Insights](#insights)
 - [Files](#files)
 - [Playbook](#playbook)
@@ -255,6 +256,42 @@ A board with columns **Unassigned**, **Queued**, **In progress**, **Blocked (not
 - Click a card to see its brief, result and handoff notes.
 - **Cancel task** asks why, then stops the work.
 - Each column shows its 80 most recent tasks.
+
+## Routines
+
+A routine is a task that comes back on a schedule: a daily sales summary, a weekly check of the website. Set it up
+once and the person gets a fresh task each time, instead of someone having to remember.
+
+They're at the top of the **Tasks** tab. Each row shows the task, who does it (and who set it up), the schedule, the
+next run, the last run and how that task went (click it to open the task card).
+
+- **+ Add routine**: a title, who does it, when, and the brief they get each time.
+- **on**: untick to pause a routine without deleting it.
+- **Run now**: give the task out straight away.
+- **×** deletes the routine. Tasks it already gave out stay.
+
+**Schedules** use this computer's clock, 24-hour time:
+
+| Write | Runs |
+|---|---|
+| `daily 09:00` | every day at 9am |
+| `weekdays 08:30` | Monday to Friday at 8:30am |
+| `weekly mon 10:00` | Mondays at 10am (`mon` … `sun`) |
+| `every 4 hours` | every 4 hours |
+| `every 30 minutes` | every 30 minutes (15 is the shortest) |
+
+**What happens when one is due:**
+- The person gets the task as if whoever set the routine up had assigned it, so the report goes back to them (to you,
+  for routines you added).
+- If the last run's task is still open, this run is skipped. The feed says so once, not every time.
+- If the person is paused, the run is skipped.
+- If they were fired and replaced, the routine moves to the replacement. If nobody took over, the routine turns itself
+  off and an alert says so.
+- Runs missed while Workforce was closed (or the computer slept) are skipped, not caught up all at once.
+
+Leaders set up routines too (tools `create_routine`, `list_routines`, `cancel_routine`), for anyone in their part of
+the org. They're told to use one for anything the boss wants done regularly, and they see their routines in every
+briefing.
 
 ## Insights
 

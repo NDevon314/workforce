@@ -224,6 +224,42 @@ async def report_to_boss(rt, args):
     return f"Asked the boss ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}") + warn
 
 
+@tool("create_routine",
+      "Set up a recurring task: on the schedule, someone in your organization gets a fresh task with this brief, from "
+      "you, and you get the report. Use it for anything that should happen regularly (a daily summary, a weekly "
+      "check) instead of remembering to assign it. A run is skipped while the previous one is still open.",
+      {"title": S("Short task title, e.g. 'Daily sales summary'."), "brief": S("The full brief each run gets."),
+       "agent_id": S("Who does it: anyone in your organization."),
+       "schedule": S("Local 24-hour time: 'daily 09:00', 'weekdays 08:30', 'weekly mon 10:00', 'every 4 hours' or "
+                     "'every 30 minutes' (at least 15).")},
+      ["title", "brief", "agent_id", "schedule"])
+@_org_err
+async def create_routine(rt, args):
+    from .. import routines
+    r = routines.create(rt.org, by=rt.agent.id, title=args["title"], brief=args["brief"], assignee_id=args["agent_id"],
+                        schedule=args["schedule"])
+    return f"Routine {r.id} set up: \"{r.title}\" for {rt.org.name_of(r.assignee_id)}, {r.schedule}.\n" + routines.describe(rt.org, r)
+
+
+@tool("list_routines", "The recurring tasks in your organization: who does each, the schedule, and the next run.")
+async def list_routines(rt, args):
+    from .. import routines
+    org, me = rt.org, rt.agent.id
+    mine = [r for r in org.routines.values() if r.created_by == me or org.is_above(me, r.assignee_id)]
+    if not mine:
+        return "No routines yet. Use create_routine for anything that should happen on a schedule."
+    return "\n".join(routines.describe(org, r) + ("" if r.enabled else " [OFF]") for r in mine)
+
+
+@tool("cancel_routine", "Stop a recurring task for good (tasks it already gave out are not cancelled).",
+      {"routine_id": S("Routine id (rt_...)."), "reason": S("Why.")}, ["routine_id"])
+@_org_err
+async def cancel_routine(rt, args):
+    from .. import routines
+    r = routines.cancel(rt.org, args["routine_id"], by=rt.agent.id, reason=str(args.get("reason") or ""))
+    return f"Cancelled routine {r.id} \"{r.title}\"."
+
+
 @tool("team_status", "Live view of your whole organization below you: who's doing what, who's stuck, task states.")
 async def team_status(rt, args):
     return rt.org.render_subtree(rt.agent.id)

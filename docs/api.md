@@ -29,4 +29,9 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | GET/POST | `/api/setup/...`, `/setup` | setup: API key, machines, config editor |
 | POST | `/api/questions/{id}/answer` | `{answer}` |
 | POST | `/api/tasks/{id}/cancel` | `{text}` (reason) |
+| GET | `/api/routines` | recurring tasks, plus example schedules |
+| POST | `/api/routines` | `{title, brief, assignee_id, schedule}` schedule: `daily 09:00`, `weekdays 08:30`, `weekly mon 10:00`, `every 4 hours`, `every 30 minutes` |
+| PATCH | `/api/routines/{id}` | `{enabled?, schedule?, title?, brief?, assignee_id?}` |
+| DELETE | `/api/routines/{id}` | deletes the routine (tasks it gave out stay) |
+| POST | `/api/routines/{id}/run` | give the task out now (refused while its last task is open or the assignee is paused) |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
