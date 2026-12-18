@@ -146,6 +146,7 @@ class Org:
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
         self.lessons: list[dict] = []
+        self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self._review_counts: dict[str, int] = {}
 
     @property
@@ -1290,6 +1291,8 @@ class Org:
         self._dirty = True
         if by == "human":
             self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
+            from .brain import on_answer
+            on_answer(self, q)   # an answer to a Brain gap question becomes Brain facts
         if q.future and not q.future.done():
             q.future.set_result(answer)
         else:
@@ -1784,6 +1787,12 @@ class Org:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
             self.check_idle_directives(now)
             self.retry_blocked(now)
+            if not self.cfg.get("mock_mode"):
+                from .brain import maybe_ask_gap
+                try:
+                    maybe_ask_gap(self, now)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
     def directive_moving(self, d: Directive) -> bool:
@@ -1912,6 +1921,7 @@ class Org:
             "directives": [d.to_dict() for d in self.directives.values()],
             "feed": [f.to_dict() for f in self.feed],
             "lessons": self.lessons,
+            "brain": self.brain,
             "routines": [r.to_dict() for r in self.routines.values()],
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
@@ -1944,6 +1954,7 @@ class Org:
         for d in data.get("feed", []):
             self.feed.append(FeedItem(**d))
         self.lessons = data.get("lessons", [])
+        self.brain = [c for c in data.get("brain") or [] if isinstance(c, dict) and c.get("text")]
         from .routines import load as load_routines
         self.routines = load_routines(data.get("routines"))
         st = data.get("settings") or {}
@@ -2022,6 +2033,7 @@ class Org:
             "settings": self.settings(),
             "compute": self.compute.status(),
             "lessons": self.lessons[-300:],
+            "brain": self.brain,
             "routines": [r.to_dict() for r in self.routines.values()],
             "config": self.config_view(),
         }

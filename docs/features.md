@@ -15,6 +15,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Audit](#audit)
 - [Insights](#insights)
 - [Files](#files)
+- [Brain](#brain)
 - [Playbook](#playbook)
 - [Import](#import)
 - [Setup](#setup)
@@ -39,7 +40,8 @@ starts new work.
 "Guidance" is the API's name for coaching notes (`POST /api/agents/{id}/guidance`). Leaders can coach their own
 reports with the `coach` tool, and do so after reviews and retrospectives.
 
-To add something every agent should know, add a lesson to the [Playbook](#playbook) instead.
+To add something every agent should know, add a fact to the [Brain](#brain) (what the business is: brand voice,
+products, prices, customers, rules) or a lesson to the [Playbook](#playbook) (how to do the work better).
 
 ## The numbers: health, busy, success, context, cost
 
@@ -386,6 +388,30 @@ The business's workspace folder.
     The folder toolbar has **Copy path** for the folder you're in, and **Open folder** (on the PC) to open it in File Explorer.
 - Each row has **⬇** download (a zip for folders), **✎** rename and **✕** delete.
 - Drag a file onto a folder to move it.
+
+## Brain
+
+A short list of facts about this business that every agent reads before it works: the CEO and other leaders, every
+worker, Claude Code engineers and the Chief of Staff. Type a fact once and nobody has to be told again. Each business
+has its own Brain. (Not the same thing as Brain mode in the header, which picks local or cloud models.)
+
+- **Add a fact**: pick what it's about (Brand voice, Product, Rules, Pricing, Customers, Other) and type it, up to
+  300 characters.
+- **Pin** keeps a fact at the top. Agents see pinned facts first, then the newest. They get about 2,500 characters of
+  facts; when there are more, the oldest unpinned ones are left out.
+- **Edit** and **Delete** change or remove a fact. Agents see the change on their next turn.
+- **+Brain** on any feed line opens the fact form with that line's text, so you can trim it before saving. On a
+  question you've answered, it uses your answer.
+- **Suggested by your team**: leaders and the Chief of Staff can suggest facts they learned (the `add_brain_fact`
+  tool). A suggestion shows here with a dashed edge and is **not** shown to anyone until you press **Approve**.
+  **Reject** deletes it. The feed tells you when a suggestion arrives.
+- **Missing facts**: when the Brain has fewer than 5 facts and you've given the business at least one directive, the
+  Chief of Staff may ask you one short question (it starts with "Brain gap:") naming the 3 most useful missing facts,
+  such as what you sell, who buys it and how you sound. It asks at most once a day, only one at a time, not while 3 or
+  more questions are already waiting for you, and never again once you've answered one. Answer one line per fact: each
+  line becomes a fact in the right category. Turn it off with `brain: {gap_questions: false}` in the config.
+- Facts are saved with the business and listed in the [Audit](#audit) log (`brain_add`, `brain_edit`,
+  `brain_approve`, `brain_delete`).
 
 ## Playbook
 

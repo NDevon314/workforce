@@ -1,11 +1,11 @@
 // Workforce dashboard: live org chart, task board, files, directives and HR controls.
-const S = { agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+const S = { agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
             settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
             metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } };
 const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "all", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
              logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false,
              company: localStorage.getItem("wf.company") || null, companies: [], wsGen: 0 };
-const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
+const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
   settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
   metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } });
 
@@ -69,6 +69,7 @@ function loadSnapshot(d) {
   S.directives = Object.fromEntries(d.directives.map((x) => [x.id, x]));
   S.feed = d.feed; S.logs = d.logs; S.config = d.config;
   S.routines = d.routines || [];
+  S.brain = d.brain || [];
   if (d.settings) S.settings = d.settings;
   S.compute = d.compute || [];
   if (d.metrics) S.metrics = d.metrics;
@@ -90,6 +91,7 @@ function apply(ev) {
     case "question": S.questions[d.id] = d; break;
     case "directive": S.directives[d.id] = d; break;
     case "routines": S.routines = d.list || []; break;
+    case "brain": S.brain = d.list || []; if (UI.view === "brain") renderBrain(); break;
     case "feed":
       S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
       if (!UI.seenFeed.has(d.id)) {
@@ -396,13 +398,15 @@ document.addEventListener("click", (e) => {
   const co = e.target.closest("[data-qpco]");
   if (co) { switchCompany(co.dataset.qpco); $("#qpList").dataset.k = ""; }
 }, true);
+// A feed line for a question you've answered (its "+Brain" saves the answer, not the question).
+const answeredQ = (f) => { const q = f.kind === "question" && f.question_id && S.questions[f.question_id]; return q && q.status === "answered" && q.answered_by === "human" && q.answer ? q : null; };
 const KIND_ICON = { directive: "➤", brief: "✎", report: "✓", question: "?", withdrawn: "↶", alert: "!", hr: "👤", system: "·", lesson: "★" };
 function renderFeed() {
   const el = $("#feed");
   const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
   const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
   const gone = (f) => f.kind === "question" && f.question_id && (S.questions[f.question_id] || {}).status === "cancelled";
-  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length;
+  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length;
   if (el.dataset.k === key) return;
   el.dataset.k = key;
   const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
@@ -413,7 +417,8 @@ function renderFeed() {
     const pics = (f.images || []).length;
     const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
     return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span><button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}</div>
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span><button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a Brain fact every agent reads">+Brain</button></div>
+      ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
       ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
 }
@@ -988,9 +993,10 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "files", "insights", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "files", "insights", "brain", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
+    else if (UI.view === "brain") renderBrain();
     else if (UI.view === "audit") renderAudit(); else render();
     return;
   }
@@ -1065,6 +1071,7 @@ function switchCompany(id) {
   UI.auditAgent = ""; UI.auditAction = "";
   closeCoMenu(); render();
   if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "audit") renderAudit();
+  else if (UI.view === "brain") renderBrain();
   connect();
 }
 function coBadges(c) {
@@ -1329,6 +1336,75 @@ async function renderPlaybook() {
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
 }
+
+// ---------------------------------------------------------------- Brain tab: facts every agent reads
+const BRAIN_CATS = ["brand", "product", "rules", "pricing", "customers", "other"];
+const BRAIN_LABEL = { brand: "Brand voice", product: "Product", rules: "Rules", pricing: "Pricing", customers: "Customers", other: "Other" };
+function brainFactForm({ title, text = "", category = "other", source = "boss", id = null, submit = "Save" }) {
+  form({ title, submit, fields: [
+    { type: "info", text: "One short fact (up to 300 characters). Every agent reads it in every prompt." },
+    { name: "text", type: "textarea", label: "Fact", value: String(text).slice(0, 300) },
+    { name: "category", type: "select", label: "About", value: category, options: BRAIN_CATS.map((c) => ({ value: c, label: BRAIN_LABEL[c] })) }],
+    onSubmit: (v) => {
+      if (!v.text) { toast("Type the fact first.", "error"); throw new Error("empty"); }
+      return id ? api("PATCH", "/api/brain", { id, text: v.text, category: v.category })
+                : post("/api/brain", { text: v.text, category: v.category, source });
+    } });
+}
+function brainCard(c) {
+  const sug = c.status === "suggested";
+  return `<div class="bfact${sug ? " sug" : ""}${c.pinned ? " pinned" : ""}" data-bf="${esc(c.id)}">
+    <div class="bt">${c.pinned ? `<span title="Pinned: always first">📌</span> ` : ""}${esc(c.text)}</div>
+    <div class="bm"><span class="badge">${esc(BRAIN_LABEL[c.category] || c.category)}</span><span>${esc(c.source || "")}${c.by && c.by !== "human" ? " · " + esc(nameOf(c.by)) : ""} · ${ago(c.ts)} ago</span>
+      <span class="bacts">${sug ? `<button class="btn small primary" data-bfact="approve">Approve</button>`
+        : `<button class="chip" data-bfact="pin">${c.pinned ? "Unpin" : "Pin"}</button>`}
+      <button class="chip" data-bfact="edit">Edit</button><button class="chip" data-bfact="del">${sug ? "Reject" : "Delete"}</button></span></div></div>`;
+}
+function renderBrain() {
+  const el = $("#view-brain");
+  if (!el) return;
+  if (!$("#brainForm", el)) {
+    el.innerHTML = `<div class="brain"><p class="muted">Facts about this business that every agent reads before it works: brand voice, what you sell, prices, customers, house rules. Type them once. Pinned facts come first; agents see up to about 2,500 characters.</p>
+      <form class="pbform" id="brainForm"><span class="section-h">Add a fact</span>
+        <select id="brainCat">${BRAIN_CATS.map((c) => `<option value="${c}">${esc(BRAIN_LABEL[c])}</option>`).join("")}</select>
+        <input id="brainText" maxlength="300" placeholder="e.g. We sound warm and plain; no jargon.">
+        <button class="btn primary">Add</button></form><div id="brainBody"></div></div>`;
+    $("#brainForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const t = $("#brainText"), cat = $("#brainCat");
+      if (!t || !t.value.trim()) return;
+      try { await post("/api/brain", { text: t.value.trim(), category: cat ? cat.value : "other" }); t.value = ""; } catch {}
+    };
+  }
+  const facts = [...(S.brain || [])];
+  const sug = facts.filter((c) => c.status === "suggested").sort((a, b) => b.ts - a.ts);
+  const live = facts.filter((c) => c.status !== "suggested").sort((a, b) => (b.pinned - a.pinned) || (b.ts - a.ts));
+  const groups = {};
+  live.forEach((c) => (groups[c.category] ||= []).push(c));
+  const html = `${sug.length ? `<section><h3 class="section-h">Suggested by your team <span class="muted">· not shared until you approve</span></h3>${sug.map(brainCard).join("")}</section>` : ""}
+    ${live.length ? BRAIN_CATS.filter((k) => groups[k]).map((k) => `<section><h3 class="section-h">${esc(BRAIN_LABEL[k])} <span class="muted">· ${groups[k].length}</span></h3>${groups[k].map(brainCard).join("")}</section>`).join("")
+      : `<div class="empty">No facts yet. Add the basics: what you sell, who buys it, how you sound, your prices.<br>Or press +Brain on a feed line or an answer.</div>`}`;
+  const body = $("#brainBody");
+  if (body && body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
+}
+document.addEventListener("click", (e) => {
+  const fb = e.target.closest("[data-brainfeed]");
+  if (fb) {
+    e.preventDefault(); e.stopPropagation();
+    const f = S.feed.find((x) => x.id === fb.dataset.brainfeed); if (!f) return;
+    const q = answeredQ(f);
+    brainFactForm({ title: "Add to the Brain", submit: "Add fact", text: q ? q.answer : String(f.text || "").trim(), source: q ? "your answer" : "feed" });
+    return;
+  }
+  const b = e.target.closest("[data-bfact]"); if (!b) return;
+  const card = b.closest("[data-bf]"), c = card && (S.brain || []).find((x) => x.id === card.dataset.bf);
+  if (!c) return;
+  const kind = b.dataset.bfact;
+  if (kind === "approve") api("PATCH", "/api/brain", { id: c.id, approved: true }).then(() => toast("Fact approved: every agent reads it now", "report")).catch(() => {});
+  else if (kind === "pin") api("PATCH", "/api/brain", { id: c.id, pinned: !c.pinned }).catch(() => {});
+  else if (kind === "edit") brainFactForm({ title: "Edit fact", text: c.text, category: c.category, id: c.id });
+  else if (kind === "del" && confirm(c.status === "suggested" ? "Reject this suggested fact?" : "Delete this fact? Agents stop reading it.")) api("DELETE", "/api/brain?id=" + encodeURIComponent(c.id)).catch(() => {});
+});
 
 // ------------------------------------------------------------------ Quit: save everything and close Workforce
 async function quitWorkforce() {

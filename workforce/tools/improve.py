@@ -30,6 +30,22 @@ async def record_lesson(rt, args):
     return f"Recorded lesson {l['id']}."
 
 
+@ltool("add_brain_fact",
+       "Suggest a lasting fact about this business for the Brain, the short list of facts every agent reads (brand "
+       "voice, what we sell, prices, target customers, house rules). The boss approves it before anyone sees it. "
+       "Only facts the boss told you or that are settled, not plans or guesses. One fact per call, under 300 characters.",
+       {"fact": S("The fact, e.g. 'Prices run $20-40; never discount below $15.'"),
+        "category": S("What it's about.", enum=["brand", "product", "rules", "pricing", "customers", "other"])},
+       ["fact"])
+@_org_err
+async def add_brain_fact(rt, args):
+    from ..brain import add
+    c = add(rt.org, args["fact"], args.get("category") or "other", source=rt.agent.title, by=rt.agent.id, suggested=True)
+    if c["status"] == "active":
+        return f"That fact is already in the Brain ({c['id']})."
+    return f"Suggested {c['id']}. It reaches everyone's prompts once the boss approves it."
+
+
 @ctool("coach",
        "Give someone in your organization standing coaching notes (replaces their previous notes). They see them in every "
        "task. Use this after reviews or failures: concrete do/don't instructions that fix the pattern you saw.",
