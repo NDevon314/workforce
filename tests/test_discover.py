@@ -57,6 +57,7 @@ def test_find_comfy_folders(tmp_path):
 def test_picking_models_and_checkpoints():
     have = ["llama3.1:8b", "qwen2.5-coder:7b", "nomic-embed-text:latest", "qwen2.5:32b"]
     assert discover.pick_model("qwen2.5-coder:14b", have) == "qwen2.5-coder:7b"      # same family, smaller
+    assert discover.pick_model("qwen2.5:72b", have) == "llama3.1:8b"                 # same family is 32b, over the cap
     assert discover.pick_model("mistral:7b", have) == "qwen2.5-coder:7b"                # largest that isn't bigger
     assert discover.pick_model("llama3.1:8b", have) is None                           # installed: keep it
     assert discover.pick_model("x:7b", ["nomic-embed-text:latest"]) is None           # embeddings only: keep
@@ -167,7 +168,8 @@ def test_agent_readiness(home):
     mine = ["mimo-v2.6:9b", "gemma4:12b", "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"]
     assert agent_setup.agent_model(cfg, mine) == "mimo-v2.6:9b"
     assert discover.pick_model("qwen2.5-coder:14b", mine) == "gemma4:12b"
-    assert discover.pick_model("qwen2.5:32b", mine) == "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"
+    assert discover.pick_model("qwen2.5:32b", mine) == "gemma4:12b"          # stand-ins stay small enough to be quick
+    assert discover.pick_model("qwen2.5:32b", ["hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"]) == "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake agents are shell scripts")

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 import uuid
 
 import httpx
@@ -65,6 +67,19 @@ class OllamaProvider(Provider):
             self.rt.agent.activity = text
             self.rt.touch()
 
+    async def _with_heartbeat(self, request, where: str, every: float = 15.0):
+        """A local model can take minutes on a long prompt. While the request is open, tell the watchdog the agent is
+        busy (not stuck); a request that truly hangs still ends at the client timeout."""
+        task = asyncio.ensure_future(request)
+        t0 = time.monotonic()
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=every)
+            if done:
+                return task.result()
+            if self.rt:
+                self.rt.agent.activity = f"Thinking on {where} (local model, {int(time.monotonic() - t0)} s so far)"
+                self.rt.touch()
+
     async def _post(self, payload: dict) -> dict:
         pool = getattr(getattr(self.rt, "org", None), "compute", None)
         if pool is None:
@@ -81,7 +96,7 @@ class OllamaProvider(Provider):
                         self.rt.agent.activity = f"Thinking on {host.name}"
                     try:
                         async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=10)) as client:
-                            r = await client.post(f"{host.url}/api/chat", json=payload)
+                            r = await self._with_heartbeat(client.post(f"{host.url}/api/chat", json=payload), host.name)
                             r.raise_for_status()
                             return r.json()
                     except (httpx.ConnectError, httpx.ConnectTimeout) as e:

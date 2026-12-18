@@ -23,6 +23,7 @@ OLLAMA_PORTS = [11434]
 COMFY_PORTS = [8188, 8000, 8189]      # 8188: portable / manual install; 8000: ComfyUI Desktop
 SCAN_WORDS = ("comfy", "stabilitymatrix", "stability matrix", "pinokio")
 SCAN_LIMIT = 400                       # entries looked at per folder, so a huge drive stays quick
+STANDIN_MAX_B = 14                     # largest stand-in model, in billions of parameters
 KREA2_WORKFLOW = "krea2_turbo.json"   # built-in workflow for ComfyUI setups with Krea 2 Turbo and no checkpoints
 KREA2_UNET = "krea2_turbo_fp8_scaled.safetensors"
 
@@ -258,16 +259,18 @@ def pick_model(wanted: str, have: list[str]) -> str | None:
         return None
     base = wanted.split(":")[0]
     same = [h for h in chat if h.split(":")[0] == base]
-    pool = same or chat
     ws = _size_b(wanted)
-    if ws is not None:
-        sized = [(s, h) for h in pool if (s := _size_b(h)) is not None]
-        under = sorted([x for x in sized if x[0] <= ws], reverse=True)
-        if under:
-            return under[0][1]
-        if sized:
-            return sorted(sized)[0][1]
-    return sorted(pool)[0]
+    if ws is None:
+        return sorted(same or chat)[0]
+    # A stand-in is at most STANDIN_MAX_B: bigger local models run slowly enough to stall a whole company
+    # (download the configured model to use a bigger one). Same family first, then any family, largest that fits.
+    cap = min(ws, STANDIN_MAX_B)
+    for pool in (same, chat):
+        fits = sorted(((sz, h) for h in pool if (sz := _size_b(h)) is not None and sz <= cap), reverse=True)
+        if fits:
+            return fits[0][1]
+    sized = sorted((sz, h) for h in (same or chat) if (sz := _size_b(h)) is not None)
+    return sized[0][1] if sized else sorted(same or chat)[0]
 
 
 def adapt(cfg: dict, hosts: list) -> list[str]:
