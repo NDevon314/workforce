@@ -333,15 +333,19 @@ ComfyUI crashes. Workforce makes them take turns:
 1. When an Ollama and a ComfyUI run on the same machine, they share one GPU lease. Local-model work (Ollama requests,
    OpenClaw and Hermes runs) or image jobs hold it, never both.
 2. Before an image job, Workforce waits for running model requests to finish, holds new ones back, and unloads Ollama's
-   models from the card. Ollama loads them again on the next request.
+   models from the card. Ollama loads them again on the next request. Unloading also ends Ollama's model process, which
+   frees its system RAM as well (about 12 GB for a 12B model, even with the model fully on the GPU). That leaves room
+   for Windows to keep ComfyUI's model files cached, so a big image model isn't read from disk again for every job.
 3. Before model work resumes, Workforce asks ComfyUI to free its memory. If that fails, the work runs anyway.
 4. An OpenClaw or Hermes run holds the model side for its whole run. Image jobs wait for it, and it waits for a running
    image job.
-5. Once an image job is waiting, new model requests queue behind it. After 3 images in a row (or 5 minutes of images),
-   waiting model work goes first.
+5. Once an image job is waiting, new model requests queue behind it, so queued image jobs run back to back and the
+   image model loads once per batch, not once per image. After 3 images in a row (or 5 minutes of images), waiting
+   model work goes first. Raise `max_image_batch` if you'd rather have longer image batches.
 
 Waiting agents show it on their card, for example "Waiting for the GPU: an image job is running". This doesn't count as
-stuck. The dashboard header shows who holds each shared card.
+stuck. The dashboard header shows who holds each shared card and what's waiting, for example
+"GPU local · image job: Iris (2 image jobs waiting)". The same is in `/api/state` under `compute[].gpu_lease`.
 
 If ComfyUI is down, or answers with HTTP 500 (it does after a GPU driver crash, until restarted), image jobs fail in
 seconds with "ComfyUI needs a restart" instead of waiting for the timeout. Models aren't unloaded for a job that can't run.
