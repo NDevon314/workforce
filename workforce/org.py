@@ -160,6 +160,7 @@ class Org:
         self.eval_proposals: dict = {}       # question id -> an eval case a leader proposed, waiting for the boss
         self.eval_runs: dict = {}            # set id -> its last runs (.workforce/eval_runs.json)
         self.eval_running: dict | None = None   # the one eval run going now, if any (not saved)
+        self.eval_job = None                 # ...and its asyncio task, so it can be cancelled
         self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
         self._review_counts: dict[str, int] = {}
         self.company_budget: dict = {}       # tokens, cost_usd, period, state (budgets.py)

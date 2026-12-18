@@ -155,6 +155,22 @@ def _get_sem(n: int) -> asyncio.Semaphore:
     return _sem[1]
 
 
+def kill_tree(proc) -> None:
+    """Kill a `claude` process and its children (on Windows the .cmd shim starts node under cmd.exe)."""
+    try:
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
+
+
 class ClaudeLoginProvider(Provider):
     name = "claude_login"
 
@@ -234,6 +250,8 @@ class ClaudeLoginProvider(Provider):
                     raise ProviderError(f"Claude Code took over {int(timeout)} s on one step; stopped it.")
                 self._beat(f"Thinking on Claude (subscription, {int(waited)} s so far)")
         finally:
+            if proc.returncode is None:   # cancelled (a stopped task, a cancelled eval) or timed out: don't orphan it
+                kill_tree(proc)
             if not job.done():
                 job.cancel()
             if self.rt and self.rt._proc is proc:

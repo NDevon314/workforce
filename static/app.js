@@ -1974,7 +1974,7 @@ function evalFlips(cmp) {
   return `${cmp.newly_failing.length ? `<div class="evreg red"><b>Newly failing (regressions)</b><ul>${cmp.newly_failing.map(li).join("")}</ul></div>` : ""}
     ${cmp.newly_passing.length ? `<div class="evfix up"><b>Newly passing</b><ul>${cmp.newly_passing.map(li).join("")}</ul></div>` : ""}`;
 }
-function evalRun(r, open) {
+function evalRun(r, open, i = 0, total = 1) {
   const graded = r.passed + r.failed, cmp = r.vs_prev;
   const extra = [r.skipped ? `${r.skipped} skipped` : "", r.errors ? `${r.errors} errors` : "", r.status !== "done" ? r.status : ""].filter(Boolean).join(", ");
   const rows = (r.results || []).map((x) => `<div class="evres ${esc(x.status)}"><div><span class="evst ${esc(x.status)}">${esc(EVAL_STATUS[x.status] || x.status)}</span> <b>${esc(x.title)}</b> <span class="muted">${esc(x.reason || "")} · ${esc(String(x.duration_s))} s · ${fmtTok(x.tokens)} tok</span></div>
@@ -1982,6 +1982,8 @@ function evalRun(r, open) {
   return `<details class="evrun"${open ? " open" : ""}><summary><b>${esc(pctTxt(r.pass_rate))}</b> (${r.passed}/${graded}) ${evalChange(cmp && cmp.change)}
     <span class="muted">· ${esc(new Date(r.ts * 1000).toLocaleString())} · ${esc(r.tier)}${r.model ? ` (${esc(r.model)})` : ""} · ${esc(String(r.duration_s))} s · ${fmtTok(r.tokens)} tok${extra ? ` · ${esc(extra)}` : ""}${cmp ? ` · vs ${esc(cmp.prev_tier)}` : ""}</span>
     ${cmp && cmp.newly_failing.length ? `<span class="red">· ${cmp.newly_failing.length} newly failing</span>` : ""}</summary>
+    ${r.note && r.status !== "done" ? `<div class="amber">${esc(r.note)}</div>` : ""}
+    ${r.status === "done" && !cmp && i < total - 1 ? `<div class="muted">No earlier finished run with the same cases to compare with.</div>` : ""}
     ${evalFlips(cmp)}${rows}</details>`;
 }
 async function renderEvalSet(el, id) {
@@ -2002,6 +2004,7 @@ async function renderEvalSet(el, id) {
         <span class="bacts"><button class="chip" data-eact="editset">Edit</button><button class="chip" data-eact="delset">Delete</button></span></div></div>
     <div class="evrunbar"><label>Run on <select id="evTier">${opts}</select></label>
       <button class="btn primary" data-eact="run" ${busy || !s.cases.length ? "disabled" : ""}>Run</button>
+      ${busy && busy.set_id === s.id ? `<button class="btn danger" data-eact="cancel">Cancel run</button>` : ""}
       <span class="hint">Claude tiers count against your budgets. Judge checks use the junior tier, and are skipped when Claude has no room.</span></div>
     ${evalRunning(busy)}
     ${last ? `<div class="evlast">Last run: <b>${esc(pctTxt(last.pass_rate))}</b> on ${esc(last.tier)}${cmp ? ` · was ${esc(pctTxt(cmp.prev_pass_rate))} on ${esc(cmp.prev_tier)} ${evalChange(cmp.change)}` : ""}</div>${evalFlips(cmp)}` : ""}
@@ -2009,7 +2012,7 @@ async function renderEvalSet(el, id) {
       <div><button class="btn" data-eact="addcase">+ Add case</button> <button class="btn" data-eact="fromtask">+ From a finished task</button></div>
       ${s.cases.length ? s.cases.map((c) => evalCaseCard(c, last)).join("") : `<div class="empty">No cases yet. Add a typical task and a check for its answer.</div>`}</section>
     <section><h3 class="section-h">Run history <span class="muted">· ${runs.length}</span></h3>
-      ${runs.length ? runs.map((r, i) => evalRun(r, i === 0)).join("") : `<div class="empty">Not run yet.</div>`}</section></div>`;
+      ${runs.length ? runs.map((r, i) => evalRun(r, i === 0, i, runs.length)).join("") : `<div class="empty">Not run yet.</div>`}</section></div>`;
   const sel = $("#evTier", el); if (sel) sel.onchange = () => { UI.evalTier = sel.value; };
 }
 function evalSetForm(s = null) {
@@ -2063,13 +2066,14 @@ document.addEventListener("click", (e) => {
   else if (kind === "open" && card) { UI.evalSet = card.dataset.evset; UI.evalTier = ""; renderEvals(); }
   else if (kind === "back") { UI.evalSet = null; UI.evalDetail = null; renderEvals(); }
   else if (kind === "editset" && s) evalSetForm(s);
-  else if (kind === "delset" && s && confirm(`Delete the eval set "${s.name}", its ${s.cases.length} cases and its run history?`))
+  else if (kind === "delset" && s && confirm(`Delete the eval set "${s.name}", its ${s.cases.length} cases and its run history?${d.running && d.running.set_id === s.id ? " Its run in progress is cancelled." : ""}`))
     api("DELETE", "/api/evals/" + encodeURIComponent(s.id)).then(() => { UI.evalSet = null; renderEvals(); }).catch(() => {});
   else if (kind === "addcase") evalCaseForm();
   else if (kind === "editcase" && c) evalCaseForm(c);
   else if (kind === "delcase" && c && confirm(`Delete the case "${c.input.title}"?`))
     api("DELETE", `/api/evals/${encodeURIComponent(s.id)}/cases/${encodeURIComponent(c.id)}`).then(() => renderEvals()).catch(() => {});
   else if (kind === "fromtask") evalFromTask();
+  else if (kind === "cancel" && s) post(`/api/evals/${encodeURIComponent(s.id)}/cancel`).then(() => renderEvals()).catch(() => {});
   else if (kind === "run" && s) {
     const sel = $("#evTier"), tier = sel ? sel.value : "";
     b.disabled = true;
@@ -2129,7 +2133,7 @@ const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", gpu_reserve: "GPU reser
   guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
   plan_submit: "Plan submitted", plan_answer: "Plan answered",
   eval_set_add: "Eval set added", eval_set_edit: "Eval set edited", eval_set_delete: "Eval set deleted", eval_case_add: "Eval case added",
-  eval_case_edit: "Eval case edited", eval_case_delete: "Eval case deleted", eval_run: "Eval run" };
+  eval_case_edit: "Eval case edited", eval_case_delete: "Eval case deleted", eval_run: "Eval run", eval_cancel: "Eval run cancelled" };
 function auditQuery() {
   const q = new URLSearchParams();
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
@@ -2144,7 +2148,7 @@ function auditDetail(e) {
   if (e.action === "eval_run") {
     const pts = x.change === null || x.change === undefined ? "" : ` (${x.change > 0 ? "+" : ""}${Math.round(100 * x.change)} pts)`;
     const nf = (x.newly_failing || []).length ? ` · newly failing: ${x.newly_failing.join(", ")}` : "";
-    return esc(`${x.passed}/${x.graded} passed on ${x.tier}${pts}${nf}`);
+    return esc(`${x.passed}/${x.graded} passed on ${x.tier}${pts}${nf}${x.status && x.status !== "done" ? ` · ${x.status}` : ""}${x.note ? ` · ${x.note}` : ""}`);
   }
   if ("before" in x && "after" in x) {
     const b = e.action === "move" || e.action === "reassign_task" ? who(x.before) : cut(x.before ?? "—");
