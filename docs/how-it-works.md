@@ -1,0 +1,181 @@
+# How it works
+
+Workforce runs a company of AI agents. Leaders plan, hire and supervise; workers do the hands-on work. This page covers
+how they think, how they're supervised, and what happens when something goes wrong.
+
+- [Leaders](#leaders)
+- [Workers](#workers)
+- [Supervision](#supervision)
+- [Stalls](#stalls)
+- [Firing](#firing)
+- [Infrastructure isn't the worker's fault](#infrastructure-isnt-the-workers-fault)
+- [Budgets](#budgets)
+- [Talking to the company: the Chief of Staff](#talking-to-the-company-the-chief-of-staff)
+- [Running several businesses](#running-several-businesses)
+- [Internet research](#internet-research)
+- [Self-improvement](#self-improvement)
+
+## Leaders
+
+Leaders (CEO, VPs, managers) are event-driven:
+- Each event wakes the leader for a bounded *turn*. Events include a directive, an assignment, a report from below, a question, or a stuck alert.
+- Every turn starts from a fresh **briefing**: its charter, its **notebook** (its memory between turns), its live subtree, its open assignments, and the work it has delegated.
+- The leader acts with tools, then calls `end_turn`. Because context never grows without bound, a leader can run for days.
+- Leaders don't do hands-on work. Their tools:
+  - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
+  - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`,
+    `withdraw_question`
+  - oversight: `team_status`, `read_file`, `list_files`, `update_notebook`, `end_turn`
+  - reporting to you: `report_to_boss`
+- **Any depth.** A leader can hire sub-leaders, who build their own teams, up to `hiring.max_depth`, with at most `max_reports` direct reports each.
+  - `insert_layer` puts a new head over existing teams.
+  - To add a level above the CEO, hire a new top-level leader from the dashboard and **Move** the CEO under it.
+- **Questions.** Each leader (and the Chief of Staff) sees its own open questions (id, age, first line) in every
+  briefing. Any agent can take one back with `withdraw_question` and a short reason, or pass `replaces: [ids]` to
+  `ask_boss`, `ask_manager` or `report_to_boss` (with `needs_reply`) so older questions on the same topic are withdrawn
+  in the same step. A worker waiting on a withdrawn question carries on with its best judgment. Answering one question
+  never closes the asker's other questions; the agent decides.
+- **Pictures.** `report_to_boss` and `ask_boss` take `images: [workspace paths]` and `pairs: [[before, after]]` (files
+  named `x_before.png` / `x_after.png` pair up by themselves). Image paths named in the text are attached too. Each path
+  must be an image file inside the business's workspace. The card shows thumbnails above the answer buttons; click one
+  for full size, ←/→ (or swipe) to page through. With `approval_of_images: true` the images are required, and the
+  agents' rule is never to ask you to approve art or visual changes without them, describing each change against its
+  picture. A leader's images reach the Chief of Staff, who passes them on. A question sent with `replaces` and no
+  pictures of its own keeps the pictures of the question it replaces.
+- **Directives** go to the CEO by default. You can also give a *direct order* to any leader; the top executive is told for awareness.
+
+## Workers
+
+Workers take tasks one at a time and run a tool loop until they call `finish`. Their tools:
+- files: `list_files`, `read_file`, `write_file`, `edit_file`, `search_files`
+- shell: `run_command`, run inside the workspace
+- local models: `ask_local_model`, `list_local_models` (Ollama)
+- images: `generate_image`, `list_image_models`, `list_workflows` (ComfyUI). Leaders can also call `list_image_models`
+  and `list_workflows`, to plan art around what's installed. See [GPUs and images](gpu-and-images.md).
+- research: `web_search`, `fetch_url` (see [Internet research](#internet-research))
+- communication: `report_progress`, `ask_manager` (blocks until answered, with a timeout), `withdraw_question`
+
+Claude Code, OpenClaw and Hermes workers run as subprocesses instead. Their output streams into the dashboard, and they're killed when fired. Pause sends SIGSTOP/SIGCONT.
+
+## Supervision
+
+An agent is flagged *stuck* when any of these happens:
+- no activity for `stuck_after_s` while thinking or acting
+- the same tool call `repeat_call_limit` times in a row
+- persistent provider errors
+- hitting its step cap
+- a leader stalling on an open directive (see [Stalls](#stalls))
+
+The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. With `auto_replace_stuck: true` the system replaces stuck agents itself.
+
+## Stalls
+
+A leader is also caught when it *stalls*: it holds an open directive, nothing is moving for it (no open tasks in its
+team, no briefs out with other leaders, no question waiting for an answer, nobody below it busy), and it ends its turn
+without reporting or assigning the next tasks. An empty reply (a local model ending its turn with nothing) counts too.
+Workforce wakes it again with a note: report to its boss or the Chief of Staff, or assign the next tasks. After
+`limits.stall_retries` (default 2) wake-ups it's flagged stuck. A leader on a local model also gets a suggestion to move
+it to a stronger tier; nothing is upgraded automatically.
+
+A whole-company check covers what slips past that: if a directive is open but there are no open tasks, no open
+questions and nobody busy for `limits.directive_idle_after_s` (default 300; 0 = off), the leader holding the oldest
+such directive is woken once. If nothing moves after another interval, one alert goes to your feed. Directives older
+than `limits.directive_stale_after_s` (3 days) are left alone.
+
+When the Chief of Staff sends the boss's directive straight to someone below the CEO, the CEO is told too, so it
+doesn't keep waiting for an approval that was already given.
+
+## Firing
+
+- A replacement inherits the fired agent's open work (with handoff notes from its last actions), its notebook and its team.
+- Firing without a replacement returns the work, unassigned, to the boss, and moves the team up a level.
+
+## Infrastructure isn't the worker's fault
+
+Some failures come from the setup, not the agent:
+- Ollama or ComfyUI being down, or ComfyUI needing a restart (it answers HTTP 500 after a GPU crash)
+- waiting for the shared GPU, or for a local model to load
+- the Claude plan's rate limit
+- an OpenClaw or Hermes run that ends because Ollama is unreachable
+
+Workforce recognizes these from the error text and handles them differently:
+1. The task is marked **blocked**, not failed. It counts as "blocked by infrastructure", not as a failure: fail rate, times stuck and health
+   are unchanged, and there's no auto-replace.
+2. The leader is told it isn't the worker's fault and is not woken for it, so no Claude usage is spent on it. The feed
+   gets a line too.
+3. The task is retried by itself when the service is back: Ollama or ComfyUI on the next health check that finds it up,
+   the rate limit after `limits.infra_retry_claude_s` (default 600 s), anything else after `limits.infra_retry_s` (60 s).
+   After `limits.infra_max_retries` (3) it fails, still not counted against the worker.
+4. Leaders can't fire or replace someone whose recent failures or stuck reason are only infrastructure, or when their
+   reason is infrastructure ("Ollama was unreachable"). They get, for example: "Ike's failures were Ollama being
+   unreachable, not Ike: retry when it's back". For a real problem with the agent's own work, they pass
+   `override_reason`, which is shown in the feed. You can always fire anyone from the dashboard.
+5. Leaders can't change someone's tier "to avoid the GPU" (the scheduler already makes Ollama and ComfyUI take turns), or
+   move the same person back and forth between tiers more than twice in 30 minutes. Each move to a Claude tier spends
+   Claude usage.
+
+## Budgets
+
+You can set a token budget on any leader. When its whole subtree goes over budget, the leader gets an alert and hiring under it freezes. Each agent also keeps a record: tasks done and failed, times stuck, tokens, and Claude Code cost. For Claude token
+limits across the whole company, see [Brains and tokens](brains-and-tokens.md).
+
+## Talking to the company: the Chief of Staff
+
+You don't need to write good prompts. Your directives go to the **Chief of Staff**, a communications office beside the
+CEO. It:
+- interprets what you meant, using its notebook of your preferences
+- writes a structured brief (objective, deliverables, constraints, success criteria, assumptions) and sends it to the CEO
+  or to the department that owns the work
+- asks you one short question, with a proposed default, only when an ambiguity would really change the outcome
+- withdraws its questions that events have settled, and replaces an old question with a new one instead of adding
+  another. Withdrawn questions leave your panel; the feed shows "Withdrawn" with the reason
+- turns the CEO's reports back into plain summaries: outcome first, where the files are, what needs your decision
+
+You can see each brief in the feed. You can still give a direct order to any leader from the directive box or the drawer.
+To turn the Chief of Staff off, set `comms.enabled: false`.
+
+## Running several businesses
+
+The business menu at the top left (next to the Workforce logo) switches between businesses and starts new ones:
+
+- **+ New business** creates a separate company with its own CEO, Chief of Staff, staff, tasks, playbook and workspace
+  folder (`workspaces/<name>`). You can give it a first directive right away.
+- Every business keeps running while you look at another. The menu shows each one's working, stuck and
+  question counts, and a red dot on the menu button means another business needs your attention.
+- All businesses share your GPU machines (one queue, so two busy businesses don't overload a graphics card, and image
+  jobs and local models take turns on a shared card), the
+  Claude daily budget (when it's reached, every business switches to Local), installed agents and settings. Each has its
+  own brain mode switch.
+- **Rename** and **Archive** are in the same menu. Archiving stops a business's staff and keeps its files and memory;
+  restore it from the menu's *Archived* list any time.
+- Businesses are listed in `workspaces/companies.json`. Your original workspace is the first business.
+
+Inside one business, **+ New division** still adds another top-level leader (a division with its own head).
+
+## Internet research
+
+Workers have `web_search` and `fetch_url`. Fetched pages are cleaned to readable text, and long pages can be read in chunks.
+
+| Search backend (`web.search`) | Notes |
+|---|---|
+| `duckduckgo` (default) | Free, no key. Can be rate-limited. |
+| `searxng` | Self-hosted, private, unthrottled: `docker run -p 8080:8080 searxng/searxng`. Set `web.searxng_url` and enable the JSON format in its settings. |
+| `brave` | Needs `BRAVE_API_KEY`. |
+
+Fetching private or LAN addresses is blocked unless `web.allow_private: true`. OpenClaw and Hermes workers use their own web tools.
+
+## Self-improvement
+
+- **Performance reviews.** Every `improvement.review_every_tasks` completed tasks, a leader gets a scorecard of their
+  team, with suggestions:
+  - coach people who fail often
+  - move reliable people from paid to free tiers
+  - upgrade or replace people who keep getting stuck
+
+  Leaders act with `coach`, `set_tier`, `fire` and restructuring.
+- **Retrospectives.** When a directive is delivered, the owning leader records lessons and adjusts the org.
+- **Playbook.** Lessons from workers (`finish(lesson=...)`), leaders and you are stored in the company playbook, which is
+  also saved as `PLAYBOOK.md` in the workspace. The most relevant lessons are injected into each agent's prompt for every
+  task, so the company gets better at the kinds of work it does often.
+- **Coaching notes.** Standing instructions a manager (or you, from the drawer) gives someone. They persist, and a
+  replacement inherits them.

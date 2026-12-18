@@ -1,0 +1,15 @@
+# Workforce documentation
+
+The [main README](../README.md) gets you started. These pages have the detail.
+
+| Page | What's in it |
+|---|---|
+| [How it works](how-it-works.md) | Leaders and workers, questions and pictures, supervision, stalls, firing, infrastructure failures, budgets, the Chief of Staff, several businesses, internet research, self-improvement |
+| [Brains and tokens](brains-and-tokens.md) | Brain modes (Auto, Local, Cloud), Claude through your subscription instead of an API key, the brain advisor, saving Claude tokens, the plan meter |
+| [GPUs and images](gpu-and-images.md) | Adding a second GPU machine, Ollama and ComfyUI sharing one card, image models, LoRAs and samplers |
+| [Installing and running](installing.md) | Installer and manual install, command-line flags, stopping Workforce, installing agents and models from Setup, finding what's installed, OpenClaw and Hermes Agent |
+| [Importing earlier work](importing.md) | Claude Code sessions, Nimbalyst share links, claude.ai exports, starting a business from a session |
+| [The dashboard](dashboard.md) | Header, org chart, agent drawer, tasks, files, right panel, questions panel, insights |
+| [Using Workforce from your phone](phone.md) | Same Wi-Fi, Tailscale, https, sign-in |
+| [HTTP API](api.md) | Endpoints the dashboard uses |
+| [Security](security.md) | Keeping keys out of git, the secret scan, what agents can reach |
