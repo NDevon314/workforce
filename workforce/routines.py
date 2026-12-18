@@ -4,6 +4,7 @@ runs missed while Workforce was off are skipped, not caught up.
 
 Schedules (local time, no cron needed):
   daily HH:MM · weekdays HH:MM · weekly <mon..sun> HH:MM · every N hours · every N minutes (at least 15)
+  manual: never on a clock; only "Run now" or its webhook (webhooks.py) gives the task out
 """
 from __future__ import annotations
 
@@ -20,7 +21,9 @@ CHECK_S = 60                 # how often the loop looks for due routines
 MISSED_GRACE_S = 30 * 60     # a run more than this late (Workforce was off, the PC slept) is skipped, not caught up
 MIN_EVERY_MINUTES = 15
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-EXAMPLES = ["daily 09:00", "weekdays 08:30", "weekly mon 10:00", "every 4 hours", "every 30 minutes"]
+EXAMPLES = ["daily 09:00", "weekdays 08:30", "weekly mon 10:00", "every 4 hours", "every 30 minutes", "manual"]
+MANUAL = "manual"
+_MANUAL_WORDS = {"manual", "manually", "never", "on demand", "webhook", "webhook only", "by webhook", "on webhook", "none"}
 _DAY_NAMES = {**{d: i for i, d in enumerate(DAYS)},
               **{n: i for i, n in enumerate(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"])},
               "tues": 1, "wednes": 2, "thur": 3, "thurs": 3}
@@ -49,6 +52,8 @@ def parse_schedule(text: str) -> dict:
     """Read a schedule. Returns {"kind": daily|weekdays|weekly|every, ...}; raises ScheduleError when it can't."""
     raw = str(text or "")
     s = re.sub(r"\s+", " ", raw.strip().lower().replace(",", " "))
+    if s in _MANUAL_WORDS:
+        return {"kind": MANUAL}
     s = re.sub(r"\b(at|on)\b ?", "", s).strip()
     s = re.sub(r"^every day\b", "daily", s)
     s = re.sub(r"^(every weekday|weekdays?)\b", "weekdays", s)
@@ -73,6 +78,8 @@ def parse_schedule(text: str) -> dict:
 def normalize(text: str) -> str:
     """The schedule in its standard spelling ("daily 09:00", "every 2 hours")."""
     p = parse_schedule(text)
+    if p["kind"] == MANUAL:
+        return MANUAL
     at = f"{p.get('hh', 0):02d}:{p.get('mm', 0):02d}"
     if p["kind"] in ("daily", "weekdays"):
         return f"{p['kind']} {at}"
@@ -85,9 +92,12 @@ def normalize(text: str) -> str:
     return f"every {mins} minutes"
 
 
-def next_run(schedule: str, after_ts: float) -> float:
-    """The first time strictly after `after_ts` (epoch seconds) that the schedule is due, in local time."""
+def next_run(schedule: str, after_ts: float) -> float | None:
+    """The first time strictly after `after_ts` (epoch seconds) that the schedule is due, in local time.
+    None for a manual routine (it never comes due on its own)."""
     p = parse_schedule(schedule)
+    if p["kind"] == MANUAL:
+        return None
     if p["kind"] == "every":
         return after_ts + p["minutes"] * 60
     after = datetime.fromtimestamp(after_ts)
@@ -160,9 +170,12 @@ def create(org, *, by: str, title: str, brief: str, assignee_id: str, schedule: 
 
 
 def update(org, rid: str, *, by: str, enabled: bool | None = None, schedule: str | None = None,
-           title: str | None = None, brief: str | None = None, assignee_id: str | None = None) -> Routine:
+           title: str | None = None, brief: str | None = None, assignee_id: str | None = None,
+           hook_queue: bool | None = None) -> Routine:
     r = get(org, rid)
     _authorize(org, by, r)
+    if hook_queue is not None:
+        r.hook_queue = bool(hook_queue)
     if schedule is not None and schedule.strip():
         r.schedule = normalize(schedule)
         r.next_ts = next_run(r.schedule, time.time())
@@ -228,10 +241,13 @@ def _skip(org, r: Routine, why: str) -> None:
     changed(org)
 
 
-def _deliver(org, r: Routine, a, now: float) -> Task:
-    """Create the task as the routine's creator would with assign_task (assigned_by = created_by)."""
+def _deliver(org, r: Routine, a, now: float, extra: str = "", via: str = "") -> Task:
+    """Create the task as the routine's creator would with assign_task (assigned_by = created_by). `extra` is added
+    after the brief (a webhook's incoming data); `via` says what started this run ("webhook")."""
+    how = f"started by its {via}" if via else r.schedule
     t = Task(new_id("tk"), r.title[:120],
-             f"{r.brief}\n\n(Recurring routine {r.id}, {r.schedule}; run {r.runs + 1}.)", assigned_by=r.created_by)
+             f"{r.brief}\n\n(Recurring routine {r.id}, {how}; run {r.runs + 1}.)" + (f"\n\n{extra}" if extra else ""),
+             assigned_by=r.created_by)
     org.tasks[t.id] = t
     creator = org.agents.get(r.created_by)
     if creator:
@@ -239,7 +255,7 @@ def _deliver(org, r: Routine, a, now: float) -> Task:
     org._deliver(t, a)
     r.last_run_ts, r.last_task_id, r.noted = now, t.id, ""
     r.runs += 1
-    org._feed("system", f"Routine \"{r.title}\" ({r.schedule}): gave {a.name} task {t.id}.", from_id=r.created_by)
+    org._feed("system", f"Routine \"{r.title}\" ({via or r.schedule}): gave {a.name} task {t.id}.", from_id=r.created_by)
     changed(org)
     return t
 
@@ -261,7 +277,7 @@ def tick(org, now: float | None = None) -> list[Task]:
     now = time.time() if now is None else now
     out = []
     for r in list(org.routines.values()):
-        if not r.enabled:
+        if not r.enabled or r.schedule == MANUAL:
             continue
         if r.next_ts is None:
             r.next_ts = next_run(r.schedule, now)
@@ -298,6 +314,7 @@ async def run_forever(org) -> None:
 
 
 def describe(org, r: Routine) -> str:
-    nxt = time.strftime("%a %H:%M", time.localtime(r.next_ts)) if r.enabled and r.next_ts else "off"
+    nxt = ("manual" if r.schedule == MANUAL else
+           time.strftime("%a %H:%M", time.localtime(r.next_ts)) if r.enabled and r.next_ts else "off")
     last = f", last {r.last_task_id}" if r.last_task_id else ""
     return f"- {r.id} \"{r.title}\" → {org.name_of(r.assignee_id)}, {r.schedule} (next {nxt}{last})"

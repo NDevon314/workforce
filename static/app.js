@@ -671,14 +671,17 @@ function routinesBlock() {
     return `<tr class="${r.enabled ? "" : "off"}"><td><b>${esc(r.title)}</b><div class="muted" title="${esc(r.brief)}">${esc(r.brief.slice(0, 90))}${r.brief.length > 90 ? "…" : ""}</div></td>
       <td>${esc(nameOf(r.assignee_id))}<div class="muted">from ${esc(nameOf(r.created_by))}</div></td>
       <td>${esc(r.schedule)}</td>
-      <td>${r.enabled ? when(r.next_ts) : "off"}</td>
+      <td>${!r.enabled ? "off" : r.schedule === "manual" ? "on demand" : when(r.next_ts)}${r.webhook ? `<div class="muted" title="${r.hook_queue ? "Calls while a run is open wait in line" : "Calls while a run is open are skipped"}">webhook on${r.hook_runs ? ` · ${r.hook_runs} call${r.hook_runs > 1 ? "s" : ""}` : ""}${r.hook_queue ? " · queues" : ""}</div>` : ""}</td>
       <td>${r.last_run_ts ? ago(r.last_run_ts) + " ago" : "never"}${last ? `<div class="muted" data-task="${last.id}">${esc(last.status.replace("_", " "))}</div>` : ""}</td>
       <td class="ra"><label class="cb" title="On: runs on schedule"><input type="checkbox" data-rt-toggle="${r.id}" ${r.enabled ? "checked" : ""}> on</label>
         <button class="btn small" data-rt="run" data-id="${r.id}" title="Give the task out now">Run now</button>
+        ${r.webhook ? `<button class="btn small" data-rt="hookmenu" data-id="${r.id}" title="New URL, queueing, or turn the webhook off">Webhook…</button>`
+          : `<button class="btn small" data-rt="hook" data-id="${r.id}" title="Let another service (Etsy, Zapier, a form) start this routine by calling a secret URL">Enable webhook</button>`}
         <button class="btn small danger" data-rt="del" data-id="${r.id}" title="Delete this routine">×</button></td></tr>`;
   }).join("");
   return `<div class="routines"><div class="rhead"><h4>Routines <span class="muted">recurring tasks</span></h4>
-    <button class="btn small" data-rt="add">+ Add routine</button></div>
+    <span><button class="btn small" data-rt="inbox" title="Turn emails to a mailbox into tasks; replies only go out when you approve them">Email inbox</button>
+    <button class="btn small" data-rt="add">+ Add routine</button></span></div>
     ${rs.length ? `<table><thead><tr><th>Task</th><th>Who</th><th>Schedule</th><th>Next</th><th>Last run</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="muted">None yet. A routine gives someone the same task on a schedule: a daily summary, a weekly check. Leaders set them up too.</div>`}</div>`;
 }
@@ -688,7 +691,7 @@ function addRoutine() {
     { type: "info", text: "On the schedule, they get a fresh task with this brief. A run is skipped while the last one is still open." },
     { name: "title", label: "Task title", placeholder: "e.g. Daily sales summary" },
     { name: "assignee_id", type: "select", label: "Who does it", options: people.map((a) => ({ value: a.id, label: who(a) })) },
-    { name: "schedule", label: "When (24-hour, this computer's time)", value: "daily 09:00", placeholder: "daily 09:00 · weekdays 08:30 · weekly mon 10:00 · every 4 hours" },
+    { name: "schedule", label: "When (24-hour, this computer's time; \"manual\" = only Run now or a webhook)", value: "daily 09:00", placeholder: "daily 09:00 · weekdays 08:30 · weekly mon 10:00 · every 4 hours · manual" },
     { name: "brief", type: "textarea", label: "Brief", placeholder: "What to do each time, and where to put the result." }],
     onSubmit: (v) => post("/api/routines", v) });
 }
@@ -698,7 +701,64 @@ document.addEventListener("click", (e) => {
   if (b.dataset.rt === "add") addRoutine();
   else if (b.dataset.rt === "run") post(`/api/routines/${id}/run`).then(() => toast("Routine task given out", "report")).catch(() => {});
   else if (b.dataset.rt === "del" && confirm("Delete this routine? Tasks it already gave out stay.")) api("DELETE", `/api/routines/${id}`).catch(() => {});
+  else if (b.dataset.rt === "hook") post(`/api/routines/${id}/webhook`).then(showHook).catch(() => {});
+  else if (b.dataset.rt === "hookmenu") hookMenu(id);
+  else if (b.dataset.rt === "inbox") inboxForm();
 });
+// Webhooks: the URL (with its secret token) is shown once, right after it's made. Only a hash is kept.
+function showHook(d) {
+  const base = location.origin + d.path, url = base + "?token=" + encodeURIComponent(d.token);
+  const m = $("#modal");
+  m.innerHTML = `<div class="mbox"><h3>Webhook for “${esc(d.routine.title)}”</h3>
+    <div class="hint">Copy it now: this is the only time the full URL is shown. Anyone with it can start this routine, so keep it private. Lost it? Make a new one (the old one stops working).</div>
+    <label>Webhook URL (POST)<input readonly value="${esc(url)}" onclick="this.select()"></label>
+    <div class="hint">Services that can set headers: POST to ${esc(base)} with the header ${esc(d.header)} set to the part after <code>token=</code>, so the token stays out of URLs. The body (JSON, a form, or text, up to 64 KB) is added to the brief as outside data. Other services can only reach this PC if Workforce is reachable from the internet (see docs/security.md).</div>
+    <div class="foot"><button type="button" class="btn" data-close>Done</button><button type="button" class="btn primary" data-hookcopy>Copy URL</button></div></div>`;
+  m.classList.add("open");
+  $("[data-hookcopy]", m).onclick = async () => toast(await copyText(url) ? "Webhook URL copied" : "Couldn't copy: select the URL and copy it", "report");
+}
+function hookMenu(id) {
+  const r = (S.routines || []).find((x) => x.id === id); if (!r) return;
+  form({ title: `Webhook for “${r.title}”`, submit: "Save", fields: [
+    { type: "info", text: `On${r.hook_last_ts ? `, last called ${ago(r.hook_last_ts)} ago` : ", not called yet"}. The URL was shown once when it was made.` },
+    { name: "queue", type: "checkbox", label: "Queue calls that arrive while the last run is still open (otherwise they're skipped)", value: r.hook_queue },
+    { name: "action", type: "select", label: "Also", value: "", options: [{ value: "", label: "Nothing else" },
+      { value: "new", label: "Make a new URL (the old one stops working)" }, { value: "off", label: "Turn the webhook off" }] }],
+    onSubmit: async (v) => {
+      if (!!v.queue !== !!r.hook_queue) await api("PATCH", `/api/routines/${id}`, { hook_queue: v.queue });
+      if (v.action === "off") await api("DELETE", `/api/routines/${id}/webhook`);
+      if (v.action === "new") setTimeout(() => post(`/api/routines/${id}/webhook`).then(showHook).catch(() => {}), 0);
+    } });
+}
+// The watched email inbox: settings here, passwords only in secrets.env.
+async function inboxForm() {
+  let d; try { d = await api("GET", "/api/inbox"); } catch { return; }
+  const i = d.imap || {}, s = d.smtp || {}, st = d.status || {};
+  const people = Object.values(S.agents).filter(alive).sort((a, b) => a.hired_ts - b.hired_ts);
+  const state = d.watching ? `Watching ${i.user} / ${i.folder || "INBOX"} every 2 minutes${st.last_poll_ts ? `, last checked ${ago(st.last_poll_ts)} ago` : ""}${st.errors ? `. Failing: ${st.last_error}` : ""}.`
+    : "Off. It starts when the server, user and password are set.";
+  form({ title: "Email inbox", submit: "Save", fields: [
+    { type: "info", text: `${state} New unread mail becomes a task (marked read once the task exists). Replies are never sent automatically: you approve each one in Questions.` },
+    { name: "host", label: "IMAP server (blank turns it off)", value: i.host || "", placeholder: "imap.gmail.com" },
+    { name: "port", label: "IMAP port (SSL)", value: i.port || 993 },
+    { name: "user", label: "Mailbox user", value: i.user || "", placeholder: "shop@example.com" },
+    { name: "folder", label: "Folder", value: i.folder || "INBOX" },
+    { name: "handler_id", type: "select", label: "Who handles mail", value: i.handler_id || "", options: [{ value: "", label: "Chief of Staff (default)" }, ...people.map((a) => ({ value: a.id, label: who(a) }))] },
+    { name: "imap_password", type: "password", label: d.imap_password_set ? "Password: set (type to replace)" : `Password (saved only in secrets.env as ${d.imap_secret})`, value: "", placeholder: "an app password is best" },
+    { type: "info", text: `Sending replies (optional). Without it, approved replies are saved to outbox/ for you to send. If SMTP uses the same user, the IMAP password is used; otherwise put ${d.smtp_secret} in secrets.env or type it below.` },
+    { name: "smtp_host", label: "SMTP server (blank = save to outbox/)", value: s.host || "", placeholder: "smtp.gmail.com" },
+    { name: "smtp_port", label: "SMTP port", value: s.port || 465 },
+    { name: "smtp_security", type: "select", label: "SMTP security", value: s.security || "ssl", options: [{ value: "ssl", label: "SSL (port 465)" }, { value: "starttls", label: "STARTTLS (port 587)" }] },
+    { name: "smtp_user", label: "SMTP user", value: s.user || "" },
+    { name: "smtp_from", label: "From address (blank = SMTP user)", value: s.from_addr || "" },
+    { name: "smtp_password", type: "password", label: d.smtp_password_set ? "SMTP password: set (type to replace)" : "SMTP password (optional)", value: "" }],
+    onSubmit: async (v) => {
+      const r = await post("/api/inbox", { imap: { host: v.host, port: v.port, user: v.user, folder: v.folder, handler_id: v.handler_id },
+        smtp: { host: v.smtp_host, port: v.smtp_port, security: v.smtp_security, user: v.smtp_user, from_addr: v.smtp_from },
+        imap_password: v.imap_password || null, smtp_password: v.smtp_password || null });
+      toast(r.watching ? "Inbox saved: checking every 2 minutes" : "Inbox saved (off until the server, user and password are set)", "report");
+    } });
+}
 document.addEventListener("change", (e) => {
   const c = e.target.closest && e.target.closest("[data-rt-toggle]");
   if (c) api("PATCH", `/api/routines/${c.dataset.rtToggle}`, { enabled: c.checked }).catch(() => {});

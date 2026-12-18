@@ -232,8 +232,19 @@ class Routine:
     runs: int = 0
     skips: int = 0
     noted: str = ""           # the skip already reported in the feed, so it's said once
+    hook_hash: str = ""       # SHA-256 of the webhook token ("" = no webhook); the token itself is never stored
+    hook_queue: bool = False  # webhook calls queue up while the last run is open, instead of being skipped
+    hook_runs: int = 0
+    hook_last_ts: float | None = None
 
     def to_dict(self) -> dict:
+        """For the dashboard: says whether a webhook is on, never the token's hash."""
+        d = {k: v for k, v in self.__dict__.items() if k != "hook_hash"}
+        d["webhook"] = bool(self.hook_hash)
+        return d
+
+    def to_state(self) -> dict:
+        """For state.json: everything, including the token's hash."""
         return dict(self.__dict__)
 
 

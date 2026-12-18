@@ -567,8 +567,10 @@ class ComputePool:
                 if key:
                     g.waiting_keys[key] += 1
             try:
-                while not all(self._admits(g, "llm", long=True, key=key, since=since) for g in leases):
-                    if on_wait:
+                while (res := self.reserved()) or not all(self._admits(g, "llm", long=True, key=key, since=since) for g in leases):
+                    if on_wait and res:
+                        on_wait(f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}")
+                    elif on_wait:
                         on_wait(next((t for g in leases if (t := self._wait_text(g, "llm", key))), "Waiting for the GPU"))
                     self.on_change()
                     try:

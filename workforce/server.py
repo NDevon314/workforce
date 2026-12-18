@@ -210,6 +210,8 @@ def create_app(cfg: dict) -> FastAPI:
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     from .brain_api import brain_router; app.include_router(brain_router(cur_org, same_site))  # noqa: E702
     from .artifacts_api import artifacts_router; app.include_router(artifacts_router(cur_org, same_site))  # noqa: E702
+    # Event triggers: webhooks that start routines (POST /hooks/..., token-checked) and the watched email inbox.
+    from .triggers_api import triggers_router; app.include_router(triggers_router(cur_org, same_site, companies))  # noqa: E702
     # Phone notifications: real push (Web Push) to saved devices when pywebpush is installed; see push.py.
     from .push import PushHub, push_router  # noqa: E402
     push_hub = PushHub(cfg)
