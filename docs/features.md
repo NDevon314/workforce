@@ -169,6 +169,7 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 | **⏸ Pause / ▶ Resume** | Everyone | Pause holds the agent at its next step; on macOS and Linux a running Claude Code, OpenClaw or Hermes process is suspended too. Resume carries on. Their card shows "⏸ Paused". |
 | **↻ Retry** | Agents in error | Clears the error and the stuck flag, and tries again. |
 | **✉ Message** | Everyone | A one-off note. See [which way to use](#talking-to-agents-which-way-to-use). |
+| **＋ Assign task** | Workers | Give them a task yourself: Title, Brief, and optional [done checks](#done-checks-definition-of-done). |
 | **➜ Give directive** | Leaders | A directive straight to this leader. Below the top, it's a direct order and their top executive is told. |
 | **+ Hire report** | Leaders | Hire under this leader: Kind (worker or leader), Title, Tier, Specialty / charter, First task (optional). Tiers that aren't installed are greyed out. |
 | **⧉ Insert layer above team** | Leaders | Puts a new leader between this leader and the reports you tick. Their open work moves under the new leader. |
@@ -273,6 +274,30 @@ A board with columns **Unassigned**, **Queued**, **In progress**, **Blocked (not
   example CEO's task › Head of Art's task › this task). Click the directive to see its whole task tree.
 - **Cancel task** asks why, then stops the work.
 - Each column shows its 80 most recent tasks.
+- Cards with done checks show **Done checks: 2/3 passed** (and "sent back N×"). Open the card to see each check with
+  ✓ (passed), ✗ (failed, with why), – (skipped on this computer) or ○ (not run yet).
+
+### Done checks: definition of done
+
+A task can carry checks that decide whether it's really done. When the worker says "finished, success", Workforce
+looks at the workspace. If a check fails, the task is not closed: it goes straight back to the same worker, with
+the failed checks named, and they try again. After 2 send-backs (`limits.done_check_bounces`) it fails to their
+leader with the reasons. A worker who says it failed isn't checked. A task given to someone new gets 2 fresh tries.
+
+The checks (all paths are inside the workspace):
+
+| Check | Passes when |
+|---|---|
+| `{"exists": "site/index.html"}` | the file or folder exists |
+| `{"glob": "art/batch3/*.png", "min": 18}` | at least 18 files match |
+| `{"image_min": "art/batch3/*.png", "w": 2400, "h": 3000}` | every matching image is at least 2400 wide and 3000 tall. PNGs are measured from the file; other formats need Pillow (`pip install pillow`), and without it they're skipped with a note |
+| `{"pdf_pages_min": "book/book.pdf", "n": 30}` | the PDF has at least 30 pages (uses pypdf if installed, else counts pages in the file) |
+| `{"text_contains": "README.md", "text": "## Install"}` | the file contains that exact text |
+
+Leaders add them with `assign_task`'s `done_checks` and are told to whenever the deliverable is files. You add them
+with **＋ Assign task** on a worker, one per line: `exists site/index.html`, `glob art/batch3/*.png 18`,
+`image_min art/batch3/*.png 2400x3000`, `pdf_pages_min book/book.pdf 30`, `text_contains README.md ## Install`.
+The worker sees the checks in its brief from the start.
 
 ## Routines
 
@@ -423,10 +448,16 @@ has its own Brain. (Not the same thing as Brain mode in the header, which picks 
 
 What the company has learned.
 
-- **Add a lesson**: a topic and the lesson, for everyone.
-- Lessons are grouped by topic, newest first, with who wrote them.
+- **Add a lesson**: a topic, the lesson, and optional triggers, for everyone.
+- Lessons are grouped by topic, newest first, with who wrote them and their triggers.
 - Workers add lessons when they finish a task, and leaders add them in reviews and retrospectives.
-- Before each task or turn, an agent gets the 8 lessons most related to its work.
+- Before each task or turn, an agent gets at most 8 lessons (`improvement.max_lessons_in_prompt`).
+- **Triggers** are words that bring a lesson up, like `comfyui, png`. A lesson with triggers goes into a prompt only
+  when one of them appears in the task's title or brief (for a leader: in its new events). Those come first. Lessons
+  without triggers are picked by how related they are, as before. A trigger matches the start of a word, so `image`
+  also matches "images". This keeps prompts short for local models.
+- **Edit triggers** on a lesson changes them; leave it blank to make it a lesson that's always considered. Leaders
+  can set triggers with `record_lesson`.
 - The playbook is also saved as `PLAYBOOK.md` in the workspace.
 - **Clean up now** tidies the playbook and long notebooks straight away (see [Memory clean-up](#memory-clean-up)).
 - **Undo last clean-up** puts back what the last clean-up changed. Lessons added since are kept.

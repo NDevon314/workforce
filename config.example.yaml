@@ -172,6 +172,7 @@ hiring:
 limits:
   max_steps_per_task: 60          # worker LLM turns before a task fails
   max_steps_per_turn: 25          # leader LLM calls per turn
+  done_check_bounces: 2           # a task whose done checks fail goes back to its assignee this many times, then fails
   stuck_after_s: 180              # no activity this long while thinking/acting => stuck
   repeat_call_limit: 3            # identical tool call this many times in a row => stuck
   tool_output_chars: 12000        # truncate tool output fed back to models

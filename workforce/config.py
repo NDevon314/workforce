@@ -87,6 +87,7 @@ DEFAULTS: dict = {
     "limits": {
         "max_steps_per_task": 60,
         "max_steps_per_turn": 25,
+        "done_check_bounces": 2,          # a task whose done checks fail goes back to its assignee this many times, then fails
         "stuck_after_s": 180,
         "repeat_call_limit": 3,
         "tool_output_chars": 12000,

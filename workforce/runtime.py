@@ -396,10 +396,10 @@ class LeaderRuntime(BaseRuntime):
 
     async def _turn(self, a, events, kinds) -> bool:
         if a.role_tag == "comms":
-            system = prompts.comms_system(self.org, a)
+            system = prompts.comms_system(self.org, a, events)
             messages: list[dict] = [{"role": "user", "content": prompts.comms_briefing(self.org, a, events)}]
         else:
-            system = prompts.leader_system(self.org, a)
+            system = prompts.leader_system(self.org, a, events)
             messages = [{"role": "user", "content": prompts.briefing(self.org, a, events)}]
         max_steps = int(self.cfg["limits"]["max_steps_per_turn"])
         for step in range(max_steps):

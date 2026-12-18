@@ -108,6 +108,7 @@ function apply(ev) {
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
     case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
+    case "lesson_updated": if (UI.view === "playbook") renderPlaybook(); break;
     case "lesson":
       toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
       if (UI.view === "playbook") renderPlaybook();
@@ -603,6 +604,30 @@ function taskChain(t) {
   return `<div class="tchain">${d ? `<div>For directive: <a href="#" data-dtree="${esc(origin ? origin.id : d.id)}">${short(origin ? origin.text : d.text)}</a>${origin ? ` <span class="muted">(brief: ${short(d.text)})</span>` : ""}</div>` : ""}
     ${steps.length ? `<div class="muted">Via: ${steps.join(" › ")} › <b>this task</b></div>` : ""}</div>`;
 }
+// Definition-of-done checks on a task card: each check and whether it passed at the last finish.
+function describeCheck(c) {
+  if ("exists" in c) return `${c.exists} exists`;
+  if ("glob" in c) return `at least ${c.min} file(s) match ${c.glob}`;
+  if ("image_min" in c) return `image(s) ${c.image_min} are at least ${c.w}x${c.h}`;
+  if ("pdf_pages_min" in c) return `${c.pdf_pages_min} has at least ${c.n} pages`;
+  if ("text_contains" in c) return `${c.text_contains} contains "${String(c.text).slice(0, 80)}"`;
+  return JSON.stringify(c);
+}
+function doneChecks(t, full) {
+  const cs = t.done_checks || [];
+  if (!cs.length) return "";
+  const rs = t.check_results || [];
+  const passed = rs.filter((r) => r.ok).length;
+  const sum = rs.length ? `${passed}/${cs.length} passed` : `${cs.length} not run yet`;
+  const head = `<div class="tm dchk">Done checks: ${sum}${t.bounces ? ` · sent back ${t.bounces}×` : ""}</div>`;
+  if (!full) return head;
+  return head + `<ul class="dchecks">${cs.map((c, i) => {
+    const r = rs[i];
+    const st = !r ? "wait" : r.skipped ? "skip" : r.ok ? "ok" : "bad";
+    const ic = { wait: "○", skip: "–", ok: "✓", bad: "✗" }[st];
+    return `<li class="${st}"><span class="ic">${ic}</span> ${esc(r ? r.label : describeCheck(c))}${r && r.detail && (!r.ok || r.skipped) ? ` <span class="muted">(${esc(r.detail)})</span>` : ""}</li>`;
+  }).join("")}</ul>`;
+}
 function renderTasks() {
   const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Blocked (not their fault)", ["blocked"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
   const ts = Object.values(S.tasks).sort((a, b) => b.updated_ts - a.updated_ts);
@@ -612,6 +637,7 @@ function renderTasks() {
       <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)}</div>
       <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
+      ${doneChecks(t, UI.openTask === t.id)}
       ${UI.openTask === t.id ? `${taskChain(t)}<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
         ${["pending", "queued", "in_progress", "blocked"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
       </div>`).join("")}</div>`;
@@ -829,6 +855,7 @@ function renderDrawer() {
       ${a.status === "paused" ? `<button class="btn small" data-act="resume">▶ Resume</button>` : `<button class="btn small" data-act="pause">⏸ Pause</button>`}
       ${a.status === "error" ? `<button class="btn small" data-act="resume">↻ Retry</button>` : ""}
       <button class="btn small" data-act="message">✉ Message</button>
+      ${a.kind === "worker" ? `<button class="btn small" data-act="assign">＋ Assign task</button>` : ""}
       ${a.kind === "leader" ? `<button class="btn small" data-act="directive">➜ Give directive</button><button class="btn small" data-act="hire">+ Hire report</button>
         <button class="btn small" data-act="layer">⧉ Insert layer above team</button>` : ""}
       <button class="btn small" data-act="budget">Budget</button>
@@ -942,6 +969,12 @@ function act(kind) {
     close: () => { UI.sel = null; render(); },
     pause: () => post(`/api/agents/${id}/pause`),
     resume: () => post(`/api/agents/${id}/resume`),
+    assign: () => form({ title: `Assign a task to ${a.name}`, submit: "Assign", fields: [
+      { name: "title", label: "Title", placeholder: "e.g. Paint batch 3 covers" },
+      { name: "instructions", type: "textarea", label: "Brief" },
+      { type: "info", text: "Definition of done (optional), one check per line. When they report success these are checked; a failed check sends the task back to them (twice at most)." },
+      { name: "done_checks", type: "textarea", label: "Done checks", placeholder: "exists site/index.html\nglob art/batch3/*.png 18\nimage_min art/batch3/*.png 2400x3000\npdf_pages_min book/book.pdf 30\ntext_contains README.md ## Install" }],
+      onSubmit: (v) => post(`/api/agents/${id}/task`, { title: v.title, instructions: v.instructions, done_checks: v.done_checks || null }) }),
     message: () => form({ title: `Message ${a.name}`, submit: "Send", fields: [{ name: "text", type: "textarea", label: a.kind === "worker" ? "Delivered at their next step" : "Delivered at their next turn" }],
       onSubmit: (v) => post(`/api/agents/${id}/message`, { text: v.text }) }),
     directive: () => form({ title: `Directive to ${who(a)}`, submit: "Send", fields: [
@@ -1404,12 +1437,14 @@ async function renderPlaybook() {
   if (!$("#pbForm", el)) {
     el.innerHTML = `<form class="pbform" id="pbForm"><span class="section-h">Add a lesson</span>
       <input id="pbTopic" placeholder="Topic, e.g. boss preferences"><input id="pbText" placeholder="What should everyone know?">
+      <input id="pbTriggers" placeholder="Triggers (optional): png, comfyui" title="Words that bring this lesson up. With triggers it's shown only when one appears in a task or a leader's events; blank = shown by relevance as before.">
       <button class="btn primary">Add</button></form><div class="pbmem" id="pbMem"></div><div id="pbBody"></div>`;
     $("#pbForm").onsubmit = async (e) => {
       e.preventDefault();
       const topic = $("#pbTopic").value.trim() || "general", text = $("#pbText").value.trim();
+      const triggers = $("#pbTriggers") ? $("#pbTriggers").value.trim() : "";
       if (!text) return;
-      try { await post("/api/lessons", { topic, text }); $("#pbText").value = ""; renderPlaybook(); } catch {}
+      try { await post("/api/lessons", { topic, text, triggers }); $("#pbText").value = ""; if ($("#pbTriggers")) $("#pbTriggers").value = ""; renderPlaybook(); } catch {}
     };
   }
   renderMemoryCleanup();
@@ -1420,11 +1455,20 @@ async function renderPlaybook() {
     <p class="muted">What the company has learned: lessons recorded by agents and curated by management. New hires get the relevant ones in their briefings.</p>
     ${pb.text ? `<section><h3 class="section-h">Company playbook</h3><div class="box pbtext">${esc(pb.text)}</div></section>` : ""}
     ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
-      ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div></div>`).join("")}</section>`).join("")
+      ${ls.map((l) => `<div class="lesson"><div class="lt">${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div>
+        <div class="ltrig">${(l.triggers || []).length ? `When: ${l.triggers.map((w) => `<span class="chip">${esc(w)}</span>`).join(" ")}` : `<span class="muted">Always considered (no triggers)</span>`}
+        <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button></div></div>`).join("")}</section>`).join("")
       : `<div class="empty">No lessons recorded yet. They appear as agents finish work and leaders run retrospectives.</div>`}
   </div>`;
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
+  body.onclick = async (e) => {
+    const b = e.target.closest("[data-ltrig]"); if (!b) return;
+    const l = (pb.lessons || []).find((x) => x.id === b.dataset.ltrig); if (!l) return;
+    const v = prompt("Trigger words, separated by commas. The lesson goes into a prompt only when one appears in the task or a leader's events. Leave blank to always consider it.", (l.triggers || []).join(", "));
+    if (v === null) return;
+    try { await post(`/api/lessons/${encodeURIComponent(l.id)}/triggers`, { triggers: v }); renderPlaybook(); } catch {}
+  };
 }
 
 const lessonAuthors = (l) => [...new Set((l.sources && l.sources.length ? l.sources : [l]).map((s) => nameOf(s.author_id)))].join(", ");

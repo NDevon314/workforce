@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, infra, pip, recovery
+from . import budgets, donechecks, infra, pip, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -527,7 +527,11 @@ class Org:
 
     # ------------------------------------------------------------------ tasks
     def assign(self, *, by: str, assignee_id: str, title: str, instructions: str,
-               parent_task_id: str | None = None, directive_id: str | None = None) -> Task:
+               parent_task_id: str | None = None, directive_id: str | None = None, done_checks=None) -> Task:
+        try:
+            checks = donechecks.normalize(done_checks)
+        except donechecks.CheckError as e:
+            raise OrgError(str(e))
         assignee = self.live(assignee_id)
         self._authorize(by, assignee.id, direct=True)
         if by not in ("human", "system"):
@@ -547,7 +551,7 @@ class Org:
                 if len(served) == 1 and None not in served and not ds:
                     directive_id = served.pop()
         t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
-                 directive_id=directive_id)
+                 directive_id=directive_id, done_checks=checks)
         self.tasks[t.id] = t
         if by not in ("human", "system"):
             self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
@@ -570,6 +574,8 @@ class Org:
             text = f"New assignment {t.id} \"{t.title}\" from {self.name_of(t.assigned_by)}:\n{t.instructions}"
             if t.handoff_notes:
                 text += f"\n\nHandoff notes:\n{t.handoff_notes}"
+            if t.done_checks:
+                text += "\n\n" + donechecks.task_note(t)
             self.notify(a.id, {"kind": "assignment", "ref": t.id, "text": text})
         self.emit_task(t)
         self.emit_agent(a)
@@ -596,6 +602,15 @@ class Org:
         if by not in ("human", "system") and t.assignee_id != by:
             raise OrgError(f"Task {task_id} isn't assigned to you.")
         why = None if ok else infra.cause(result)
+        if ok and t.done_checks and by == t.assignee_id:   # definition of done: the files must really be there
+            t.check_results = donechecks.run_all(self.root, t.done_checks)
+            failed = [r for r in t.check_results if not r["ok"]]
+            if failed and t.bounces < int(self.cfg["limits"].get("done_check_bounces", 2)):
+                return self._bounce(t, result, failed)
+            if failed:   # sent back too often: it goes to the leader as a failure, with the reasons
+                ok = False
+                result = (f"Definition of done not met after {t.bounces} send-back(s). Failed checks:\n"
+                          + "\n".join(f"- {r['label']}: {r['detail']}" for r in failed) + f"\n\nTheir report:\n{result}")
         if why and t.retries < int(self.cfg["limits"].get("infra_max_retries", 3)):
             return self._block(t, result, why)
         recovered, recovery_note = (False, "") if ok or why else \
@@ -632,6 +647,37 @@ class Org:
             "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
         if a and by != "human":
             pip.after_task(self, a, t, ok)
+        return t
+
+    def _bounce(self, t: Task, result: str, failed: list[dict]) -> Task:
+        """The assignee said done but a done check failed: give the task straight back to them, with the reasons."""
+        t.bounces += 1
+        t.result = result
+        t.updated_ts = time.time()
+        reasons = "; ".join(f"{r['label']} ({r['detail']})" for r in failed)
+        a = self.agents.get(t.assignee_id or "")
+        if a:
+            if a.current_task_id == t.id:
+                a.current_task_id = None
+            if t.id in a.queue:
+                a.queue.remove(t.id)
+            self.log(a, "system", f"SENT BACK {t.id} \"{t.title}\" ({t.bounces}x): definition of done not met: {reasons}")
+            if a.kind == "worker":
+                t.status = "queued"
+                a.queue.insert(0, t.id)
+                rt = self.runtimes.get(a.id)
+                if rt:
+                    rt.wake()
+            else:
+                t.status = "in_progress"
+                self.notify(a.id, {"kind": "assignment", "ref": t.id,
+                                   "text": f"Your assignment {t.id} \"{t.title}\" isn't done yet.\n{donechecks.task_note(t)}"})
+            self.emit_agent(a)
+        self.emit_task(t)
+        who = a.name if a else "Someone"
+        self.notify(t.assigned_by, {"kind": "system", "ref": t.id, "from": t.assignee_id or "system",
+                                    "text": f"{who} reported {t.id} \"{t.title}\" done, but its done checks failed, so it went back "
+                                            f"to them ({t.bounces}x): {reasons}"}, wake=False)
         return t
 
     # ------------------------------------------------------------------ infrastructure: blocked tasks and retries
@@ -778,6 +824,7 @@ class Org:
                     self.notify(old.id, {"kind": "message", "text": f"Assignment {t.id} \"{t.title}\" was moved to {new.name}."}, wake=False)
                 self.emit_agent(old)
         t.result, t.run_tier = "", ""      # a stronger tier picked by automatic recovery was for the old assignee
+        t.bounces = 0   # a new person gets the full number of send-backs
         self._deliver(t, new)
         self.audit(by, "reassign_task", t.id, {"before": old.id if old else None, "after": new.id}, task_id=t.id)
         return t
@@ -1454,14 +1501,41 @@ class Org:
         lines.append("Act on what matters (coach, set_tier, fire/replace, restructure, record_lesson), then end_turn.")
         return "\n".join(lines)
 
-    def record_lesson(self, by: str, topic: str, text: str) -> dict:
+    @staticmethod
+    def clean_triggers(raw) -> list[str]:
+        """Trigger words for a lesson: a list, or one string separated by commas. Lowercase, de-duplicated, at most 12."""
+        if not raw:
+            return []
+        items = raw.split(",") if isinstance(raw, str) else [str(x) for x in raw]
+        out: list[str] = []
+        for w in items:
+            w = " ".join(w.lower().split())[:40]
+            if w and w not in out:
+                out.append(w)
+        return out[:12]
+
+    def record_lesson(self, by: str, topic: str, text: str, triggers=None) -> dict:
         lesson = {"id": new_id("ls"), "ts": time.time(), "author_id": by, "topic": topic.strip()[:60] or "general",
                   "text": redact(text.strip()[:600])}
+        if words := self.clean_triggers(triggers):
+            lesson["triggers"] = words
         self.lessons.append(lesson)
         self.lessons = self.lessons[-500:]
         if by in self.agents:
             self.log(self.agents[by], "note", f"Lesson recorded ({lesson['topic']}): {lesson['text']}")
         self.bus.emit("lesson", lesson)
+        self._write_playbook()
+        self._dirty = True
+        return lesson
+
+    def set_lesson_triggers(self, lesson_id: str, triggers) -> dict:
+        lesson = next((l for l in self.lessons if l.get("id") == lesson_id), None)
+        if not lesson:
+            raise OrgError(f"No lesson {lesson_id}")
+        lesson["triggers"] = self.clean_triggers(triggers)
+        if not lesson["triggers"]:
+            lesson.pop("triggers")
+        self.bus.emit("lesson_updated", lesson)
         self._write_playbook()
         self._dirty = True
         return lesson
@@ -1473,7 +1547,8 @@ class Org:
         out = ["# Company playbook", "", "Lessons the company has learned. Agents read the relevant ones before they work.", ""]
         for topic in sorted(by_topic):
             out.append(f"## {topic}")
-            out += [f"- {l['text']} _({self._lesson_authors(l)}, {time.strftime('%Y-%m-%d', time.localtime(l['ts']))})_"
+            out += [f"- {l['text']} _({self._lesson_authors(l)}, {time.strftime('%Y-%m-%d', time.localtime(l['ts']))}"
+                    + (f"; when: {', '.join(l['triggers'])}" if l.get("triggers") else "") + ")_"
                     for l in by_topic[topic]]
             out.append("")
         try:
@@ -1486,15 +1561,23 @@ class Org:
         ids = [s.get("author_id") for s in l.get("sources") or []] or [l.get("author_id")]
         return ", ".join(dict.fromkeys(self.name_of(i) for i in ids))
 
-    def relevant_lessons(self, query: str, n: int | None = None) -> list[dict]:
+    def relevant_lessons(self, query: str, n: int | None = None, trigger_text: str | None = None) -> list[dict]:
+        """Lessons for a prompt, at most n. A lesson with triggers goes in only when one of its trigger words appears in
+        trigger_text (the task's title and instructions, or a leader's new events; defaults to query), and those come
+        first. Lessons without triggers are ranked by word overlap with query, newest first on ties."""
         n = n or int(self.cfg.get("improvement", {}).get("max_lessons_in_prompt", 8))
         if not self.lessons:
             return []
+        hay = (query if trigger_text is None else trigger_text).lower()
+        def hit(l) -> bool:
+            return any(re.search(r"(?<![a-z0-9])" + re.escape(w), hay) for w in l["triggers"])
+        triggered = sorted((l for l in self.lessons if l.get("triggers") and hit(l)), key=lambda l: l["ts"], reverse=True)
         words = {w for w in "".join(c.lower() if c.isalnum() else " " for c in query).split() if len(w) > 3}
         def score(l):
             lw = set("".join(c.lower() if c.isalnum() else " " for c in l["topic"] + " " + l["text"]).split())
             return (len(words & lw), l["ts"])
-        return sorted(self.lessons, key=score, reverse=True)[:n]
+        plain = sorted((l for l in self.lessons if not l.get("triggers")), key=score, reverse=True)
+        return (triggered + plain)[:n]
 
     def coach(self, by: str, agent_id: str, guidance: str) -> None:
         a = self.live(agent_id)

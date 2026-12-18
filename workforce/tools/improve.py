@@ -1,7 +1,7 @@
 """Self-improvement tools: lessons, coaching, re-tiering, and the Chief of Staff's forwarding."""
 from __future__ import annotations
 
-from .base import S, ToolError, make_registry
+from .base import A, S, ToolError, make_registry
 
 LESSON_TOOLS, ltool = make_registry()
 COACH_TOOLS, ctool = make_registry()
@@ -22,12 +22,15 @@ def _org_err(fn):
 @ltool("record_lesson",
        "Add a reusable lesson to the company playbook, so everyone does better next time "
        "(a pitfall, a technique that worked, a preference of the boss). One or two sentences, concrete.",
-       {"topic": S("Short topic, e.g. 'image prompts', 'python tests', 'boss preferences'."), "lesson": S("The lesson.")},
+       {"topic": S("Short topic, e.g. 'image prompts', 'python tests', 'boss preferences'."), "lesson": S("The lesson."),
+        "triggers": A("Optional words that bring this lesson up, e.g. ['comfyui', 'png']. With triggers it is shown only "
+                      "when one appears in a task's title or brief (or a leader's events), keeping prompts short. "
+                      "Leave out for lessons that apply broadly.")},
        ["topic", "lesson"])
 @_org_err
 async def record_lesson(rt, args):
-    l = rt.org.record_lesson(rt.agent.id, args["topic"], args["lesson"])
-    return f"Recorded lesson {l['id']}."
+    l = rt.org.record_lesson(rt.agent.id, args["topic"], args["lesson"], triggers=args.get("triggers"))
+    return f"Recorded lesson {l['id']}" + (f" (triggers: {', '.join(l['triggers'])})." if l.get("triggers") else ".")
 
 
 @ltool("add_brain_fact",

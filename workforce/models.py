@@ -132,6 +132,9 @@ class Task:
     recovery: list = field(default_factory=list)   # automatic recoveries tried (recovery.py): [{ts, kind, action, why, tier}]
     run_tier: str = ""        # set by an automatic recovery: run this task on a stronger tier than the worker's own
     attempts: list[str] = field(default_factory=list)
+    done_checks: list = field(default_factory=list)     # definition of done: file checks run on success (donechecks.py)
+    check_results: list = field(default_factory=list)   # the latest run of done_checks, for the task card
+    bounces: int = 0          # times sent back because a done check failed
     created_ts: float = field(default_factory=time.time)
     updated_ts: float = field(default_factory=time.time)
 
