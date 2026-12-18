@@ -155,6 +155,7 @@ class Org:
         self.retired_lessons: set[str] = set()   # ids the boss retired: a memory clean-up undo never brings them back
         self.reverted_lessons: dict[str, float] = {}   # id -> when the boss reverted it: the clean-up waits 7 days
         self.lesson_history: dict | None = None  # per-lesson versions (.workforce/lesson_history.json, lesson_history.py)
+        self.lesson_history_readonly = False     # the file couldn't be read this session: never write over it
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
         self.goal_proposals: dict = {}       # question id -> a goal a leader proposed, waiting for the boss
@@ -1750,7 +1751,9 @@ class Org:
             raise OrgError(f"No lesson {lesson_id}")
         self.lessons = [l for l in self.lessons if l is not lesson]
         self.retired_lessons.add(lesson_id)
-        self.retired_lessons |= {x.get("id") for x in (lesson.get("sources") or []) if x.get("id")}   # what it merged
+        # What it merged goes too, except a source the boss has brought back (reverted): that one is live on its own.
+        live_ids = {l.get("id") for l in self.lessons}
+        self.retired_lessons |= {x.get("id") for x in (lesson.get("sources") or []) if x.get("id") and x.get("id") not in live_ids}
         lesson_history.record(self, lesson, "retire", by, reason)
         self.audit(by, "lesson_retire", lesson_id, {"text": lesson["text"][:600], "reason": reason[:300]})
         self._feed("system", f"{self.name_of(by)} retired a playbook lesson ({lesson.get('topic', 'general')}): \"{lesson['text'][:160]}\""

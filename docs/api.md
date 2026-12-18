@@ -29,7 +29,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/lessons/{id}/retire` | `{reason?}` takes an out-of-date lesson out of the playbook (audit + feed) |
 | GET | `/api/memory` | memory clean-up: running, last run and its summary, whether there's one to undo, Ollama ready |
 | POST | `/api/memory/consolidate` | start a memory clean-up now, in the background (400 when Ollama isn't running); the result goes to the feed |
-| POST | `/api/memory/undo` | put back what the last memory clean-up changed (400 when there's nothing to undo) |
+| POST | `/api/memory/undo` | put back what the last memory clean-up changed (400 when there's nothing to undo, 409 while a clean-up is running) |
 | GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text, triggers?}` adds a lesson |
 | POST | `/api/lessons/{id}/triggers` | `{triggers}`: a list or "a, b" (blank removes them) |
 | POST | `/api/lessons/{id}/edit` | `{text?, topic?, triggers?, why?}` changes a lesson; the old text stays in its history (audit `lesson_edit`) |

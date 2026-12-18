@@ -27,6 +27,8 @@ def memory_router(cur_org, same_site) -> APIRouter:
     async def undo():
         try:
             return {"ok": True, "text": memory.undo(cur_org())}
+        except memory.CleanupBusy as e:
+            raise HTTPException(409, str(e))
         except memory.CleanupError as e:
             raise HTTPException(400, str(e))
 

@@ -244,9 +244,114 @@ def test_writes_are_atomic_and_a_broken_file_is_set_aside(tmp_path, monkeypatch)
 
         lh.path(org).write_text('{"lessons": {"ls_x": [', encoding="utf-8")     # cut short by a crash
         book = lh.load_file(org.meta)
-        assert book == {} and (org.meta / "lesson_history.json.bad").exists()
+        assert book == {} and len(list(org.meta.glob("lesson_history.json.bad-*"))) == 1
         await org.stop()
     run(go())
+
+
+def test_a_file_that_cant_be_read_is_never_overwritten(tmp_path, monkeypatch):
+    async def go():
+        org, _ = await _org(tmp_path)
+        x = org.record_lesson("human", "covers", "One.")
+        lh.edit(org, x["id"], text="Two.")
+        lh.edit(org, x["id"], text="Three.")
+        good = lh.path(org).read_text(encoding="utf-8")
+        org.lesson_history = None                          # as on the next start
+        real = type(lh.path(org)).read_text
+        calls = []
+
+        def locked(self, *a, **k):
+            if self.name == lh.FILE:
+                calls.append(1)
+                raise PermissionError("locked by another program")
+            return real(self, *a, **k)
+        with monkeypatch.context() as m:
+            m.setattr(type(lh.path(org)), "read_text", locked)
+            m.setattr(lh.time, "sleep", lambda s: None)
+            assert lh.migrate(org) == 1                    # history starts in memory...
+            lh.edit(org, x["id"], text="Four.")
+        assert len(calls) == lh.READ_TRIES, "it retried before giving up"
+        assert lh.path(org).read_text(encoding="utf-8") == good, "...and the real file is left as it was"
+        assert org.lesson_history_readonly and lh.view(org, x["id"])["versions"][-1]["text"] == "Four."
+        assert sum("Couldn't read the lesson history file" in f.text for f in org.feed) == 1
+        org.lesson_history, org.lesson_history_readonly = None, False     # readable again: the full history is back
+        assert len(_versions(org, x["id"])) == 3
+        await org.stop()
+    run(go())
+
+
+def test_a_lesson_recorded_or_reverted_during_a_clean_up_gets_no_merge_version(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path, monkeypatch)
+        a, b, c = _seed(org, ceo)
+        lh.edit(org, c["id"], text="Export at 600 dpi for print.", triggers=["print"])   # its own batch
+        box = {}
+        real = memory.consolidate_lessons
+
+        async def meanwhile(o, brain, auto):
+            out = await real(o, brain, auto)
+            box["new"] = o.record_lesson("human", "misc", "An agent lesson mid-run.")
+            o.retire_lesson(c["id"], by="human")
+            lh.revert(o, c["id"], 1)                       # retired, then brought back as v1, while the model works
+            return out
+        monkeypatch.setattr(memory, "consolidate_lessons", meanwhile)
+        await memory.consolidate(org)
+        assert len(org.lessons) == 3 and next(l for l in org.lessons if l.get("sources"))
+        assert [x["action"] for x in _versions(org, box["new"]["id"])] == ["create"]
+        assert [x["action"] for x in _versions(org, c["id"])] == ["create", "edit", "retire", "revert"]
+        live = lh.live(org, c["id"])
+        assert live["text"] == "Export at 300 dpi for print." == _versions(org, c["id"])[-1]["text"], \
+            "the playbook keeps the reverted text, not the stale one from before the run"
+        await org.stop()
+    run(go())
+
+
+def test_a_reverted_source_survives_retiring_its_merge_and_an_undo(tmp_path, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path, monkeypatch)
+        a, b, c = _seed(org, ceo)
+        await memory.consolidate(org)                      # A + B -> M
+        m = next(l for l in org.lessons if l.get("sources"))
+        lh.revert(org, a["id"], 1)                         # A back on its own
+        org.retire_lesson(m["id"], by="human")
+        assert a["id"] not in org.retired_lessons and b["id"] in org.retired_lessons
+        memory.undo(org)
+        assert lh.live(org, a["id"]) is not None, "the reverted lesson stays in the playbook"
+        assert lh.live(org, b["id"]) is None and lh.live(org, m["id"]) is None
+
+        # A week later a clean-up merges A again with a new look-alike; undoing that brings A back.
+        org.reverted_lessons[a["id"]] = time.time() - 8 * 86400
+        d = org.record_lesson("human", "covers", "Outline first, then fill in, every time.")
+        await memory.consolidate(org)
+        assert lh.live(org, a["id"]) is None and lh.live(org, d["id"]) is None
+        memory.undo(org)
+        assert lh.live(org, a["id"]) is not None and lh.live(org, d["id"]) is not None
+        assert _versions(org, a["id"])[-1]["action"] == "restore"
+        await org.stop()
+    run(go())
+
+
+def test_undo_waits_for_a_running_clean_up(tmp_path, monkeypatch):
+    from workforce.server import create_app
+    app = create_app(make_cfg(tmp_path))
+    with TestClient(app) as c:
+        org = app.state.org
+        for rt in org.runtimes.values():
+            rt.pause()
+        st = memory._state(org)
+
+        async def hold():
+            await st.lock.acquire()
+        run_coro = __import__("asyncio").run
+        run_coro(hold())                                    # a clean-up holds the lock
+        try:
+            with pytest.raises(memory.CleanupBusy):
+                memory.undo(org)
+            r = c.post("/api/memory/undo")
+            assert r.status_code == 409 and "running" in r.json()["detail"]
+        finally:
+            st.lock.release()
+        assert c.post("/api/memory/undo").status_code == 400     # nothing to undo, as before
 
 
 def test_word_diff():

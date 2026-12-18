@@ -57,14 +57,31 @@ def _norm_entry(e) -> dict | None:
             "sources": e.get("sources") if isinstance(e.get("sources"), list) else None}
 
 
+class Unreadable(Exception):
+    """The history file exists but can't be read right now (locked, no permission): it must not be overwritten."""
+
+
+READ_TRIES = 4
+
+
 def load_file(meta) -> dict:
-    """{lesson id: {versions, successor, author_id, created_ts, sources}}. An unreadable file is set aside (renamed to
-    .bad) rather than overwritten, and history starts again from the lessons as they are."""
+    """{lesson id: {versions, successor, author_id, created_ts, sources}}. No file: {}. A file that isn't valid JSON
+    (cut short by a crash) is set aside as lesson_history.json.bad-<time> and history starts again from the lessons
+    as they are. A file that can't be read (locked by another program, no permission) is retried briefly, then
+    raises Unreadable: the caller keeps history in memory only and never writes over it."""
     p = meta / FILE
-    try:
-        raw = p.read_text(encoding="utf-8")
-    except OSError:
-        return {}
+    raw, err = None, None
+    for i in range(READ_TRIES):
+        try:
+            raw = p.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return {}
+        except OSError as e:
+            err = e
+            time.sleep(0.05 * (i + 1))
+    if raw is None:
+        raise Unreadable(str(err))
     try:
         data = json.loads(raw)
         lessons = data.get("lessons") if isinstance(data, dict) else None
@@ -72,9 +89,9 @@ def load_file(meta) -> dict:
             raise ValueError("no lessons")
     except ValueError:
         try:
-            os.replace(p, meta / (FILE + ".bad"))
+            os.replace(p, meta / f"{FILE}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
         except OSError:
-            pass
+            raise Unreadable("the file is damaged and couldn't be set aside")
         return {}
     out = {}
     for k, e in lessons.items():
@@ -87,7 +104,14 @@ def load_file(meta) -> dict:
 def _book(org) -> dict:
     book = getattr(org, "lesson_history", None)
     if book is None:
-        book = load_file(org.meta)
+        try:
+            book = load_file(org.meta)
+        except Unreadable as e:
+            book = {}
+            org.lesson_history_readonly = True       # never write over a file we couldn't read
+            org._feed("alert", f"Couldn't read the lesson history file (.workforce/{FILE}: {e}). It is left as it is; "
+                               "lesson changes this session are kept in memory only. Restart Workforce once the file "
+                               "can be read.", from_id="system")
         org.lesson_history = book
     return book
 
@@ -95,6 +119,8 @@ def _book(org) -> dict:
 def save(org) -> None:
     """Write the whole history atomically. Histories of lessons long gone from the playbook are trimmed first."""
     book = _book(org)
+    if getattr(org, "lesson_history_readonly", False):
+        return
     live = {l.get("id") for l in org.lessons}
     gone = [k for k in book if k not in live]
     if len(gone) > MAX_GONE:
@@ -173,8 +199,9 @@ def record_consolidation(org, before: list[dict], after: list[dict], fate: dict)
     it replaced. Returns the ids of replaced lessons the boss had edited or reverted (the feed names those)."""
     old = {l["id"]: l for l in before}
     touched = [i for i in fate if i in old and boss_touched(org, i)]
+    made = {f[1] for f in fate.values() if f[0] == "merged_into"}
     for l in after:
-        if l["id"] in old:
+        if l["id"] in old or l["id"] not in made:      # only lessons this clean-up made by merging
             continue
         srcs = [i for i, f in fate.items() if f[1] == l["id"] and f[0] == "merged_into"]
         record(org, l, "merge", CLEANUP, f"Memory clean-up merged {len(srcs)} lessons into this one.",

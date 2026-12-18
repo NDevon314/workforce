@@ -39,6 +39,10 @@ class CleanupError(Exception):
     """A clean-up that can't run, or an undo with nothing to undo (shown to the boss as is)."""
 
 
+class CleanupBusy(CleanupError):
+    """An undo asked for while a clean-up is running (the API answers 409)."""
+
+
 class Rejected(Exception):
     """The model's answer failed a check: it is thrown away and nothing changes."""
 
@@ -388,12 +392,14 @@ async def consolidate_notebook(org, brain, a, cap: int) -> tuple[str | None, str
 def _write_backup(org, data: dict) -> Path:
     d = backup_dir(org)
     d.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    # Names sort in time order (the newest is the one "Undo" puts back), also for two clean-ups in the same second.
+    now = time.time()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
     path = d / f"cleanup-{stamp}.json"
     n = 1
     while path.exists():
         n += 1
-        path = d / f"cleanup-{stamp}-{n}.json"
+        path = d / f"cleanup-{stamp}_{n}.json"
     path.write_text(redact(json.dumps(data, ensure_ascii=False, indent=1, default=str)), encoding="utf-8")
     for old in sorted(d.glob("cleanup-*.json"))[:-BACKUPS_KEPT]:
         try:
@@ -458,9 +464,13 @@ async def _consolidate(org, auto: bool) -> str:
 
     parts = []
     if new_lessons is not None:
-        # Lessons recorded while the model was working are kept as they are.
+        # Build from the playbook as it is now, replacing only the lessons the model merged or dropped: lessons recorded,
+        # edited or brought back while it was working are kept exactly as they are now.
         known = {l["id"] for l in lessons_before}
-        new_lessons = new_lessons + [l for l in org.lessons if l["id"] not in known]
+        made = [l for l in new_lessons if l["id"] not in known]
+        base = [l for l in org.lessons if l["id"] in known and l["id"] not in info["fate"]]   # fate: merged or dropped
+        since = [l for l in org.lessons if l["id"] not in known]
+        new_lessons = sorted(base + made, key=lambda l: l.get("ts", 0)) + since
         # The boss retired a lesson while the model was working: its merge result is out of date. Keep the playbook as it
         # is now (the retired lesson is already gone) and merge again next time, rather than risk losing one.
         if set(getattr(org, "retired_lessons", set())) - retired_at_start:
@@ -542,6 +552,8 @@ def _boss_lesson_notes(org, before: list[dict], fate: dict, touched: list[str]) 
 def undo(org) -> str:
     """Put back what the last clean-up replaced. Lessons recorded since are kept; a notebook its leader has rewritten
     since is left alone (the backup file keeps the old one)."""
+    if _state(org).lock.locked():
+        raise CleanupBusy("A memory clean-up is running right now. Wait for it to finish, then undo.")
     path = _latest_backup(org)
     if path is None:
         raise CleanupError("There's no memory clean-up to undo.")
@@ -553,8 +565,9 @@ def undo(org) -> str:
         before = data["lessons_before"]
         old_ids = {l["id"] for l in before} | set(data.get("lessons_after_ids") or [])
         since = [l for l in org.lessons if l["id"] not in old_ids]
-        gone = getattr(org, "retired_lessons", set())     # retired since the clean-up: stay retired
         now_live = {l["id"]: l for l in org.lessons}
+        # Retired since the clean-up: stay retired. A lesson in the playbook now is never "gone" (the boss reverted it).
+        gone = set(getattr(org, "retired_lessons", set())) - set(now_live)
         before = [now_live.get(l["id"], l) for l in before]   # one changed since (edited, reverted) keeps its changes
         org.lessons = [l for l in before + since if l["id"] not in gone][-500:]
         lesson_history.record_undo(org, now_live, org.lessons)

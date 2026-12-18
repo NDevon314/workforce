@@ -849,11 +849,15 @@ What the company has learned.
     lessons show 📌 in the playbook.
   - Each lesson keeps its first version and its newest 29. The history is saved in `.workforce/lesson_history.json`,
     so it survives a restart. Lessons from before history existed start with a v1 of their current text.
+  - If that file can't be read (locked by another program), it's left untouched: the feed says so, and changes that
+    session are kept in memory only. A damaged file is set aside as `lesson_history.json.bad-<time>`.
+  - Retiring a merged lesson retires the lessons it merged, except one you've reverted back into the playbook.
   - Edits, reverts and pins are in the [Audit](#audit) log (`lesson_edit`, `lesson_revert`, `lesson_pin`).
   - The drawer works the same on a phone: **More → Playbook → History**.
 - The playbook is also saved as `PLAYBOOK.md` in the workspace.
 - **Clean up now** tidies the playbook and long notebooks straight away (see [Memory clean-up](#memory-clean-up)).
-- **Undo last clean-up** puts back what the last clean-up changed. Lessons added since are kept.
+- **Undo last clean-up** puts back what the last clean-up changed. Lessons added since are kept, and so are lessons
+  you edited or reverted since. It waits while a clean-up is running.
 
 ### Memory clean-up
 
