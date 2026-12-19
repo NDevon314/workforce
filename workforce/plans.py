@@ -28,12 +28,42 @@ MIN_STEPS, MAX_STEPS = 3, 8
 MAX_STEP = 160
 MAX_RESEARCH = 2                 # research tasks open at once for a directive whose plan isn't approved yet
 WAITING = ("needed", "pending", "changes")   # no work goes out in these states
+NOTE_MAX = 2000                              # characters of the boss's note on a plan
+ADDED_LATER = "The boss added later, in their own words"
+EARLIER = "Earlier in this chat (may be about something else):"
 OPTIONS = ["A) Go", "B) Change it: <your note>", "C) Stop"]
 
 
 def _err(msg: str) -> Exception:
     from .org import OrgError
     return OrgError(msg)
+
+
+def fits(words: str) -> str:
+    """The boss's words from a chat, for a card: refused, never cut, when a card can't take them whole."""
+    words = words.strip()
+    if len(words) > NOTE_MAX:
+        raise _err(f"That's {len(words):,} characters, and a card takes {NOTE_MAX:,}. Nothing was cut or sent: say it in "
+                   "shorter parts, a few sentences at a time.")
+    return words
+
+
+def full_text(words: str, before=()) -> str:
+    """The boss's new words, then what they wrote earlier in the chat under its own heading (never as the request)."""
+    return words + (f"\n\n{EARLIER}\n" + "\n".join(before) if before else "")
+
+
+def judged(words: str, before=(), asked: bool = False) -> str:
+    """What decides whether a chat line approves, changes or answers: the new words alone, unless staff had just asked
+    something (asked): then the earlier words that say something count too, since a "yes" answers them."""
+    return "\n".join([*(b for b in before if asked and not b.rstrip().endswith("?")), words])
+
+
+def clip_text(text: str, n: int, clip=None) -> str:
+    """A directive's text cut to n characters, except the words the boss added later: those always follow whole, since
+    they sit at the end where a cut would take them first."""
+    head, sep, added = (text or "").partition("\n\n" + ADDED_LATER)
+    return (clip(head, n) if clip else head[:n]) + sep + added
 
 
 def norm_mode(value) -> str | None:
@@ -128,8 +158,11 @@ def gate_assign(org, by: str, d, research_only: bool, parent=None) -> None:
                        f"approves, so give directive_id.")
         return
     if d is None:
+        ok = [x for x in org.directives.values() if x.to_id == by and x.status == "open" and not waiting(org, x)]
         raise _err(f"Which directive is this for? Your directive(s) {ids} wait on a plan the boss approves, so give "
-                   f"directive_id. Work for them goes out only after the boss's Go; research_only=true can go now.")
+                   f"directive_id. Work for them goes out only after the boss's Go; research_only=true can go now."
+                   + "".join(f" Only if this work is really for {x.id} (\"{x.text[:60]}\"), give that directive_id." for x in ok)
+                   + (f" Otherwise submit the plan for {ids}." if ok else ""))
     allowed = {x.id for x in org.directives.values() if x.to_id == by and x.status == "open"}
     allowed |= {t.directive_id for t in org.tasks.values() if t.open and t.assignee_id == by and t.directive_id}
     if d.id not in allowed:
@@ -170,7 +203,7 @@ def directive_note(org, d) -> str:
     if st == "pending":
         return f"  Plan sent ({d.plan.get('qid')}): wait for the boss's Go before assigning work."
     if st == "changes":
-        return f"  Boss wants plan changes: {(d.plan.get('note') or '')[:300]}. Revise, then submit_plan again."
+        return f"  Boss wants plan changes: {(d.plan.get('note') or '')[:NOTE_MAX]}. Revise, then submit_plan again."
     if st == "approved" and d.plan.get("steps"):
         return "  Approved plan: " + "; ".join(d.plan["steps"])[:500]
     return ""
@@ -180,9 +213,9 @@ def stall_note(org, a, d) -> str:
     st = state(org, d)
     if st not in ("needed", "changes"):
         return ""
-    why = f" The boss's note: {(d.plan.get('note') or '')[:300]}." if st == "changes" else ""
+    why = f" The boss's note: {(d.plan.get('note') or '')[:NOTE_MAX]}." if st == "changes" else ""
     return (f"SYSTEM CHECK: directive {d.id} needs a plan the boss approves before work goes out.{why} Call "
-            f"submit_plan now (3-8 short steps). Don't end your turn without it.\nDirective {d.id}: {d.text[:600]}")
+            f"submit_plan now (3-8 short steps). Don't end your turn without it.\nDirective {d.id}: {clip_text(d.text, 600)}")
 
 
 # ------------------------------------------------------------------ submitting
@@ -316,16 +349,18 @@ def verdict(answer: str) -> tuple[str, str]:
     if note.lower().strip("<>") in ("your note",):
         note = ""
     if letter == "b":
-        return "change", note[:1000]
+        return "change", note[:NOTE_MAX]
     if not letter and _leads_with_stop(words):
         return "stop", ""
     if any(w in CHANGE_WORDS for w in words):
-        return "change", note[:1000]
-    if letter == "a" or (words and all(w in GO_WORDS for w in words) and any(w not in ("a", "it", "the", "this", "that",
+        return "change", note[:NOTE_MAX]
+    if letter == "a":                    # "A, hold off until Monday" is not a Go: after the letter only approving words are
+        return ("go", "") if all(w in GO_WORDS for w in words) else ("change", note[:NOTE_MAX])
+    if (words and all(w in GO_WORDS for w in words) and any(w not in ("a", "it", "the", "this", "that",
                                                                                          "for", "please", "plan", "with",
                                                                                          "you", "all", "now") for w in words)):
         return "go", ""
-    return "change", note[:1000]
+    return "change", note[:NOTE_MAX]
 
 
 def on_answer(org, q) -> bool:
@@ -362,6 +397,47 @@ def on_answer(org, q) -> bool:
         org.notify(leader, {"kind": "plan", "ref": d.id, "text": text})
     _changed(org, d)
     return True
+
+
+def said_in_chat(org, d, words: str, before=(), asked: bool = False) -> str:
+    """The boss said something in a chat that belongs with directive d, whose plan they haven't approved. It goes into
+    that plan: no second plan to approve, and nothing to say again on the card. Returns what happened, for the chat.
+    Raises when the words read as a Go or a Stop on a waiting plan (only its card does that), or are more than a card
+    takes (they are never cut)."""
+    st, words = state(org, d), words.strip()
+    said = fits(full_text(words, list(before)))
+    to = (d.plan or {}).get("by") if st in ("pending", "changes") else ""       # whoever wrote the plan revises it
+    to = to if to in org.agents else d.to_id
+    name, last = org.name_of(to), "You'll get the new plan to approve before anything starts."
+    if st == "pending":
+        kind, seen = verdict(words)[0], _words(judged(words, before, asked))
+        if kind != "stop":                   # only plain approving words approve ("Looks good to me"); anything more is a change
+            kind = "go" if seen and set(seen) <= GO_WORDS | {"to", "me", "start", "begin", "ship"} else "change"
+        if kind != "change":
+            raise _err(f"{name}'s plan is waiting for your answer, and a chat can't approve or stop it. Press "
+                       f"\"{'Go' if kind == 'go' else 'Stop'}\" on its card.")
+        org.answer(d.plan["qid"], by="human", answer="B) Change it: " + said)
+        return f"Sent to {name} as a change to the plan that was waiting for your answer. {last}"
+    words = said                            # what goes into the plan: the new words first, the earlier ones under their heading
+    org.audit("human", "plan_words", d.id, {"state": st, "text": said})
+    if st == "changes":
+        more = ((d.plan.get("note") or "") + "\n" + words).strip()
+        if len(more) > NOTE_MAX:
+            raise _err(f"The changes you've asked for already come to {len(more) - len(words) - 1:,} characters, and a plan's "
+                       f"note takes {NOTE_MAX:,}. Nothing was cut or sent: put the rest on the plan's card once it's back.")
+        d.plan["note"] = more
+        text = (f"The boss added this to the changes they want to your plan for {d.id}, in their own words:\n{words}\n"
+                "Put it in the revised plan (submit_plan).")
+        line = f"Added to the changes you asked {name} to make to their plan. {last}"
+    else:           # needed, or a brief still to be written: the plan is yet to come
+        d.text = f"{d.text.rstrip()}\n\n{ADDED_LATER}: {words}"
+        text = (f"The boss added this to directive {d.id}, in their own words:\n{words}\n"
+                + ("Put it in the brief you write from it." if st == "brief" else "Put it in your plan (submit_plan)."))
+        line = f"Added to what {name} is planning now. You'll get one plan to approve that covers it, before anything starts."
+    if to in org.agents:
+        org.notify(to, {"kind": "plan", "ref": d.id, "text": text})
+    _changed(org, d)
+    return line
 
 
 def _stop(org, d) -> None:

@@ -1,4 +1,5 @@
-"""HTTP API for the Gallery: list the outputs agents wrote, approve them, or reject one with a reason. See artifacts.py."""
+"""HTTP API for the Gallery: list the outputs agents wrote, and comment on, approve, set aside or reject them. See
+artifacts.py."""
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +16,17 @@ FINDINGS_BUDGET_S = 2.0     # time the gallery listing spends scanning files it 
 
 class ApproveIn(BaseModel):
     paths: list[str]
+    aside: list[str] = []
+
+
+class AsideIn(BaseModel):
+    paths: list[str]
+    undo: bool = False
+
+
+class CommentIn(BaseModel):
+    path: str
+    text: str
 
 
 class RejectIn(BaseModel):
@@ -37,7 +49,8 @@ def artifacts_router(cur_org, same_site) -> APIRouter:
         if status and status not in artifacts.STATUSES:
             raise HTTPException(400, f"status is one of: {', '.join(artifacts.STATUSES)}.")
         rows = artifacts.query(org, status=status, agent=agent, task=task, kind=kind, limit=limit)
-        views = [artifacts.view(org, a) for a in rows]
+        others = artifacts.alternatives(org)
+        views = [{**artifacts.view(org, a), "alternatives": others.get(a["path"], [])} for a in rows]
 
         def scan():
             """Guardrail findings in each file as it is now (cached by size and time). Runs off the event loop; once
@@ -61,8 +74,20 @@ def artifacts_router(cur_org, same_site) -> APIRouter:
     @r.post("/api/artifacts/approve", dependencies=[Depends(same_site)])
     async def approve(body: ApproveIn):
         org = cur_org()
-        done = guard(lambda: artifacts.approve(org, body.paths, by="human"))
+        done = guard(lambda: artifacts.approve(org, body.paths, by="human", aside=body.aside))
         return {"ok": True, "approved": [a["path"] for a in done]}
+
+    @r.post("/api/artifacts/aside", dependencies=[Depends(same_site)])
+    async def aside(body: AsideIn):
+        done = guard(lambda: artifacts.set_aside(cur_org(), body.paths, by="human", undo=body.undo))
+        return {"ok": True, "paths": [a["path"] for a in done]}
+
+    @r.post("/api/artifacts/comment", dependencies=[Depends(same_site)])
+    async def comment(body: CommentIn):
+        org = cur_org()
+        out = guard(lambda: artifacts.comment(org, body.path, body.text, by="human"))
+        return {"ok": True, "task_id": out["task_id"], "assignee_id": out["assignee_id"],
+                "assignee_name": org.name_of(out["assignee_id"]), "artifact": artifacts.view(org, out["artifact"])}
 
     @r.post("/api/artifacts/reject", dependencies=[Depends(same_site)])
     async def reject(body: RejectIn):

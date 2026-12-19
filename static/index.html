@@ -13,19 +13,19 @@
 <body>
 <div id="app">
   <header>
-    <div class="brand"><span class="logo"></span>Workforce <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
+    <div class="brand"><span class="logo" role="img" aria-label="Workforce"></span><span class="brandName" aria-hidden="true">Workforce</span> <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
     <button class="btn" id="coPause" hidden></button>
     <div class="srch" id="srch" role="search">
       <input id="searchBox" type="search" placeholder="Search everything  /" autocomplete="off" spellcheck="false"
-             aria-label="Search this business" title="Search tasks, files, outputs, directives, questions, the feed, the Brain, lessons and staff (/ or Ctrl+K)">
+             aria-label="Search this business" title="Search tasks, files, outputs, directives, questions, the feed, shared facts, lessons and staff (/ or Ctrl+K)">
       <div id="sresults" hidden></div>
     </div>
     <div class="stats" id="stats"></div>
     <div class="spacer"></div>
     <button class="stat meter" id="claudeMeter" title="Click to set a daily Claude token budget">Claude today</button>
     <button class="stat meter plan" id="planMeter" hidden>Plan</button>
-    <div class="seg" id="brainMode" role="radiogroup" aria-label="Brain mode">
+    <div class="seg" id="brainMode" role="radiogroup" aria-label="Model selection">
       <button data-mode="auto" role="radio" title="Auto: leadership picks local agents and models when they're good enough, and Claude when it matters">Auto</button>
       <button data-mode="local" role="radio" title="Local: everything runs on local agents and models. Saves Claude tokens">Local</button>
       <button data-mode="cloud" role="radio" title="Cloud: fastest. Everything runs on Claude">Cloud ⚡</button>
@@ -40,24 +40,36 @@
   <div id="pausedBar" role="status" hidden></div>
   <main>
     <section id="left">
-      <nav class="tabs">
+      <nav class="tabs" aria-label="Business views">
         <button class="tab on" data-view="org">Org chart</button>
         <button class="tab" data-view="tasks">Tasks</button>
         <button class="tab" data-view="messages" title="Talk with anyone on staff: ask, get an answer, or give them work">Messages<span class="nb" id="msgN" hidden></span></button>
-        <button class="tab" data-view="inbox" title="Every open question to you, from every business, with one-tap answers and Accept recommended">Inbox</button>
-        <button class="tab" data-view="audit" title="Who did what: hires, firings, coaching, answers, cancellations">Audit</button>
-        <button class="tab" data-view="insights">Insights</button>
+        <button class="tab" data-view="inbox" title="Every open question to you, from every business, with one-tap answers and Accept recommended">Inbox<span class="nb" id="inboxN" hidden></span></button>
         <button class="tab" data-view="files">Files</button>
-        <button class="tab" data-view="brain" title="Facts about this business that every agent reads">Brain</button>
-        <button class="tab" data-view="goals" title="Measurable business goals the leaders steer by">Goals</button>
-        <button class="tab" data-view="evals" title="Saved test cases: re-run them to see whether a change helps or hurts">Evals</button>
-        <button class="tab" data-view="tables" title="Business records (orders, leads, manifests) the team reads and keeps up to date">Tables</button>
-        <button class="tab" data-view="gallery" title="What your team made: approve it, or reject it with a reason">Gallery</button>
-        <button class="tab" data-view="playbook">Playbook</button>
-        <button class="tab" data-view="import">Import</button>
+        <details id="moreViews">
+          <summary><span id="moreLabel">More</span><span class="reviewCount" data-review="all" hidden></span></summary>
+          <div class="viewMenu">
+            <section><strong>Work</strong>
+              <button class="tab" data-view="gallery" title="What your team made: approve it, or reject it with a reason">Outputs<span class="reviewCount" hidden></span></button>
+              <button class="tab" data-view="goals" title="Measurable business goals the leaders steer by">Goals</button>
+              <button class="tab" data-view="tables" title="Business records (orders, leads, manifests) the team reads and keeps up to date">Tables</button>
+            </section>
+            <section><strong>Knowledge</strong>
+              <button class="tab" data-view="brain" title="Facts about this business that every agent reads">Shared facts<span class="reviewCount" data-review="facts" hidden></span></button>
+              <button class="tab" data-view="playbook">Playbook</button>
+              <button class="tab" data-view="import">Import</button>
+            </section>
+            <section><strong>Review</strong>
+              <button class="tab" data-view="insights">Insights</button>
+              <button class="tab" data-view="audit" title="Who did what: hires, firings, coaching, answers, cancellations">Audit</button>
+              <button class="tab" data-view="evals" title="Saved test cases: re-run them to see whether a change helps or hurts">Evaluations</button>
+            </section>
+          </div>
+        </details>
         <div class="tools" id="orgTools">
           <label class="colorby">Colour by <select id="colorBy"><option value="status">Status</option><option value="health">Health</option><option value="utilization">Utilization</option><option value="success">Success rate</option><option value="cost">Token cost</option></select></label>
           <span class="zoomctl" title="Zoom: Ctrl+wheel or pinch also work. Drag empty space to move around."><button class="btn small" id="orgZoomOut" aria-label="Zoom out">−</button><button class="btn small" id="orgZoomPct" title="Show at 100%">100%</button><button class="btn small" id="orgZoomIn" aria-label="Zoom in">+</button><button class="btn small" id="orgZoomFit" title="Shrink the chart to fit the screen">Fit</button></span>
+          <button class="btn small" id="showMetrics" aria-pressed="false" aria-controls="view-org">Metrics</button>
           <button class="btn small" id="expandAll">Expand all</button>
           <button class="btn small" id="collapseWorkers">Hide workers</button>
         </div>
@@ -80,30 +92,36 @@
     </section>
     <aside id="right">
       <div class="cmd">
-        <div class="rhead"><h3>Directive</h3>
-          <button class="chip" id="wideBtn" title="Make this panel wider (remembered on this device)">⇔ Wide</button></div>
-        <textarea id="dirText" rows="4" placeholder="Tell the company what you want: a project, a process to run, an idea to explore…"></textarea>
+        <div class="rhead"><h3><label for="dirText">What should your team do?</label></h3>
+          <button class="chip" id="wideBtn" title="Make this panel wider (remembered on this device)">Wide</button></div>
+        <textarea id="dirText" rows="3" placeholder="For example, draft a launch plan for our new shop." aria-describedby="dirHint"></textarea>
         <div class="row">
-          <select id="dirTarget" title="Who gets it. The Chief of Staff turns it into a clear brief for the right team."></select>
-          <label class="cbx" title="The leader sends you a short plan first, and no work goes out until you say Go. Long directives ask for one anyway (Settings: limits.plan_approval)."><input type="checkbox" id="dirPlan"> Plan first</label>
-          <button class="btn primary" id="dirSend">Send</button>
+          <label for="dirTarget">Send to</label>
+          <select id="dirTarget"></select>
+          <button class="btn primary" id="dirSend" aria-keyshortcuts="Control+Enter Meta+Enter">Send</button>
         </div>
-        <div class="hint">Ctrl/⌘+Enter to send. Leadership decides who does it, and hires if needed.</div>
+        <label class="cbx"><input type="checkbox" id="dirPlan"> Ask for my approval before starting</label>
+        <div class="hint" id="dirHint"></div>
       </div>
       <section id="qsec" hidden>
         <div class="rhead"><h3 id="qcount">Questions for you</h3></div>
         <div id="questions"></div>
       </section>
-      <div class="ffilter"><h3 class="section-h">Feed</h3><button class="chip on" data-ff="all">All</button><button class="chip" data-ff="reports">Directives &amp; reports</button><button class="chip" data-ff="hr">HR &amp; alerts</button><button class="chip" id="briefNow" title="A short update now: what's done, what's being worked on and what's next">Brief me now</button></div>
+      <div class="ffilter" role="group" aria-label="Activity filters">
+        <button class="chip on" data-ff="reports" aria-pressed="true">Updates</button>
+        <button class="chip" data-ff="hr" aria-pressed="false">Staff &amp; alerts</button>
+        <button class="chip" data-ff="all" aria-pressed="false">All</button>
+        <button class="chip" id="briefNow" title="Get a summary of progress and next steps">Brief me now</button>
+      </div>
       <div id="feed"></div>
     </aside>
     <!-- phone layout: the "More" panel (shown by the bottom bar below; hidden on wider screens) -->
     <section id="mmore">
       <h3 class="section-h">More</h3>
-      <button class="btn" data-mview="inbox">Inbox: questions from every business</button>
-      <button class="btn" data-mview="gallery">Gallery: approve outputs</button>
+      <button class="btn" data-mview="files">Files</button>
+      <button class="btn" data-mview="gallery">Review outputs<span class="reviewCount" hidden></span></button>
       <button class="btn" data-mview="insights">Insights</button>
-      <button class="btn" data-mview="brain">Brain</button>
+      <button class="btn" data-mview="brain">Shared facts<span class="reviewCount" data-review="facts" hidden></span></button>
       <button class="btn" data-mview="goals">Goals</button>
       <button class="btn" data-mview="evals">Evals</button>
       <button class="btn" data-mview="tables">Tables</button>
@@ -111,7 +129,7 @@
       <button class="btn" data-mview="audit">Audit</button>
       <button class="btn" data-mview="import">Import</button>
       <a class="btn" href="/setup">Setup</a>
-      <div class="hint">Brain mode, the Claude budget and + New division are in the header above while this panel is open.</div>
+      <div class="hint">Model selection, the Claude budget and + New division are in the header above while this panel is open.</div>
       <button class="btn" id="mNotify" data-notify hidden>🔔 Notify me</button>
       <div class="hint" id="notifyHint" hidden></div>
       <button class="btn" id="mSignOut" hidden>Sign out of this device</button>
@@ -120,12 +138,12 @@
   </main>
   <!-- phone layout: bottom navigation bar -->
   <nav id="mnav" aria-label="Sections">
-    <button data-mview="org"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg>Org</button>
+    <button data-mview="feed"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Updates</button>
+    <button data-mview="inbox"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<span class="nb" id="mobileInboxN" hidden></span></button>
     <button data-mview="tasks"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Tasks</button>
     <button data-mview="messages"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12v8H8l-3 3v-3H3zM17 9h4v8h-2v3l-3-3h-5v-2"/></svg>Messages<span class="nb" id="mMsg" hidden></span></button>
-    <button data-mview="files"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>Files</button>
-    <button data-mview="feed"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Talk<span class="nb" id="mQ" hidden></span></button>
-    <button data-mview="more"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</button>
+    <button data-mview="org"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg>Org</button>
+    <button data-mview="more"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More<span class="reviewCount" data-review="all" hidden></span></button>
   </nav>
 </div>
 <div id="qpanel" hidden role="dialog" aria-modal="true" aria-labelledby="qpTitle">
@@ -143,7 +161,7 @@
 </div>
 <div id="drawer"></div>
 <div id="modal"></div>
-<div id="toasts"></div>
+<div id="toasts" aria-live="polite" aria-relevant="additions"></div>
 <script src="/static/app.js"></script>
 <script src="/static/chat.js"></script>
 <script src="/static/import.js"></script>

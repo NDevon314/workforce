@@ -117,6 +117,11 @@ class ClaudeLedger:
                           "cost_usd": float(saved.get("cost_usd", 0.0))}
 
 
+def _fit(text: str, most: int) -> str:
+    """text, or its first `most` characters with a line that says the rest exists (never a silent cut)."""
+    return text if len(text) <= most else text[:most] + "\n… (the rest is in the audit log)"
+
+
 class Org:
     def __init__(self, cfg: dict, bus: EventBus | None = None, root: str | Path | None = None,
                  compute: ComputePool | None = None, ledger: ClaudeLedger | None = None,
@@ -568,6 +573,9 @@ class Org:
     def notify(self, target: str | None, ev: dict, wake: bool = True) -> None:
         """Deliver an event to an agent (leaders: inbox; workers: next-step note) or to the human feed."""
         ev = {"ts": time.time(), **ev}
+        ev.pop("quiet", None)
+        if not wake:
+            ev["quiet"] = True    # sits unread until something else wakes them: not "work in progress" (_busy_inbox)
         if target in (None, "", "human", "system"):
             kind = {"question": "question", "alert": "alert", "task_done": "report", "task_failed": "alert"}.get(ev["kind"], "system")
             self._feed(kind, ev["text"], from_id=ev.get("from", "system"), question_id=ev.get("ref") if kind == "question" else None,
@@ -698,13 +706,15 @@ class Org:
     # ------------------------------------------------------------------ tasks
     def assign(self, *, by: str, assignee_id: str, title: str, instructions: str,
                parent_task_id: str | None = None, directive_id: str | None = None, done_checks=None,
-               research_only: bool = False) -> Task:
+               research_only: bool = False, straight: bool = False) -> Task:
+        """straight: past the assignee's leader (to_maker)."""
         try:
             checks = donechecks.normalize(done_checks)
         except donechecks.CheckError as e:
             raise OrgError(str(e))
         assignee = self.live(assignee_id)
-        self._authorize(by, assignee.id, direct=True)
+        if not straight:
+            self._authorize(by, assignee.id, direct=True)
         given = (parent_task_id, directive_id)
         parent_task_id, directive_id = self.link_for(by, parent_task_id, directive_id)
         parent = self.tasks.get(parent_task_id or "")
@@ -726,6 +736,42 @@ class Org:
         if by not in ("human", "system"):
             self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
         self._deliver(t, assignee)
+        return t
+
+    def to_maker(self, by: str, what: str, agent_id: str = "", path: str = "", origin_id: str | None = None) -> Task:
+        """The Chief of Staff gives a small change straight to the worker who made the thing, instead of sending it down
+        through the CEO. Only for a short request of the boss's that needs no plan, and only to someone who has done
+        work here. Their leader is told, not woken; the result comes back to the Chief of Staff."""
+        if not self._is_comms(by):
+            raise OrgError("Only the Chief of Staff can do this. Use assign_task.")
+        if not (what or "").strip():
+            raise OrgError("Say exactly what to change.")
+        mine = [d for d in self.directives.values() if d.to_id == by and d.status == "open" and d.from_id == "human"]
+        d = self.directives.get(origin_id or "") if origin_id else mine[0] if len(mine) == 1 else None
+        if d not in mine:
+            raise OrgError("Which of the boss's requests is this? Give origin_directive_id"
+                           + (": " + ", ".join(f"{x.id} ({x.text[:60]})" for x in mine) if mine else "; none is open."))
+        if d.plan_state or len(d.text.strip()) > plans.min_chars(self):
+            raise OrgError(f"{d.id} is too big for this: send the CEO a brief with forward_directive.")
+        if len(what.strip()) > plans.min_chars(self):     # the boss's words are short, but what is written here need not be
+            raise OrgError("That's more than a small change: use forward_directive.")
+        if path:
+            from . import artifacts
+            agent_id = getattr(artifacts._who_fixes(self, artifacts.find(self, path)["agent_id"]), "id", "")
+        a = self.live(agent_id)
+        if a.kind != "worker" or not any(t.assignee_id == a.id for t in self.tasks.values()):
+            raise OrgError(f"{a.name} isn't a worker who has made something here. Use forward_directive.")
+        if (again := next((x for x in self.tasks.values() if x.open and x.assigned_by == by and x.assignee_id == a.id
+                           and x.directive_id == d.id), None)):
+            raise OrgError(f"{a.name} already has this as {again.id}; wait for their result.")
+        t = self.assign(by=by, assignee_id=a.id, title=what.strip().splitlines()[0][:80], directive_id=d.id, straight=True,
+                        instructions=f"The boss asked for a small change to your work. In their own words:\n{d.text}\n\n"
+                                     f"What {self.name_of(by)} takes it to mean:\n{what.strip()}\n\nChange only this, save it "
+                                     "under the same path, and say in your result what you changed and where it is.")
+        if a.parent_id and (up := self.agents.get(a.parent_id)) and up.alive:
+            self.notify(up.id, {"kind": "fyi", "ref": t.id, "text":
+                f"FYI, nothing to do: the boss asked for a small change, and {self.name_of(by)} gave it straight to {a.name} "
+                f"as {t.id}: {what.strip()[:300]}"}, wake=False)
         return t
 
     def _from_boss(self, t: Task | None) -> bool:
@@ -1081,6 +1127,10 @@ class Org:
         guardrails.forget(self, t.id)
         self.emit_task(t)
         self.audit(by, "cancel_task", t.id, {"reason": reason, "assignee_id": t.assignee_id}, task_id=t.id)
+        if by != t.assigned_by and self._is_comms(t.assigned_by):     # its request would otherwise stay open, unchased
+            self.notify(t.assigned_by, {"kind": "task_failed", "ref": t.id, "text": f"{self.name_of(by)} cancelled {t.id} "
+                        f"\"{t.title}\": {reason}. Give it to someone else with give_to_maker, or send the CEO a brief "
+                        "with forward_directive, if the boss still wants it."})
         a = self.agents.get(t.assignee_id or "")
         if a and a.alive:
             if t.id in a.queue:
@@ -1248,6 +1298,13 @@ class Org:
             t.handoff_notes = handoff
             if repl:
                 self._deliver(t, repl)
+            elif self._is_comms(t.assigned_by):
+                # The Chief of Staff can't reassign, and an open task would keep every stall check quiet: close it.
+                t.status, t.result, t.updated_ts = "failed", f"{a.name} left before doing it.", time.time()
+                self.emit_task(t)
+                self.notify(t.assigned_by, {"kind": "task_failed", "ref": t.id, "from": a.id, "text":
+                            f"{a.name} was let go before doing {t.id} \"{t.title}\". Give it to someone else with "
+                            "give_to_maker, or send the CEO a brief with forward_directive."})
             else:
                 t.status = "pending"
                 t.assignee_id = None
@@ -1264,8 +1321,8 @@ class Org:
                     f"You were hired to replace {a.name}, who was fired for: {reason}. You inherit their notebook, team and "
                     f"open work. Review the briefing, check on your team, and get things moving."})
         else:
-            if own_work:
-                msg += f" Their open tasks are now UNASSIGNED: {', '.join(t.id for t in own_work)}. Use reassign_task."
+            if loose := [t for t in own_work if t.open]:
+                msg += f" Their open tasks are now UNASSIGNED: {', '.join(t.id for t in loose)}. Use reassign_task."
             if team:
                 msg += f" Their {len(team)} report(s) now report to {self.name_of(heir)}."
         if a.parent_id and a.parent_id != by and not quiet:
@@ -1533,15 +1590,26 @@ class Org:
 
     def message(self, by: str, to_id: str, text: str) -> None:
         a = self.live(to_id)
-        if by not in ("human", "system"):
+        # The Chief of Staff speaks for the boss, so it can write to any leader: it's who hears that one looks stuck.
+        comms_to_leader = self._is_comms(by) and a.kind == "leader" and a.id != by    # never to itself: that wakes it again
+        if by not in ("human", "system") and not comms_to_leader:
             self._authorize(by, a.id)
         sender = "the boss (human owner)" if by == "human" else self.name_of(by)
         if by == "human":
             a.boss_wrote_ts = time.time()      # their reply goes to the boss (report_line)
         self.notify(a.id, {"kind": "message", "from": by, "text": f"Message from {sender}: {text}"})
+        if comms_to_leader and a.parent_id:      # as forward_directive does: the leaders above it hear what it was told
+            top = a
+            while top.parent_id:
+                top = self.agents[top.parent_id]
+            if top.alive:
+                self.notify(top.id, {"kind": "fyi", "text": f"FYI: {sender} wrote to {a.name} ({a.title}) in your "
+                                                            f"organization: {text[:400]}"}, wake=False)
 
     def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None,
-                  plan: bool = False) -> Directive:
+                  plan: bool = False, said: str = "") -> Directive:
+        """said: the boss's own words, when `text` wraps them in more (a chat's summary). Whether it's big enough to
+        need a plan goes by what they said, not by the wrapping."""
         comms = self.comms_agent()
         if to_id:
             target = self.live(to_id)
@@ -1557,7 +1625,7 @@ class Org:
         d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"))
         d.kickoff = {"state": "ask"} if kickoff.starts(self, by) else {}
         held = kickoff.open_one(self) if by == "human" and not d.kickoff else None    # the first request still waits
-        d.plan_state = plans.initial_state(self, text, by, d.plan_first, self.directives.get(origin_id or ""),
+        d.plan_state = plans.initial_state(self, said or text, by, d.plan_first, self.directives.get(origin_id or ""),
                                            to_comms=target.role_tag == "comms", first=bool(d.kickoff or held))
         self.directives[d.id] = d
         self.bus.emit("directive", d.to_dict())
@@ -1684,7 +1752,9 @@ class Org:
                          "text": f"Question {q.id} from {a.name} ({a.title}): {text}{shown}"})
         return q
 
-    def answer(self, qid: str, *, by: str, answer: str) -> Question:
+    def answer(self, qid: str, *, by: str, answer: str, note: str = "") -> Question:
+        """note: what the boss wrote next to their choices, in their own words. It's never dropped: it goes on the
+        answer, or (where Workforce reads the answer itself, such as a plan's Go) to whoever asked, as its own event."""
         q = self.questions.get(qid)
         if not q:
             raise OrgError(f"No question {qid}")
@@ -1692,11 +1762,14 @@ class Org:
             raise OrgError(f"Question {qid} is {q.status}.")
         if by != "human" and q.to_id != by:
             raise OrgError("That question wasn't asked to you.")
-        saved = ""
+        saved, aside = "", []
         if by == "human":      # several decisions in one answer: codes spelled out, and saved where agents can read them
             from . import decisions
-            answer, saved = decisions.settle(self, q, kickoff.fill(q, answer))
+            answer, note = kickoff.note_as_answer(q, answer, note)     # codes typed in the note box are an answer
+            answer, aside = decisions.with_notes(self, q, kickoff.fill(q, answer), note)
+            answer, saved = decisions.settle(self, q, answer)
         q.status, q.answer, q.answered_by = "answered", answer, by
+        self.pass_boss_notes(q, aside, "answered")
         if by == "human" and q.from_id in self.agents:
             self.agents[q.from_id].boss_wrote_ts = time.time()
         self._drop_ask_back(q)
@@ -1744,6 +1817,22 @@ class Org:
             self.log(self.agents[by], "system", f"Answered {qid}")
         return q
 
+    def pass_boss_notes(self, q: Question, notes: list[str], did: str) -> None:
+        """What the boss wrote on a card they then answered or dismissed, where it can't go on the answer itself: it
+        reaches whoever asked, since they act on the answer (a worker too), as its own event. With the asker gone it
+        goes to the Chief of Staff, or the first top leader. It's in the audit log either way, so it's never dropped."""
+        if not notes:
+            return
+        asker = self.agents.get(q.from_id)
+        to = asker if asker and asker.alive else self.explainer(q) or next(iter(self.top_leaders()), None)
+        self.audit("human", "boss_note", q.id, {"asked_by": q.from_id, "told": to.id if to else "", "notes": notes})
+        if to:
+            whose = "your question" if to.id == q.from_id else f"{self.name_of(q.from_id)}'s question"
+            self.notify(to.id, {"kind": "boss_note", "ref": q.id, "text":
+                f"When the boss {did} {whose} {q.id} (\"{q.text.strip()[:160]}\"), they had also written this on it, in "
+                "their own words, and nobody had replied:\n" + _fit("\n".join(f"- {t}" for t in notes), 4100) +
+                "\nAct on these words too; if they change the work, say so in your next report."})
+
     # The boss asks back instead of answering: the question stays open, and the thread on it never counts as its text.
     EXPLAIN = "Explain this in plain words."
     THREAD_MAX, ASK_MAX, EXPLAIN_MAX = 20, 2000, 4000      # entries kept, and characters of each
@@ -1760,9 +1849,11 @@ class Org:
         for a in self.agents.values():
             a.inbox[:] = [ev for ev in a.inbox if not (ev.get("kind") == "ask_back" and ev.get("ref") == q.id)]
 
-    def _add_to_thread(self, q: Question, by: str, text: str, most: int) -> None:
-        q.thread.append({"by": by, "text": text if len(text) <= most else text[:most - 1] + "…", "ts": time.time()})
-        del q.thread[:-self.THREAD_MAX]
+    def _add_to_thread(self, q: Question, by: str, text: str, most: int, **extra) -> None:
+        q.thread.append({"by": by, "text": text if len(text) <= most else text[:most - 1] + "…", "ts": time.time(), **extra})
+        over = len(q.thread) - self.THREAD_MAX
+        for m in [m for m in q.thread if not m.get("note")][:max(over, 0)]:      # the oldest go, but never what they added
+            q.thread.remove(m)
         self.bus.emit("question", q.to_dict())
         self._dirty = True
 
@@ -1797,6 +1888,17 @@ class Org:
             "is being decided, why it matters, what each option leads to, and what you recommend. The question stays open "
             "and they answer it after reading: don't ask it again and don't withdraw it.\n"
             f"The question was: {q.text[:1500]}"})
+        return q
+
+    def add_boss_note(self, qid: str, text: str) -> Question:
+        """Words of the boss's that belong on an open card and are neither an answer nor a question (said in a chat while
+        the card waits). They show on the card and go with the answer when it comes (decisions.boss_notes). Nobody has
+        to explain them."""
+        q = self._open_for_boss(qid)
+        text = " ".join((text or "").split())
+        if text and text[:self.ASK_MAX - 1] not in [m["text"][:self.ASK_MAX - 1] for m in q.thread if m["by"] == "human"]:
+            self._add_to_thread(q, "human", text, self.ASK_MAX, note=True)
+            self.audit("human", "note", q.id, {"asked_by": q.from_id, "text": text[:2000]})
         return q
 
     def explain_question(self, qid: str, *, by: str, text: str) -> Question:
@@ -2261,21 +2363,33 @@ class Org:
             win = context_window(self.cfg, tier)
             a.ctx_tokens, a.ctx_window = int(ctx_tokens), win
             a.ctx_pct = round(100.0 * ctx_tokens / win, 1) if win else 0.0
-        self._watch_context(a)
+        self._watch_context(a, tier)
         self.emit_agent(a)
 
-    def _watch_context(self, a: Agent) -> None:
+    def whole_agent(self, a: Agent, tier: str = "") -> bool:
+        """Runs as a whole agent program (Claude Code, Codex, OpenClaw, Hermes), on its own tier or the one given. It
+        keeps its own context in check, and a restart throws its whole session away."""
+        from .config import real_provider
+        return real_provider(self.cfg["tiers"].get(tier or a.effective_tier or a.tier, {})) in WORKER_ONLY
+
+    def _watch_context(self, a: Agent, tier: str = "") -> None:
         lim = self.cfg["limits"]
         if a.stuck_infra or not a.alive:      # outages and GPU waits are never the agent's fault
             return
+        t = self.tasks.get(a.current_task_id or "")
+        # A whole-agent run looks after its own context, and a leader starts every turn from a fresh briefing: neither
+        # is restarted or reported for its size. (Restarting Claude Code at a fixed size redid most of its work.)
+        whole = self.whole_agent(a, tier)
+        if whole or a.kind != "worker":
+            a.ctx_alerted = False
+            return self._watch_runaway(a, t, whole)
         warn, restart = float(lim.get("ctx_warn_pct") or 0), float(lim.get("ctx_restart_pct") or 0)
         warn_tok, compact_tok = int(lim.get("ctx_warn_tokens") or 0), int(lim.get("ctx_compact_tokens") or 0)
         # Whichever comes first: a share of the window, or a size in tokens (every step re-sends the whole context,
         # so a worker at 100K spends 100K tokens a step long before its window is full).
         over_restart = (restart and a.ctx_pct >= restart) or (compact_tok and a.ctx_tokens >= compact_tok)
         over_warn = (warn and a.ctx_pct >= warn) or (warn_tok and a.ctx_tokens >= warn_tok)
-        t = self.tasks.get(a.current_task_id or "")
-        if a.kind == "worker" and t and over_restart:
+        if t and over_restart:
             if t.restarts < int(lim.get("max_ctx_restarts", 3)):
                 self.compact(a.id, t.id, f"context {self._ctx_text(a)}")
                 return
@@ -2289,17 +2403,24 @@ class Org:
             if not a.ctx_alerted:
                 a.ctx_alerted = True
                 when = " or ".join(([f"{compact_tok:,} tokens"] if compact_tok else []) + ([f"{restart:.0f}%"] if restart else []))
+                # With the automatic compaction on there's nothing to decide yet: it's on their context watch, no wake-up.
                 self._watch_alert(a, f"{a.name}'s context is {self._ctx_text(a)}"
                                      f"{' on ' + t.id + ' ' + repr(t.title) if t else ''}. "
-                                     + (f"Workforce compacts a worker's context by itself at {when}; " if when else "")
-                                     + "restart_agent gives them a fresh context now.")
+                                     + (f"Workforce compacts a worker's context by itself at {when}: nothing to do now."
+                                        if when else "restart_agent gives them a fresh context now."), wake=not when)
         elif a.ctx_alerted:
             a.ctx_alerted = False
+        self._watch_runaway(a, t)
+
+    def _watch_runaway(self, a: Agent, t: Task | None, whole: bool = False) -> None:
         why = self.runaway_reason(a, t)
         if why and not a.runaway:
             a.runaway = why
-            self._watch_alert(a, f"{a.name} looks like a runaway on {t.id} \"{t.title}\": {why}. Options: restart_agent "
-                                 f"(fresh context), cancel_task, or ask {self.name_of(t.assigned_by)}.")
+            boss = self.name_of(t.assigned_by)
+            self._watch_alert(a, f"{a.name} looks like a runaway on {t.id} \"{t.title}\": {why}. Options: " + (
+                f"ask {boss}, or cancel_task if the work is wasted. Don't restart them for this: it throws away their "
+                "whole session and they start over." if whole else
+                f"restart_agent (fresh context), cancel_task, or ask {boss}."))
 
     @staticmethod
     def _ctx_text(a: Agent) -> str:
@@ -2307,8 +2428,9 @@ class Org:
 
     def compact(self, agent_id: str, task_id: str, reason: str) -> str:
         """Shrink a worker's context and keep it on its task. Workforce's own tool loop is compacted in place at its
-        next step (a short summary written by a model, plus handoff notes, replace the conversation). Claude Code,
-        OpenClaw and Hermes are restarted with a fresh session and handoff notes."""
+        next step (a summary written by the worker's own model, plus handoff notes, replace the conversation). Any
+        other run is restarted with a fresh context and handoff notes. The context watch never asks this for a step
+        that ran on Claude Code, Codex, OpenClaw or Hermes: they keep their own context in check (see whole_agent)."""
         a = self.agents.get(agent_id)
         if not a or not a.alive or a.current_task_id != task_id or a.id in self._restarting:
             return ""
@@ -2345,8 +2467,7 @@ class Org:
         lim = self.cfg["limits"]
         n = int(lim.get("runaway_steps") or 0)
         # Claude Code, Codex, OpenClaw and Hermes can't report progress, so only Workforce's own tool loop is held to it.
-        whole_agent = real_provider(self.cfg["tiers"].get(a.effective_tier or a.tier, {})) in WORKER_ONLY
-        if n and not whole_agent and a.task_steps - a.progress_step >= n:
+        if n and not self.whole_agent(a) and a.task_steps - a.progress_step >= n:
             return f"{a.task_steps - a.progress_step} model calls without reporting progress"
         f = float(lim.get("runaway_token_factor") or 0)
         med = self.median_task_tokens() if f else 0
@@ -2354,11 +2475,11 @@ class Org:
             return f"{t.tokens // 1000}k tokens so far, {t.tokens / med:.0f}x the median task"
         return ""
 
-    def _watch_alert(self, a: Agent, text: str) -> None:
+    def _watch_alert(self, a: Agent, text: str, wake: bool = True) -> None:
         """Tell the Chief of Staff (it watches context and runaways), or the agent's leader when there isn't one."""
         comms = self.comms_agent()
         if comms and comms.id != a.id:
-            self.notify(comms.id, {"kind": "alert", "ref": a.id, "text": "CONTEXT WATCH: " + text})
+            self.notify(comms.id, {"kind": "alert", "ref": a.id, "text": "CONTEXT WATCH: " + text}, wake=wake)
         else:
             self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text": "CONTEXT WATCH: " + text}, wake=False)
 
@@ -2448,7 +2569,9 @@ class Org:
     def flag_stuck(self, a: Agent, reason: str) -> None:
         if not a.alive or a.stuck:
             return
-        why = infra.cause(reason) or (infra.cause(a.activity) if reason.startswith("No activity") else None)
+        # A stall is never infrastructure: the reason may quote a refusal that mentions a rate limit or an outage.
+        why = None if reason.startswith("Stalled") else (
+            infra.cause(reason) or (infra.cause(a.activity) if reason.startswith("No activity") else None))
         a.stuck, a.stuck_reason = True, reason
         a.stuck_infra = why[1] if why else ""
         t = self.tasks.get(a.current_task_id or "")
@@ -2465,10 +2588,20 @@ class Org:
         a.times_stuck += 1
         self.log(a, "error", f"STUCK: {reason}")
         self.emit_agent(a)
-        text = (f"ALERT: {a.name} ({a.id}, {a.title}, tier {a.tier}) looks stuck: {reason}."
-                + (f" Current task: {t.id} \"{t.title}\"." if t else "")
-                + " Options: send_message with guidance, reassign_task, or fire with replace=true (maybe a stronger tier).")
+        head = (f"ALERT: {a.name} ({a.id}, {a.title}, tier {a.tier}) looks stuck: {reason}."
+                + (f" Current task: {t.id} \"{t.title}\"." if t else ""))
+        text = head + " Options: send_message with guidance, reassign_task, or fire with replace=true (maybe a stronger tier)."
         self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text": text})
+        comms = self.comms_agent()
+        if (not a.parent_id and a.kind == "leader" and comms and comms.id != a.id and reason.startswith(("Stalled", "Repeating"))
+                and not self.cfg["limits"].get("auto_replace_stuck")):
+            # Nobody is above a top leader, so the boss would have to notice the alert. The Chief of Staff gets it
+            # too and can write to them (message): say what to do next, or take it to the boss if it's theirs to decide.
+            # Only for what a message can fix: a failing brain fails again the moment the message wakes it, and a
+            # replaced leader is gone. Otherwise each lap would cost a Chief of Staff turn, for ever.
+            self.notify(comms.id, {"kind": "alert", "ref": a.id, "text": head + " Nobody is above them, so this is "
+                        "yours: send_message to them saying exactly what to do next (what the refusal asked for, if a "
+                        "call of theirs was refused). Use report_to_boss only if the boss has to decide something."})
         if self.cfg["limits"].get("auto_replace_stuck"):
             asyncio.get_running_loop().call_soon(self._auto_replace, a.id, reason)
 
@@ -2570,6 +2703,12 @@ class Org:
                        from_id="system")
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
+    @staticmethod
+    def _busy_inbox(a: Agent) -> bool:
+        """Is something waiting in their inbox that will wake them? A quiet note (an FYI) doesn't count: it may sit unread
+        for days, and counting it would switch off the stall and idle checks for everyone above."""
+        return any(not e.get("quiet") for e in a.inbox)
+
     def directive_moving(self, d: Directive) -> bool:
         """Is anything still happening for this directive? Open tasks in the owner's team, briefs out with other
         leaders, a question waiting for an answer, or someone in the team busy."""
@@ -2585,7 +2724,7 @@ class Org:
             return True
         if any(q.status == "open" and q.from_id in team for q in self.questions.values()):
             return True
-        return any(self.agents[x].status in (*ACTIVE_STATES, BLOCKED) or self.agents[x].inbox for x in below)
+        return any(self.agents[x].status in (*ACTIVE_STATES, BLOCKED) or self._busy_inbox(self.agents[x]) for x in below)
 
     def _stale(self, d: Directive, now: float | None = None) -> bool:
         too_old = float(self.cfg["limits"].get("directive_stale_after_s", 3 * 86400) or 0)
@@ -2604,16 +2743,30 @@ class Org:
     def stall_note(self, a: Agent, d: Directive) -> str:
         plan = kickoff.stall_note(self, d) or plans.stall_note(self, a, d)
         if plan:
-            return plan
+            return plan + self._refused_note(a)
         return (f"SYSTEM CHECK: your team's tasks are all done and your directive {d.id} is still open: review the "
                 f"results and report to {self._report_target(a, d)} (close_directive=true if it's delivered), or "
-                f"assign the next tasks. Don't end your turn without one of those.\nDirective {d.id}: {d.text[:600]}")
+                f"assign the next tasks. Don't end your turn without one of those.\nDirective {d.id}: {plans.clip_text(d.text, 600)}"
+                + self._refused_note(a))
 
-    def after_turn(self, a: Agent, tools_used: list[str], empty: bool) -> None:
+    def _refused(self, a: Agent) -> list[tuple[str, str]]:
+        return [(n, e.removeprefix("ERROR:").strip()) for n, e in self.__dict__.get("_turn_refused", {}).get(a.id) or []][-3:]
+
+    def _refused_note(self, a: Agent) -> str:
+        """What the leader's last turn tried and was refused. A model can end its turn saying "assigned" after a refusal,
+        and then waits for work nobody has: the wake-up says what really happened and what the refusal asked for."""
+        r = self._refused(a)
+        if not r:
+            return ""
+        return ("\nIn your last turn this was REFUSED, so it did not happen, whatever your summary said:\n"
+                + "\n".join(f"- {n}: {e[:500]}" for n, e in r) + "\nDo what each refusal says; repeat a call only if the refusal tells you how.")
+
+    def after_turn(self, a: Agent, tools_used: list[str], empty: bool, refused=()) -> None:
         """A leader's turn ended. If it left an open directive with nothing moving and didn't report, wake it again
         (up to limits.stall_retries times), then escalate as stuck. An empty reply (a local model ending its turn
-        with nothing) counts toward the same cap."""
+        with nothing) counts toward the same cap. refused: (tool, why) for what the turn tried to do and couldn't."""
         self.__dict__.get("_held_tries", {}).pop(a.id, None)   # a turn ran: a later outage starts its retries afresh
+        self.__dict__.setdefault("_turn_refused", {})[a.id] = list(refused)   # the idle check reads it long after: cleared below
         if not a.alive:
             return
         roadmaps.after_turn(self, a)
@@ -2621,6 +2774,7 @@ class Org:
         stalled = [] if asked else self.stalled_directives(a)
         if not stalled and not empty:
             a.stalls = 0
+            self._turn_refused.pop(a.id, None)      # it didn't stall: nothing for the idle check to repeat
             if a.stuck and a.stuck_reason.startswith("Stalled"):
                 self.unflag_stuck(a)
             return
@@ -2645,6 +2799,8 @@ class Org:
         local = self.cfg["tiers"].get(tier, {}).get("real_provider", self.cfg["tiers"].get(tier, {}).get("provider")) == "ollama"
         why = (f"Stalled on directive {d.id}: its team has nothing open, but it ended {a.stalls} turns in a row "
                f"without reporting or assigning the next tasks")
+        if r := self._refused(a):       # the likely cause, for whoever reads the alert
+            why += f". Its last {r[-1][0]} was refused: {r[-1][1][:300].rstrip('.')}"
         if local:
             why += (f". It runs on a local model ({tier}: {self.cfg['tiers'][tier].get('model', '?')}); a stronger "
                     f"tier (set_tier to manager, or fire with replace on a Claude tier) may fix this")
@@ -2661,7 +2817,8 @@ class Org:
                 and self.agents[d.to_id].alive and self.agents[d.to_id].status != PAUSED and not self._stale(d, now)
                 and not plans.pending(self, d) and not roadmaps.with_boss(self, d) and not kickoff.held(self, d)]   # waiting for the boss's Go isn't idle
         busy = (any(t.open for t in self.tasks.values()) or any(q.status == "open" for q in self.questions.values())
-                or any(a.alive and (a.status in (*ACTIVE_STATES, BLOCKED) or a.inbox) for a in self.agents.values()))
+                or any(a.alive and (a.status in (*ACTIVE_STATES, BLOCKED) or self._busy_inbox(a))
+                       for a in self.agents.values()))
         if not live or busy:
             self._idle_since = None
             return
@@ -2698,7 +2855,7 @@ class Org:
             return
         now = now or time.time()
         top = next((a for a in self.top_leaders() if a.alive and a.role_tag != "comms"), None)
-        if (not top or top.status != IDLE and top.status != WAITING or top.inbox or top.status == PAUSED
+        if (not top or top.status != IDLE and top.status != WAITING or self._busy_inbox(top) or top.status == PAUSED
                 or any(d.status == "open" for d in self.directives.values())
                 or self.kickoff_next and lim.get("kickoff_questions", True)):     # a new business waits for its first request
             self._capacity_idle_since = None

@@ -57,6 +57,7 @@ class WriteIn(BaseModel):
     path: str
     text: str
     create: bool = False
+    expected_mtime: float | None = None      # the file's time (from /api/files) when editing began: newer = 409
 
 
 class TrashIn(BaseModel):
@@ -202,6 +203,8 @@ def files_router(get_org, same_site) -> APIRouter:
                 raise HTTPException(400, "That folder doesn't exist.")
         elif p.is_dir():
             raise HTTPException(400, "That's a folder.")
+        elif body.expected_mtime is not None and abs(p.stat().st_mtime - body.expected_mtime) > 0.001:
+            raise HTTPException(409, f"'{p.name}' changed while you were editing it. Nothing was saved.")
         data = body.text.encode("utf-8")
         if len(data) > MAX_EDIT:
             raise HTTPException(413, "Too large to edit here (over 5 MB).")
@@ -209,7 +212,7 @@ def files_router(get_org, same_site) -> APIRouter:
         tmp.write_bytes(data)
         os.replace(tmp, p)
         roadmaps.boss_wrote(get_org(), rel(p))
-        return {"ok": True, "path": rel(p), "size": len(data)}
+        return {"ok": True, "path": rel(p), "size": len(data), "mtime": p.stat().st_mtime}
 
     @r.post("/api/files/ask_approval", dependencies=guard)
     async def ask_approval(body: PathIn):

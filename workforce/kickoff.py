@@ -22,6 +22,9 @@ import re
 MIN_ITEMS, MAX_ITEMS = 3, 6
 MAX_QUESTION, MAX_OPTION = 110, 90
 MAX_ANSWER = 1800                # characters of the answers on a brief
+PIN_CARDS = 4                    # Brain cards the boss's own words may take (about half of what a prompt shows)
+REQUEST_SHOWN = 600              # characters of the boss's request the Chief of Staff's briefing shows once briefs exist
+MAX_NOTES = 2400                 # ...and of what the boss wrote next to them: its own room, so it never pushes a choice out
 # topic: (its name in the Brain, the Brain category)
 TOPICS = {"first_result": ("First finished thing", "product"), "size": ("Size and scope", "product"),
           "money": ("Spending", "rules"), "customers": ("Who it's for", "customers"),
@@ -62,6 +65,31 @@ def open_one(org):
     return next((x for x in org.directives.values() if x.status == "open" and waiting(org, x)), None)
 
 
+def said_in_chat(org, d, words: str, before=(), asked: bool = False) -> str:
+    """The boss said something in a chat while the first questions hold the business. It goes with those questions, so
+    they don't have to say it again there. Returns what happened, for the chat. Raises when the words are only an answer
+    ("1B 2A", "go with your picks": it takes the card to answer) or more than a card takes (they are never cut)."""
+    from .plans import fits, full_text, judged
+    name, said = org.name_of(d.to_id), fits(full_text(words.strip(), list(before)))
+    if state(org, d) == "asked":
+        if (got := _codes(org.questions[d.kickoff["qid"]], judged(words.strip(), before, asked))) and (got[0] or got[1]):
+            raise _err("Those words answer the first questions, and a chat can't answer them: tap your choices on their "
+                       "card, or reply \"go with your picks\" there.")
+        org.add_boss_note(d.kickoff["qid"], said)
+        return (f"Added to the questions {name} is waiting for you to answer. It goes with your answers, and your own "
+                "words win over the choices. Nothing starts until you answer them.")
+    from .plans import ADDED_LATER
+    d.text = f"{d.text.rstrip()}\n\n{ADDED_LATER}: {said}"
+    org.audit("human", "kickoff_words", d.id, {"text": said})
+    org.notify(d.to_id, {"kind": "kickoff", "ref": d.id, "text":
+        f"The boss added this to directive {d.id}, in their own words, before your first questions:\n{said}\n"
+        "Take it as said: don't ask about what it already answers."})
+    org.bus.emit("directive", d.to_dict())
+    org._dirty = True
+    return (f"Added to your first request. {name} will ask you a few questions before anything starts, and won't ask "
+            "about what this already says.")
+
+
 def held(org, d) -> bool:
     """Nothing can happen for this directive now, so its owner isn't stalling: the questions are with the boss, or it's
     another one that waits for them to be asked."""
@@ -90,7 +118,7 @@ def _release(org) -> None:
                 f"Send the brief now with forward_directive (origin_directive_id={d.id}), or close it if it went into another brief."
                 if owner.role_tag == "comms" else "Hand out the work now.")
         org.notify(owner.id, {"kind": "kickoff", "ref": d.id, "text":
-                              f"The kickoff questions are done, so directive {d.id} can go on:\n{d.text[:600]}\n{then}"})
+                              f"The kickoff questions are done, so directive {d.id} can go on:\n{plans.clip_text(d.text, 600)}\n{then}"})
 
 
 def gate(org, by: str, d) -> None:
@@ -123,8 +151,9 @@ def note(org, d) -> str:
 
 
 def stall_note(org, d) -> str:
+    from .plans import clip_text
     return (f"SYSTEM CHECK: directive {d.id} is waiting for you. {ASK} Don't end your turn without it.\n"
-            f"Directive {d.id}: {d.text[:600]}") if state(org, d) == "ask" else ""
+            f"Directive {d.id}: {clip_text(d.text, 600)}") if state(org, d) == "ask" else ""
 
 
 # ------------------------------------------------------------------ asking
@@ -181,6 +210,17 @@ def ask_default(org, d) -> bool:
     return True
 
 
+def _carry(org, d) -> None:
+    """The card that was open for d has gone without an answer (its asker withdrew it or was replaced): what the boss
+    added to it from a chat goes on to the directive's text, so asking again doesn't lose it."""
+    from .plans import ADDED_LATER
+    old = org.questions.get((d.kickoff or {}).get("qid") or "")
+    for m in old.thread if old is not None and old.status != "open" else ():
+        if m.get("note") and m["text"] not in d.text:
+            d.text = f"{d.text.rstrip()}\n\n{ADDED_LATER}: {m['text']}"
+            org.audit("human", "kickoff_words", d.id, {"text": m["text"], "from_card": old.id})
+
+
 def ask(org, by: str, questions, directive_id: str = ""):
     """The kickoff questions, as one card. Returns the question."""
     from .decisions import parse
@@ -192,6 +232,7 @@ def ask(org, by: str, questions, directive_id: str = ""):
     if state(org, d) == "asked":
         raise _err(f"The boss already has your kickoff questions ({d.kickoff['qid']}). Wait for their answer.")
     items = clean(questions)
+    _carry(org, d)
     lines = [f"Before we start on \"{_short(d.text, 70)}\", {len(items)} quick questions",
              "Short on time? Reply \"go with your picks\". Your own words work too."]
     for n, it in enumerate(items, 1):
@@ -224,23 +265,66 @@ def _changed(org, d) -> None:
 GO = {"go", "picks", "pick", "choices", "recommended", "recommendation", "recommendations", "defaults", "suggestions",
       "yes", "yeah", "yep", "ok", "okay", "sure", "start", "begin", "skip", "fine", "good", "great", "accept"}
 FILLER = {"with", "your", "the", "just", "all", "of", "them", "those", "these", "please", "looks", "sounds", "do", "it",
-          "that", "questions", "ones", "use", "take", "ahead", "thanks", "you", "for", "everything", "i'll", "let's",
-          "and", "to", "but", "rest", "other", "others", "else"}
+          "that", "questions", "ones", "use", "take", "ahead", "thanks", "you", "for", "i'll", "let's", "and",
+          "to", "but", "rest", "others"}
 CODE = re.compile(r"\b(\d{1,2})(\s?[A-D]|[a-d])\b")       # "1B": question 1, choice B; not "2 a week"
+
+
+def _codes(q, text: str) -> tuple[dict[int, str], bool] | None:
+    """({question number: letter}, whether it says "your picks") for a kickoff reply that is nothing but codes and "go
+    with your picks" words. None for anything else."""
+    from .plans import _words
+    chosen = {int(n): c.strip().upper() for n, c in CODE.findall(text or "")}
+    rest, count, size = CODE.sub(" ", text or ""), q.text.count("\nA) "), _sizes(q.text)
+    words = set(_words(rest))
+    if words & {"pick", "picks"}:
+        words -= {"everything", "else"}         # "go with your picks for everything": still that answer; "start everything" isn't
+    if re.search(r"\d", rest) or not words <= GO | FILLER or not all(1 <= n <= count for n in chosen):
+        return None
+    if any("ABCD".index(c) >= size.get(n, 4) for n, c in chosen.items()):      # "3C" on a question with only A and B
+        return None
+    if re.search(r"[^\W\d_]", re.sub(r"[a-z']+", " ", rest.lower())):          # words in another script: a wish, not "ok"
+        return None
+    return chosen, bool(words & GO)
+
+
+def _sizes(text: str) -> dict[int, int]:
+    """{question number: how many options it has} from the card's text."""
+    out, n = {}, 0
+    for ln in text.splitlines():
+        if m := re.match(r"(\d{1,2})\) ", ln):
+            n = int(m[1])
+            out[n] = 0
+        elif n and re.match(r"[A-D]\) ", ln):
+            out[n] += 1
+    return out
 
 
 def fill(q, answer: str) -> str:
     """"Go with your picks" on a kickoff question, or "1B, your picks for the rest": a choice for every question, as
     codes, the recommended one where the boss named none. Anything else is unchanged."""
-    from .plans import _words
-    if not getattr(q, "kickoff_for", ""):
-        return answer
-    chosen = {int(n): c.strip().upper() for n, c in CODE.findall(answer or "")}
-    rest, count = CODE.sub(" ", answer or ""), q.text.count("\nA) ")
-    words = set(_words(rest))
-    if not re.search(r"\d", rest) and words & GO and words <= GO | FILLER and all(1 <= n <= count for n in chosen):
-        return " ".join(f"{i}{chosen.get(i, 'A')}" for i in range(1, count + 1))
+    got = _codes(q, answer) if getattr(q, "kickoff_for", "") else None
+    if got and got[1]:
+        return " ".join(f"{i}{got[0].get(i, 'A')}" for i in range(1, q.text.count("\nA) ") + 1))
     return answer
+
+
+def note_as_answer(q, answer: str, note: str) -> tuple[str, str]:
+    """(answer, note) for a kickoff card. Its one text box is the note box, and the card says you can reply "go with
+    your picks" or type codes: a note that is only that is an answer, not words that override one. Its codes replace
+    the same-numbered ones in the answer, the rest of the answer stays, and the note is gone. A note with any other
+    words in it stays a note."""
+    got = _codes(q, note) if getattr(q, "kickoff_for", "") and (note or "").strip() else None
+    if not got or not (got[0] or got[1]):
+        return answer, note
+    chosen, mine = got[0], _codes(q, answer)
+    if mine:
+        both = " ".join(f"{n}{c}" for n, c in sorted({**mine[0], **chosen}.items()))
+        return (fill(q, both + " picks") if got[1] or mine[1] else both), ""
+    had = {int(n) for n, _ in CODE.findall(answer)}        # an answer with words of its own: only the codes change
+    answer = CODE.sub(lambda m: m[1] + chosen.get(int(m[1]), m[2].strip().upper()), answer)
+    first, nl, more = answer.partition("\n")
+    return " ".join([first, *(f"{n}{c}" for n, c in sorted(chosen.items()) if n not in had)]).strip() + nl + more, ""
 
 
 def _spell_out(items: list[dict], answer: str) -> str:
@@ -256,6 +340,10 @@ def _by_item(items: list[dict], answer: str) -> dict[int, str]:
     """{item number: what the boss chose} from an answer decisions.settle spelled out ("1B What first?: A demo"), or
     {} for one in the boss's own words."""
     got = {}
+    codes = CODE.findall(answer)
+    if len(answer.splitlines()) == 1 and len(codes) > 1 and any(
+            not 1 <= int(n) <= len(items) or "ABCD".index(c.strip().upper()) >= len(items[int(n) - 1]["options"]) for n, c in codes):
+        return {}               # one line of codes that doesn't all fit the questions: it's their own words, not a pick of the first
     for ln in answer.splitlines():
         m = re.match(r"(\d{1,2})([A-D]?) (.*)$", ln)
         it = items[int(m[1]) - 1] if m and 1 <= int(m[1]) <= len(items) else None
@@ -266,9 +354,27 @@ def _by_item(items: list[dict], answer: str) -> dict[int, str]:
     return got
 
 
+def _chunks(text: str, size: int, most: int = 10) -> list[str]:
+    """A note cut on word boundaries into at most `most` pieces of `size` characters (10: the longest note a card takes,
+    whole)."""
+    out, cur = [], ""
+    for w in text.split():
+        w = w[:size]
+        if cur and len(cur) + 1 + len(w) > size:
+            out.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    return (out + ([cur] if cur else []))[:most]
+
+
 def _finish(org, d, answer: str, said: bool) -> None:
     """The questions are over. said: the boss answered, rather than dismissing the card."""
-    from . import brain
+    from . import brain, decisions
+    mark = decisions.ADDED + ":"
+    notes = [ln.strip()[len(mark):].strip() for ln in answer.splitlines() if ln.strip().startswith(mark)]
+    notes = [n for n in notes if n]
+    answer = "\n".join(ln for ln in answer.splitlines() if not ln.strip().startswith(mark))
     items = d.kickoff.get("items") or []
     got = _by_item(items, answer) if said else {}
     own_words = said and not got
@@ -281,7 +387,26 @@ def _finish(org, d, answer: str, said: bool) -> None:
     if rest:
         lines += ["Where that doesn't say, your own recommended choices:" if own_words else
                   "Not answered, so your own recommended choices:", *rest]
-    d.kickoff.update(state="done", answer="\n".join(lines))
+    head = [f"In the boss's own words (these win wherever they differ from a choice below): {n}" for n in notes]
+    where = f" … (all of it: docs/boss-decisions/{d.kickoff.get('qid')}.md)" if said else " … (cut here)"
+    if sum(len(x) + 1 for x in head) > MAX_NOTES:      # more than their room: short notes keep theirs, the long ones share the rest
+        room, left = [0] * len(head), MAX_NOTES - len(head)
+        for k, i in enumerate(sorted(range(len(head)), key=lambda i: len(head[i]))):
+            room[i] = min(len(head[i]), left // (len(head) - k))
+            left -= room[i]
+        head = [x if len(x) <= room[i] else x[:max(room[i] - len(where), 0)].rstrip() + where for i, x in enumerate(head)]
+    d.kickoff.update(state="done", answer="\n".join(head + ["\n".join(lines)[:MAX_ANSWER]]))
+    own, more = "The boss's own words (they win over any other fact that differs): ", where
+    parts = [p for n in notes for p in _chunks(n, brain.MAX_TEXT - len(own) - len("(9/9) "))]
+    kept = parts[:PIN_CARDS]        # pinned cards come first in every prompt: more would leave no room for any other fact
+    if len(parts) > len(kept):
+        kept[-1] = kept[-1][:brain.MAX_TEXT - len(own) - len("(9/9) ") - len(more)].rstrip() + more
+    for i, part in enumerate(kept, 1):   # first, so a full Brain never loses them; numbered, since cards aren't kept in order
+        try:
+            brain.add(org, own + (f"({i}/{len(kept)}) " if len(kept) > 1 else "") + part, "rules", source="kickoff answer",
+                      by="human", pinned=True)
+        except Exception:  # noqa: BLE001
+            break
     facts = [((TOPICS[it["topic"]][0] or it["question"]) + ": " + got[n], TOPICS[it["topic"]][1])
              for n, it in enumerate(items, 1) if n in got]
     if own_words:
@@ -299,29 +424,38 @@ def _finish(org, d, answer: str, said: bool) -> None:
             "answers to it." if leader.role_tag == "comms" else
             "Now submit_plan, then wait for the boss's Go." if d.plan_state == "needed" else "Now hand out the work.")
     org.notify(leader.id, {"kind": "kickoff", "ref": d.id, "text":
-        (f"The boss answered the kickoff questions for {d.id}:" if said else
-         f"The boss dismissed the kickoff questions for {d.id}, so go with your own choices:")
-        + f"\n{d.kickoff['answer'][:MAX_ANSWER]}\n"
+        (f"The boss answered the kickoff questions for {d.id}. " if said else
+         f"The boss dismissed the kickoff questions for {d.id}, so go with your own choices. ")
         + ("Their answers are in the Brain already: don't suggest those facts again. " if facts else "")
-        + f"Don't ask about any of this again. {then}"})
+        + ("Where the boss's own words differ from a choice, their words win: write it that way, and don't pass on the "
+           "choice they overrode. " if notes else "")
+        + f"Don't ask about any of this again. {then}\nTheir answers:\n{d.kickoff['answer'][:MAX_ANSWER + MAX_NOTES]}"
+        + (f"\nTheir request, whole, since the briefings cut it:\n{d.text.strip()}" if len(d.text.strip()) > REQUEST_SHOWN else "")})
     _release(org)
 
 
-def on_answer(org, q, dismissed: bool = False) -> bool:
-    """The boss answered (or dismissed) a kickoff question. True when it was one, handled here."""
+def on_answer(org, q, dismissed: bool = False, notes=()) -> bool:
+    """The boss answered (or dismissed) a kickoff question. True when it was one, handled here. notes: what they wrote
+    on a card they dismissed; with an answer, the notes are on it already."""
+    from .decisions import ADDED
     d = org.directives.get(getattr(q, "kickoff_for", "") or "")
     if d is None or d.status != "open" or (d.kickoff or {}).get("qid") != q.id or d.kickoff.get("state") != "asked":
         return False
-    _finish(org, d, q.answer, said=not dismissed)
+    _finish(org, d, "\n".join([q.answer or "", *(f"{ADDED}: {n}" for n in notes)]), said=not dismissed)
     org.audit("human", "kickoff_answer", d.id, {"question_id": q.id, "dismissed": dismissed,
-                                                "answer": d.kickoff["answer"][:2000]})
+                                                "answer": d.kickoff["answer"][:MAX_ANSWER + MAX_NOTES]})
     return True
 
 
 def with_answers(org, origin, brief: str) -> str:
     """A brief written from the kickoff directive, with the boss's answers on it."""
     said = (getattr(origin, "kickoff", None) or {}).get("answer") or ""
-    return f"{brief}\n\nThe boss's kickoff answers (settled, don't ask again):\n{said[:MAX_ANSWER]}" if said else brief
+    if not said:
+        return brief
+    ask = origin.text.strip()
+    whole = f"\n\nThe boss's own request, whole (what the brief above leaves out of it is theirs too):\n{ask}" \
+        if len(ask) > REQUEST_SHOWN and ask not in brief else ""        # a long request is cut in the briefings: it goes along
+    return f"{brief}{whole}\n\nThe boss's kickoff answers (settled, don't ask again):\n{said[:MAX_ANSWER + MAX_NOTES]}"
 
 
 HELLO = {"hi", "hello", "hey", "yo", "howdy", "greetings", "morning", "afternoon", "evening", "good", "there", "anyone", "anybody",
@@ -349,6 +483,7 @@ def check_close(org, by: str, d) -> None:
 def hand_to(org, d, leader) -> None:
     """This leader gets the kickoff directive now (its owner was fired, or the one before it was only a "hi")."""
     from .plans import initial_state
+    _carry(org, d)
     d.to_id = leader.id
     d.kickoff = {"state": "ask"}
     d.plan_state = initial_state(org, d.text, "human", d.plan_first, to_comms=leader.role_tag == "comms", first=True)

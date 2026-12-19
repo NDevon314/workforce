@@ -47,7 +47,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/install/model/uninstall` | `{model, host?, confirm?}`: without `confirm` only returns `ask`, what uninstalling it means; with `confirm: true` deletes it (409 while it's in use or downloading) |
 | GET | `/api/agents/models` | the installed Ollama models Hermes can run on: `current`, `fix` (what's wrong with how Hermes runs on it, or empty), and `models`, each with `on` (false: turned off) and `note` |
 | POST | `/api/agents/setup` | `{key?, force?, model?}` sets up `openclaw` or `hermes` (no key: both) on the local Ollama; `force` again, and `model` (Hermes only) on that installed model |
-| POST | `/api/questions/{id}/answer` | `{answer}` |
+| POST | `/api/questions/{id}/answer` | `{answer, note?}` (`note`: what you wrote next to your choice, up to 2,000 characters, 400 beyond; it goes with the answer) |
 | GET | `/api/decisions` | open questions to you in every business (see [Decision inbox](#decision-inbox)) |
 | POST | `/api/decisions/accept_recommended` · `/answer` · `/dismiss` | answer with the recommended option, answer one, or withdraw one |
 | GET | `/api/push/status?device_id=` | Whether real push works on this PC (`available`), the public VAPID key, devices saved |
@@ -98,6 +98,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/tables/import/preview` | `{table, csv, types?}`: `table` is an existing table or a new name; for a new table `types` (`{column: type}`) replaces the guessed types. Returns `{token, table, new, columns, guessed, types, skipped_columns, count, sample, errors, error_count, problem, can_import}`; nothing changes |
 | POST | `/api/tables/import/confirm` | `{token}` imports the previewed rows: `{table, added}`. 410 when the preview expired (30 minutes) or was used |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
+| POST | `/api/files/write` | `{path, text, create?, expected_mtime?}` saves a text file: `{ok, path, size, mtime}`. `expected_mtime` is the file's `mtime` from `/api/files` when editing began; if the file is newer it's a 409 and nothing is saved |
 | POST | `/api/files/ask_approval` | `{path}` sends you the [approval card](features.md#roadmap-approval) for a roadmap the business already has: `{question_id, path}`. Asking again returns the open card. Works while the business is paused |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
@@ -139,7 +140,9 @@ It refuses (400, nothing created) a zip with a path that could land outside the 
 path, a drive letter), a link, more than 20,000 entries, more than 200 MB unpacked, or no valid `company.json`.
 The reply is the new business, plus `imported: {agents, routines, lessons, files}`.
 | GET | `/api/artifacts?status=&agent=&task=&kind=&limit=` | outputs for the Gallery, newest first (see below) |
-| POST | `/api/artifacts/approve` | `{paths: [...]}` |
+| POST | `/api/artifacts/approve` | `{paths: [...], aside?: [...]}`: `aside` sets the options you didn't pick aside in the same go |
+| POST | `/api/artifacts/aside` | `{paths: [...], undo?}`: out of "To review", with no redo; `undo: true` puts them back |
+| POST | `/api/artifacts/comment` | `{path, text}`: sends your words (2,000 characters at most) to whoever made it, without rejecting it |
 | POST | `/api/artifacts/reject` | `{path, reason}`: sends the work back with the reason |
 | GET | `/api/guardrails` | the business's guardrail rules, allowed words and open exception questions (see below) |
 | PATCH | `/api/guardrails` | `{defaults: bool}`: switch every built-in rule on or off |
@@ -256,14 +259,17 @@ These cover every running business and ignore `X-Company`. (`/api/inbox` is the 
   - `recommended_answer`, or `""` with a `skip_reason` and `missing`
   - `can_dismiss`, and `dismiss_effect` (what dismissing it does). `bulk_skip`: why a whole-business accept leaves it out
   - `ready`: accepting a whole business includes it. `stale` and `stale_reasons`
-  - `thread`: `[{by, text, ts, who}]`, what you asked back (`by` is `"human"`) and what was explained, oldest first (the
+  - `plan_version` and `plan_note` (a leader's plan only; else 0 and ""): which version of the plan this is, and the
+    change you asked for that it answers.
+  - `thread`: `[{by, text, ts, who, note?}]`, what you asked back (`by` is `"human"`; `note: true` marks words you added
+    in a chat) and what was explained, oldest first (the
     latest 20). Questions in `/api/state` and `/ws` events have it too, without `who`
-- `POST /api/decisions/accept_recommended` `{ids, business?, picks?, fill?}` answers up to 200 questions. `fill` is `{question id:
+- `POST /api/decisions/accept_recommended` `{ids, business?, picks?, fill?, notes?}` answers up to 200 questions. `notes` is `{question id: text}`, what you wrote on the card; it goes with that answer. `fill` is `{question id:
   {item number: text}}` for typed items, and `picks` is `{question id: {item number: key}}` for choices that replace the
   recommendation. It returns `{answered: [{id, business_id, answer, kind}], skipped: [{id,
   business_id, reason, missing}]}`. `missing` lists `{n, title, type}`, with type `text` (type it in) or `choice` (no
   recommended option).
-- `POST /api/decisions/answer` `{id, answer, business?}` and `POST /api/decisions/dismiss` `{id, business?, reason?}`.
+- `POST /api/decisions/answer` `{id, answer, note?, business?}` (`note`: what you wrote next to your choices, up to 2,000 characters, sent with the answer) and `POST /api/decisions/dismiss` `{id, business?, reason?, note?}` (`note`: what was typed on the card, up to 2,000 characters, 400 beyond; passed on like a note with an answer).
 - `POST /api/decisions/ask_back` `{id, text?, business?}` asks about a question without answering it. An empty `text` means
   "Explain this in plain words". It returns `{ok, business_id, asked, paused}`: who explains it, and whether they're paused.
 - An answer of codes to a `multi` question, by any route, is stored spelled out ("1A Currency: USD") and saved in
@@ -355,6 +361,13 @@ Every file an agent creates or overwrites with `write_file`, `edit_file` or `gen
 
 One entry per path: a new write of the same file replaces the old entry and sets it back to `new`. Only the last
 2,000 are kept. They're saved in the business's state; state saved before this existed loads with none.
+
+`status` is `new`, `commented`, `approved`, `rejected` or `aside`, and `counts` has each. `comments` is what you wrote on
+it, `[{"text", "ts"}]`, oldest first and kept when a new version is saved. `alternatives` is the other pictures it was
+shown against as an option in a question and that are still to look at.
+
+`POST /api/artifacts/comment` returns `{"ok": true, "task_id", "assignee_id", "assignee_name", "artifact"}`, and
+`POST /api/artifacts/aside` returns `{"ok": true, "paths": [...]}`.
 
 `POST /api/artifacts/approve` with `{"paths": [...]}` returns `{"ok": true, "approved": [...]}`. An unknown path is a 404.
 

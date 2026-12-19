@@ -114,15 +114,17 @@ def test_one_interval_after_work_starts_then_only_when_something_changed(tmp_pat
         assert await bb.tick(org, T0) is None and not org.boss_briefs.get("next_ts")      # no work: no clock
         busy(org)
         await bb.tick(org, T0)
-        assert org.boss_briefs["next_ts"] == T0 + 2 * H
-        assert await bb.tick(org, T0 + H) is None
-        assert await bb.tick(org, T0 + 2 * H)
-        assert await bb.tick(org, T0 + 4 * H) is None             # the same work, nothing new
-        org.tasks["tk_bbbbbb"].status, org.tasks["tk_bbbbbb"].updated_ts = "done", T0 + 5 * H
-        org.tasks["tk_cccccc"].status, org.tasks["tk_cccccc"].updated_ts = "cancelled", T0 + 5 * H
-        last = await bb.tick(org, T0 + 6 * H)                     # the work is finished: one last briefing, then quiet
+        assert org.boss_briefs["next_ts"] == T0 + bb.FIRST_S, "the first one comes soon: the start is the busiest stretch"
+        assert await bb.tick(org, T0 + bb.FIRST_S - 60) is None
+        assert await bb.tick(org, T0 + bb.FIRST_S)
+        first = T0 + bb.FIRST_S
+        assert org.boss_briefs["next_ts"] == first + 2 * H, "after that, one interval apart"
+        assert await bb.tick(org, first + 2 * H) is None          # the same work, nothing new
+        org.tasks["tk_bbbbbb"].status, org.tasks["tk_bbbbbb"].updated_ts = "done", first + 3 * H
+        org.tasks["tk_cccccc"].status, org.tasks["tk_cccccc"].updated_ts = "cancelled", first + 3 * H
+        last = await bb.tick(org, first + 4 * H)                  # the work is finished: one last briefing, then quiet
         assert "Build the prototype" in last.text and "shop concept" not in last.text
-        assert not org.boss_briefs["next_ts"] and await bb.tick(org, T0 + 8 * H) is None
+        assert not org.boss_briefs["next_ts"] and await bb.tick(org, first + 6 * H) is None
         assert len(sent(org)) == 2
     run(go())
 
@@ -150,7 +152,7 @@ def test_a_restart_keeps_the_clock_and_missed_ones_become_one(tmp_path):
         org.save_state()
         org = make_org(tmp_path, tier="")
         org.load_state()
-        assert org.boss_briefs["next_ts"] == T0 + 2 * H
+        assert org.boss_briefs["next_ts"] == T0 + bb.FIRST_S
         assert await bb.tick(org, T0 + 20 * H) is None            # closed all night: not on opening, and only one
         assert org.boss_briefs["next_ts"] == T0 + 20 * H + bb.MISSED_S
         assert await bb.tick(org, T0 + 20.5 * H)
@@ -177,7 +179,7 @@ def test_the_final_report_isnt_told_twice(tmp_path):
     org._feed("report", "The shop concept is done.", directive_id="dr_1")
     assert run(bb.brief(org, T0 + 1)) is None
     task(org, "tk_bbbbbb", "Build the prototype", "in_progress")
-    assert run(bb.brief(org, T0 + 1)).text.startswith("**Done:** What was in the report at ")
+    assert run(bb.brief(org, T0 + 1)).text.startswith("**Done:** The shop concept is done.\n"), "said again, not pointed at"
     d.status, org.boss_briefs = "open", {}                        # a mid-way report may not cover it: still told
     assert "Write the shop concept" in run(bb.brief(org, T0 + 1)).text
 
@@ -258,3 +260,34 @@ def test_pausing_stops_a_briefing_that_is_being_written(tmp_path, monkeypatch):
         c.post(f"/api/companies/{cid}/pause", json={})
         t.join(10)
         assert got and got[0].status_code == 409 and "paused" in got[0].json()["detail"]
+
+
+def test_a_briefing_ends_with_where_to_look(tmp_path):
+    from workforce import artifacts
+    org = make_org(tmp_path, tier="")
+    busy(org)
+    (org.root / "shop").mkdir()
+    for name in ("concept.md", "page.html", "logo.png", "prices.md", "gone.md"):
+        (org.root / "shop" / name).write_text("x", encoding="utf-8")
+        artifacts.record(org, f"shop/{name}")
+        org.artifacts[-1]["ts"] = T0 + len(org.artifacts)          # in the order they were written
+    (org.root / "shop" / "gone.md").unlink()                       # deleted since: nothing to look at
+    item = run(bb.brief(org, T0 + 10))
+    assert item.text.splitlines()[-1] == "**Look at:** shop/prices.md, shop/logo.png, shop/page.html and 1 more"
+    task(org, "tk_dddddd", "Write the returns page", "in_progress", ts=T0 + 20)
+    item = run(bb.brief(org, T0 + 30))
+    assert bb.LOOK not in item.text, "nothing new was written since the last briefing"
+    (org.root / "shop" / "returns.md").write_text("x", encoding="utf-8")
+    artifacts.record(org, "shop/returns.md")
+    org.artifacts[-1]["ts"] = T0 + 40
+    item = run(bb.brief(org, T0 + 50, force=True))
+    assert item.text.splitlines()[-1] == "**Look at:** shop/returns.md", "a path keeps its own spelling: no capital, no full stop"
+
+
+def test_nothing_left_is_one_line_and_a_stall_is_said(tmp_path):
+    org = make_org(tmp_path, tier="")
+    item = run(bb.brief(org, T0 + 1, force=True))
+    assert item.text == "**Done:** Everything you asked for is finished, and nothing is running."
+    org.directives["dr_1"] = Directive("dr_1", "Open the shop", "ag_x", from_id="human")
+    item = run(bb.brief(org, T0 + 2, force=True))
+    assert "**Now:** Nothing is being worked on, though a request of yours is still open." in item.text.splitlines()

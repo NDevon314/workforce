@@ -1,5 +1,5 @@
 // Phone layout for the Workforce dashboard: a bottom bar switches between the org chart, tasks, files,
-// the "Talk" panel (directive box, questions, feed) and "More". Wider screens ignore all of this.
+// the "Updates" panel (directive box, questions, feed) and "More". Wider screens ignore all of this.
 (() => {
   const body = document.body;
   const nav = document.getElementById("mnav");
@@ -13,16 +13,25 @@
     if (dr && dr.classList.contains("open")) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   }
 
-  function setPane(p) {
+  function markPane(p) {
     body.dataset.mpane = p;
-    nav.querySelectorAll("[data-mview]").forEach((b) => {
-      const tab = ["inbox", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].includes(p) ? "more" : p;
-      b.classList.toggle("on", b.dataset.mview === tab);
+    const buttons = nav.querySelectorAll("[data-mview]");
+    const current = Array.from(buttons).find(b => b.dataset.mview === p)
+      || nav.querySelector('[data-mview="more"]');
+    buttons.forEach((b) => {
+      b.classList.toggle("on", b === current);
+      if (b === current) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
     });
+  }
+
+  function setPane(p) {
+    markPane(p);
     if (VIEWS.includes(p)) {
       const tab = document.querySelector(`.tab[data-view="${p}"]`);
       if (tab && !tab.classList.contains("on")) tab.click();
-      else if (p === "messages" && window.wfChat) window.wfChat.show();      // back from Talk: what's on screen is read now
+      else if (p === "inbox") renderInbox();
+      else if (p === "messages" && window.wfChat) window.wfChat.show();      // back from Updates: what's on screen is read now
     }
     closeDrawer();
     const view = document.getElementById(VIEWS.includes(p) ? "view-" + p : p === "feed" ? "feed" : "mmore");
@@ -31,25 +40,29 @@
 
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-mview]");
-    if (b) { e.preventDefault(); setPane(b.dataset.mview); }
+    if (!b) return;
+    e.preventDefault();
+    const fromMore = b.closest("#mmore");
+    setPane(b.dataset.mview);
+    if (!window.matchMedia("(max-width: 760px)").matches) return;
+    if (b.dataset.mview === "more") {
+      document.querySelector("#mmore [data-mview]")?.focus();
+    } else if (fromMore) {
+      const view = document.getElementById("view-" + b.dataset.mview);
+      if (view) {
+        view.tabIndex = -1;
+        view.focus({ preventScroll: true });
+      }
+    }
   });
   // Keep the bottom bar in step when a desktop tab is used (e.g. a link elsewhere switches views).
   document.addEventListener("click", (e) => {
     const t = e.target.closest(".tab[data-view]");
-    if (t && body.dataset.mpane !== t.dataset.view && VIEWS.includes(t.dataset.view) && body.dataset.mpane !== "feed")
-      body.dataset.mpane = t.dataset.view;
+    if (t && body.dataset.mpane !== t.dataset.view && VIEWS.includes(t.dataset.view))
+      markPane(t.dataset.view);
   });
-  setPane("org");
-
-  // Badge on "Talk" for questions waiting for you.
-  const qs = document.getElementById("questions"), badge = document.getElementById("mQ");
-  function countQuestions() {
-    const n = qs ? qs.querySelectorAll(".q").length : 0;
-    badge.hidden = !n;
-    badge.textContent = n > 9 ? "9+" : String(n);
-  }
-  if (qs) new MutationObserver(countQuestions).observe(qs, { childList: true, subtree: true });
-  countQuestions();
+  // notify.js runs next and opens the requested conversation or question panel.
+  setPane(window.matchMedia("(max-width: 760px)").matches ? "feed" : "org");
 
   // Signed in from another device: offer "Sign out".
   fetch("/api/auth/status").then((r) => r.json()).then((s) => {

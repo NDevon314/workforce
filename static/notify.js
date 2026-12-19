@@ -148,7 +148,9 @@
       show(clip(`${who(d.from_id)} asks · ${company}`, 80), {
         body: clip(plain(d.text), 240), tag,
         data: { kind: "question", company: ui.company || null, qid: d.id, answers: answers.map((o) => o.send) },
-        actions: answers.map((o, i) => ({ action: "a" + i, title: clip(o.text, 40) })),
+        actions: answers.map((o, i) => /<your [^>]+>|: type your /i.test(o.send)
+          ? { action: "open" + i, title: "Open to reply" }
+          : { action: "a" + i, title: clip(o.text, 40) }),
       });
     } else if (ev.type === "chat_unread") {        // an answer in Messages that nobody has on screen
       if (N.push || !away()) return;

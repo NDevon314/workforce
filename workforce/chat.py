@@ -7,6 +7,9 @@
 - A chat can't do anything by itself. The one thing the model may ask for is hand_over_work, and Workforce hands the
   work over the way the dashboard does: a directive for a leader (plan approval applies), a task for a worker, or a note
   a running worker reads at its next step. So the chain of command, the plan gate, approvals and budgets all still hold.
+- While a card of the boss's holds that work (the first questions, a plan, a roadmap), their words go with the card
+  instead (_held): a change to the waiting plan, an addition to the one being written, a note on the questions. They
+  never have to say it again there, and never get a second plan. Only the card itself approves or stops.
 - What was really handed over is said by a line Workforce writes, never by the model. A reply that promises action
   without handing anything over gets one chance to put that right, and then a line saying nothing was started.
 - Nothing runs while the business or the agent is paused: the message is kept and answered afterwards.
@@ -51,6 +54,7 @@ PROMISE = re.compile(r"\b(?:i(?:'|’)?ll|i will|we(?:'|’)?ll|i(?:'|’)?m (?:
                      r"i(?:'|’)?ve (?:just )?(?:passed|sent|told|asked|assigned|added|started|updated|changed|noted|queued|handed))\b", re.I)
 OFFER = re.compile(r"\b(?:if|once|when|unless|until) (?:you|that|it)\b|\b(?:tell me|let me know|want me to|say the word)\b|\?\s*$", re.I)
 NOTE = "(Note from Workforce: "
+CARDED = " If this was about something else, tap \"Give as work\" under your message."
 
 
 def promises(text: str) -> bool:
@@ -75,6 +79,28 @@ def _live(org, aid: str) -> dict:
 
 def unanswered(c: dict) -> list[dict]:
     return [m for m in c["msgs"] if m["by"] == "boss" and not m.get("answered")]
+
+
+def asked_just_before(c: dict, m: dict) -> bool:
+    """Did staff just ask the boss something? The message right before m is theirs and ends with a question mark."""
+    i = next((i for i, x in enumerate(c["msgs"]) if x["id"] == m["id"]), 0)
+    prev = c["msgs"][i - 1] if i else None
+    return bool(prev and prev["by"] == "agent" and prev["text"].rstrip(" \t\r\n\"'\u2018\u2019\u201c\u201d)").endswith("?"))
+
+
+def since_handed(c: dict, fresh: list[dict]) -> list[dict]:
+    """What the boss wrote that work is to be made from: the new messages, and what they wrote before them in this
+    conversation (within what the model sees) that hasn't gone anywhere yet. A question the staff asked first, or a
+    "yes, go" after it, then never leaves the request behind."""
+    take = {m["id"] for m in fresh}
+    last = max((i for i, m in enumerate(c["msgs"]) if m["id"] in take), default=-1)     # nothing newer than what's given now
+    for m in reversed(c["msgs"][-HISTORY:last + 1]):
+        if m["by"] == "boss" and m["id"] not in take:
+            if m.get("handed") or m.get("carded"):
+                break
+            if not m.get("refused"):            # one that was refused is left for its own button, not in the way of the rest
+                take.add(m["id"])
+    return [m for m in c["msgs"] if m["id"] in take]
 
 
 def unread(c: dict) -> int:
@@ -140,35 +166,68 @@ def mark_read(org, a, ts: float) -> None:
 
 
 # ------------------------------------------------------------------ handing work over
-def _held(org, a) -> bool:
-    """For someone whose work is on hold: raises when the boss has a card to answer first. True when a plan is still to
-    come, so this needs one too: a chat is no way around either."""
-    plan = False
-    if kickoff.open_one(org):
-        raise OrgError("this business starts with a few questions for you. Answer them first, and say this there too.")
+def _held(org, a, words: str, before=(), asked: bool = False) -> str:
+    """For someone whose work is on hold until the boss answers a card (the first questions, a plan, a roadmap): what
+    they just said in the chat goes with that card, so a chat is no way around it and they never have to say it twice.
+    Returns the line that says where it went, or "" when nothing is on hold. Raises when only the card can do it."""
+    if (first := kickoff.open_one(org)) is not None:
+        return kickoff.said_in_chat(org, first, words, before, asked)
     mine = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     ids = {d.id for d in mine}
-    for d in mine + [b for b in org.directives.values() if b.origin_id in ids and b.status == "open"]:    # and the briefs they sent on
-        if plans.pending(org, d):
-            raise OrgError(f"{org.name_of(d.to_id)}'s plan is waiting for your answer. Pick \"Change it\" on that card and say this there.")
-        plan = plan or plans.waiting(org, d) or d.plan_state == "brief" and not any(
-            b.origin_id == d.id for b in org.directives.values())
+    theirs = mine + [b for b in org.directives.values() if b.origin_id in ids and b.status == "open"]    # and the briefs they sent on
+    if (d := next((d for d in theirs if plans.pending(org, d)), None)) is not None:
+        return plans.said_in_chat(org, d, words, before, asked)
     for rel, rec in roadmaps.waiting(org):
-        if a.kind == "leader" and (roadmaps.leader_of(org, rec) is a or rec.get("directive") in {d.id for d in org.directives.values()
-                                                                        if d.id in ids or d.origin_id in ids}):
-            where = ("is waiting for your answer. Pick \"Change it\" on that card and say this there"
-                     if roadmaps.state(org, rec) == "pending" else
+        if a.kind == "leader" and (roadmaps.leader_of(org, rec) is a or rec.get("directive") in {d.id for d in theirs}):
+            kind = plans.verdict(plans.judged(words, before, asked))[0] if roadmaps.state(org, rec) == "pending" else ""
+            if kind == "change":
+                org.answer(rec["qid"], by="human", answer="B) Change it: " + plans.fits(plans.full_text(words, before)))
+                return (f"Sent as a change to the roadmap {rel}, which was waiting for your answer. You'll get the new "
+                        "version to approve before anything starts.")
+            where = ("is waiting for your answer, and a chat can't approve or stop it. Answer on that card" if kind else
                      "still needs your OK, and its card is on the way. Say this on that card")
             raise OrgError(f"the roadmap {rel} {where}, or press \"Give as work\" if it's about something else.")
-    return plan
+    order = {"changes": 0, "needed": 1, "brief": 2}
+    for d in sorted(theirs, key=lambda d: order.get(plans.state(org, d), 9)):
+        st = plans.state(org, d)
+        if st in plans.WAITING or st == "brief" and not any(b.origin_id == d.id for b in org.directives.values()):
+            return plans.said_in_chat(org, d, words, before, asked)
+    return ""
 
 
-def hand_over(org, a, msgs: list[dict], title: str, details: str, current: bool, theirs: bool = False) -> dict:
+def hand_over(org, a, msgs: list[dict], title: str, details: str, current: bool, theirs: bool = False, before=(),
+              asked: bool = False) -> dict:
     """Turn what the boss asked for into real work, the same way the dashboard's own buttons do. Returns the line that
     says what happened. Raises OrgError when the work can't be given. theirs: the agent decided this is work (not the
-    boss's own button)."""
-    words, plan_first = "\n".join(m["text"] for m in msgs), theirs and _held(org, a)
-    title = " ".join(title.split())[:80] or words.strip().splitlines()[0][:80]
+    boss's own button). msgs: the new words, the request. before: what they wrote earlier that went nowhere yet; it goes
+    along under its own heading ("may be about something else"), never as the request or its title."""
+    now = "\n".join(m["text"] for m in msgs)
+    left, whole = "", before
+    if theirs and before and len(plans.full_text(now, [m["text"] for m in before]).strip()) > plans.NOTE_MAX >= len(now.strip()):
+        left = " ".join(" ".join(m["text"] for m in before).split()[:6])      # only the new words fit a card: they go alone
+        before = ()
+    words = plans.full_text(now, [m["text"] for m in before])
+    if theirs:      # a card they wait on takes the words: all at once, or one message at a time when together they are too long
+        lines = []
+        for part, early in [(msgs, before)] if len(words.strip()) <= plans.NOTE_MAX else [([m], []) for m in [*before, *msgs]]:
+            try:
+                line = _held(org, a, "\n".join(m["text"] for m in part), [m["text"] for m in early], asked)
+            except OrgError as e:
+                raise OrgError(f"{e} (What you wrote before that already went with the card.)" if lines else
+                               f"{e} (What you wrote just before, \"{left}…\", isn't on it yet: send that again in fewer "
+                               "words.)" if left else str(e)) from None
+            if not line:
+                break
+            lines.append(line)
+            for m in [*part, *early]:
+                m["carded"] = True              # not handed: "Give as work" still works if it was about something else
+        if lines:
+            more = (f" What you wrote just before (\"{left}…\") didn't fit with it, so it stayed behind: \"Give as work\" under "
+                    "it sends it." if left else "")
+            return add(org, a, "workforce", " ".join(lines) + more + CARDED)
+        before = whole                          # no card waits: a directive or a task has room for all of it
+        words = plans.full_text(now, [m["text"] for m in before])
+    title = " ".join(title.split())[:80] or now.strip().splitlines()[0][:80]
     if details.strip() and details.strip() != words.strip():
         brief = (f"{title}\nThe boss's own words, from a chat with {a.name}:\n{words}\n\n{a.name}'s summary of that chat "
                  f"(not the boss's words, which win wherever the two differ):\n{details.strip()[:MAX_DETAILS]}")
@@ -178,7 +237,7 @@ def hand_over(org, a, msgs: list[dict], title: str, details: str, current: bool,
     rt = org.runtimes.get(a.id)
     extra = {}
     if a.kind == "leader":
-        d = org.directive(brief, to_id=a.id, plan=plan_first)        # a direct order: plan approval and the CEO's heads-up as usual
+        d = org.directive(brief, to_id=a.id, said=words)             # a direct order: plan approval and the CEO's heads-up as usual
         line = f"Sent to {a.name} as a directive: \"{title}\"." + (
             " You'll get a short plan to approve before any work starts." if d.plan_state in ("needed", "brief") else "")
     elif current and t and rt and getattr(rt, "can_compact", lambda _: False)(t.id):
@@ -195,6 +254,8 @@ def hand_over(org, a, msgs: list[dict], title: str, details: str, current: bool,
             else "It comes after the work already on their list." if len(a.queue) > 1 else "It's next.")
     for m in msgs:
         m["handed"] = True
+    for m in before:
+        m["carded"] = True                      # went along, but its own button still works if it was about something else
     return add(org, a, "workforce", line, **extra)
 
 
@@ -206,7 +267,9 @@ def give_as_work(org, agent_id: str, msg_id: str) -> None:
         raise OrgError("That message isn't in this conversation.")
     if m.get("handed"):
         raise OrgError("That message was handed over as work already.")
-    line = hand_over(org, a, [m], "", "", False)
+    asked = asked_just_before(org.chats[a.id], m)
+    early = [x for x in since_handed(org.chats[a.id], [m]) if x is not m] if asked else []   # a "yes" to a question: its request too
+    line = hand_over(org, a, [m], "", "", False, before=early, asked=asked)
     emit(org, a, [m, line])
 
 
@@ -283,7 +346,10 @@ The boss (the human owner) is writing to you directly in a chat on their phone o
 ## How to answer
 - Answer what the boss said, like a capable colleague: plain words, 1 to 4 short sentences. No greeting, no ids, no jargon.
 - Say only what the records above or this chat show. If you don't know, say so. Never guess at progress.
-- This chat can't run tools, change files, spend, send or approve anything. A question card has to be answered on the card.
+- This chat can't run tools, change files, spend, send or approve anything. A question card is approved, stopped or
+  answered on the card, never here. If the boss wants a plan or roadmap changed, or adds something while the first
+  questions are awaited, call hand_over_work: Workforce puts their words on that card for them. For any other card,
+  hand_over_work gives work of its own and the card stays open for them to answer.
 - When the boss clearly asks for work, or changes what you should do, call hand_over_work in this same reply and say in
   one sentence what will happen next. It's the only way anything gets done: never say you'll do, start, pass on or have
   done something from this chat without calling it. Workforce adds a line saying how it was handed over.
@@ -407,15 +473,21 @@ async def reply(org, a) -> None:
     new = [add(org, a, "agent", text or "OK. That's work for me.")]
     for m in pending:
         m["answered"] = True
-    to_give = [m for m in pending if not m.get("handed")]
+    fresh = [m for m in pending if not m.get("handed")]
+    to_give = since_handed(c, fresh) if fresh else []
     if call and to_give:
         args = call.args if isinstance(call.args, dict) else {}
+        ids = {m["id"] for m in fresh}
+        asked = asked_just_before(c, fresh[0])
         try:
-            new.append(hand_over(org, a, to_give, str(args.get("title") or ""), str(args.get("details") or ""),
-                                 args.get("about_current_task") in (True, "true", "True"), theirs=True))
+            new.append(hand_over(org, a, [m for m in to_give if m["id"] in ids], str(args.get("title") or ""),
+                                 str(args.get("details") or ""), args.get("about_current_task") in (True, "true", "True"),
+                                 theirs=True, before=[m for m in to_give if m["id"] not in ids], asked=asked))
         except OrgError as e:
+            for m in fresh:
+                m["refused"] = True             # not taken up again with what comes next: "Give as work" still works on it
             new.append(add(org, a, "workforce", f"This couldn't be handed over, so nothing has started: {e}"))
-    elif not call and to_give and promises(text):
+    elif not call and fresh and promises(text):
         new.append(add(org, a, "workforce", "Nothing has been started from this message. If you want it done, tap \"Give as work\" under it."))
     org.log(a, "note", f"Chat with the boss. They wrote: {' / '.join(m['text'] for m in pending)[:300]} You answered: {new[0]['text'][:300]}")
     live["notice"] = time.time() + UNREAD_S

@@ -70,8 +70,23 @@ Shift+Enter starts a new line.
   - a worker gets a task on their list;
   - a worker on an API, GPT or local model gets a change to the task they're doing now as a note, read at the next step.
     Claude Code, Codex and the local agents can't be told anything part-way, so they get a follow-up task instead.
-- **Give as work**, under your own message, hands that message over word for word. Use it when a line says nothing was started.
-- **A chat can't approve anything.** Approvals, question cards and budgets work as everywhere else.
+- **Give as work**, under your own message, hands that message over word for word. Use it when a line says nothing was started,
+  or when your words went to a card but were about something else (that line ends by saying so).
+- **What you wrote before counts.** When someone hands work over, it goes with everything you wrote since the last time
+  something was handed over, not only the last line, so a long request still needs its plan. The line you just wrote is
+  the request; what came before it follows under "Earlier in this chat (may be about something else)". When staff had
+  just asked you something, that earlier part counts toward what your "yes" means, and "Give as work" under a "yes"
+  takes it along. A message that was refused (too long, or codes for a card) is never in the way of the next one.
+- **"A" is a yes only with approving words.** "A, go ahead" is a Go; "A, hold off until Monday" is a change, with your
+  words kept.
+- **You never say it twice.** When a card of theirs is waiting for you, what you ask for in the chat goes with that card
+  by itself, and a dashed line says so: a plan waiting for your answer gets your words as the change; a plan that's
+  being written or revised has them added, so you approve one plan, not two; the first questions of a new business
+  carry them as a note that goes with your answers and wins over the choices. A card takes 2,000 characters: longer
+  words are refused with how long they are, never cut, and you send them in parts.
+- **A chat can't approve anything.** Saying "go ahead" or "cancel that" in a chat doesn't approve or stop a plan: that
+  takes the button on its card. Approvals, question cards and budgets work as everywhere else.
+- **Whether it needs a plan goes by your words.** A short message stays a small job, however long their summary of it.
 - **Paused** person or business: your message is kept and answered once you resume. Nothing runs meanwhile.
 - **No answer yet** has a reason under the conversation: waiting for the graphics card, Claude's limit and when it ends,
   or a brain that's down and when it's tried again.
@@ -350,7 +365,10 @@ Each business sends you a short update, so you don't have to keep checking the t
 > **Next:** Product photos, then the first newsletter.
 
 - A fourth line, **Waiting on you**, appears only when a question is open.
-- They come every 2 hours while there is work. The first is 2 hours after work starts. Change it for one business in the
+- A last line, **Look at**, names the files the team saved since the last briefing (up to three, then how many more).
+  They're links: tap one to open it. Workforce builds this line from its own records, never the model.
+- They come every 2 hours while there is work. The very first comes 20 minutes after work starts, so a new business
+  tells you early what it has made. Change the interval for one business in the
   [business menu](#business-menu) (**Briefings**: off, every hour, 2 hours, 4 hours or once a day), and for all of them
   with `briefings: every:` in `config.yaml`.
 - Nothing is sent when nothing has changed or the business is paused. Ones missed while Workforce was closed become a
@@ -361,7 +379,10 @@ Each business sends you a short update, so you don't have to keep checking the t
 - The facts come from Workforce's records. One short call to the Junior tier (about 1,400 tokens) puts them in plain
   words. When no model can do it, or its reply leaves a line out or has a number that isn't in the records, you get a
   plain list of the task titles instead. `briefings: tier: ""` always gives the plain list.
-- Work you already got a final report on isn't told again, and the Chief of Staff leaves routine progress to briefings.
+- Work you already got a final report on isn't told again: the briefing repeats that report's first line instead of
+  sending you to look for it. The Chief of Staff leaves routine progress to briefings.
+- When everything is finished and nothing is running, the briefing is that one line. When nothing is being worked on
+  but a request of yours is still open, it says so: that's a stall you should know about.
 
 ## Questions panel
 
@@ -389,23 +410,29 @@ the header, or **More → Inbox** on a phone, where the buttons are full width. 
 answer goes to the business that asked. You don't have to switch.
 
 - **Option buttons** answer the question in one tap. The recommended one is blue. An option that needs your words (a
-  plan's "Change it") asks for them first. You can also type any answer.
+  plan's "Change it") asks for them first. You can also type any answer. If you typed something in the card's text
+  box and then tap an option, what you typed is passed on with the answer.
 - **Several decisions in one question** ("29 open site decisions, reply '1A 2A…'") become a short form: one row per
   item, with the recommended choice already picked, and a text box for items you type in, such as a legal name.
   **Send these answers** sends "1A 2B …" plus what you typed. It asks first if you left an item empty.
   The team gets it spelled out ("1A Currency: USD"), and the question with your answers is saved in
   `docs/boss-decisions/` in the business's files, which agents can read but not change. If the decisions aren't clearly
   numbered, there's no form and no buttons: answer by number or by name in the text box.
-- **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card, and at the top of each
-  business for all its questions at once. First a dialog lists every answer in full, and exactly those are sent. If you
-  changed a form, your choices are sent, marked "your choice". If a form needs something typed, the card's button asks
-  for just that item. The business button leaves such a card out and says why, and also any card where you've started
-  typing your own answer.
+  The text box on a form is for a note in your own words. It's passed on with the answers to whoever asked and is
+  never dropped. On the [first questions](#kickoff-questions) of a new business it also wins over a choice where they
+  differ and becomes a pinned [Brain](#brain) fact. There, codes ("1B") or "go with your picks" typed in the box are
+  read as an answer, not a note.
+- **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card without a form, and at
+  the top of each business for all its questions at once. A form has **Send these answers** instead. First a dialog
+  lists every answer in full, and exactly those are sent. If you changed a form, the business button sends your
+  choices, marked "your choice". It leaves out a form that still needs something typed and says why, and also any
+  card without a form where you've started typing your own answer. A note typed on a form is sent with it.
 - **What it won't accept**: a question with no option marked recommended, or with two. The card says why. Workforce's
   own questions (plans, goal and eval proposals, guardrail exceptions, budgets, approvals, email drafts) don't mark an
   option, so you always choose those yourself.
 - **Stale** cards are dimmed and say why: waiting over 24 hours, the asker was fired, or the same person has asked
-  about it again. **Dismiss (withdraw)** takes the question off your list and tells the asker to use their judgment. A plan goes
+  about it again. **Dismiss (withdraw)** takes the question off your list and tells the asker to use their judgment.
+  What you typed on the card first is passed on to them. A plan goes
   back to its leader to revise or drop, a proposal counts as declined, and an email draft isn't sent. A budget question
   can't be dismissed, because the team stays paused until you choose. The business
   button still includes questions that are only old, but not ones asked again or from someone who was fired.
@@ -423,7 +450,9 @@ A new business asks you a few quick questions before it does anything, so it doe
   finish first, how big, what it may spend, who it's for, and the look. Each has 2 to 4 choices with a recommended one,
   and what you already said is skipped.
 - **Answering**: pick on the form in the **Inbox**, type codes ("1B 2A"), answer in your own words, or say "go with your
-  picks". Dismissing the card means the same as "go with your picks". Anything you leave out uses the recommended choice.
+  picks". A note typed with the answers is sent with them, wins over a choice where they differ, and becomes a pinned
+  [Brain](#brain) fact. If the note is only codes ("1B") or "go with your picks", it's read as an answer instead: its
+  codes replace the same-numbered choices on the form. Dismissing the card means the same as "go with your picks", and codes or "go with your picks" left in its box are read as the answer. A letter the question doesn't have ("3C" when it has A and B) is no choice: the note stays a note. Anything you leave out uses the recommended choice.
 - **Until you answer**, nothing goes out: briefs, plans, tasks, routines and research are refused, also for anything else
   you ask for meanwhile, which then gets a plan too. Tasks you hand out yourself go ahead. If the question is withdrawn
   or lost, it's asked again.
@@ -964,7 +993,8 @@ Changes are in the [Audit](#audit) log: `guardrail_add`, `guardrail_edit`, `guar
 `guardrail_defaults`, `guardrail_allow`, `guardrail_unallow`.
 ## Gallery
 
-Everything your team made, newest first, for you to approve or reject. Every file an agent creates or overwrites with
+Everything your team made, newest first. **Nothing here waits for you**: approving, commenting and rejecting are all
+optional, and the team carries on either way. Every file an agent creates or overwrites with
 Workforce's tools shows up here: pictures from ComfyUI, pages, PDFs, documents. (Files you upload yourself don't.)
 
 - **Pictures** show as thumbnails. Tap one to open the picture viewer: swipe (or ←/→) between pictures, and
@@ -980,6 +1010,13 @@ Workforce's tools shows up here: pictures from ComfyUI, pages, PDFs, documents. 
 
 **Approve** marks it approved. The leader of whoever made it sees "Boss approved: art/x.png" in their next briefing,
 and treats it as final.
+
+**Comment** says something without rejecting it. Your words go straight to whoever made the file: a change request is
+done and saved as a new version, a question is answered in their result. The comment stays on the output, also on later
+versions, and the output leaves **To review** until a new version is saved.
+
+**Set aside** is for options you didn't pick. Nobody redoes them, nothing is deleted, and you can put them back. When you
+approve a picture that was one of several options in a question, you're offered to set the others aside in the same go.
 
 **Reject** asks for a short reason. Then:
 - whoever made it gets the work back with your reason and the file's path. If they're still on the task that made it,
@@ -1219,13 +1256,14 @@ These work without a button.
   someone for it. See [Infrastructure isn't the worker's fault](how-it-works.md#infrastructure-isnt-the-workers-fault).
 - **GPU scheduler.** When Ollama and ComfyUI share a graphics card, local models and image jobs take turns. Image jobs
   run in batches of up to 3. See [GPUs and images](gpu-and-images.md#ollama-and-comfyui-on-one-graphics-card).
-- **Context watch.** The Chief of Staff is alerted at 70% context or 40K tokens of context, or when an agent looks like
-  a runaway:
+- **Context watch.** The Chief of Staff is alerted when an agent looks like a runaway:
   - 40 model calls without a progress report
   - 5 times the usual task's tokens
 
-  At 60K tokens or 90%, Workforce compacts the worker's context itself: a short model-written summary plus handoff notes
-  replace the conversation, and the worker keeps its task. At most 3 times per task. Leaders' notebooks are capped at
+  At 85% of its brain's context window, Workforce compacts a worker's context itself: a summary written by the worker's
+  own brain plus handoff notes replace the conversation, and the worker keeps its task. At most 3 times per task. From
+  70% the worker is listed in the Chief of Staff's context watch. Claude Code, Codex, OpenClaw and Hermes workers look
+  after their own context and are never restarted for its size. Leaders' notebooks are capped at
   6,000 characters and their briefings at the newest 25 items. See
   [Context watch and restarts](how-it-works.md#context-watch-and-restarts).
 - **Plan meter and budgets.**

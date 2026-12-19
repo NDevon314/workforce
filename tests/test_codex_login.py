@@ -2,6 +2,7 @@
 `codex` program; no real Codex, no real sign-in."""
 import asyncio
 import json
+import re
 import time
 from datetime import datetime
 
@@ -31,7 +32,8 @@ prompt = sys.stdin.buffer.read().decode("utf-8")
 system = open(conf["model_instructions_file"], encoding="utf-8").read()
 schema = json.load(open(val("--output-schema"), encoding="utf-8")) if "--output-schema" in args else None
 row = {"argv": args, "conf": conf, "prompt": prompt, "system": system, "schema": schema, "keys": keys,
-       "cwd": sorted(os.listdir(".")), "t0": time.time(), "model": val("-m"), "pid": os.getpid()}
+       "cwd": sorted(os.listdir(".")), "t0": time.time(), "model": val("-m"), "pid": os.getpid(),
+       "home": os.environ.get("CODEX_HOME")}
 def emit(**e): print(json.dumps(e), flush=True)
 mode = os.environ.get("FAKE_CODEX_MODE", "")
 def done():
@@ -136,6 +138,36 @@ def test_a_gpt_leader_takes_a_turn_and_claude_is_not_charged(tmp_path, monkeypat
         assert len(_calls(tmp_path)) == n
         await org.stop()
     run(go())
+
+
+def test_gpt_staff_get_workforces_instructions_not_the_owners_own(tmp_path, monkeypatch, codex_login_on):
+    """Codex gives every session its owner's own skills, settings and personal AGENTS.md. None of it is for staff."""
+    cfg = _cfg(tmp_path, monkeypatch)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "my-codex"))       # invented: where a sign-in would be kept
+    asyncio.run(_chat(cfg))
+    first = _calls(tmp_path)[0]
+    argv, conf = first["argv"], first["conf"]
+    # the owner's settings (their MCP servers, plugins and hooks) and command rules aren't loaded
+    assert {"--ignore-user-config", "--ignore-rules"} <= set(argv)
+    assert conf["features.plugins"] == conf["features.apps"] == conf["features.hooks"] == "false"
+    # their skills aren't listed, nor the ones that come with Codex, and no AGENTS.md is read from the folder
+    assert conf["skills.include_instructions"] == conf["skills.bundled.enabled"] == "false"
+    assert conf["project_doc_max_bytes"] == "0"
+    # Codex can't leave out the personal AGENTS.md, so GPT is told it isn't for it: whole, as a developer instruction
+    note = codex_login.NOT_YOURS
+    assert conf["developer_instructions"] == note and "AGENTS.md" in note and "Do not follow it" in note
+    assert re.fullmatch(r"[A-Za-z0-9 ,.]+", note), "plain words only: quotes and symbols don't survive a .cmd launcher"
+    assert "Ignore any AGENTS.md instructions above" in first["prompt"]     # and once more, last in the conversation
+    # the sign-in is where it was: same Codex home, nothing copied, keys still hidden
+    assert first["home"] == str(tmp_path / "my-codex") and first["keys"] == []
+    assert all(not a.startswith(("CODEX_HOME", "cli_auth", "forced_login")) for a in conf)
+    # every `codex exec` shares these, and codex.extra_args can't take them back
+    shared = codex_login.base_args(cfg, {}, "read-only", "x")
+    assert " ".join(codex_login.OWN_OFF) in " ".join(shared) and {"--ignore-user-config", "--ignore-rules"} <= set(shared)
+    for bad in (["-c", "developer_instructions=x"], ["-c", "skills.include_instructions=true"]):
+        cfg["codex"]["extra_args"] = bad
+        with pytest.raises(ProviderError, match="isn't allowed"):
+            asyncio.run(_chat(cfg))
 
 
 def test_gpt_is_asked_again_when_it_says_it_has_no_tools(tmp_path, monkeypatch, codex_login_on):

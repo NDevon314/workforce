@@ -540,6 +540,8 @@ def test_drafts_survive_a_restart(tmp_path):
 def test_draft_verdicts():
     assert inbox.draft_verdict("A: Send it now") == ("send", "")
     assert inbox.draft_verdict("send") == ("send", "")
+    assert inbox.draft_verdict("A") == inbox.draft_verdict("A: " + inbox.A_LABELS[1]) == ("send", "")
+    assert inbox.draft_verdict("A - not yet") == ("edit", ""), "shown again, not sent"
     assert inbox.draft_verdict("C: Don't send") == ("stop", "")
     assert inbox.draft_verdict("no") == ("stop", "")
     assert inbox.draft_verdict(f"B: {inbox.B_LABEL}") == ("edit", "")

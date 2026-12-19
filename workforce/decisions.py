@@ -35,6 +35,7 @@ STALE_AFTER_S = 24 * 3600
 MAX_ACCEPT = 200
 FILL_MAX = 2000
 BOSS = (None, "", "human")
+ADDED = "The boss added, in their own words"     # the line a note typed on a question card gets on its answer
 
 # "A) Go", "B: Change it", "- C) Stop", "**A)** Matte", "Option B - Gloss", "A · Go", "A. Matte", "Option A (recommended): now",
 # "### Option A: Matte". Keys A to H.
@@ -449,6 +450,9 @@ def _short_title(title: str) -> str:
 def explain(text: str, answer: str) -> str:
     """The boss's codes spelled out, one line per item ("1A Currency: USD", "29 Legal details: ..."). The answer comes
     back unchanged unless every part of it is understood."""
+    whole = answer
+    added = [x.strip() for x in answer.splitlines() if x.strip().startswith(ADDED + ":")]
+    answer = "\n".join(x for x in answer.splitlines() if not x.strip().startswith(ADDED + ":"))
     items = {it["n"]: it for it in parse(text)["items"]}
     got: dict[int, str] = {}
     for line in filter(None, (x.strip() for x in answer.splitlines())):
@@ -457,17 +461,17 @@ def explain(text: str, answer: str) -> str:
                 it = items.get(int(n))
                 o = next((o for o in it["options"] if o["key"] == key.upper()), None) if it else None
                 if o is None or int(n) in got:
-                    return answer
+                    return whole
                 got[int(n)] = f"{int(n)}{o['key']} {_short_title(it['title'])}: {plain_label(o['label'])}"
         else:
             m = re.match(r"(\d{1,3})\s*[:.)]\s*(\S.*)$", line)
             if not m or int(m[1]) not in items or int(m[1]) in got:
-                return answer
+                return whole
             got[int(m[1])] = f"{int(m[1])} {_short_title(items[int(m[1])]['title'])}: {m[2]}"
     if not got:
-        return answer
+        return whole
     left = [str(n) for n in items if n not in got]
-    return "\n".join([got[n] for n in items if n in got] + ([f"Not answered: {', '.join(left)}"] if left else []))
+    return "\n".join([got[n] for n in items if n in got] + ([f"Not answered: {', '.join(left)}"] if left else []) + added)
 
 
 RECORDS = ("docs", "boss-decisions")
@@ -550,6 +554,47 @@ def record_text(org, path) -> str | None:
     if q.status != "answered" or q.answered_by != "human":
         return f"The boss hasn't answered {q.id} (it's {q.status}), so there's no decision here."
     return _render(q, q.answer)
+
+
+_ASKS = re.compile(r"\s*(?:wdym|huh|explain|why|tell me|(?:when|where|who)\s+(?:is|are|was|do|does|did|will|would|can|could|should)"
+                   r"|which\s+(?:one|is|are|do|does|did|will|would|can|should)|how\s+(?:much|many|long|come|is|are|do|does|did|will|would"
+                   r"|can|should)|what(?:'s|\s+(?:is|are|do|does|did|if|happens|about|would|will|should))"
+                   r"|.*\b(?:clarify|don['\u2019]?t understand|do not understand|not sure what))\b", re.I)
+
+
+def _asks(text: str) -> bool:
+    """Reads as a question about the card, which an explanation settles. Anything else is a wish, and is kept."""
+    return text.rstrip().endswith("?") or bool(_ASKS.match(text))
+
+
+def boss_notes(org, q, note: str = "") -> list[str]:
+    """What the boss wrote on an open question besides an answer, so none of it is dropped: notes added from a chat,
+    what they asked back that nobody has explained yet (not the plain "Explain this"), what they wrote before an
+    explanation unless it was a question (an explanation settles a question, not a wish), then `note`. One line each."""
+    notes: list[str] = []
+    thread = q.thread if q.status == "open" else []
+    last = max((i for i, m in enumerate(thread) if m["by"] != "human"), default=-1)       # the last explanation
+    said = [m["text"] for i, m in enumerate(thread)
+            if m["by"] == "human" and (i > last or m.get("note") or not _asks(m["text"]))]
+    for t in [*said, note]:
+        t = " / ".join(x.strip() for x in str(t or "").splitlines() if x.strip())[:FILL_MAX]
+        if t and t != org.EXPLAIN and t not in notes:
+            notes.append(t)
+    return notes
+
+
+def with_notes(org, q, answer: str, note: str = "") -> tuple[str, list[str]]:
+    """What the boss wrote on a question card besides the answer: the notes they asked back that nobody explained, and
+    `note`. Nothing they type is dropped. (the answer with a line per note, []) when the answer is only saved and read by
+    agents; (the answer unchanged, the notes) where Workforce reads the answer itself (a plan's A must stay A), so the
+    notes go to whoever asked."""
+    from . import brain, budgets
+    notes = boss_notes(org, q, note)
+    if not notes:
+        return answer, []
+    if (read(org, q)[1] or q.roadmap_for or q.text.startswith(brain.GAP_HEAD) or budgets._find_by_qid(org, q.id)):
+        return answer, notes
+    return answer + "\n" + "\n".join(f"{ADDED}: {t}" for t in notes), []
 
 
 def settle(org, q, answer: str) -> tuple[str, str]:
@@ -645,6 +690,8 @@ def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> d
                                  ("the asker was fired", gone),
                                  (f"replaced by a newer question ({newer.id})" if newer else "", newer)) if on]
     can, effect = dismiss_effect(org, q, kind, handled)
+    sent = (d.plan if (d := org.directives.get(q.plan_for)) else None) or {}
+    sent = sent if sent.get("qid") == q.id else {}
     return {
         "business": business, "business_id": business["id"], "id": q.id,
         "from": a.title if a else ("Workforce" if q.from_id == "system" else q.from_id),
@@ -658,6 +705,7 @@ def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> d
         "ready": bool(plan.get("answer")) and not gone and not newer,    # what "accept all" for a business includes
         "stale": bool(stale), "stale_reasons": stale, "images": list(q.images or []),
         "thread": [{**m, "who": getattr(org.agents.get(m["by"]), "name", "")} for m in q.thread],
+        "plan_version": sent.get("version", 0), "plan_note": sent.get("note", ""),
     }
 
 
@@ -692,10 +740,11 @@ def find(orgs: list, qid: str, business: str = "") -> list:
 
 
 def accept_recommended(orgs: list, ids: list, fill: dict | None = None, business: str = "",
-                       picks: dict | None = None) -> dict:
+                       picks: dict | None = None, notes: dict | None = None) -> dict:
     """Answer each question with its recommended option, as the boss (by="human"), through Org.answer.
     fill: {question id: {item number: text}} for multi-item questions' free-text items.
     picks: {question id: {item number: key}}, the choices on the boss's screen: they replace the recommendation.
+    notes: {question id: text}, what the boss wrote on the card: it goes with the answer (with_notes).
     Returns {"answered": [{id, business_id, answer, kind}], "skipped": [{id, business_id, reason, missing}]}."""
     answered, skipped = [], []
     for qid in dict.fromkeys(str(x) for x in ids or []):
@@ -720,7 +769,7 @@ def accept_recommended(orgs: list, ids: list, fill: dict | None = None, business
             skip(plan["reason"], plan["missing"])
             continue
         try:
-            org.answer(qid, by="human", answer=plan["answer"])
+            org.answer(qid, by="human", answer=plan["answer"], note=(notes or {}).get(qid, ""))
         except Exception as e:   # noqa: BLE001  (one bad question doesn't stop the rest)
             skip(f"couldn't be answered: {e}")
             continue
@@ -748,9 +797,9 @@ def dismiss_effect(org, q, kind: str, handled: dict) -> tuple[bool, str]:
                   "exception": "The words stay blocked."}.get(kind, "The asker is told to use their judgment.")
 
 
-def dismiss(org, qid: str, reason: str = "") -> None:
+def dismiss(org, qid: str, reason: str = "", note: str = "") -> None:
     """Take a question off the boss's list without an answer, and make sure the work behind it moves on: a proposal
-    counts as declined, an email draft is withdrawn, and the asker is told."""
+    counts as declined, an email draft is withdrawn, and the asker is told. note: what was in the card's text box."""
     from . import evals, goals, guardrails, inbox as mail, kickoff, roadmaps
     from .org import OrgError
     q = org.questions.get(qid)
@@ -763,7 +812,11 @@ def dismiss(org, qid: str, reason: str = "") -> None:
     can, effect = dismiss_effect(org, q, kind, handled)
     if not can:
         raise OrgError(effect)
+    if q.kickoff_for and (got := kickoff._codes(q, note)) and (got[0] or got[1]):
+        org.answer(qid, by="human", answer=note)     # codes or "go with your picks" in the box are the answer, as on Send
+        return
     blocked = q.future is not None and not q.future.done()      # withdraw_question wakes a worker waiting on it
+    notes = boss_notes(org, q, note)                            # what they wrote on it first goes on, like with an answer
     reason = " ".join(str(reason or "").split())[:200] or "dismissed by the boss from the decision inbox"
     org.withdraw_question(qid, by="human", reason=reason)
     org.audit("human", "inbox_dismiss", qid, {"asked_by": q.from_id, "question": q.text[:300], "reason": reason,
@@ -778,9 +831,10 @@ def dismiss(org, qid: str, reason: str = "") -> None:
                    "again, or drop it if it's no longer needed. No work goes out until the boss says Go."})
     elif q.roadmap_for:
         roadmaps.dismissed(org, q)
-    elif q.kickoff_for and kickoff.on_answer(org, q, dismissed=True):
-        pass
+    elif q.kickoff_for and kickoff.on_answer(org, q, dismissed=True, notes=notes):
+        notes = []
     elif not blocked and q.from_id in org.agents:
         org.notify(q.from_id, {"kind": "withdrawn", "ref": qid, "text":
                    f"The boss dismissed your question {qid}: \"{_first_line(q.text, 200)}\". Use your judgment and carry "
                    "on; don't ask it again."})
+    org.pass_boss_notes(q, notes, "dismissed")

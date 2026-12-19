@@ -2,6 +2,7 @@
 (`claude -p`). Exercised with a fake `claude` program; no real Claude calls."""
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -29,7 +30,8 @@ blocks = [b["text"] for b in msg["message"]["content"]]
 system = open(args[args.index("--system-prompt-file") + 1], encoding="utf-8").read()
 with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps({"argv": args, "blocks": blocks, "protocol": "StructuredOutput" in system and "end_turn" in system,
-                        "key": "ANTHROPIC_API_KEY" in os.environ}) + "\n")
+                        "key": "ANTHROPIC_API_KEY" in os.environ,
+                        "env": {k: v for k, v in os.environ.items() if k.startswith(("ENABLE_CLAUDEAI", "CLAUDE_C"))}}) + "\n")
 done = blocks[-1].startswith("[Tool results]")
 calls = ([{"name": "end_turn", "args": {"summary": "Fake brain done."}}] if done else
          [{"name": "update_notebook", "args": {"content": "Notes from the fake brain."}},
@@ -51,6 +53,9 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
 
 def _cfg(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for name in [k for k in os.environ if k.startswith(("ENABLE_CLAUDEAI", "CLAUDE_C"))]:
+        monkeypatch.delenv(name)                 # whatever the session running the tests has set
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "my-claude"))     # invented: where the sign-in is kept
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "calls.jsonl"))
     cfg = make_cfg(tmp_path, mock=False)
     fake = fake_program(tmp_path / "claude", FAKE_BRAIN)
@@ -78,6 +83,10 @@ def test_paid_tiers_run_on_claude_login_without_key(tmp_path, monkeypatch, claud
         calls = _calls(tmp_path)
         argv = calls[0]["argv"]
         assert "-p" in argv and argv[argv.index("--tools") + 1] == "" and "--safe-mode" in argv
+        # none of the owner's own Claude Code setup: no CLAUDE.md, memory, skills, plugins, MCP servers or hooks
+        assert {"--safe-mode", "--strict-mcp-config", "--disable-slash-commands"} <= set(argv) and "--bare" not in argv
+        assert calls[0]["env"] == {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                                   "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CONFIG_DIR": str(tmp_path / "my-claude")}
         assert "--no-session-persistence" in argv and argv[argv.index("--input-format") + 1] == "stream-json"
         assert argv[argv.index("--model") + 1] == "claude-opus-5-5" and argv[argv.index("--fallback-model") + 1] == "sonnet"
         schema = json.loads(argv[argv.index("--json-schema") + 1])
@@ -100,6 +109,22 @@ def test_paid_tiers_run_on_claude_login_without_key(tmp_path, monkeypatch, claud
         assert any("Daily Claude budget" in f.text for f in org.feed)
         await org.stop()
     run(go())
+
+
+def test_lean_switches_off_the_owners_setup_and_leaves_the_sign_in_alone(tmp_path, monkeypatch):
+    for name in claude_login.LEAN_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "my-claude"))     # invented: where the sign-in is kept
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "z" * 30)            # fake
+    env = claude_login.subscription_env({})
+    assert "ANTHROPIC_API_KEY" not in env and not set(claude_login.LEAN_ENV) & set(env), "the sign-in check is as it was"
+    cmd, lean_env = claude_login.lean(["claude", "-p", "--safe-mode", "--model", "sonnet"], env)
+    assert cmd == ["claude", "-p", "--safe-mode", "--model", "sonnet", "--strict-mcp-config", "--disable-slash-commands"]
+    assert {k: lean_env[k] for k in env} == env, "nothing is taken out of the environment or changed"
+    assert {k: v for k, v in lean_env.items() if k not in env} == {
+        "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
+    # never the switches that would lose the sign-in: --bare doesn't read it, another config folder doesn't have it
+    assert "--bare" not in cmd and not {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SIMPLE"} & set(claude_login.LEAN_ENV)
 
 
 def test_forced_local_mode_lifts_once_claude_login_works(tmp_path, monkeypatch, claude_login_on):

@@ -1,5 +1,6 @@
 """File management in the workspace: upload, download, zip, folders, rename, move, edit, delete and restore."""
 import io
+import os
 import zipfile
 
 from fastapi.testclient import TestClient
@@ -58,6 +59,12 @@ def test_edit_and_create_text_files(tmp_path, monkeypatch):
         assert c.post("/api/files/write", json={"path": "plan.md", "text": "final — v2"}).json()["ok"]
         assert (root / "plan.md").read_text(encoding="utf-8") == "final — v2"
         assert c.post("/api/files/write", json={"path": "missing.md", "text": "x"}).status_code == 404
+        seen = next(i["mtime"] for i in c.get("/api/files").json() if i["path"] == "plan.md")
+        r = c.post("/api/files/write", json={"path": "plan.md", "text": "mine", "expected_mtime": seen}).json()
+        os.utime(root / "plan.md", (r["mtime"] + 5, r["mtime"] + 5))          # someone on the team saved it meanwhile
+        late = c.post("/api/files/write", json={"path": "plan.md", "text": "mine, later", "expected_mtime": r["mtime"]})
+        assert late.status_code == 409 and "changed while you were editing" in late.json()["detail"]
+        assert (root / "plan.md").read_text(encoding="utf-8") == "mine"
 
 
 def test_delete_goes_to_recently_deleted_and_restores(tmp_path, monkeypatch):

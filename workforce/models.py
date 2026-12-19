@@ -199,12 +199,14 @@ class Question:
     future: Any = None
 
     def asked_back(self) -> list[str]:
-        """What the boss has asked about this open question since the last explanation."""
+        """What the boss has asked about this open question since the last explanation. A note of theirs (words from a
+        chat that belong on this card) is no question: nobody has to explain it."""
         out: list[str] = []
         for m in reversed(self.thread if self.status == "open" else []):
             if m["by"] != "human":
                 break
-            out.insert(0, m["text"])
+            if not m.get("note"):
+                out.insert(0, m["text"])
         return out
 
     def to_dict(self) -> dict:

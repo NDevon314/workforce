@@ -81,6 +81,16 @@
     .setup, .sec { grid-template-columns: minmax(0, 1fr); } .sec code, .sec .badge { overflow-wrap: anywhere; min-width: 0; } .sec pre { overflow-x: auto; }
     @media (max-width: 760px) { .agents, .form { grid-template-columns: 1fr; } .host, .mrow { grid-template-columns: 14px 1fr; } .mrow, .mrow.inst { grid-template-columns: minmax(0, 1fr); }
       .macts { justify-content: space-between; } .macts label { min-height: 40px; } }
+    .setupOverview { border-left: 3px solid var(--blue); }
+    #access summary { cursor: pointer; color: #a5c7ff; }
+    .setupOverview nav { display: flex; gap: 8px; flex-wrap: wrap; }
+    .setupOverview a { text-decoration: none; }
+    .setupOverview p { color: #b6c4d8; }
+    .setup > .sec { scroll-margin-top: 14px; min-width: 0; }
+    @media (max-width: 760px) {
+      .setupOverview a { min-height: 44px; display: inline-flex; align-items: center; }
+      .setup .sec h2 { flex-wrap: wrap; }
+    }
   </style>
 </head>
 <body>
@@ -92,30 +102,47 @@
     <a class="btn" href="/">← Back to dashboard</a>
   </div>
 
-  <section class="sec">
+  <section class="sec setupOverview" aria-label="Setup overview">
+    <div role="status">
+      <h2 id="setupState">Checking your setup...</h2>
+      <p id="setupNext"></p>
+    </div>
+    <button class="btn" hidden id="checkSetup">Check again</button>
+    <nav aria-label="Setup sections">
+      <a class="btn" href="#agentSetup">Agents and models</a>
+      <a class="btn" href="#remoteSec">Phone access</a>
+      <a class="btn" href="#apprSec">Approvals</a>
+      <a class="btn" href="#machines">GPU machines</a>
+      <a class="btn" href="#advanced">Configuration</a>
+    </nav>
+  </section>
+
+  <section class="sec" id="access">
     <h2>1 · Claude API key <span id="keyBadge" class="badge">checking…</span></h2>
-    <p>Optional. Executives, managers and senior/junior workers reach Claude in one of two ways:</p>
+    <p>If you use Claude Code or local models, you can skip this section.</p>
+    <details><summary>How Claude access and billing work</summary>
     <ul>
       <li><b>No key, Claude Code signed in:</b> they run on your Claude Pro/Max subscription through Claude Code
         (<code>claude -p</code>), like the Claude Code engineers (the <code>coder</code> tier). Install and sign in to Claude Code
         under “Agents and models” below. Usage counts against your plan's limits, not a per-token bill.</li>
       <li><b>With a key:</b> they use the Claude API, billed per token from <code>console.anthropic.com</code>, separately from a subscription.</li>
     </ul>
-    <p>With neither, Workforce runs everything on local models.</p>
+    </details>
     <div class="row">
-      <input id="keyInput" type="password" placeholder="sk-ant-…" autocomplete="off">
+      <input id="keyInput" aria-label="Claude API key" type="password" placeholder="sk-ant-…" autocomplete="off">
       <button class="btn primary" id="keySave">Save key</button>
     </div>
     <div class="msg" id="keyMsg"></div>
     <p style="font-size:12px">Stored in <code id="secretsPath">~/.workforce/secrets.env</code> (readable only by you), never in the project folder.</p>
   </section>
 
-  <section class="sec">
+  <section class="sec" id="machines">
     <h2>2 · GPU machines</h2>
     <p>Ollama (local language models) and ComfyUI (images) can run on this computer and on other machines on your network.
       Requests go to whichever machine has the model and a free slot; offline machines are skipped.</p>
     <div class="section-h">Found on this computer <button class="btn small" id="scanAgain" style="margin-left:8px">Scan again</button></div>
-    <div id="found" class="found"><div class="hint">Looking…</div></div>
+    <div id="scanStatus" class="hint" role="status">Scanning this computer...</div>
+    <div id="found" class="found"></div>
     <div class="msg" id="foundMsg"></div>
     <div class="section-h">Ollama</div>
     <div class="hosts" id="ollamaHosts"></div>
@@ -144,7 +171,7 @@ comfyui:
     </details>
   </section>
 
-  <section class="sec">
+  <section class="sec" id="agentSetup">
     <h2>3 · Agents and models</h2>
     <p>Install agent programs and download AI models from here. Installers come from each project's official site and open in
       their own window, so you can follow along and answer anything they ask. A new agent can be hired as soon as it's installed.</p>
@@ -242,7 +269,7 @@ comfyui:
     <p style="font-size:12px">Claude Code workers can't stop mid-task to ask, so with <b>Run shell commands</b> ticked they get no shell at all.</p>
   </section>
 
-  <section class="sec">
+  <section class="sec" id="advanced">
     <h2>6 · Advanced: configuration <span class="badge" id="cfgPath"></span></h2>
     <p>Tiers (which brain each job grade uses), hiring rules, limits, GPU machines and agents. Changes apply after a restart.</p>
     <textarea id="cfgText" spellcheck="false"></textarea>

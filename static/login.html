@@ -12,11 +12,13 @@
   <style>
     body { overflow: auto; display: grid; place-items: center; min-height: 100vh; padding: 20px; }
     .box { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px 22px;
-           display: grid; gap: 14px; }
+           display: grid; gap: 14px; max-height: none; overflow: visible; white-space: normal; }
     .box h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px; }
     .box img { width: 34px; height: 34px; }
     .box p { margin: 0; color: var(--muted); line-height: 1.5; }
-    .box input { font-size: 16px; padding: 12px; }
+    .box .reveal { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+    .reveal input { width: 18px; height: 18px; }
+    .box #pw { font-size: 16px; padding: 12px; }
     .box .btn { font-size: 16px; padding: 12px; min-height: 46px; }
     .err { color: var(--red); min-height: 18px; }
   </style>
@@ -25,11 +27,16 @@
   <form class="box" id="form" autocomplete="on">
     <h1><img src="/static/icon-192.png" alt="">Workforce</h1>
     <p id="lead">Sign in to manage your company from this device.</p>
-    <input id="pw" type="password" name="password" autocomplete="current-password" placeholder="Password" required>
+    <label for="pw">Workforce password</label>
+    <input id="pw" type="password" name="password" autocomplete="current-password" required>
+    <label class="reveal"><input type="checkbox" id="showPw"> Show password</label>
     <button class="btn primary" id="go" type="submit">Sign in</button>
     <div class="err" id="err" role="alert"></div>
   </form>
 <script>
+const password = document.getElementById("pw");
+const reveal = document.getElementById("showPw");
+reveal.onchange = () => { password.type = reveal.checked ? "text" : "password"; };
 const next = (() => {
   const n = new URLSearchParams(location.search).get("next") || "/";
   return n.startsWith("/") && !n.startsWith("//") && !n.includes("\\") ? n : "/";
@@ -41,14 +48,14 @@ const next = (() => {
     if (!s.has_password) {
       document.getElementById("lead").textContent =
         "No password has been set yet. On the PC running Workforce, open Setup → Phone and remote access and choose a password, then come back here.";
-      document.getElementById("pw").disabled = true; document.getElementById("go").disabled = true;
+      password.disabled = reveal.disabled = true; document.getElementById("go").disabled = true;
     }
   } catch {}
 })();
 document.getElementById("form").onsubmit = async (e) => {
   e.preventDefault();
   const err = document.getElementById("err"), go = document.getElementById("go");
-  err.textContent = ""; go.disabled = true;
+  err.textContent = ""; go.disabled = true; go.textContent = "Signing in...";
   try {
     const r = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password: document.getElementById("pw").value }) });
@@ -56,7 +63,7 @@ document.getElementById("form").onsubmit = async (e) => {
     if (r.ok) { location.replace(next); return; }
     err.textContent = d.detail || "Couldn't sign in.";
   } catch { err.textContent = "Can't reach Workforce. Is the PC on and Workforce running?"; }
-  go.disabled = false;
+  go.disabled = false; go.textContent = "Sign in";
 };
 </script>
 </body>

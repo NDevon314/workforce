@@ -2,11 +2,13 @@
 to keep checking the tasks. (The "briefing" in prompts.py is something else: what a leader reads at the start of a turn.)
 
 - Every `briefings.every` (off | 1h | 2h (default) | 4h | daily) while there is work; the boss can change it per business.
-  The first comes one interval after work starts. Nothing is sent while the business is paused, when nothing has
-  changed since the last one. Ones missed while Workforce was closed become a single one, half an hour after it opens.
+  The very first comes 20 minutes after work starts (the busiest stretch of a new business), the rest one interval
+  apart. Nothing is sent while the business is paused, when nothing has changed since the last one. Ones missed while
+  Workforce was closed become a single one, half an hour after it opens.
 - The facts come from Workforce's own records. One short model call (`briefings.tier`, the cheapest Claude tier) puts
   them in plain words; when it can't, or its reply doesn't hold up (a missing line, a number that isn't in the facts), the
-  plain version built here goes out instead. The last line, what waits for the boss, is always built here.
+  plain version built here goes out instead. The last lines are always built here: what waits for the boss, and where
+  to look (the files recorded as outputs since the last briefing, so the briefing ends at the product itself).
 - It's a feed item of its own kind and a phone notification. It's never a question or a task, and wakes nobody.
 
 The state is org.boss_briefs, saved with the business: every ("" = the config's), next_ts (0 = no work, no clock running),
@@ -27,12 +29,14 @@ EVERY = {"off": 0, "1h": 3600, "2h": 7200, "4h": 14400, "daily": 86400}
 CHECK_S = 60
 GRACE_S = 10 * 60          # due longer ago than this: Workforce was closed, or the business paused...
 MISSED_S = 30 * 60         # ...so one comes this long after it's back, however many were missed
+FIRST_S = 20 * 60          # a business that was never briefed gets its first one this soon after work starts
 MODEL_TIMEOUT_S = 60       # for the whole call, a wait for the GPU included
 MAX_LINE = 130             # characters in one line; four lines take about 15 seconds to read
 SHOWN = 3                  # tasks named in one line of the plain version
 FACTS = 8                  # tasks per heading given to the model
 LABELS = ("Done", "Now", "Next")
 WAITS = "Waiting on you"
+LOOK = "Look at"
 _ID = re.compile(r"\s*[(\[]?\b(?:tk|dr|ag|q|gl|fd|rt)_[0-9a-f]{6}\b[)\]]?")
 _LINE = re.compile(r"^\W*(done|now|next)\W*?:\W*(.+)$", re.I)
 
@@ -126,9 +130,24 @@ def facts(org, now: float, since: float) -> dict:
     sig = "|".join(sorted(x.id for x in [*doing, *coming, *waiting]))
     return {"ended_ids": [t.id for t in ended], "done": _top([t for t in fresh if t.status == "done"]),
             "failed": _top([t for t in fresh if t.status == "failed"]), "goals": moved,
-            "reported": max([_report_ts(org, t) for t in ended] or [0]),
+            "reported": max([_report_ts(org, t) for t in ended] or [0]), "outputs": _outputs(org, since),
             "doing": _top(doing), "next": _top(coming), "stopped": [t for t in tasks if t.status == "blocked"],
             "waiting": waiting, "sig": sig, "new": bool(fresh or moved or sig != st.get("sig", "")), "now": now}
+
+
+def _outputs(org, since: float) -> list[str]:
+    """Files the team recorded as outputs since the last briefing and that are still there, newest first."""
+    from pathlib import Path
+    seen = [a["path"] for a in sorted(org.artifacts, key=lambda a: a["ts"], reverse=True)
+            if a["ts"] > since and a.get("status") not in ("rejected", "aside")]
+    return [p for p in dict.fromkeys(seen) if (Path(org.root) / p).is_file()]
+
+
+def _reported(org, ts: float) -> str:
+    """The first line of the report the boss got at `ts`: said again in a briefing, never pointed at."""
+    item = next((x for x in reversed(org.feed) if x.kind == "report" and x.ts == ts), None)
+    head = next((ln for ln in (item.text if item else "").splitlines() if ln.strip(" #*-")), "")
+    return _clean(head.lstrip(" #-"))
 
 
 def _goal(g: dict) -> str:
@@ -158,7 +177,7 @@ def plain(org, f: dict) -> dict:
     elif good:
         done = _names(good)
     elif f["reported"]:
-        done = f"what was in the report at {time.strftime('%H:%M', time.localtime(f['reported']))}"
+        done = _reported(org, f["reported"]) or "the work in the last report"
     else:
         done = f"nothing finished {'since the last briefing' if org.boss_briefs.get('last_ts') else 'yet'}"
     if org.halted:
@@ -169,9 +188,18 @@ def plain(org, f: dict) -> dict:
         now = _names([t.title for t in f["stopped"]], "on hold: ")
     elif any(a.alive and a.kind == "leader" and a.status in ("thinking", "acting") for a in org.agents.values()):
         now = "the leaders are working out the next steps"
+    elif any(d.status == "open" and d.from_id == "human" for d in org.directives.values()):
+        now = "nothing is being worked on, though a request of yours is still open"       # a stall the boss should see
     else:
         now = "nothing is being worked on"
     return {"Done": done, "Now": now, "Next": _names([t.title for t in f["next"]]) if f["next"] else "nothing lined up yet"}
+
+
+def _look(f: dict) -> str:
+    """Where to look, as paths the feed turns into links: at most SHOWN of them, then how many more."""
+    paths = f.get("outputs") or []
+    more = len(paths) - SHOWN
+    return ", ".join(paths[:SHOWN]) + (f" and {more} more" if more > 0 else "")
 
 
 def _waiting(f: dict) -> str:
@@ -254,7 +282,12 @@ async def brief(org, now: float | None = None, force: bool = False):
         lines = (await _worded(org, f, base) if anything and f["new"] else None) or base
         if wait := _waiting(f):
             lines = {**lines, WAITS: wait}
+        if (not anything and not f["reported"] and not f["waiting"] and not has_work(org)
+                and base["Now"] == "nothing is being worked on"):
+            lines = {"Done": "everything you asked for is finished, and nothing is running"}    # one line, not three empty ones
         text = "\n".join(f"**{k}:** {v[:1].upper() + v[1:]}{'' if v[-1:] in '.!?…' else '.'}" for k, v in lines.items())
+        if look := _look(f):
+            text += f"\n**{LOOK}:** {look}"          # paths as they are: no capital letter, no full stop glued on
         comms = org.comms_agent()
         item = org._feed("briefing", redact(text), from_id=comms.id if comms else "system")
         st.update(last_ts=now, sig=f["sig"], told=[*(st.get("told") or []), *f["ended_ids"]][-300:],
@@ -282,7 +315,7 @@ async def tick(org, now: float | None = None):
         return None
     if not due:
         if has_work(org):
-            schedule(org, now)
+            schedule(org, now, EVERY["daily"] if org.boss_briefs.get("last_ts") else FIRST_S)
         return None
     if now < due or getattr(org, "_briefing_now", False):
         return None

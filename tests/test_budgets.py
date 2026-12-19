@@ -110,6 +110,22 @@ def test_answer_a_raises_by_half_and_resumes(tmp_path):
     run(go())
 
 
+def test_an_unclear_answer_asks_again_instead_of_leaving_them_paused(tmp_path):
+    async def go():
+        org, ceo, w = await _team(tmp_path)
+        org.set_budget(ceo.id, 1000, period="week")
+        org.add_usage(w, 600, 400, paid=True)
+        first = _budget_question(org)
+        org.answer(first.id, by="human", answer="Yes, raise it and carry on")
+        q = next(x for x in org.questions.values() if x.status == "open")
+        assert q.id != first.id and "Yes, raise it and carry on" in q.text and "A) Raise the budget by 50%" in q.text
+        assert org.runtimes[w.id].paused and ceo.token_budget == 1000, "nothing is guessed"
+        org.answer(q.id, by="human", answer="A")
+        assert ceo.token_budget == 1500 and not org.runtimes[w.id].paused
+        await org.stop()
+    run(go())
+
+
 def test_period_reset_resumes_only_what_the_budget_paused(tmp_path):
     async def go():
         org, ceo, w = await _team(tmp_path)
@@ -268,3 +284,12 @@ def test_firing_a_budget_owner_without_a_replacement_releases_their_team(tmp_pat
         assert any("budget ended with them" in f.text for f in org.feed)
         await org.stop()
     run(go())
+
+
+def test_only_a_plain_choice_changes_a_budget():
+    for said, key in {"A": "A", "b.": "B", "C: Keep paused": "C", "50%": "A", "Raise it by 100%": "B", "double it": "B",
+                      "Yes, raise it by 50 percent": "A", "keep them paused": "C", "B: Raise it by 100% and resume": "B"}.items():
+        assert budgets.parse_choice(said) == key, said
+    for said in ("Don't raise it by 100%", "No, 50% is too much", "A bit more thought first, nothing yet", "raise to 2,500,000",
+                 "Yes, raise it and carry on", "A or B?", ""):
+        assert budgets.parse_choice(said) is None, said

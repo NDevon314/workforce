@@ -1,6 +1,7 @@
 """Self-improvement tools: lessons, coaching, re-tiering, and the Chief of Staff's forwarding."""
 from __future__ import annotations
 
+from ..models import PAUSED
 from .base import A, S, ToolError, make_registry
 
 LESSON_TOOLS, ltool = make_registry()
@@ -78,6 +79,26 @@ async def set_tier(rt, args):
 async def forward_directive(rt, args):
     d = rt.org.forward_directive(rt.agent.id, args["brief"], origin_id=args.get("origin_directive_id"), to_id=args.get("to_id"))
     return f"Forwarded as {d.id} to {rt.org.name_of(d.to_id)}."
+
+
+@mtool("give_to_maker",
+       "Give a SMALL change straight to the worker who made the thing, without going through the CEO: a wording fix, a colour, "
+       "one file redone. Only when the boss's request is short, clear, and about one worker's own work. They report back to "
+       "you; their leader is told. Anything bigger, unclear, or touching several people's work: forward_directive.",
+       {"what": S("What to change, exactly: the file or thing, and how it should be afterwards."),
+        "path": S("The file it's about, if there is one: it goes to whoever made it."),
+        "agent_id": S("Or the worker, when it isn't about one file."),
+        "origin_directive_id": S("The boss's directive id (auto-filled if only one is open).")}, ["what"])
+@_org_err
+async def give_to_maker(rt, args):
+    if not args.get("path") and not args.get("agent_id"):
+        raise ToolError("Give the path of the file, or the agent_id of who made it.")
+    t = rt.org.to_maker(rt.agent.id, args["what"], args.get("agent_id") or "", args.get("path") or "",
+                        args.get("origin_directive_id"))
+    paused = (" They are paused, so it waits until they are resumed: tell the boss."
+              if rt.org.agents[t.assignee_id].status == PAUSED else "")
+    return (f"{rt.org.name_of(t.assignee_id)} has it as {t.id}. Their result comes to you: tell the boss then, and close "
+            f"the directive.{paused}")
 
 
 @mtool("company_overview", "The whole organization: every department, who's in it, status and open work.")

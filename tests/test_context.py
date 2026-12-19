@@ -11,6 +11,7 @@ from workforce import prompts
 from workforce.providers.base import Reply
 from workforce.tools import leadership
 from workforce.tools.base import ToolError
+from workforce.compute import Host
 from workforce.config import context_window
 from workforce.org import Org, OrgError
 from workforce.server import create_app
@@ -30,13 +31,14 @@ async def _org(tmp_path, **limits):
 
 
 def _alerts(org):
-    """Context-watch alerts sent so far (the Chief of Staff's mock brain empties its inbox as it works)."""
+    """Context-watch alerts sent so far (the Chief of Staff's mock brain empties its inbox as it works). Each has
+    "woke": whether it woke whoever got it."""
     if not hasattr(org, "_sent"):
         org._sent = []
         real = org.notify
 
         def spy(target, ev, wake=True):
-            org._sent.append((target, ev))
+            org._sent.append((target, {**ev, "woke": wake}))
             return real(target, ev, wake)
         org.notify = spy
     return [ev for target, ev in org._sent if "CONTEXT WATCH" in ev.get("text", "")]
@@ -64,8 +66,10 @@ def test_context_is_tracked_and_the_chief_of_staff_is_warned_once(tmp_path):
         org.note_model_call(w, 12000, "local")
         org.note_model_call(w, 12500, "local")
         assert len(_alerts(org)) == 1 and "(73% of 16,384)" in _alerts(org)[0]["text"]
+        assert _alerts(org)[0]["woke"] is True, "nothing compacts it by itself here, so it's theirs to act on"
         watch = prompts.context_watch(org)
         assert w.name in watch and "context 76%" in watch and t.id in watch
+        assert "Automatic compaction is off" in watch and "by itself" not in watch
         assert w.name in prompts.comms_briefing(org, cos, [])
         org.note_model_call(w, 4000, "local")     # back under: the next crossing alerts again
         org.note_model_call(w, 13000, "local")
@@ -179,16 +183,59 @@ def test_restart_endpoint(tmp_path, monkeypatch):
         assert c.post("/api/agents/nobody/restart", json={}).status_code >= 400
 
 
-def test_token_caps_come_before_percentages(tmp_path):
+def test_a_big_window_is_used_and_a_size_cap_is_only_a_setting(tmp_path):
     async def go():
         org, ceo, w, t = await _org(tmp_path)
-        org.set_tier("human", w.id, "senior", "test")          # a 200K window: 45K is only 22%
+        org.set_tier("human", w.id, "senior", "test")          # a 200K window
         _alerts(org)
-        org.note_model_call(w, 45_000, "senior")
-        assert len(_alerts(org)) == 1 and "45,000 tokens (22% of 200,000)" in _alerts(org)[0]["text"]
-        org.note_model_call(w, 65_000, "senior")              # past ctx_compact_tokens (60K) at 32%
+        for size in (45_000, 65_000, 120_000):                 # the old fixed caps (40K, 60K) wiped work this small
+            org.note_model_call(w, size, "senior")
+        await asyncio.sleep(0.05)
+        assert not _alerts(org) and t.restarts == 0, "a third of the window is no reason to do anything"
+        org.note_model_call(w, 150_000, "senior")              # 75%: listed for the Chief of Staff, who isn't woken
+        ev, = _alerts(org)
+        assert "nothing to do now" in ev["text"] and ev["woke"] is False and t.restarts == 0
+        assert "by itself at 85%" in prompts.context_watch(org)
+        org.note_model_call(w, 172_000, "senior")              # 86%: compacted, with the summary and handoff notes
         assert await wait_for(lambda: t.restarts == 1, timeout=2)
-        assert "65,000 tokens" in t.handoff_notes
+        assert "172,000 tokens" in t.handoff_notes
+
+        org.cfg["limits"]["ctx_compact_tokens"] = 60_000       # someone who wants a size cap can still set one
+        org.start_task(t, w)
+        org.note_model_call(w, 65_000, "senior")
+        assert await wait_for(lambda: t.restarts == 2, timeout=2)
+        await org.stop()
+    run(go())
+
+
+def test_whole_agent_runs_and_leaders_are_never_restarted_for_their_size(tmp_path):
+    async def go():
+        org, ceo, w, t = await _org(tmp_path)
+        org.cfg["tiers"]["coder"]["provider"] = "claude_code"
+        coder = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+        org.pause(coder.id)
+        job = org.assign(by=ceo.id, assignee_id=coder.id, title="Build the importer", instructions="x")
+        org.start_task(job, coder)
+        _alerts(org)
+        for size in (66_000, 150_000, 195_000):                # Claude Code keeps its own context in check
+            org.note_model_call(coder, size, "coder")
+        org.note_model_call(ceo, 190_000, "executive")         # a leader starts each turn from a fresh briefing
+        await asyncio.sleep(0.05)
+        assert job.restarts == 0 and coder.restarts == 0 and job.status == "in_progress" and not _alerts(org)
+        assert coder.name not in prompts.context_watch(org) and ceo.name not in prompts.context_watch(org)
+
+        org.note_model_call(w, 190_000, "coder")               # a local worker whose task runs on Claude Code for now
+        await asyncio.sleep(0.05)
+        assert w.ctx_pct == 95 and not org.whole_agent(w), "on its own tier this size is compacted"
+        assert t.restarts == 0 and not _alerts(org), "the tier the step ran on decides"
+
+        for i in range(5):                                     # a runaway is still reported, without "restart them"
+            done = org.assign(by=ceo.id, assignee_id=w.id, title=f"small {i}", instructions="x")
+            done.status, done.tokens = "done", 10_000
+        job.tokens = 900_000
+        org.note_model_call(coder, 66_000, "coder")
+        text = _alerts(org)[-1]["text"]
+        assert "runaway" in text and "Don't restart them" in text and "Options: ask" in text
         await org.stop()
     run(go())
 
@@ -202,7 +249,7 @@ class FakeBrain:
         return Reply(text="Wrote drafts/ch1.md and drafts/ch2.md. Left: ch3 and the index.", tokens_in=500, tokens_out=40)
 
 
-def test_compaction_in_place_uses_a_free_local_summary_for_paid_tiers(tmp_path):
+def test_the_summary_is_written_by_the_workers_own_brain(tmp_path):
     async def go():
         org = Org(make_cfg(tmp_path, think_min_s=0.2, think_max_s=0.3))
         org.cfg["limits"]["ctx_compact_tokens"] = 1          # compact after the first step
@@ -213,13 +260,69 @@ def test_compaction_in_place_uses_a_free_local_summary_for_paid_tiers(tmp_path):
         rt = org.runtimes[w.id]
         brain, real = FakeBrain(), rt.provider_for
         used = []
-        rt.provider_for = lambda tier: (used.append(tier), brain)[1] if tier == "local" else real(tier)
+
+        def provider(tier):       # the summary is the one call with no tools
+            class Spy:
+                async def chat(self, system, messages, tools):
+                    if tools:
+                        return await real(tier).chat(system, messages, tools)
+                    used.append(tier)
+                    return await brain.chat(system, messages, tools)
+            return Spy()
+        rt.provider_for = provider
         t = org.assign(by="human", assignee_id=w.id, title="Write the book", instructions="Three chapters")
         assert await wait_for(lambda: t.status == "done", timeout=20), t.status
-        assert t.restarts == 1 and used == ["local"], "a paid worker's summary is written by the free local model"
+        assert t.restarts == 1 and used == ["junior"], "not the small local model: its mistakes became the worker's"
+        system = brain.calls[0][0]
+        assert "sources and exact figures" in system and "Say nothing was written yet" in system
         assert "Summary of your work so far" in t.handoff_notes and "drafts/ch2.md" in t.handoff_notes
         assert any("COMPACTED" in e.text for e in w.log)
         assert any("compacted" in f.text and w.name in f.text for f in org.feed)
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("local_works,host", [(True, "up"), (False, "up"), (True, "none"), (True, "reserved")])
+def test_when_the_workers_own_brain_fails_the_local_one_writes_the_summary(tmp_path, local_works, host):
+    async def go():
+        org = Org(make_cfg(tmp_path, think_min_s=0.2, think_max_s=0.3))
+        org.cfg["limits"]["ctx_compact_tokens"] = 1
+        org.cfg["limits"]["max_ctx_restarts"] = 1
+        await org.start(load=False)
+        if host != "none":
+            org.compute.hosts.append(Host(name="ollama", url="http://127.0.0.1:11434", kind="ollama", up=True))
+        if host == "reserved":
+            org.compute.reserve(30, "a game")
+        ceo = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        rt = org.runtimes[w.id]
+        brain, real = FakeBrain(), rt.provider_for
+        used = []
+
+        def provider(tier):
+            class Spy:
+                async def chat(self, system, messages, tools):
+                    if tools:
+                        return await real(tier).chat(system, messages, tools)
+                    used.append(tier)
+                    if tier != "local" or not local_works:
+                        raise RuntimeError("You've hit your usage limit")
+                    return await brain.chat(system, messages, tools)
+            return Spy()
+        rt.provider_for = provider
+        billed, add = [], rt.add_usage
+        rt.add_usage = lambda tin, tout, *a, **k: (billed.append((tin, k.get("tier"))), add(tin, tout, *a, **k))[1]
+        t = org.assign(by="human", assignee_id=w.id, title="Write the book", instructions="Three chapters")
+        assert await wait_for(lambda: t.status == "done", timeout=20), t.status
+        stood_in = ["junior", "local"] if host == "up" else ["junior"]
+        assert t.restarts == 1 and used == stood_in, "its own brain first, then the free local one, if it can answer now"
+        lost = any("Couldn't write a context summary (RuntimeError)" in e.text for e in w.log)
+        if local_works and host == "up":
+            assert "under 300 words" in brain.calls[0][0], "a small model gets the small sizes"
+            assert "Summary of your work so far" in t.handoff_notes and "drafts/ch2.md" in t.handoff_notes and not lost
+            assert (500, "local") in billed, "counted against the brain that answered"
+        else:
+            assert lost and "Summary of your work so far" not in t.handoff_notes and "Write the book" in t.handoff_notes
         await org.stop()
     run(go())
 

@@ -8,7 +8,8 @@ from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, 
 
 LEADER_TOOLS, tool = make_registry()
 QUESTION_MAX_WORDS = 220   # a question to the boss longer than this is sent back to be shortened (the rules say ~120)
-IMAGES = A("Workspace paths of images the reader must see (art to approve, before/after fixes). Shown as thumbnails.")
+IMAGES = A("Workspace paths of images the reader must see (art to approve, before/after fixes). Shown as thumbnails. "
+           "When they're options to choose from, name each one's file in its option: B) fox-2.png: bolder lines.")
 PAIRS = {"type": "array", "items": {"type": "array", "items": {"type": "string"}},
          "description": "Before/after pairs shown side by side: [[before_path, after_path], ...]."}
 APPROVAL = B("True when you ask the boss to approve art, image fixes or visual changes (images are then required).")
@@ -255,7 +256,8 @@ async def promote(rt, args):
     return f"{a.name} is now {a.title} (leader, tier {a.tier})."
 
 
-@tool("send_message", "Send a message to someone in your organization (guidance, feedback, unblocking help). "
+@tool("send_message", "Send a message to someone in your organization (guidance, feedback, unblocking help; the "
+      "Chief of Staff may write to any leader). "
       "Workers see it at their next step; leaders at their next turn.",
       {"agent_id": S("Recipient."), "text": S("Message.")}, ["agent_id", "text"])
 @_org_err

@@ -216,8 +216,9 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
     if d.action == "escalate":
         ask = (f" Their question: {d.question}" if d.question else "")
         fix = "the missing file or permission" if d.kind == "missing_input" else "clearer instructions"
-        note = (f"Automatic recovery: not retried, because {d.why}.{ask} Send it back with {fix} "
-                f"(reassign_task {t.id} to them, or assign_task with a better brief).")
+        how = ("give_to_maker again, or forward_directive to the CEO" if org._is_comms(t.assigned_by) else    # its own tools
+               f"reassign_task {t.id} to them, or assign_task with a better brief")
+        note = f"Automatic recovery: not retried, because {d.why}.{ask} Send it back with {fix} ({how})."
         _record(org, t, a, d, "escalate", note=d.question)
         t.handoff_notes = (f"Escalated to the leader: {d.why}." + (f" Their question:\n{quoted(d.question)}" if d.question else "")
                            + ("\n\n" + t.handoff_notes if t.handoff_notes else ""))

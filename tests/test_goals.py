@@ -165,6 +165,7 @@ def test_propose_goal_asks_the_boss_a_or_b(tmp_path):
         assert any("only by March" in e["text"] for e in ceo.inbox), "other answers go back to the proposer"
         assert not org.goal_proposals
         assert goals.verdict("Don’t") == "skip" and goals.verdict("yes!") == "add" and goals.verdict("a") == "add"
+        assert goals.verdict("A - not yet") == "other" and goals.verdict("B) Don't add it") == "skip"
         await org.stop()
     run(go())
 

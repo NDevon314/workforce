@@ -111,6 +111,8 @@ claude_code:
   max_turns: 80
   extra_args: []
   use_subscription: true               # hide ANTHROPIC_API_KEY from Claude Code so it bills your Pro/Max login, not the API
+  lean: true                           # workers get Workforce's instructions only, not your own CLAUDE.md, memory, skills,
+                                       # plugins, MCP servers and hooks. false = Claude Code as you set it up
 
 # ---------------------------------------------------------------- GPT on your ChatGPT plan (tier providers: codex, codex_agent)
 # Runs OpenAI's Codex program on your own ChatGPT sign-in, never an API key. Install it and sign in on the Setup page.
@@ -233,11 +235,11 @@ limits:
   roadmap_approval: true          # the team sends you its roadmap, and every real change to it, for your Go; new
                                   # building work waits for it. Roadmaps a business already has count as approved.
   kickoff_questions: true         # a new business asks you a few quick questions before it starts on your first request
-  # Context watch: whichever comes first, the share of the window or the size in tokens. 0 turns a check off.
-  ctx_warn_pct: 70                # the Chief of Staff is told at this share of an agent's context window...
-  ctx_warn_tokens: 40000          # ...or at this many tokens of context
-  ctx_restart_pct: 90             # Workforce compacts a worker's context itself at this share...
-  ctx_compact_tokens: 60000       # ...or at this many tokens (each step re-sends the whole context)
+  # Context watch, by share of the brain's own window. 0 turns a check off.
+  ctx_warn_pct: 70                # a worker this full is listed in the Chief of Staff's context watch
+  ctx_restart_pct: 85             # Workforce compacts a worker's context itself at this share
+  ctx_warn_tokens: 0              # optional size caps in tokens, whichever comes first (0 = off). A fixed cap wipes
+  ctx_compact_tokens: 0           # a worker on a big window long before it's full, and it redoes the work.
   max_ctx_restarts: 3             # compactions per task; after that the Chief of Staff is told
   notebook_max_chars: 6000        # leaders' notebooks; longer ones must be summarised
   briefing_max_items: 25          # leaders' briefings list at most this many tasks, questions and events in full

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from conftest import make_cfg, run
 
 from workforce import artifacts
-from workforce.org import Org
+from workforce.org import Org, OrgError
 from workforce.prompts import briefing
 from workforce.runtime import BaseRuntime
 from workforce.server import create_app
@@ -147,7 +147,7 @@ def test_filters_and_api(tmp_path, monkeypatch):
         body = c.get("/api/artifacts").json()
         first = body["artifacts"][-1]
         assert first["exists"] is True and first["agent_name"] == w.name and first["task_title"] == "Art"
-        assert body["counts"] == {"new": 4, "approved": 0, "rejected": 0}
+        assert body["counts"] == {"new": 4, "commented": 0, "approved": 0, "rejected": 0, "aside": 0}
         assert {x["id"] for x in body["agents"]} == {w.id, ceo.id}
 
         assert c.post("/api/artifacts/approve", json={"paths": ["art/a.png", "plan.pdf"]}).json()["approved"] == [
@@ -196,3 +196,79 @@ def test_cap_keeps_the_newest(tmp_path, monkeypatch):
     assert sum(a["path"] == "out/40.md" for a in org.artifacts) == 1
     assert len(artifacts.load([{"path": f"p{i}.txt"} for i in range(70)])) == 50
     assert artifacts.record(org, "../outside.txt", w.id) is None, "only files inside the workspace"
+
+
+def test_a_comment_goes_to_the_maker_and_stays_on_the_output(tmp_path):
+    org, ceo, w, t = _team(tmp_path)
+    run(write_file(_rt(org, w, t), {"path": "art/fox.md", "content": "a fox"}))
+    t.status = "done"
+    out = artifacts.comment(org, "art/fox.md", "Love it.\nMake the tail longer?")
+    a, task = out["artifact"], org.tasks[out["task_id"]]
+    assert out["assignee_id"] == w.id and task.parent_task_id == t.id and "Make the tail longer?" in task.instructions
+    assert a["status"] == "commented" and a["reason"] == "" and "Boss commented on art/fox.md" in briefing(org, ceo, [])
+    artifacts.comment(org, "art/fox.md", "And greener eyes")            # while they're on it: added to the same task
+    assert "greener eyes" in org.tasks[out["task_id"]].handoff_notes and len(org.tasks) == 2
+    run(write_file(_rt(org, w, task), {"path": "art/fox.md", "content": "a fox, longer tail"}))
+    a = org.artifacts[-1]
+    assert a["status"] == "new" and [c["text"][:8] for c in a["comments"]] == ["Love it.", "And gree"], "kept on the new version"
+    assert artifacts.load(json.loads(json.dumps(org.artifacts))) == org.artifacts
+    for bad, why in (("  ", "Write your comment"), ("x" * 2001, "2,000")):
+        with pytest.raises(OrgError, match=why):
+            artifacts.comment(org, "art/fox.md", bad)
+
+
+def _three(tmp_path):
+    org, ceo, w, t = _team(tmp_path)
+    for n in (1, 2, 12):
+        (org.root / "art").mkdir(exist_ok=True)
+        (org.root / "art" / f"fox-{n}.png").write_bytes(b"x")
+        artifacts.record(org, f"art/fox-{n}.png", w.id, t.id)
+    return org, ceo, [f"art/fox-{n}.png" for n in (1, 2, 12)]
+
+
+def _states(org):
+    return [a["status"] for a in org.artifacts]
+
+
+PICK = "Which fox?\nA) fox-1.png: soft (recommended)\nB) fox-2.png: bold\nC) fox-12.png: plain"
+
+
+def test_options_are_offered_to_set_aside_but_an_answer_never_does_it(tmp_path):
+    org, ceo, paths = _three(tmp_path)
+    q = org.ask(ceo.id, PICK, images=paths)
+    assert artifacts.alternatives(org)["art/fox-1.png"] == ["art/fox-2.png", "art/fox-12.png"]
+    org.answer(q.id, by="human", answer="B")
+    q = org.ask(ceo.id, "Ready?\nA) Publish fox-1.png as it is\nB) Redo fox-2.png first", images=paths[:2])
+    org.answer(q.id, by="human", answer="B")
+    assert _states(org) == ["new"] * 3, "an option can name a picture to say no to it"
+    artifacts.approve(org, ["art/fox-2.png"], aside=artifacts.alternatives(org)["art/fox-2.png"])
+    assert _states(org)[:2] == ["aside", "approved"] and len(org.tasks) == 1, "nobody is asked to redo anything"
+
+
+def test_several_pictures_under_one_yes_or_no_are_no_choice(tmp_path):
+    org, ceo, paths = _three(tmp_path)
+    q = org.ask(ceo.id, "Ship these?\nA) Yes (recommended)\nB) No", images=paths)
+    assert not artifacts.alternatives(org)
+    org.answer(q.id, by="human", answer="A")
+    assert _states(org) == ["new"] * 3
+    org.ask(ceo.id, "Which one?\nA) Soft\nB) Bold\nC) Plain", images=paths)      # as many as there are options: only offered
+    assert artifacts.alternatives(org)["art/fox-2.png"] == ["art/fox-1.png", "art/fox-12.png"]
+
+
+def test_set_aside_comment_and_approve_over_the_api(tmp_path, monkeypatch):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        org = c.app.state.org
+        for n in ("a", "b", "c"):
+            (org.root / f"{n}.md").write_text("x", encoding="utf-8")
+            artifacts.record(org, f"{n}.md")
+        assert c.post("/api/artifacts/approve", json={"paths": ["a.md"], "aside": ["a.md", "b.md"]}).json()["approved"] == ["a.md"]
+        got = c.get("/api/artifacts").json()
+        assert {x["path"]: x["status"] for x in got["artifacts"]} == {"a.md": "approved", "b.md": "aside", "c.md": "new"}
+        assert got["counts"] == {"new": 1, "commented": 0, "approved": 1, "rejected": 0, "aside": 1}
+        assert all(x["alternatives"] == [] and x["comments"] == [] for x in got["artifacts"])
+        c.post("/api/artifacts/aside", json={"paths": ["a.md", "b.md"], "undo": True})
+        assert _states(org) == ["approved", "new", "new"], "only what was set aside is put back"
+        r = c.post("/api/artifacts/comment", json={"path": "c.md", "text": "Shorter, please"})
+        assert r.status_code == 200 and r.json()["assignee_name"] and r.json()["artifact"]["comments"][0]["text"] == "Shorter, please"
+        assert c.post("/api/artifacts/comment", json={"path": "nope.md", "text": "x"}).status_code == 404
+        assert c.post("/api/artifacts/comment", json={"path": "c.md", "text": " "}).status_code == 400

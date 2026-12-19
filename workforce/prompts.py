@@ -226,7 +226,9 @@ def render_events(events: list[dict], keep: int = 25) -> str:
     if old:
         lines.insert(0, f"({len(old)} older events, shortened to one line each:)")
         lines.append("(Latest events in full:)")
-    lines += [f"{i}. [{e.get('kind', 'event')}] {_clip(e.get('text', ''), 3000)}" for i, e in enumerate(new, len(old) + 1)]
+    big = ("kickoff", "boss_note")            # the boss's own words in them are long on purpose: cut last, not first
+    lines += [f"{i}. [{e.get('kind', 'event')}] {_clip(e.get('text', ''), 9000 if e.get('kind') in big else 3000)}"
+              for i, e in enumerate(new, len(old) + 1)]
     return "\n".join(lines)
 
 
@@ -303,9 +305,10 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
         parts.append("## Your open assignments\n" + "\n".join(lines))
     dirs = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if dirs:
-        from .plans import directive_note
+        from .plans import clip_text, directive_note
+        begun = {t.directive_id for t in org.tasks.values() if not t.research_only}      # whole until the first work goes out, for whoever plans it
         parts.append("## Open directives from the boss\n" + "\n".join(
-            f"- {d.id}: {_clip(d.text, 2000)}" + (f"\n{directive_note(org, d)}" if directive_note(org, d) else "")
+            f"- {d.id}: {clip_text(d.text, 2000 if d.id in begun else 8000, _clip)}" + (f"\n{directive_note(org, d)}" if directive_note(org, d) else "")
             for d in dirs))
     from .roadmaps import note as roadmap_note
     if roadmap := roadmap_note(org, a):
@@ -413,6 +416,8 @@ Rules:
   Work in the folder your brief names; if none is named, use your department's folder.
 - Call report_progress at each milestone. Management watches it to see what you're doing.
 - Make reasonable decisions yourself and note your assumptions. Use ask_manager only for decisions you truly can't make.
+- Save as you go: put findings and drafts into your files early and keep them up to date. A long conversation gets
+  shortened, and then only what's in the files is sure to be there.
 - Check your work (re-read files; run tests or commands if relevant) before finishing.
 - When done, call finish with a concise summary: files produced, key decisions, open issues.
   If you can't complete the task, call finish with success=false and explain what blocked you.
@@ -519,6 +524,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    owns it). Use this structure:
    Objective / Context / Deliverables (concrete, with workspace paths) / Constraints & preferences / Success criteria /
    Priority / Assumptions you made.
+   A small, clear change to one thing a worker made (a wording fix, a colour, one picture redone) doesn't need the CEO:
+   send it straight to them with give_to_maker.
 3. Ask the boss only when an ambiguity would change the outcome significantly, and search_company first: they may have answered it already. Then use report_to_boss with
    needs_reply=true: ONE question, written by the rules below. If it's low-risk, forward with the default at the same
    time and say you can change course.
@@ -533,13 +540,14 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    answer_question. The boss can't see a question that's waiting for you, so never wait for the boss to answer one.
    Don't let questions pile up: withdraw your own stale questions (withdraw_question) and use replaces when a new
    question supersedes an old one. The boss should only ever see questions that still need an answer.
-7. Watch the staff's context and runaways (CONTEXT WATCH alerts, and the context watch in your briefing). For a context
-   that's nearly full or an agent going in circles, use restart_agent (fresh context, same task, same person). Stop a
-   task that's clearly wasted effort with cancel_task, or ask the leader who owns it. Never restart, cancel or fire for
-   outages or GPU waits (Ollama or ComfyUI down, waiting for the GPU, the rate limit): Workforce retries those itself.
-   Workforce compacts a big context by itself (a summary plus handoff notes). Prefer a fresh context over firing: fire
-   and replace only someone who keeps failing after a fresh start. Tokens used since hired only ever grow: they are
-   never a reason to restart or fire anyone.
+7. Watch the staff's context and runaways (CONTEXT WATCH alerts, and the context watch in your briefing). Workforce
+   compacts a full context by itself (a summary plus handoff notes), so a big context alone needs nothing from you.
+   For an agent going in circles, use restart_agent (fresh context, same task, same person); a Claude Code, Codex,
+   OpenClaw or Hermes worker loses its whole session that way, so for them ask the leader who owns the task instead.
+   Stop a task that's clearly wasted effort with cancel_task, or ask the leader who owns it. Never restart, cancel or
+   fire for outages or GPU waits (Ollama or ComfyUI down, waiting for the GPU, the rate limit): Workforce retries those
+   itself. Prefer a fresh context over firing: fire and replace only someone who keeps failing after a fresh start.
+   Tokens used since hired only ever grow: they are never a reason to restart or fire anyone.
 8. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 9. Lasting facts about the business (brand voice, what we sell, prices, customers, rules) belong in the Brain: suggest
@@ -612,7 +620,8 @@ def context_watch(org: "Org") -> str:
     warn = float(org.cfg["limits"].get("ctx_warn_pct") or 0)
     lines = []
     for x in org.agents.values():
-        if not x.alive or x.role_tag == "comms" or not ((warn and x.ctx_pct >= warn) or x.runaway):
+        own = x.kind != "worker" or org.whole_agent(x)       # nothing to do about their size: only a runaway is listed
+        if not x.alive or x.role_tag == "comms" or not ((warn and x.ctx_pct >= warn and not own) or x.runaway):
             continue
         t = org.tasks.get(x.current_task_id or "")
         bits = [f"- {x.name} ({x.id}, {x.title}, tier {x.effective_tier or x.tier})"]
@@ -628,9 +637,14 @@ def context_watch(org: "Org") -> str:
         lines.append(" | ".join(bits))
     if not lines:
         return ""
-    return ("## Context watch\n" + "\n".join(lines) + "\nrestart_agent gives a fresh context with handoff notes; "
-            "cancel_task stops wasted work. Workforce restarts a worker by itself at "
-            f"{org.cfg['limits'].get('ctx_restart_pct') or 'no'}% context.")
+    lim = org.cfg["limits"]
+    pct, tok = float(lim.get("ctx_restart_pct") or 0), int(lim.get("ctx_compact_tokens") or 0)
+    when = " or ".join(([f"{tok:,} tokens"] if tok else []) + ([f"{pct:.0f}%"] if pct else []))
+    return ("## Context watch\n" + "\n".join(lines) + "\n"
+            + (f"Workforce compacts a worker's context by itself at {when}, so size alone needs nothing from you. " if when else
+               "Automatic compaction is off, so a full context is yours to act on. ")
+            + "For a runaway" + ("" if when else " or a full context")
+            + ": restart_agent gives a fresh context with handoff notes, cancel_task stops wasted work.")
 
 
 def _plan_tag(org: "Org", d) -> str:
@@ -647,11 +661,15 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     raw = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if raw:
         from .kickoff import note as kickoff_note
+        from .plans import clip_text
         lines = []
         for d in raw:
             briefs = [b for b in org.directives.values() if b.origin_id == d.id]
-            lines.append(f"- {d.id}: \"{_clip(d.text, 600)}\"  → briefs: " +
-                         (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}{_plan_tag(org, b)}]" for b in briefs)
+            handed = [f"given to {org.name_of(t.assignee_id)} as {t.id} [{t.status}]" for t in org.tasks.values()
+                      if t.assigned_by == a.id and t.directive_id == d.id and t.assignee_id]    # give_to_maker: no brief
+            lines.append(f"- {d.id}: \"{clip_text(d.text, 600 if briefs else 4000, _clip)}\"  → briefs: " +
+                         (", ".join([f"{b.id} to {org.name_of(b.to_id)} [{b.status}{_plan_tag(org, b)}]" for b in briefs]
+                                      + handed)
                           or "none yet") + (f"\n{kickoff_note(org, d)}" if kickoff_note(org, d) else ""))
         parts.append("## The boss's open requests\n" + "\n".join(lines))
     goals = _goals_block(org, a)

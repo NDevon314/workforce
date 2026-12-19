@@ -9,6 +9,7 @@ import re
 
 from ..config import METERED, real_provider
 from ..secrets import redact
+from ..yesno import picked, plain_yes, words
 
 # Category -> the tools it covers. Some categories have no tool yet; they still mean something for Claude Code
 # workers (shell) or are kept so a config that names them stays valid.
@@ -133,20 +134,15 @@ def question_text(who: str, name: str, args: dict, why: str) -> str:
     lines = [f"- {k}: `{_shown(v)}`" for k, v in (args or {}).items() if v not in (None, "")]
     label = CATEGORY_LABELS.get(why, why)
     return "\n".join([f"Approve this action? {who} wants to use {name} ({label}).", *lines,
-                      "A) Approve", "B) Deny", "C) Approve always (this exact action, in this company)"])
+                      *(f"{k}) {label}" for k, label in OPTIONS.items())])
 
 
-_OPT = r"(?:\s*[).:,-]|\s*$)"      # "A)", "A:", "A" alone; not "A lot of..."
-_ALWAYS = re.compile(r"^\s*(?:c" + _OPT + r"|approve[ds]?\s+always|always\s+(?:approve|allow)|allow\s+always)", re.I)
-_YES = re.compile(r"^\s*(?:a" + _OPT + r"|approved?\b|yes\b|y\b|ok\b|okay\b|allow(?:ed)?\b|go ahead\b|go\b|sure\b"
-                  r"|do it\b)", re.I)
+OPTIONS = {"A": "Approve", "B": "Deny", "C": "Approve always (this exact action, in this company)"}
 
 
-def verdict(answer: str) -> str:
-    """approve | always | deny"""
-    a = (answer or "").strip()
-    if _ALWAYS.search(a):
+def verdict(answer: str, options: dict | None = None) -> str:
+    """approve | always | deny. Only a plain yes runs it; anything else is a no, and the agent reads the boss's words."""
+    key = picked(answer, options or OPTIONS)
+    if key == "C" or "always" in words(answer) and plain_yes(answer, "always"):
         return "always"
-    if _YES.match(a):
-        return "approve"
-    return "deny"
+    return "approve" if key == "A" or plain_yes(answer) else "deny"

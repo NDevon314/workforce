@@ -49,7 +49,9 @@ Leaders (CEO, VPs, managers) are event-driven:
   easily reversed choices are made by the team and reported.
 - **Asking back.** "Explain this" or your own question goes on the question's `thread` and the question stays open. The
   leader who asked is woken to answer with `explain_question`; for a worker, the system or someone fired it's the Chief of
-  Staff. It stays in their briefing until it's explained. The thread is never read as the question's options or your answer.
+  Staff. It stays in their briefing until it's explained. The thread is never read as the question's options or your answer. Anything you asked that nobody explained before you
+  answered is passed on with the answer (`decisions.with_notes`): on the answer itself, or, where Workforce reads the
+  answer itself (a plan's Go), as a separate `boss_note` event to whoever asked.
 - **Asking you about someone else's question.** The Chief of Staff links it with `about_question` (`Question.about`), not
   with an id in the text. Your answer then names the question to pass it on to.
 - **Pictures.** `report_to_boss` and `ask_boss` take `images: [workspace paths]` and `pairs: [[before, after]]` (files
@@ -90,7 +92,7 @@ An agent is flagged *stuck* when any of these happens:
 - hitting its step cap
 - a leader stalling on an open directive (see [Stalls](#stalls))
 
-The alert goes to its direct leader's inbox (or to you, for a top-level agent). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. A worker that hits its step cap first gets one automatic retry (see [Automatic recovery](#automatic-recovery)); it's only flagged stuck if that fails too. With `auto_replace_stuck: true` the system replaces stuck agents itself.
+The alert goes to its direct leader's inbox (for a top-level agent: to you, and for a [stall](#stalls) to the Chief of Staff too). The leader then messages it, reassigns the work, or fires and replaces it, possibly on a stronger tier. A worker that hits its step cap first gets one automatic retry (see [Automatic recovery](#automatic-recovery)); it's only flagged stuck if that fails too. With `auto_replace_stuck: true` the system replaces stuck agents itself.
 
 ## Plan approval
 
@@ -159,6 +161,25 @@ than `limits.directive_stale_after_s` (3 days) are left alone.
 
 When the Chief of Staff sends the boss's directive straight to someone below the CEO, the CEO is told too, so it
 doesn't keep waiting for an approval that was already given.
+
+A wake-up also repeats what the leader's last turn tried and was **refused** (an assignment without its directive, a
+report sent back): a model can end its turn saying "assigned" after a refusal and then wait for work nobody has. The
+refusal is in the stuck alert too, as the likely cause. Only refusals that still matter are repeated: one followed by
+a success of the same tool in that turn, the boss's own No (or no answer) to an approval, and an unknown tool are left
+out, and the note ends "Do what each refusal says; repeat a call only if the refusal tells you how." A stall is never
+filed as an infrastructure outage because of words in a refusal.
+
+A stuck top leader's alert also goes to the Chief of Staff, which can write to any leader (never to itself) to say what
+to do next. It wakes the Chief of Staff only for a stall or a repeated call (something a message can fix), and not
+when `limits.auto_replace_stuck` is on: a failing brain or a crash would just fail again when the message wakes it, a
+paid loop. When the Chief of Staff writes to a leader below a top leader, the top leader gets a quiet FYI.
+
+A leader flagged for **repeating the same call** stays flagged until a whole turn passes without repeating, not until
+its next call differs. Otherwise the guidance that wakes it would clear the flag, the same repeat would alert its boss
+again, and the two would take turns for ever. The alert goes out once; the same holds for a department lead and the CEO.
+
+Quiet notes (an FYI, which wakes nobody) sit in an inbox unread and do not count as work in progress: they never switch
+off the stall check, the idle check or the self-direction check. Inbox events saved before the flag existed still count.
 
 ## Automatic recovery
 
@@ -302,6 +323,11 @@ CEO. It:
 - interprets what you meant, using its notebook of your preferences
 - writes a structured brief (objective, deliverables, constraints, success criteria, assumptions) and sends it to the CEO
   or to the department that owns the work
+- gives a small, clear change to one thing straight to the worker who made it, without the CEO (`give_to_maker`). Their
+  leader is told, the result comes back through the Chief of Staff, and anything that needs a plan still goes to the CEO.
+  The request shows as "given to" that worker in its briefing; a second copy is refused, as is anything longer than a
+  short request. If the worker is fired without a replacement, or a leader cancels the task, the Chief of Staff is told
+  and the task is closed, so it can give the change to someone else or take it to the CEO
 - asks you one question that makes sense on its own, with a proposed default, only when an ambiguity would really change the outcome
 - withdraws its questions that events have settled, and replaces an old question with a new one instead of adding
   another. Withdrawn questions leave your panel; the feed shows "Withdrawn" with the reason
@@ -314,9 +340,10 @@ To turn the Chief of Staff off, set `comms.enabled: false`.
 
 ## Context watch and restarts
 
-A long task fills an agent's context window: each step re-sends the whole conversation. A worker with 100K tokens of
-context spends 100K tokens on every step, long before a 200K window is full. A big context is also slow, makes the
-model worse, and spends Claude usage. Workforce watches it, by percentage and by size, whichever comes first:
+A long task fills an agent's context window. Workforce watches it as a share of the brain's own window. (It used to
+cut a worker's context at a fixed 60K tokens as well. On a 200K brain that wiped the work a third of the way in: a
+researcher lost the pages it had read three times in one task, and Claude Code, which starts near 45K, was stopped and
+started over on almost every task. The redone work cost far more than the bigger context.)
 
 1. **Tracking.** After each model call, Workforce records the input tokens of that call (`ctx_tokens`) as a share of the
    brain's context window (`ctx_pct`, `ctx_window`). The window is the tier's `context_window` if set, else Ollama's
@@ -324,9 +351,12 @@ model worse, and spends Claude usage. Workforce watches it, by percentage and by
    their usage. OpenClaw and Hermes manage their own context, so they show none. The values are in `/api/state`, and
    cards and the drawer show a thin context bar: amber from 70%, red from 90%.
 2. **Compaction.** A worker on Workforce's own tool loop is compacted in place, without stopping the run. Before its next
-   step, a model writes a short summary of the work so far: the worker's own brain, or the free `local` model when the
-   worker runs on a paid tier. That summary plus handoff notes (the task, the progress they reported, their last actions
-   and their questions) replace the conversation, and the worker carries on with the same task.
+   step, the worker's own brain (or whatever is standing in for it) writes a summary of the work so far: what was
+   written, the facts it found with their sources, and what's left. If that brain doesn't answer (its provider is
+   down, or a plan limit), the free local model writes a shorter one. That summary plus handoff notes (the task, the
+   progress they reported, their last actions and their questions) replace the conversation, and the worker carries on
+   with the same task. Workers are told to save findings to their files as they go, since only files are sure to
+   survive.
 3. **Restart with a fresh context.** `restart_agent` (a leader and Chief of Staff tool, `POST /api/agents/{id}/restart`,
    or **⟳ Fresh context** in the drawer) compacts a running tool-loop worker the same way. Claude Code, OpenClaw and
    Hermes workers are stopped instead and given the same task again with handoff notes. A restarted Claude Code task
@@ -339,18 +369,20 @@ model worse, and spends Claude usage. Workforce watches it, by percentage and by
    - The briefing lists at most `limits.briefing_max_items` (25) of their open assignments, delegated tasks and
      questions (the newest), and the org chart up to 100 lines. With more new events than that, the older ones are
      cut to one line each.
-5. **The Chief of Staff monitors.** It's alerted when an agent passes `limits.ctx_warn_pct` (70%) or
-   `limits.ctx_warn_tokens` (40,000 tokens), or looks like a
+5. **The Chief of Staff monitors.** A worker past `limits.ctx_warn_pct` (70%) is listed in its briefing's **Context
+   watch**; it isn't woken for that, because the compaction below needs nothing from it. It's alerted when a worker
+   looks like a
    runaway: `limits.runaway_steps` (40) model calls without reporting progress (Workforce's own tool loop only; Claude
    Code, OpenClaw and Hermes can't report progress), or more than `limits.runaway_token_factor` (5) times the median
    finished task's tokens. Its briefing has a **Context watch** list. It can `restart_agent`, stop wasted work with
    `cancel_task`, or ask the leader who owns the task. It never restarts, cancels or fires for outages or GPU waits:
    those are retried by themselves (see above), and restarting someone held up by infrastructure is refused. It prefers a
    fresh context to firing: fire and replace only someone who keeps failing after a fresh start.
-6. **Safety net.** At `limits.ctx_compact_tokens` (60,000 tokens) or `limits.ctx_restart_pct` (90%), Workforce compacts
-   the worker itself (or restarts a Claude Code, OpenClaw or Hermes worker) and notes it in the feed, at most
-   `limits.max_ctx_restarts` (3) times per task. After that the Chief of Staff is told instead. Set any of these to `0`
-   to turn that check off.
+6. **Safety net.** At `limits.ctx_restart_pct` (85% of the window), Workforce compacts the worker itself and notes it in
+   the feed, at most `limits.max_ctx_restarts` (3) times per task. After that the Chief of Staff is told instead. Claude
+   Code, Codex, OpenClaw and Hermes workers keep their own context in check, so they're never restarted for its size
+   (a restart throws their whole session away), and neither are leaders. `limits.ctx_warn_tokens` and
+   `limits.ctx_compact_tokens` add a fixed size in tokens, whichever comes first; both are off (`0`) by default.
 
 On a card, **ctx 61K** is the context now; **2.8M used** is every token the agent has used since it was hired (hover
 for that). The second only grows, and isn't a sign of a big context. There's no cap on it: lifetime totals are never a
@@ -392,6 +424,11 @@ The [Inbox](features.md#inbox) collects the open questions to you from every run
   item without options needs typed input. Numbered lines followed by one set of options are just context. If there's a
   second set of options that no number accounts for, or the numbering restarts, there's no form and no buttons. The server decides this once, for the Inbox, the question cards and phone
   notifications.
+- **A note with the answers**: text in the card's box when you send the form (or accept the recommended choices) goes
+  with them as `The boss added, in their own words: …`. It's never dropped: where Workforce reads the answer itself
+  (a plan's Go, an approval), the note goes to whoever asked as its own message, and it's in the audit log
+  (`boss_note`). On a kickoff form it wins over a choice, unless it's only codes or "go with your picks", which are
+  read as an answer.
 - **What the asker gets**: codes such as "1A 2B" mean nothing to an agent later, so each answer is spelled out, one line
   per item. The question and the full answer are saved in `docs/boss-decisions/<question id>.md`, and the message to the asker
   and later briefings give that path. Agents' file tools refuse to write there. If a shell command changes the file, it's

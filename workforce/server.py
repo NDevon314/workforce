@@ -112,6 +112,7 @@ class TaskIn(BaseModel):
 
 class AnswerIn(BaseModel):
     answer: str
+    note: str = ""
 
 
 class CompanyIn(BaseModel):
@@ -523,7 +524,10 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/questions/{qid}/answer")
     async def answer(qid: str, body: AnswerIn):
-        guard(lambda: org.answer(qid, by="human", answer=body.answer))
+        from .decisions import FILL_MAX
+        if len(body.note) > FILL_MAX:
+            raise HTTPException(400, f"Your note is too long: keep it under {FILL_MAX} characters.")
+        guard(lambda: org.answer(qid, by="human", answer=body.answer, note=body.note))
         return {"ok": True}
 
     @app.post("/api/tasks/{task_id}/cancel")

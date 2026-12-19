@@ -7,6 +7,7 @@ import httpx
 
 from conftest import fake_program, make_cfg, run, wait_for
 
+from workforce import importer as imp
 from workforce.models import FIRED
 from workforce.org import Org
 from workforce.providers import anthropic as anth
@@ -160,6 +161,58 @@ def test_claude_code_worker_subprocess(tmp_path):
         assert t2.assignee_id == repl.id
         await org.stop()
     run(go())
+
+
+FAKE_CLAUDE_ARGS = r'''#!/usr/bin/env python3
+import json, os, sys
+env = {k: v for k, v in os.environ.items() if k.startswith(("ENABLE_CLAUDEAI", "CLAUDE_C", "ANTHROPIC_API"))}
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": env}) + "\n")
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Done"}))
+'''
+LEAN_FLAGS = {"--safe-mode", "--strict-mcp-config", "--disable-slash-commands"}
+LEAN_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
+
+
+def test_claude_code_workers_get_workforces_prompt_not_the_owners_own_setup(tmp_path, monkeypatch):
+    """Claude Code gives every session its owner's own CLAUDE.md, memory, skills, plugins, MCP servers and hooks."""
+    log = tmp_path / "calls.jsonl"
+    for name in [k for k in os.environ if k.startswith(("ENABLE_CLAUDEAI", "CLAUDE_C"))]:
+        monkeypatch.delenv(name)                 # whatever the session running the tests has set
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "my-claude"))     # invented: where the sign-in is kept
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "z" * 30)            # fake: must not reach Claude Code
+    kept = {"CLAUDE_CONFIG_DIR": str(tmp_path / "my-claude")}
+    proj = tmp_path / "bikeshop"
+    proj.mkdir()
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["tiers"]["coder"]["provider"] = "claude_code"
+        cfg["claude_code"]["bin"] = fake_program(tmp_path / "claude", FAKE_CLAUDE_ARGS)
+        org = Org(cfg)
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+        for title, brief, lean in (("Build", "Build the app", True),
+                                   ("Resume", "Finish it.\n" + imp.resume_line("11111111-2222-4333-8444-555555555555", str(proj)), True),
+                                   ("Plain", "Build it as you would yourself", False)):
+            org.cfg["claude_code"]["lean"] = lean
+            t = org.assign(by="human", assignee_id=w.id, title=title, instructions=brief)
+            assert await wait_for(lambda: t.status == "done"), t.result
+        await org.stop()
+    run(go())
+    own, imported, off = [json.loads(x) for x in log.read_text().splitlines()]
+    # in the business's folder: Workforce's prompt only, and the sign-in untouched (same Claude folder, the key hidden)
+    assert LEAN_FLAGS <= set(own["argv"]) and "--bare" not in own["argv"] and own["env"] == {**LEAN_ENV, **kept}
+    assert own["argv"][0] == "-p" and own["argv"][own["argv"].index("--permission-mode") + 1] == "acceptEdits"
+    assert "Read(./.workforce/**)" in own["argv"][own["argv"].index("--disallowedTools") + 1]
+    # a session imported from the owner's own project carries on as it was, in its own folder
+    assert "--resume" in imported["argv"] and os.path.realpath(imported["cwd"]) == os.path.realpath(proj)
+    assert not LEAN_FLAGS & set(imported["argv"]) and imported["env"] == kept
+    # claude_code.lean: false gives Claude Code as its owner set it up
+    assert not LEAN_FLAGS & set(off["argv"]) and off["env"] == kept and "--resume" not in off["argv"]
 
 
 def test_missing_api_key_runs_locally(tmp_path, monkeypatch):

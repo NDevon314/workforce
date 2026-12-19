@@ -26,7 +26,8 @@ calls = os.path.join(d, "calls.jsonl")
 n = len(open(calls).readlines()) if os.path.exists(calls) else 0
 with open(calls, "a") as f:
     f.write(json.dumps({"args": sys.argv[1:], "prompt": prompt, "cwd": os.getcwd(), "start": time.time(),
-                        "keys": [k for k in os.environ if k.endswith("_KEY")]}) + "\n")
+                        "keys": [k for k in os.environ if k.endswith("_KEY")],
+                        "home": os.environ.get("CODEX_HOME")}) + "\n")
 def say(**ev):
     print(json.dumps(ev, ensure_ascii=True), flush=True)
 def item(stage, **it):
@@ -133,6 +134,34 @@ def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkey
         assert c["cwd"].lower() == str(org.root).lower() and not {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"} & set(c["keys"])
         await org.stop()
     run(go())
+
+
+def test_the_engineer_gets_workforces_prompt_not_the_owners_own_codex_setup(tmp_path, codex, monkeypatch):
+    program, _, calls = codex
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "my-codex"))       # invented: where a sign-in would be kept
+
+    async def go():
+        org, [w] = await _org(tmp_path, program, extra_args=["-c", "service_tier=fast"])
+        t = _assign(org, w)
+        await _finish(org, t)
+        assert t.status == "done", t.result
+        [c] = calls()
+        args = c["args"]
+        conf = dict(a.split("=", 1) for f, a in zip(args, args[1:]) if f == "-c")
+        # none of the owner's settings (MCP servers, plugins, hooks), rules or skills, and no AGENTS.md from the folder
+        assert {"--ignore-user-config", "--ignore-rules"} <= set(args)
+        assert conf["features.plugins"] == conf["features.apps"] == conf["features.hooks"] == "false"
+        assert conf["skills.include_instructions"] == conf["skills.bundled.enabled"] == "false"
+        assert conf["project_doc_max_bytes"] == "0"
+        # the personal AGENTS.md can't be left out: Codex is told, whole, that it isn't for the engineer
+        assert conf["developer_instructions"] == codex_login.NOT_YOURS
+        assert args.index("service_tier=fast") < args.index("skills.include_instructions=false"), "ours come last"
+        # the sign-in is where it was: same Codex home, and still a coding run with Codex's own prompt
+        assert c["home"] == str(tmp_path / "my-codex") and "model_instructions_file" not in conf
+        assert "--sandbox workspace-write" in " ".join(args) and "Build it ✓." in c["prompt"]
+        await org.stop()
+    run(go())
+    assert codex_agent.command({}, {}, "codex", "x", [])[1:-1].count("-c") >= 8
 
 
 def test_an_unavailable_model_is_retried_once_on_codexs_default(tmp_path, codex):

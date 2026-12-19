@@ -33,10 +33,12 @@ DEFAULTS: dict = {
     # Claude API (paid per token, separate from a Pro/Max subscription). Key comes from this env var.
     "anthropic": {"api_key_env": "ANTHROPIC_API_KEY", "max_concurrent": 4},
     # use_subscription: run Claude Code on your logged-in Claude subscription (`claude login`), not the API key.
+    # lean: workers get Workforce's instructions only, not your own CLAUDE.md, memory, skills, plugins, MCP servers and
+    # hooks (false = Claude Code as you set it up).
     # brains_use_login: with no API key, the Claude API tiers (executive, manager, senior, junior) run on that same
     # subscription through `claude -p`. brain_*: limits for those calls.
     "claude_code": {"bin": "claude", "permission_mode": "acceptEdits", "max_turns": 80, "extra_args": [],
-                    "use_subscription": True, "brains_use_login": True, "brain_max_concurrent": 3,
+                    "use_subscription": True, "lean": True, "brains_use_login": True, "brain_max_concurrent": 3,
                     "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
     # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
     # its limit, that work runs on GPT until Claude is back.
@@ -138,11 +140,12 @@ DEFAULTS: dict = {
         "spill_max_plan_pct": 60,         # ...and only while the Claude plan's 5-hour and weekly use are below this %
         "claude_plan_local_pct": 0,       # 0 = off; switch to local when the Claude plan's 5-hour use reaches this %
         "fallback_on_error": True,        # if Claude errors out, run that step on the local fallback
-        # Context watch (the Chief of Staff monitors it). 0 turns a check off.
-        "ctx_warn_pct": 70,               # context this full: the Chief of Staff is told
-        "ctx_restart_pct": 90,            # this full: Workforce compacts the worker's context (summary + handoff notes)
-        "ctx_warn_tokens": 40000,         # ...or this many tokens of context, whichever comes first: the Chief of Staff is told
-        "ctx_compact_tokens": 60000,      # ...or this many: compacted (each step re-sends the whole context)
+        # Context watch (the Chief of Staff monitors it). 0 turns a check off. By share of the brain's own window: a
+        # fixed size wiped paid workers at a third of their window, and they redid the work (often three times a task).
+        "ctx_warn_pct": 70,               # context this full: it shows in the Chief of Staff's context watch
+        "ctx_restart_pct": 85,            # this full: Workforce compacts the worker's context (summary + handoff notes)
+        "ctx_warn_tokens": 0,             # ...or this many tokens of context, whichever comes first (0 = off)
+        "ctx_compact_tokens": 0,          # ...or this many: compacted (0 = off)
         "max_ctx_restarts": 3,            # compactions per task, after which it's left to the Chief of Staff
         "notebook_max_chars": 6000,       # leaders' notebooks: longer ones must be summarised
         "briefing_max_items": 25,         # leaders' briefings list at most this many tasks, questions and events in full

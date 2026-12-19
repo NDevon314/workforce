@@ -31,6 +31,7 @@ from html import unescape
 
 from .models import Question, new_id
 from .secrets import read_secrets, redact
+from .yesno import picked
 
 POLL_S = 120
 MAX_PER_POLL = 20
@@ -39,6 +40,7 @@ MAX_BACKOFF_S = 30 * 60
 SEEN_KEEP = 3000          # Message-IDs remembered for deduplication
 MAIL_KEEP = 500           # recent messages remembered so draft_email_reply can address the reply
 TIMEOUT_S = 30
+A_LABELS = ("Send it now", "Send: no outgoing mail server is set up, so it's saved to outbox/ for you to send")
 B_LABEL = "Edit: type your own reply text, it replaces this draft"
 
 # Replaced by tests with fakes (no network in tests).
@@ -431,8 +433,7 @@ def _quoted(body: str) -> str:
 
 
 def _question_text(org, d: dict, data: dict, note: str = "") -> str:
-    send = ("Send it now" if smtp_ready(org, data) else
-            "Send: no outgoing mail server is set up, so it's saved to outbox/ for you to send")
+    send = A_LABELS[0 if smtp_ready(org, data) else 1]
     return "\n".join([
         *([note] if note else []),
         f"Send this email reply? {d['by_name']} drafted it, answering \"{d['orig_subject'] or '(no subject)'}\" "
@@ -486,8 +487,8 @@ def draft_verdict(answer: str) -> tuple[str, str]:
     m = _OPT.match(a)
     if m:
         key, rest = m.group(1).lower(), m.group(2).strip()
-        if key == "a":
-            return "send", ""
+        if key == "a":       # "A - not yet" isn't a yes: the draft is shown again
+            return ("send" if any(picked(a, {"A": x}) for x in A_LABELS) else "edit"), ""
         if key == "c":
             return "stop", ""
         return "edit", "" if rest.lower().startswith(B_LABEL[:12].lower()) or rest.lower() == "edit" else rest

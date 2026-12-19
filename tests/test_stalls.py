@@ -1,10 +1,20 @@
 """Stalls: a leader that leaves an open directive with nothing moving is woken again, then escalated; an idle company
 with an open directive gets its owner woken; the CEO hears about briefs the Chief of Staff sends below it."""
+from types import SimpleNamespace
+
+import asyncio
+import time
+
+import pytest
+
 from conftest import make_cfg, run, wait_for
 
+from workforce import artifacts
 from workforce.models import Agent, Directive
 from workforce.org import Org
-from workforce.providers.base import Provider, Reply, ToolCall
+from workforce.providers.base import Provider, ProviderError, Reply, ToolCall
+from workforce.tools import ToolError
+from workforce.tools.improve import COMMS_TOOLS
 
 
 class Scripted(Provider):
@@ -155,5 +165,388 @@ def test_idle_staff_with_no_directive_wake_the_top_leader(tmp_path):
         org.check_idle_capacity(t0 + 2000)
         assert not ceo.inbox, "at most once per self_direct_every_s"
         org.cfg["mock_mode"] = True
+        await org.stop()
+    run(go())
+
+
+def test_a_refused_action_is_named_when_the_leader_is_woken(tmp_path):
+    """A leader can end its turn saying "assigned" when the call was refused, and then waits for work nobody has."""
+    async def go():
+        refused = [("read_file", {"path": "no/such/file.md"}),                      # only looking: not worth repeating
+                   ("assign_task", {"agent_id": "ag_nobody", "title": "Fix two lines", "instructions": "x"}),
+                   ("end_turn", {"summary": "Assigned the fix; waiting for it."})]
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [refused, refused, refused], stall_retries=2)
+        d = org.directive("Finish the candle catalogue.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
+        assert await wait_for(lambda: lead.times_stuck >= 1)
+        woken = [m for m in brain.seen if "SYSTEM CHECK" in m]
+        assert len(woken) == 2 and all("REFUSED" in m and "- assign_task: " in m and "ag_nobody" in m for m in woken)
+        assert not any("read_file" in m for m in woken)
+        why = next(e.text for e in lead.log if e.text.startswith("STUCK:"))
+        assert d.id in why and "Its last assign_task was refused" in why and "ag_nobody" in why
+        await org.stop()
+    run(go())
+
+
+def test_a_turn_with_nothing_refused_is_woken_as_before(tmp_path):
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [None], stall_retries=2)
+        brain.replies.append([("report_to_boss", {"message": "Docs are done.", "close_directive": True})])
+        d = org.directive("Write the docs.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
+        assert await wait_for(lambda: d.status == "closed")
+        assert not any("REFUSED" in m for m in brain.seen)
+        await org.stop()
+    run(go())
+
+
+def test_the_chief_of_staff_can_write_to_a_leader_who_looks_stuck(tmp_path):
+    import pytest
+    from workforce.org import OrgError
+
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        for a in (ceo, lead):
+            org.runtimes[a.id].pause()
+        org.message(comms.id, ceo.id, "Your last assignment was refused. Name the directive it is for.")
+        assert "Your last assignment was refused" in ceo.inbox[-1]["text"] and comms.name in ceo.inbox[-1]["text"]
+        org.message(comms.id, lead.id, "The docs brief is still open.")
+        assert "docs brief" in lead.inbox[-1]["text"]
+        w = org.hire(kind="worker", tier="senior", title="Writer", specialty="Docs", parent_id=lead.id, by="human")
+        with pytest.raises(OrgError, match="not in your organization"):     # a worker's work still comes from their own leader
+            org.message(comms.id, w.id, "Do this instead.")
+        await org.stop()
+    run(go())
+
+
+def test_a_stuck_top_leader_is_the_chief_of_staff_s_to_unstick(tmp_path):
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        for a in (ceo, comms, lead):
+            org.runtimes[a.id].pause()
+        org.flag_stuck(ceo, "Stalled on directive dr_1: it ended 3 turns in a row without reporting. Its last assign_task was refused: Which directive is this for")
+        told = [ev["text"] for ev in comms.inbox if ev.get("kind") == "alert"]
+        assert len(told) == 1 and ceo.name in told[0] and "refused" in told[0] and "send_message to them" in told[0]
+        assert "fire with replace" not in told[0], "the Chief of Staff can't fire the CEO, so it isn't offered"
+        org.flag_stuck(lead, "Stalled on directive dr_2")                  # someone with a boss: their boss handles it
+        assert len([ev for ev in comms.inbox if ev.get("kind") == "alert"]) == 1
+        assert any(lead.name in ev["text"] and "fire with replace" in ev["text"] for ev in ceo.inbox)
+        await org.stop()
+    run(go())
+
+
+def test_the_chief_of_staff_is_woken_only_for_a_stall_a_message_can_fix(tmp_path):
+    """A brain failure comes back the moment the leader wakes, so a message to it would just start a paid loop."""
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        for a in (ceo, comms, lead):
+            org.runtimes[a.id].pause()
+        mine = lambda: [ev for ev in comms.inbox if ev.get("kind") == "alert"]
+        for why in ("Provider error: Codex is not signed in", "Runtime crash: boom", "No activity for 20 minutes"):
+            org.flag_stuck(ceo, why)
+            assert not mine(), why
+            org.unflag_stuck(ceo)
+        org.flag_stuck(ceo, "Repeating the same call 3x: team_status")
+        assert len(mine()) == 1
+        org.unflag_stuck(ceo)
+        org.cfg["limits"]["auto_replace_stuck"] = True          # it is replaced in the same tick: nothing to write to
+        org.flag_stuck(ceo, "Stalled on directive dr_1")
+        assert len(mine()) == 1
+        await org.stop()
+    run(go())
+
+
+def test_the_chief_of_staff_cannot_message_itself_and_the_top_leader_hears_about_a_message_below_it(tmp_path):
+    import pytest
+    from workforce.org import OrgError
+
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        for a in (ceo, comms, lead):
+            org.runtimes[a.id].pause()
+        with pytest.raises(OrgError):
+            org.message(comms.id, comms.id, "Remember to check on the docs lead.")
+        assert not any("Remember" in ev.get("text", "") for ev in comms.inbox)
+        org.message(comms.id, lead.id, "The docs brief is still open.")
+        fyi = [ev for ev in ceo.inbox if ev.get("kind") == "fyi"]
+        assert len(fyi) == 1 and lead.name in fyi[0]["text"] and "docs brief" in fyi[0]["text"]
+        org.message(comms.id, ceo.id, "Name the directive.")           # to a top leader: nobody above to tell
+        assert len([ev for ev in ceo.inbox if ev.get("kind") == "fyi"]) == 1
+        await org.stop()
+    run(go())
+
+
+def test_a_stall_is_never_filed_as_an_outage_for_words_in_the_refusal(tmp_path):
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        for a in (ceo, comms, lead):
+            org.runtimes[a.id].pause()
+        org.flag_stuck(lead, "Stalled on directive dr_1: it ended 3 turns in a row. Its last fire was refused: "
+                             "Your reason is the Claude plan's rate limit, which isn't Writer's fault")
+        assert lead.times_stuck == 1 and not lead.stuck_infra
+        assert lead.id not in (org.__dict__.get("_held") or {})
+        assert any("fire with replace" in ev["text"] for ev in ceo.inbox)
+        await org.stop()
+    run(go())
+
+
+def test_a_refusal_followed_by_a_success_of_the_same_tool_is_dropped(tmp_path):
+    async def go():
+        bad = ("hire", {"kind": "worker", "title": "Writer", "description": "Docs", "tier": "no_such_tier"})
+        good = ("hire", {"kind": "worker", "title": "Writer", "description": "Docs", "tier": "senior"})
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [[bad, good, ("end_turn", {"summary": "Hired."})]], stall_retries=2)
+        org.directive("Finish the candle catalogue.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
+        assert await wait_for(lambda: lead.times_stuck >= 1)
+        assert len([x for x in org.agents.values() if x.parent_id == lead.id]) == 1
+        assert any("SYSTEM CHECK" in m for m in brain.seen)
+        assert not any("REFUSED" in m for m in brain.seen)
+        await org.stop()
+    run(go())
+
+
+def test_a_refusal_that_repeating_cannot_fix_is_left_out_and_the_last_line_says_how_to_read_the_rest(tmp_path):
+    from workforce.tools.base import ToolError
+
+    async def go():
+        calls = [("no_such_tool", {}), ("hire", {"kind": "worker", "title": "W", "description": "d"}),
+                 ("assign_task", {"agent_id": "ag_nobody", "title": "Fix", "instructions": "x"}),
+                 ("end_turn", {"summary": "Done."})]
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [calls], stall_retries=1)
+
+        async def no(name, args):
+            if name == "hire":
+                raise ToolError("The boss said no: No")
+        org.runtimes[lead.id].approve = no
+        org.directive("Finish the candle catalogue.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
+        assert await wait_for(lambda: lead.times_stuck >= 1)
+        woken = [m for m in brain.seen if "SYSTEM CHECK" in m]
+        assert woken and "- assign_task: " in woken[0]
+        assert "unknown tool" not in woken[0] and "The boss said no" not in woken[0]
+        assert "Do what each refusal says; repeat a call only if the refusal tells you how." in woken[0]
+        await org.stop()
+    run(go())
+
+
+def test_a_turn_that_did_not_stall_leaves_no_refusal_for_the_idle_check(tmp_path):
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        for a in (ceo, comms, lead):
+            org.runtimes[a.id].pause()
+        org.after_turn(lead, ["report_to_boss"], False, [("hire", "ERROR: Unknown tier 'x'")])
+        assert org._refused(lead) == []
+        await org.stop()
+    run(go())
+
+
+def test_a_small_change_goes_straight_to_whoever_made_it(tmp_path):
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [])
+        for rt in org.runtimes.values():
+            rt.pause()
+        w = org.hire(kind="worker", tier=None, title="Illustrator", specialty="", parent_id=lead.id, by="human")
+        org.runtimes[w.id].pause()
+        fresh = org.hire(kind="worker", tier=None, title="Copywriter", specialty="", parent_id=lead.id, by="human")
+        org.runtimes[fresh.id].pause()
+        first = org.assign(by=lead.id, assignee_id=w.id, title="Draw the kite", instructions="A red kite.")
+        (org.root / "kite.md").write_text("red", encoding="utf-8")
+        artifacts.record(org, "kite.md", w.id, first.id)
+        d = org.directives["dr_boss"]
+        d.text = "make the kite blue"
+
+        async def give(by=comms, **args):
+            tool = next(t for t in COMMS_TOOLS if t.name == "give_to_maker")
+            return await tool.handler(SimpleNamespace(org=org, agent=by), {"what": "Blue instead of red.", **args})
+        out = await give(path="kite.md")
+        t = next(x for x in org.tasks.values() if x.id in out)
+        assert (t.assignee_id, t.assigned_by, t.directive_id) == (w.id, comms.id, d.id)
+        assert "make the kite blue" in t.instructions and "Blue instead of red." in t.instructions, "the boss's own words go along"
+        fyi = [e for e in lead.inbox if e["kind"] == "fyi" and t.id in e["text"]]
+        assert len(fyi) == 1 and "nothing to do" in fyi[0]["text"] and not ceo.inbox, "the leader hears; nobody has to pass it on"
+        org.complete(t.id, by=w.id, result="It's blue now: kite.md", ok=True)
+        assert any(e["kind"] == "task_done" and "blue now" in e["text"] for e in comms.inbox), "the result comes back here"
+        for bad, why in (({"agent_id": fresh.id}, "made something"), ({"agent_id": lead.id}, "made something"),
+                         ({"path": "nope.md"}, "No output"), ({}, "path of the file"), ({"by": lead, "path": "kite.md"}, "Chief of Staff")):
+            with pytest.raises(ToolError, match=why):
+                await give(**bad)
+        d.text = "x" * 500
+        with pytest.raises(ToolError, match="too big"):
+            await give(path="kite.md")
+        d.text, d.plan_state = "short", "brief"
+        with pytest.raises(ToolError, match="too big"):
+            await give(path="kite.md")
+        assert len(org.tasks) == 2
+        await org.stop()
+    run(go())
+
+
+class Loop(Provider):
+    """A brain that, on each turn, either repeats one call 3x (`repeat`) or writes to `to` once (`guide`), then ends."""
+    name = "loop"
+
+    def __init__(self, role, to=""):
+        super().__init__({"model": "loop"})
+        self.role, self.to, self.n = role, to, 0
+
+    async def chat(self, system, messages, tools):
+        if messages[-1].get("role") == "tool":
+            return Reply(text="done")
+        self.n += 1
+        if self.role == "repeat":
+            return Reply(text="again", tool_calls=[ToolCall(f"r{self.n}{i}", "company_overview", {}) for i in range(3)])
+        return Reply(text="guide", tool_calls=[ToolCall(f"g{self.n}", "send_message", {"agent_id": self.to, "text": "Try something else."})])
+
+
+@pytest.mark.parametrize("pair", ["comms_ceo", "lead_ceo"])
+def test_a_repeating_alert_cannot_start_an_endless_loop_of_paid_turns(tmp_path, pair):
+    """The guidance wakes the repeater, whose first call used to clear the flag, so its next repeat alerted again."""
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [], auto_replace_stuck=False)
+        org.directives.clear()       # an open request would have its own stall wake-ups: count only the alert's
+        rep, boss = (ceo, comms) if pair == "comms_ceo" else (lead, ceo)
+        brains = {rep.id: Loop("repeat"), boss.id: Loop("guide", rep.id)}
+        for a in (ceo, comms, lead):
+            for k in org.cfg["tiers"]:
+                org.runtimes[a.id]._providers[k] = brains.get(a.id) or Loop("quiet")
+        org.notify(rep.id, {"kind": "nudge", "text": "Look around."})
+        assert await wait_for(lambda: rep.times_stuck >= 1 and boss.turns >= 1)
+        await asyncio.sleep(0.6)
+        assert (rep.turns, boss.turns, rep.times_stuck) == (2, 1, 1), "one alert, one piece of guidance, one more try"
+        assert rep.stuck, "still flagged until a turn goes by without repeating"
+        await org.stop()
+    run(go())
+
+
+def test_an_unread_quiet_note_is_not_work_in_progress(tmp_path):
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [], directive_idle_after_s=1)
+        for rt in org.runtimes.values():
+            rt.pause()
+        d = org.directive("Build the summer catalogue.", to_id=ceo.id, by="human")
+        for a in org.agents.values():
+            a.inbox.clear()                           # the directive's own delivery is not what's under test
+        assert not org.directive_moving(d), "nothing open, nobody busy"
+        org.notify(lead.id, {"kind": "fyi", "text": "FYI, nothing to do: a small change went to the illustrator."}, wake=False)
+        assert lead.inbox[-1]["quiet"] and not org.directive_moving(d), "an unread FYI hides no stall"
+        ceo.status = "idle"                           # paused leaders are never chased: look at the idle check as if it weren't
+        org.check_idle_directives(now=1000.0)
+        org.check_idle_directives(now=1002.0)
+        assert any(e["kind"] == "nudge" for e in ceo.inbox), "the idle check still wakes the owner"
+        lead.inbox[-1].pop("quiet")                  # an event saved before the flag existed counts, as it always did
+        assert org.directive_moving(d)
+        lead.inbox.clear()
+        org.notify(lead.id, {"kind": "message", "text": "Look at the docs."})   # a real wake-up is work
+        assert "quiet" not in lead.inbox[-1] and org.directive_moving(d)
+        await org.stop()
+    run(go())
+
+
+async def _kite(tmp_path):
+    """A business where the Chief of Staff holds the boss's short request and an illustrator has made kite.md."""
+    org, ceo, comms, lead, _ = await _setup(tmp_path, [])
+    for rt in org.runtimes.values():
+        rt.pause()
+    w = org.hire(kind="worker", tier=None, title="Illustrator", specialty="", parent_id=lead.id, by="human")
+    org.runtimes[w.id].pause()
+    first = org.assign(by=lead.id, assignee_id=w.id, title="Draw the kite", instructions="A red kite.")
+    (org.root / "kite.md").write_text("red", encoding="utf-8")
+    artifacts.record(org, "kite.md", w.id, first.id)
+    org.directives["dr_boss"].text = "make the kite blue"
+    tool = next(t for t in COMMS_TOOLS if t.name == "give_to_maker")
+
+    async def give(what="Blue instead of red.", **args):
+        return await tool.handler(SimpleNamespace(org=org, agent=comms), {"what": what, "path": "kite.md", **args})
+    return org, comms, lead, w, give
+
+
+def test_give_to_maker_refuses_blank_long_and_repeated_requests(tmp_path):
+    async def go():
+        org, comms, lead, w, give = await _kite(tmp_path)
+        for blank in ("", "  \n "):
+            with pytest.raises(ToolError, match="Say exactly what to change"):
+                await give(blank)
+        with pytest.raises(ToolError, match="more than a small change"):
+            await give("Make twelve new posters. " * 100)
+        out = await give()
+        with pytest.raises(ToolError, match="already has this as tk_"):
+            await give("Same again.")
+        assert out.count("tk_") == 1 and "paused" in out, "a paused maker is said to be paused"
+        assert len([t for t in org.tasks.values() if t.assigned_by == comms.id]) == 1
+        await org.stop()
+    run(go())
+
+
+def test_the_briefing_shows_a_request_handed_straight_over(tmp_path):
+    from workforce import prompts
+
+    async def go():
+        org, comms, lead, w, give = await _kite(tmp_path)
+        assert "briefs: none yet" in prompts.comms_briefing(org, comms, [])
+        await give()
+        text = prompts.comms_briefing(org, comms, [])
+        assert "briefs: none yet" not in text and f"given to {org.name_of(w.id)} as" in text and "[queued]" in text
+        await org.stop()
+    run(go())
+
+
+def test_a_maker_fired_without_a_replacement_closes_the_request_s_task(tmp_path):
+    async def go():
+        org, comms, lead, w, give = await _kite(tmp_path)
+        await give()
+        t = next(x for x in org.tasks.values() if x.assigned_by == comms.id)
+        org.fire(w.id, by=lead.id, reason="Tidying up.")
+        assert t.status == "failed" and "left before" in t.result and not t.open
+        told = [e for e in comms.inbox if e["kind"] == "task_failed" and t.id in e["text"]]
+        assert len(told) == 1 and "give_to_maker" in told[0]["text"] and "forward_directive" in told[0]["text"]
+        await org.stop()
+    run(go())
+
+
+def test_a_leader_cancelling_the_chief_of_staff_s_task_tells_it(tmp_path):
+    async def go():
+        org, comms, lead, w, give = await _kite(tmp_path)
+        await give()
+        t = next(x for x in org.tasks.values() if x.assigned_by == comms.id)
+        comms.inbox.clear()
+        org.cancel_task(t.id, by=lead.id, reason="It clashes with the new brand.")
+        told = [e for e in comms.inbox if t.id in e["text"]]
+        assert len(told) == 1 and "clashes with the new brand" in told[0]["text"] and "give_to_maker" in told[0]["text"]
+        await org.stop()
+    run(go())
+
+
+def test_a_failed_small_change_names_only_what_the_chief_of_staff_can_do(tmp_path):
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [])
+        for rt in org.runtimes.values():
+            rt.pause()
+        w = org.hire(kind="worker", tier=None, title="Illustrator", specialty="", parent_id=lead.id, by="human")
+        org.runtimes[w.id].pause()
+        first = org.assign(by=lead.id, assignee_id=w.id, title="Draw the kite", instructions="A red kite.")
+        org.complete(first.id, by=w.id, result="Done: kite.png", ok=True)
+        t = org.to_maker(comms.id, "Blue instead of red.", agent_id=w.id)
+        org.complete(t.id, by=w.id, result="The brief is unclear. Which blue do you want, sky or navy?", ok=False)
+        text = next(e["text"] for e in comms.inbox if e["kind"] == "task_failed")
+        assert "Which blue do you want" in text and "give_to_maker" in text and "reassign_task" not in text
+        await org.stop()
+    run(go())
+
+
+def test_an_outage_is_retried_though_the_leader_was_flagged_for_repeating(tmp_path):
+    class Down(Provider):
+        name = "down"
+
+        def __init__(self):
+            super().__init__({"model": "x"})
+
+        async def chat(self, system, messages, tools):
+            raise ProviderError("Claude usage limit reached")
+
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [], auto_replace_stuck=False)
+        org.directives.clear()
+        for k in org.cfg["tiers"]:
+            org.runtimes[ceo.id]._providers[k] = Down()
+        org.flag_stuck(ceo, "Repeating the same call: company_overview")
+        org.notify(ceo.id, {"kind": "nudge", "text": "Look around."})
+        assert await wait_for(lambda: ceo.stuck_reason.startswith("Provider error"), timeout=20)
+        assert ceo.stuck_infra and ceo.id in org.resume_held(time.time() + 36_000), "held for the outage, then tried again"
         await org.stop()
     run(go())

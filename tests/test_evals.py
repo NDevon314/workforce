@@ -814,15 +814,15 @@ def test_gpu_queue_time_is_timed_apart_from_the_call(tmp_path, monkeypatch):
     async def go():
         org = await _org(tmp_path)
         monkeypatch.setattr(evals, "CHECK_EVERY_S", 0.05)
-        monkeypatch.setattr(evals, "CALL_TIMEOUT_S", 0.5)
-        monkeypatch.setattr(evals, "QUEUE_TIMEOUT_S", 5)
+        monkeypatch.setattr(evals, "CALL_TIMEOUT_S", 2)
+        monkeypatch.setattr(evals, "QUEUE_TIMEOUT_S", 15)
         s = evals.add_set(org, "gpu", target="local")
         evals.add_case(org, s["id"], "A", "x", "contains: demo")
         evals.add_case(org, s["id"], "B", "x", "contains: demo")
-        _ollama_tier(org, monkeypatch, queue_s=1.0, call_s=0.1)
+        _ollama_tier(org, monkeypatch, queue_s=2.5, call_s=0.1)
         r = await evals.run_set(org, s["id"])
         assert r["status"] == "done" and r["passed"] == 2, "a long GPU queue doesn't count against the call's time"
-        _ollama_tier(org, monkeypatch, queue_s=0.0, call_s=5)
+        _ollama_tier(org, monkeypatch, queue_s=0.0, call_s=15)
         r = await evals.run_set(org, s["id"])
         assert r["status"] == "stopped" and "looks down" in r["note"] and "took over" in r["note"]
         monkeypatch.setattr(evals, "QUEUE_TIMEOUT_S", 0.3)

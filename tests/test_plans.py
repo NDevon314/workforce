@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run
 
-from workforce import plans, prompts
+from workforce import decisions, plans, prompts
 from workforce.models import Agent
 from workforce.org import Org, OrgError
 from workforce.tools import ToolError
@@ -183,6 +183,8 @@ def test_b_change_sends_the_note_back_for_a_revision(tmp_path):
         assert "Boss wants plan changes: use Shopify" in prompts.briefing(org, ceo, [])
         await _call(org, ceo, "submit_plan", {"steps": ["Engineer: set up a Shopify store", *STEPS[::2]]})
         assert d.plan_state == "pending" and d.plan["version"] == 2
+        e = next(x for x in decisions.inbox([org])["questions"] if x["id"] == d.plan["qid"])
+        assert (e["plan_version"], e["plan_note"]) == (2, "use Shopify instead of a custom checkout")
         org.answer(d.plan["qid"], by="human", answer="ok")
         assert d.plan_state == "approved"
         await _call(org, ceo, "assign_task", _assign(worker, d))
@@ -435,5 +437,20 @@ def test_a_team_lead_cant_get_the_work_out_by_leaving_the_directive_off(tmp_path
         org.answer(d.plan["qid"], by="human", answer="A) Go")
         await _call(org, lead, "assign_task", job)
         assert any(t.title == "Draft the design" for t in org.tasks.values())
+        await org.stop()
+    run(go())
+
+
+def test_a_refused_assignment_names_the_directives_that_can_go_ahead(tmp_path):
+    """One request still waits on a plan (a brief that was merged into another): work that names no directive is
+    refused, and the refusal says which ones it could be for, so the leader isn't left guessing."""
+    async def go():
+        org, ceo, cos, w = await _org(tmp_path)
+        done = org.directive("Fix the two typos in the catalogue.", to_id=ceo.id)                 # small: no plan needed
+        held = org.directive(LONG, to_id=ceo.id)
+        assert not plans.waiting(org, done) and plans.waiting(org, held)
+        with pytest.raises(OrgError, match=f"{held.id} wait on a plan.*Only if this work is really for {done.id} \\(\"Fix the two typos.*give that directive_id.*submit the plan for {held.id}"):
+            plans.gate_assign(org, ceo.id, None, False)
+        plans.gate_assign(org, ceo.id, done, False)                                               # named: it goes out
         await org.stop()
     run(go())

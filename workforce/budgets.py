@@ -18,8 +18,11 @@ spent this period, warned (80% alert sent), tripped (100% reached), paused (agen
 from __future__ import annotations
 
 import datetime as dt
+import re
 import time
 from typing import TYPE_CHECKING
+
+from .yesno import picked
 
 if TYPE_CHECKING:  # pragma: no cover
     from .models import Agent
@@ -233,17 +236,17 @@ def trip(b: Budget) -> None:
     _ask(b)
 
 
-def _ask(b: Budget) -> None:
+def _ask(b: Budget, unclear: str = "") -> None:
+    """unclear: what the boss answered last time, when it didn't say which option."""
     from .models import Question, new_id
     org, st = b.org, b.state
     old = org.questions.get(st.get("qid") or "")
     if old and old.status == "open":
         return
-    text = (f"{b.who()} reached its budget: {b.describe()}. Everyone in it is paused and their open tasks are "
-            f"waiting. What should happen?\n"
-            f"A) Raise the budget by 50% and resume\n"
-            f"B) Raise it by 100% and resume\n"
-            f"C) Keep paused")
+    text = (f"{b.who()} reached its budget: {b.describe()}. Everyone in it is paused and their open tasks are waiting. "
+            + (f"Your answer (\"{unclear[:200]}\") didn't say which, so nothing has changed yet. " if unclear else "")
+            + "What should happen?\n"
+            + "\n".join(f"{k}) {label}" for k, label in OPTIONS.items()))
     q = Question(new_id("q"), "system", "human", text)
     org.questions[q.id] = q
     st["qid"] = q.id
@@ -260,18 +263,16 @@ def _find_by_qid(org: "Org", qid: str) -> Budget | None:
     return None
 
 
+OPTIONS = {"A": "Raise the budget by 50% and resume", "B": "Raise it by 100% and resume", "C": "Keep paused"}
+_SAID = (("C", r"(no,? )?(keep|stay|leave)( (it|them|everyone))? paused"), ("B", r"double( (it|the budget))?( and resume)?"),
+         *((k, rf"((yes,? )?(raise|increase) )?((it|the budget) )?(by )?{n} ?(%|percent)( and resume)?")
+           for k, n in (("A", 50), ("B", 100))))
+
+
 def parse_choice(answer: str) -> str | None:
-    s = (answer or "").strip().upper()
-    if s[:1] in ("A", "B", "C") and (len(s) == 1 or not s[1].isalpha()):
-        return s[0]
-    low = s.lower()
-    if "keep" in low or "stay paused" in low:
-        return "C"
-    if "100" in low or "double" in low:
-        return "B"
-    if "50" in low:
-        return "A"
-    return None
+    """The option the boss plainly chose, or None: "Don't raise it by 100%" and "A bit more thought first" choose nothing."""
+    s = " ".join(str(answer or "").lower().split()).rstrip(".! ")
+    return picked(s, OPTIONS) or next((k for k, said in _SAID if re.fullmatch(said, s)), None)
 
 
 def on_answer(org: "Org", qid: str, answer: str) -> bool:
@@ -300,9 +301,8 @@ def on_answer(org: "Org", qid: str, answer: str) -> bool:
                             f"{b.who()} stays paused at its budget. Raise it in the agent drawer to resume.",
                   from_id="system")
     else:
-        org._feed("system", f"Couldn't tell which option that was, so {b.who()} stays paused. Answer A, B or C, "
-                            f"or change the budget in the agent drawer.", from_id="system")
         st["tripped"] = True
+        _ask(b, unclear=" ".join(str(answer or "").split()))      # else they'd stay paused with no card left to answer
     if b.owner:
         org.emit_agent(b.owner)
     org.bus.emit("settings", org.settings())

@@ -1,8 +1,8 @@
 // Workforce setup page: API key, GPU machines, local agents, config editor.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-async function call(method, url, body) {
-  const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+async function call(method, url, body, signal) {
+  const r = await fetch(url, { method, signal, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.detail || r.statusText);
   return d;
@@ -20,17 +20,38 @@ function hostRow(h, mock) {
 }
 
 async function loadStatus() {
-  const s = await call("GET", "/api/setup/status");
+  let s;
+  const title = $("#setupState"), next = $("#setupNext"), retry = $("#checkSetup");
+  retry.hidden = true;
+  try {
+    s = await call("GET", "/api/setup/status");
+  } catch {
+    title.textContent = "Could not check your setup";
+    next.textContent = "Check that Workforce is running, then try again.";
+    retry.hidden = false;
+    return;
+  }
+  const local = s.ollama.some((host) => host.up && host.models?.length);
+  const cloud = !s.local_only && (s.has_api_key || s.claude_code_logged_in);
+  title.textContent = s.mock ? "Demo mode" : cloud ? "Claude access configured" :
+    local ? "Local model detected" : "Check your model setup";
+  next.textContent = s.mock ? "You can explore the dashboard with simulated staff. No API key is needed for the demo." :
+    cloud ? (s.has_api_key ? "A Claude API key is configured." : "Claude Code is signed in. You can skip the API key section.") :
+    local ? "An Ollama machine is online with an installed model. Review assignments in Agents and models." :
+    s.local_only ? "Local-only mode is on. Check your GPU machines and installed models." :
+    "Open Agents and models to check your sign-in or install a local model.";
   $("#modeBadge").textContent = s.mock ? "demo mode" : s.local_only ? "local-only mode" : "live";
   $("#modeBadge").className = "badge " + (s.mock ? "warn" : s.local_only ? "warn" : "ok");
   const kb = $("#keyBadge");
   if (s.has_api_key) { kb.textContent = `set ${s.key_hint || ""} · from ${s.key_source || "environment"}`; kb.className = "badge ok"; }
   else if (s.claude_code_logged_in) { kb.textContent = `not needed · using your Claude ${s.claude_plan || ""} subscription via Claude Code`.replace("  ", " "); kb.className = "badge ok"; }
-  else { kb.textContent = `not set (${s.key_env})`; kb.className = "badge bad"; }
+  else { kb.textContent = "optional"; kb.className = "badge"; }
   $("#secretsPath").textContent = s.secrets_path;
   $("#ollamaHosts").innerHTML = s.ollama.map((h) => hostRow(h, s.mock)).join("") || `<div class="hint">Ollama disabled in config.</div>`;
   $("#comfyHosts").innerHTML = s.comfyui.map((h) => hostRow(h, s.mock)).join("") || `<div class="hint">ComfyUI disabled in config.</div>`;
 }
+
+$("#checkSetup").onclick = loadStatus;
 
 async function loadConfig() {
   const c = await call("GET", "/api/setup/config");
@@ -309,9 +330,34 @@ function foundLine(ok, title, text, acts = "") {
   return `<div class="fline"><span class="dot ${ok === true ? "up" : ok === false ? "down" : "unk"}"></span><b>${title}</b>
     <span class="meta">${text}</span>${acts ? `<span class="acts">${acts}</span>` : ""}</div>`;
 }
-async function loadFound() {
+// Share a pending discovery request so slow scans survive the 15-second poll.
+let pendingScan;
+function loadFound() {
+  if (!pendingScan) {
+    $("#scanAgain").disabled = true;
+    $("#scanStatus").textContent = "Scanning this computer...";
+    pendingScan = discoverLocalTools().finally(() => {
+      pendingScan = null;
+      $("#scanAgain").disabled = false;
+    });
+  }
+  return pendingScan;
+}
+async function discoverLocalTools() {
+  const status = $("#scanStatus");
+  const scan = new AbortController();
+  const timeout = setTimeout(() => scan.abort(), 35000);
   let d;
-  try { d = await call("GET", "/api/setup/discover"); } catch (e) { return; }
+  try {
+    d = await call("GET", "/api/setup/discover", undefined, scan.signal);
+  } catch {
+    status.textContent = "Scan failed. Select Scan again to retry." +
+      ($("#found").innerHTML ? " Showing the last successful scan." : "");
+    return;
+  } finally {
+    clearTimeout(timeout);
+  }
+  status.textContent = "";
   const local = (h) => /localhost|127\.0\.0\.1|\[::1\]/.test(h.url);
   const ol = d.hosts.filter((h) => h.kind === "ollama" && local(h)), cu = d.hosts.filter((h) => h.kind === "comfyui" && local(h));
   const olUp = ol.find((h) => h.up), cuUp = cu.find((h) => h.up);
@@ -333,7 +379,7 @@ async function loadFound() {
   });
   $("#found").innerHTML = lines.join("") + (d.notes.length ? `<ul class="fnotes">${d.notes.slice(-6).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "");
 }
-$("#scanAgain").onclick = async () => { $("#found").innerHTML = `<div class="hint">Looking…</div>`; await loadFound(); loadStatus(); loadCatalog(); };
+$("#scanAgain").onclick = async () => { $("#scanStatus").textContent = "Scanning this computer..."; await loadFound(); loadStatus(); loadCatalog(); };
 loadFound(); setInterval(loadFound, 15000);
 
 $("#modelGet").onclick = () => { const m = $("#modelName").value.trim(); if (m) { pull(m); $("#modelName").value = ""; } };

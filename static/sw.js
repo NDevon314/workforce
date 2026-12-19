@@ -17,12 +17,21 @@ self.addEventListener("fetch", (e) => {
 });
 
 // ---------------------------------------------------------------- notifications
+// A choice requiring typed text must open the card, including on older notifications.
+const needsReplyText = (answer) => /<your [^>]+>|: type your /i.test(answer || "");
+function notificationActions(payload) {
+  return (payload.actions || []).map((button) => {
+    const match = /^a(\d)$/.exec(button.action);
+    return match && needsReplyText(payload.data?.answers?.[+match[1]])
+      ? { action: "open" + match[1], title: "Open to reply" } : button;
+  });
+}
 // Pushed by Workforce (push.py) when the app is closed: a new question for you, or an alert.
 self.addEventListener("push", (e) => {
   let p = {};
   try { p = e.data ? e.data.json() : {}; } catch { p = { body: e.data ? e.data.text() : "" }; }
   e.waitUntil(self.registration.showNotification(p.title || "Workforce", {
-    body: p.body || "", tag: p.tag || "wf", data: p.data || {}, actions: p.actions || [],
+    body: p.body || "", tag: p.tag || "wf", data: p.data || {}, actions: notificationActions(p),
     icon: "/static/icon-192.png", badge: "/static/icon-192.png", renotify: false,
   }));
 });
@@ -32,7 +41,7 @@ self.addEventListener("notificationclick", (e) => {
   const n = e.notification, d = n.data || {};
   n.close();
   const m = /^a(\d)$/.exec(e.action || "");
-  if (m && d.qid && d.answers && d.answers[+m[1]]) {
+  if (m && d.qid && d.answers && d.answers[+m[1]] && !needsReplyText(d.answers[+m[1]])) {
     const failed = (why) => self.registration.showNotification("Couldn't answer", {
       body: why + " Open Workforce to answer.", tag: n.tag, data: { ...d, answers: null }, icon: "/static/icon-192.png" });
     e.waitUntil(fetch(`/api/questions/${encodeURIComponent(d.qid)}/answer`, {

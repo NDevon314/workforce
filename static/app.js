@@ -2,7 +2,7 @@
 const S = { agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], goals: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
             settings: { local_only: false, claude_usage: { tokens: 0, cost_usd: 0 }, claude_daily_token_budget: 0, detected_agents: {} }, compute: [],
             metrics: { agents: {}, departments: [], directives: [], tiers: [], company: {} } };
-const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "all", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
+const UI = { colorBy: "status", deptSort: { key: null, dir: 1 }, playbook: null, feedFilter: "reports", view: "org", sel: null, collapsed: new Set(), hideWorkers: false, filesPath: ".", filePreview: null, openTask: null,
              logRendered: { id: null, n: 0 }, seenFeed: new Set(), ready: false,
              company: localStorage.getItem("wf.company") || null, companies: [], wsGen: 0 };
 const freshState = () => ({ agents: {}, tasks: {}, questions: {}, directives: {}, routines: [], brain: [], goals: [], feed: [], logs: {}, config: { tiers: {}, hiring: {} },
@@ -39,9 +39,19 @@ async function api(method, url, body, biz = UI.company) {
     const r = await fetch(url, { method, headers: { "Content-Type": "application/json", ...coHeaders(biz) }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
     if (r.status === 409 && data.code === "unknown_company" && biz === UI.company) { switchCompany(null); throw new Error("That business was archived. Showing your first business."); }
-    if (!r.ok) throw new Error(data.detail || r.statusText);
+    if (!r.ok) {
+      const detail = data?.detail;
+      const message = Array.isArray(detail) ? detail.map((item) => item?.msg).filter(Boolean).join(". ")
+        : typeof detail === "string" ? detail : detail?.message;
+      throw new Error(message || `Workforce could not complete the request (HTTP ${r.status}).`);
+    }
     return data;
-  } catch (e) { toast(e.message, "error"); throw e; }
+  } catch (e) {
+    const error = e instanceof TypeError && /failed to fetch|networkerror|load failed/i.test(e.message)
+      ? new Error("Can't reach Workforce. Check your connection and whether Workforce is running.") : e;
+    toast(error.message, "error");
+    throw error;
+  }
 }
 const post = (u, b, biz) => api("POST", u, b || {}, biz);
 
@@ -97,6 +107,8 @@ function loadSnapshot(d) {
   if (d.companies) UI.companies = d.companies;
   renderCompanies();
   UI.ready = true;
+  showReviewCount(0);
+  refreshReviewCount();
   if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
   if (window.wfChat) window.wfChat.snapshot();
   if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
@@ -115,7 +127,7 @@ function apply(ev) {
     case "question": S.questions[d.id] = d; if (UI.view === "inbox") { clearTimeout(UI.ibxT); UI.ibxT = setTimeout(() => renderInbox(), 600); } break;
     case "directive": S.directives[d.id] = d; break;
     case "routines": S.routines = d.list || []; break;
-    case "brain": S.brain = d.list || []; if (UI.view === "brain") renderBrain(); break;
+    case "brain": S.brain = d.list || []; showReviewCount(); if (UI.view === "brain") renderBrain(); break;
     case "goals": S.goals = d.list || []; break;   // render() redraws the view and the header chip
     case "evals": if (UI.view === "evals") { clearTimeout(UI.evalT); UI.evalT = setTimeout(() => renderEvals(), 300); } break;
     case "tables":   // a row or column changed (by you or an agent): redraw, unless you're typing in the view
@@ -128,7 +140,10 @@ function apply(ev) {
       }
       break;
     case "feed":
-      S.feed.push(d); if (S.feed.length > 1000) S.feed.shift();
+      if (!UI.seenFeed.has(d.id) && !S.feed.some((f) => f.id === d.id)) {
+        S.feed.push(d);
+        if (S.feed.length > 1000) S.feed.shift();
+      }
       if (!UI.seenFeed.has(d.id)) {
         UI.seenFeed.add(d.id);
         if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + d.text.slice(0, 160), "report");
@@ -148,7 +163,10 @@ function apply(ev) {
       toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
       if (UI.view === "playbook") renderPlaybook();
       break;
-    case "artifact": if (UI.view === "gallery") { clearTimeout(UI.galT); UI.galT = setTimeout(() => renderGallery(), 400); } break;
+    case "artifact":
+      clearTimeout(UI.galT);
+      UI.galT = setTimeout(() => UI.view === "gallery" ? renderGallery() : refreshReviewCount(), 400);
+      break;
     case "log": (S.logs[d.agent_id] ||= []).push(d); if (S.logs[d.agent_id].length > 600) S.logs[d.agent_id].shift(); break;
   }
 }
@@ -293,6 +311,7 @@ function renderStats() {
   const cost = as.reduce((s, a) => s + (a.cost_usd || 0), 0);
   const stuck = c((a) => a.stuck);
   const openQ = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").length;
+  updateInboxCount();
   $("#stats").innerHTML = [
     `<span class="stat">Staff <b>${live.length}</b></span>`,
     `<span class="stat"><span class="dot s-thinking"></span>Working <b>${c((a) => a.status === "thinking" || a.status === "acting")}</b></span>`,
@@ -302,7 +321,6 @@ function renderStats() {
     `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
     cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
     goalChip(),
-    inboxChip(),
     openQ ? `<button class="stat alert qbubble" data-openq title="Show only the questions waiting for you">Questions for you <b>${openQ}</b></button>` : "",
   ].join("");
 }
@@ -310,8 +328,7 @@ function leaders() { return Object.values(S.agents).filter((a) => alive(a) && a.
 function renderTargets() {
   const sel = $("#dirTarget"), cur = sel.value;
   const ls = leaders();
-  const label = (a) => a.role_tag === "comms" ? `→ ${who(a)}: writes the brief for the right team`
-    : (a.parent_id ? "Direct order → " : "Straight to → ") + who(a);
+  const label = (a) => who(a);
   const rank = (a) => a.role_tag === "comms" ? 0 : a.parent_id ? 2 : 1;   // the Chief of Staff is the default
   const html = ls.sort((a, b) => rank(a) - rank(b) || a.hired_ts - b.hired_ts)
     .map((a) => `<option value="${a.id}">${esc(label(a))}</option>`).join("");
@@ -471,7 +488,7 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("[data-lbclose]") || e.target.id === "lightbox" || e.target.id === "lbStage") { e.stopImmediatePropagation(); closeLightbox(); }
 }, true);
 document.addEventListener("keydown", (e) => {
-  if ($("#lightbox").hidden) return;
+  if ($("#lightbox").hidden || $(".outputDialog[open]")) return;
   if (e.key === "Escape") { e.stopImmediatePropagation(); closeLightbox(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); lbStep(e.key === "ArrowLeft" ? -1 : 1); }
@@ -578,9 +595,9 @@ function planBlock(p, withState) {
 function threadHtml(q, biz) {
   const t = q.thread || [];
   if (!t.length) return "";
-  return `<div class="qthread">${t.map((m) => (m.by === "human" ? `<div class="qmsg you"><b>You asked</b><div class="qsaid">${linkPaths(m.text, biz)}</div></div>`
+  return `<div class="qthread">${t.map((m) => (m.by === "human" ? `<div class="qmsg you"><b>${m.note ? "You added" : "You asked"}</b><div class="qsaid">${linkPaths(m.text, biz)}</div></div>`
     : `<div class="qmsg"><b>${esc(m.who || nameOf(m.by))}</b><div class="md">${md(m.text, biz)}</div></div>`)).join("")}
-    ${t[t.length - 1].by === "human" && (q.status || "open") === "open" ? `<div class="qwait">Waiting for their explanation. The question stays open.</div>` : ""}</div>`;
+    ${t[t.length - 1].by === "human" && !t[t.length - 1].note && (q.status || "open") === "open" ? `<div class="qwait">Waiting for their explanation. The question stays open.</div>` : ""}</div>`;
 }
 // Part of the redraw keys: a new message redraws the card. (The length alone stops changing once old messages drop off.)
 const threadKey = (q) => { const t = q.thread || []; return t.length ? `~${t.length}.${t[t.length - 1].ts}` : ""; };
@@ -593,18 +610,18 @@ async function askBack(id, business, text, done) {
   } catch { /* api() said why */ }
 }
 // Typed text that reads like a question ("wdym check topaz seats") isn't sent as an answer until you say it is one.
-const looksAsked = (s) => /\?["')\]\s]*$|^\W*(?:wdym|what(?:['’]?s)?|why|how|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|any of (?:this|these|it)|this|that|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|^\W*(?:i['’]?m |i am )?not following(?=\W*$)|(?:i['’]?m|i am) lost|no clue|need more (?:info|context|detail)|^\W*(?:(?:it|this|that)(?:['’]?s| is) )?(?:very |really |still )?unclear(?=\W*$)|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(s);
+const looksAsked = (s) => /^\s*(?:what|why|how|when|where|who|which)(?:['\u2019]?s)?\b|\?["')\]\s]*$|^\W*(?:wdym|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|any of (?:this|these|it)|this|that|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|^\W*(?:i['’]?m |i am )?not following(?=\W*$)|(?:i['’]?m|i am) lost|no clue|need more (?:info|context|detail)|^\W*(?:(?:it|this|that)(?:['’]?s| is) )?(?:very |really |still )?unclear(?=\W*$)|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(s);
 function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
   if (!unsure) { send(); return; }
   const m = $("#modal");
-  m.innerHTML = `<div class="mbox askdlg" role="dialog" aria-modal="true" aria-labelledby="askT"><h3 id="askT">Are you asking them something?</h3>
+  m.innerHTML = `<div class="mbox askdlg" role="dialog" aria-modal="true" aria-labelledby="askT"><h3 id="askT" tabindex="-1">Is this your answer, or a question?</h3>
     <div class="qsaid">${esc(text.length > 300 ? text.slice(0, 299) + "…" : text)}</div>
-    <div class="hint"><b>Ask them</b>: they explain, and the question stays open. <b>Send as my answer</b>: they act on it, and the question closes.</div>
-    <div class="foot"><button type="button" class="btn" data-asksend>Send as my answer</button><button type="button" class="btn primary" data-askthem>Ask them</button></div></div>`;
+    <div class="hint">An answer closes the request. A question keeps it open while you wait for a reply.</div>
+    <div class="foot"><button type="button" class="btn" data-asksend>It's my answer</button><button type="button" class="btn" data-askthem>It's a question</button></div></div>`;
   m.classList.add("open");
-  $("[data-asksend]", m).onclick = () => { closeModal(); send(); };
-  $("[data-askthem]", m).onclick = () => { closeModal(); ask(); };
-  $("[data-askthem]", m).focus({ preventScroll: true });
+  $("[data-asksend]", m).onclick = () => { closeModal(true); send(); };
+  $("[data-askthem]", m).onclick = () => { closeModal(true); ask(); };
+  $("#askT", m).focus({ preventScroll: true });
 }
 // The answer box on a question card and a plan card.
 const answerRow = (q, hint) => `<div class="row"><textarea rows="1" placeholder="${esc(hint)}" data-qin="${esc(q.id)}"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button><button class="btn" data-qask="${esc(q.id)}" title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-qexplain="${esc(q.id)}" title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>`;
@@ -625,6 +642,10 @@ function drawCards(el, html) {
     if (o.focus) { i.focus({ preventScroll: true }); i.setSelectionRange(o.at, o.end); }
   });
 }
+function revisionLabel(plan) {
+  if (!(plan?.version > 1)) return "";
+  return `<div class="revision"><strong>Revised plan &middot; Version ${esc(plan.version)}</strong>${plan.note ? `<div>You requested &ldquo;${esc(plan.note)}&rdquo;</div>` : ""}</div>`;
+}
 function planCard(q) {
   const d = S.directives[q.plan_for] || {}, cur = d.plan && d.plan.qid === q.id ? d.plan : null;
   // The steps come from the directive; an older card (or one seen before the directive arrived) reads its own text.
@@ -632,9 +653,10 @@ function planCard(q) {
   const head = String(q.text || "").trim().split("\n")[0];
   return `<div class="q" data-qid="${esc(q.id)}">
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${esc(q.id)}</span></div>
-    <div class="qfirst">${linkPaths(head)}</div>
+    <div class="qfirst">${linkPaths(planHeading(head))}</div>
+    ${revisionLabel(cur)}
     ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "", roadmap: cur && cur.roadmap })}
-    <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">A · Go</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">B · Change it…</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">C · Stop</button></div>
+    <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">Approve plan</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">Request changes</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">Stop request</button></div>
     ${threadHtml(q)}
     ${answerRow(q, "What should change? Or ask about it…")}</div>`;
 }
@@ -661,7 +683,7 @@ function renderQuestions() {
   $("#qsec").hidden = !qs.length;
   $("#qcount").innerHTML = `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
   renderQPanel(qs);
-  const key = qs.map((q) => q.id + threadKey(q)).join(",");
+  const key = qs.map((q) => q.id + threadKey(q) + (S.directives[q.plan_for]?.plan?.version || "")).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
   drawCards(el, qs.map(qCard).join(""));
@@ -696,7 +718,7 @@ function closeQPanel(fromBack) {
 }
 window.addEventListener("popstate", () => { if (!closeLightbox(true)) closeQPanel(true); });
 document.addEventListener("click", (e) => {
-  if (e.target.closest("[data-openq], #mQ")) { e.preventDefault(); e.stopImmediatePropagation(); openQPanel(); return; }
+  if (e.target.closest("[data-openq]")) { e.preventDefault(); e.stopImmediatePropagation(); openQPanel(); return; }
   if (e.target.closest("#qpanel [data-mview]")) {   // to another view: hide the panel; mobile.js switches the view
     if (history.state && history.state.qpanel) history.replaceState(null, "");   // history.back() would land after the switch
     closeQPanel(true); return;
@@ -705,16 +727,35 @@ document.addEventListener("click", (e) => {
   const co = e.target.closest("[data-qpco]");
   if (co) { switchCompany(co.dataset.qpco); $("#qpList").dataset.k = ""; }
 }, true);
-// A feed line for a question you've answered (its "+Brain" saves the answer, not the question).
+// A feed line for a question you've answered (its "+ Save fact" saves the answer, not the question).
 const answeredQ = (f) => { const q = f.kind === "question" && f.question_id && S.questions[f.question_id]; return q && q.status === "answered" && q.answered_by === "human" && q.answer ? q : null; };
 const KIND_ICON = { directive: "➤", brief: "✎", report: "✓", question: "?", withdrawn: "↶", alert: "!", hr: "👤", system: "·", lesson: "★", briefing: "☰" };
+function setFeedFilter(filter) {
+  UI.feedFilter = filter;
+  document.querySelectorAll("[data-ff]").forEach((button) => {
+    const selected = button.dataset.ff === filter;
+    button.classList.toggle("on", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
+function feedTime(ts) {
+  const date = new Date(ts * 1000);
+  const day = date.toDateString() === new Date().toDateString() ? "" : date.toLocaleDateString(undefined, {month: "short", day: "numeric"}) + " ";
+  return esc(day + date.toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"}));
+}
 function renderFeed() {
   const el = $("#feed");
-  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert", "briefing"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
+  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert", "briefing", "system"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
   const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
+  const latest = UI.feedFilter === "reports" ? S.feed.findLast((f) => f.kind === "briefing") : null;
+  if (latest) {
+    const index = items.indexOf(latest);
+    if (index >= 0) items.splice(index, 1);
+    items.unshift(latest);
+  }
   const gone = (f) => f.kind === "question" && f.question_id && (S.questions[f.question_id] || {}).status === "cancelled";
   const plansKey = Object.values(S.directives).map((x) => x.plan_state || "").join("");
-  const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey;
+  const key = UI.feedFilter + items.length + ":" + latest?.id + ":" + items[latest ? 1 : 0]?.id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey;
   if (el.dataset.k === key) return;
   const back = (el.dataset.k || "").startsWith(UI.feedFilter) ? holdPlace(el, ".fi", "fi") : () => {};
   el.dataset.k = key;
@@ -723,15 +764,15 @@ function renderFeed() {
   const nb = items.find((f) => f.kind === "briefing");      // the newest briefing is shown whole
   if (nb && UI.lastBrief !== nb.id) { open.delete(UI.lastBrief); open.add(UI.lastBrief = nb.id); }
   el.innerHTML = items.length ? items.map((f) => {
-    const who = f.kind === "directive" ? "you" : f.kind === "briefing" ? "Briefing" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
+    const who = f === latest ? "Latest briefing" : f.kind === "directive" ? "you" : f.kind === "briefing" ? "Briefing" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
     const d = f.directive_id && S.directives[f.directive_id];
     const pics = (f.images || []).length;
-    const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
-    return `<div class="fi ${f.kind}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${clock(f.ts).slice(0, 5)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a Brain fact every agent reads">+Brain</button></div>
+    const more = f === latest || pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
+    return `<div class="fi ${f.kind}${f === latest ? " latest" : ""}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
+      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button></div>
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
-      ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
-  }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
+      ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}${f === latest ? `<div class="briefLinks"><button class="btn small" data-mview="gallery">View outputs</button><button class="btn small" data-mview="tasks">Check tasks</button></div>` : ""}</div>` : ""}</div>`;
+  }).join("") : `<div class="empty">${UI.feedFilter === "hr" ? "No staff changes or alerts yet." : Object.keys(S.directives).length ? "Your team's updates will appear here." : "Start with one goal in the box above. Select the approval option to review a plan before work starts."}</div>`;
   back();
 }
 // Before a list is redrawn: remember the row at the top of what you're reading. Call the result afterwards to put that
@@ -792,6 +833,7 @@ function card(a) {
     ${ctxBar(a)}
     ${budgetBar(a)}
     ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_reason)}</div>` : ""}
+    ${dep ? `<div class="teamSummary">${dep.headcount} staff &middot; ${dep.open} open task${dep.open === 1 ? "" : "s"}${dep.stuck ? ` &middot; <b class="red">${dep.stuck} stuck</b>` : ""}</div>` : ""}
     ${kpiRow(m)}
     ${dep ? rollup(dep) : ""}
     <div class="meta"><span>${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>${a.ctx_tokens ? `<span title="Context now: the tokens its latest model call sent (each step re-sends it)">ctx ${fmtTok(a.ctx_tokens)}</span>` : ""}<span title="Total tokens used since hired, not context. Never a reason to restart or fire.">${fmtTok(a.tokens_in + a.tokens_out)} used</span>
@@ -955,17 +997,28 @@ function fanoutDetail(t) {
   return `<div class="tm">Tier ${esc(f.tier)} · ${esc(f.max_parallel)} at a time · columns: ${esc((f.columns || []).join(", "))}</div>${link}
     <ul class="fanrows">${ks.map((x) => `<li class="${esc(x.status)}"><span class="ic">${ic[x.status] || "○"}</span> ${esc(x.fanout_item)}${x.assignee_id ? ` <span class="muted">(${esc(nameOf(x.assignee_id))})</span>` : ""}</li>`).join("")}</ul>`;
 }
+function taskBody(t) {
+  const brief = `<b>Brief</b>\n${esc(t.instructions)}`;
+  const result = t.result ? `<b>${t.status === "done" ? "What they delivered" : "Result"}</b><div class="md">${md(t.result, UI.company)}</div>` : "";
+  const notes = t.handoff_notes ? `<b>Handoff notes</b>\n${esc(t.handoff_notes)}` : "";
+  return (t.status === "done" ? [result, notes, brief] : [brief, result, notes]).filter(Boolean).map((section) => `<div>${section}</div>`).join("");
+}
 function renderTasks() {
-  const cols = [["Unassigned", ["pending"]], ["Queued", ["queued"]], ["In progress", ["in_progress"]], ["Blocked (not their fault)", ["blocked"]], ["Done", ["done"]], ["Failed / cancelled", ["failed", "cancelled"]]];
+  const cols = [
+    ["In progress", ["in_progress"]], ["Blocked", ["blocked"]],
+    ["Waiting to start", ["pending", "queued"]], ["Finished", ["done"]],
+    ["Failed or canceled", ["failed", "cancelled"]]
+  ];
   const ts = Object.values(S.tasks).filter((t) => !t.fanout_of).sort((a, b) => b.updated_ts - a.updated_ts);
   const html = `<div class="board">${cols.map(([name, st]) => {
     const list = ts.filter((t) => st.includes(t.status));
-    return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${list.slice(0, 80).map((t) => `
-      <div class="tcard ${t.status}" data-task="${t.id}"><div class="tt">${esc(t.title)} ${fanoutChip(t)}</div>
-      <div class="tm">${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
+    if (!list.length && st[0] !== "in_progress") return "";
+    return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${!list.length ? `<div class="hint">No tasks in progress.</div>` : ""}${list.slice(0, 80).map((t) => `
+      <div class="tcard ${t.status}" data-task="${t.id}"><button type="button" class="tt" aria-expanded="${UI.openTask === t.id}">${esc(t.title)} ${fanoutChip(t)}</button>
+      <div class="tm">${st.length > 1 ? `<span class="badge">${esc(t.status)}</span> ` : ""}${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
       ${doneChecks(t, UI.openTask === t.id)}
-      ${UI.openTask === t.id ? `${taskChain(t)}${fanoutDetail(t)}<div class="tx"><b>Brief</b>\n${esc(t.instructions)}${t.result ? "\n\n<b>Result</b>\n" + esc(t.result) : ""}${t.handoff_notes ? "\n\n<b>Handoff notes</b>\n" + esc(t.handoff_notes) : ""}</div>
+      ${UI.openTask === t.id ? `<div class="tx">${taskBody(t)}</div>${taskChain(t)}${fanoutDetail(t)}
         ${["pending", "queued", "in_progress", "blocked"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}
       </div>`).join("")}</div>`;
   }).join("")}</div>`;
@@ -1086,15 +1139,69 @@ const isText = (f) => !/\.(png|jpe?g|webp|gif|bmp|ico|pdf|zip|gz|7z|rar|exe|dll|
 const isImage = (f) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(f);
 const onThisPC = () => ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const fmtSize = (n) => n == null ? "" : n > 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + " GB" : n > 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + " MB" : n > 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
-const parentOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".";
+const filePath = (path) => path.replaceAll("\\", "/").replace(/^\.\//, "");
+const parentOf = (p) => filePath(p).split("/").slice(0, -1).join("/") || ".";
+const fileDrafts = new Map();
+const draftKey = (path, biz = UI.company) => JSON.stringify([biz, filePath(path)]);
+const fileTime = (rows, path) => rows.find((i) => !i.dir && filePath(i.path) === filePath(path))?.mtime;
+window.addEventListener("beforeunload", (event) => {
+  if ([...fileDrafts.values()].some((d) => d.text !== d.original)) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
+function fileMarkdown(text, biz) {
+  const blocks = [];
+  let lines = [], fence = "", literal = false;
+  const flush = (raw) => {
+    if (lines.length) blocks.push(raw ? `<pre>${esc(lines.join("\n"))}</pre>` : md(lines.join("\n"), biz));
+    lines = [];
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (fence) {
+      if (line.trim().startsWith(fence) && !line.trim().slice(fence.length).trim()) { flush(true); fence = ""; }
+      else lines.push(line);
+    } else if (/^\s*(?:`{3,}[^`]*|~~~.*)$/.test(line)) {
+      flush(literal);
+      literal = false;
+      fence = line.trim().match(/^`+|^~+/)[0];
+    } else {
+      const raw = /\*\.|\||^\s+[-*+]\s/.test(line);
+      if (raw !== literal) flush(literal);
+      literal = raw;
+      lines.push(line);
+    }
+  }
+  flush(!!fence || literal);
+  return blocks.join("");
+}
+function textPreview(path, text, biz = UI.company) {
+  const excerpt = text.slice(0, 200000);
+  const warning = text.length > excerpt.length ? '<p class="hint">Preview shortened. Download the file for the full text.</p>' : "";
+  const source = `<pre>${esc(excerpt)}</pre>`;
+  if (!/\.md(?:own|x)?$|\.markdown$/i.test(path)) return warning + source;
+  return `${warning}<article class="md docPreview">${fileMarkdown(excerpt, biz)}</article>
+    <details class="docSource"><summary>Show original Markdown</summary>${source}</details>`;
+}
 async function renderFiles() {
   const el = $("#view-files");
+  const request = UI.fileRequest = (UI.fileRequest || 0) + 1;
+  const company = UI.company;
+  const stale = () => company !== UI.company || request !== UI.fileRequest;
   let items = [];
-  try { items = await api("GET", "/api/files?path=" + encodeURIComponent(UI.filesPath)); } catch { UI.filesPath = "."; }
+  try { items = await api("GET", "/api/files?path=" + encodeURIComponent(UI.filesPath)); } catch {
+    if (stale()) return;
+    el.innerHTML = `<div class="empty">Could not load this folder. <button class="btn" data-fx="refresh">Retry</button> <button class="btn" data-dir=".">Open workspace</button></div>`;
+    return;
+  }
+  if (stale()) return;
   const parts = UI.filesPath === "." ? [] : UI.filesPath.split("/");
   const crumb = [`<a data-dir=".">workspace</a>`].concat(parts.map((p, i) => `/ <a data-dir="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`)).join(" ");
   let prev = `<div class="hint">Select a file to preview it. Drop files here to upload them into this folder.</div>`;
   const f = UI.filePreview;
+  for (const [key, draft] of fileDrafts) {
+    if ((!f || key !== draftKey(f)) && !draft.saving && draft.text === draft.original) fileDrafts.delete(key);
+  }
   if (UI.fileMode === "trash") {
     const tr = await api("GET", "/api/files/trash").catch(() => ({ items: [] }));
     prev = `<div class="fhead"><b>Recently deleted</b><span class="hint">kept ${tr.keep_days || 30} days</span>
@@ -1105,27 +1212,46 @@ async function renderFiles() {
   } else if (f) {
     const url = co("/api/file?path=" + encodeURIComponent(f));
     const dl = co("/api/file/download?path=" + encodeURIComponent(f));
-    const head = `<div class="fhead"><b title="${esc(f)}">${esc(f.split("/").pop())}</b><span class="acts">
+    const key = draftKey(f);
+    const draft = fileDrafts.get(key);
+    let txt = draft?.text ?? null;
+    if (!draft && isText(f)) {
+      try {
+        const response = await fetch(url, { headers: coHeaders(), cache: "no-store" });
+        if (response.ok) {
+          const bytes = await response.arrayBuffer();
+          try { txt = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+          catch { txt = false; }
+          if (txt && txt.includes("\0")) txt = false;
+        }
+      } catch { /* Show Retry below. */ }
+      if (stale()) return;
+    }
+    const mtime = fileTime(items, f);
+    const editable = typeof txt === "string" && Number.isFinite(mtime);
+    const head = `<div class="fhead"><b title="${esc(f)}">${esc(filePath(f).split("/").pop())}</b><span class="acts">
       <a class="btn small" href="${dl}">Download</a>
-      ${isText(f) && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="edit" data-path="${esc(f)}">Edit</button>` : ""}
-      ${/(road[ _-]?map|business[ _-]?plan)/i.test(f.split("/").pop()) && isText(f) ? `<button class="btn small" data-fx="approveask" data-path="${esc(f)}" title="Get an approval card for this roadmap. Work already under way carries on; new work from it waits for your Go">Ask me to approve</button>` : ""}
+      ${editable && !draft && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="edit" data-path="${esc(f)}">Edit</button>` : ""}
+      ${/(road[ _-]?map|business[ _-]?plan)/i.test(f.split("/").pop()) && editable && !draft && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="approveask" data-path="${esc(f)}" title="Get an approval card for this roadmap. Work already under way carries on; new work from it waits for your Go">Ask me to approve</button>` : ""}
       <button class="btn small" data-fx="rename" data-path="${esc(f)}">Rename</button>
       <button class="btn small" data-fx="move" data-path="${esc(f)}">Move</button>
       ${onThisPC() ? `<button class="btn small" data-fx="reveal" data-path="${esc(f)}">Show in folder</button>` : ""}
       <button class="btn small" data-fx="copypath" data-path="${esc(f)}" title="Copy this file's full path on the computer running Workforce">Copy path</button>
       <button class="btn small danger" data-fx="delete" data-path="${esc(f)}">Delete</button></span></div>`;
     if (isImage(f)) prev = head + `<img src="${url}&t=${Date.now()}">`;
-    else if (!isText(f)) prev = head + `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
-    else {
-      const txt = await fetch(url, { headers: coHeaders() }).then((r) => r.ok ? r.text() : "(cannot read)");
-      prev = UI.fileMode === "edit"
-        ? head + `<textarea id="fedit" spellcheck="false">${esc(txt)}</textarea><div class="row" style="gap:8px;margin-top:8px">
-            <button class="btn primary small" data-fx="save" data-path="${esc(f)}">Save</button><button class="btn small" data-fx="canceledit">Cancel</button></div>`
-        : head + `<pre>${esc(txt.slice(0, 200000))}</pre>`;
-    }
+    else if (!isText(f) || txt === false) prev = head + `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
+    else if (txt === null) prev = head + `<div class="hint">Could not read this file. <button class="btn" data-fx="refresh">Retry</button></div>`;
+    else if (draft || (editable && UI.fileMode === "edit")) {
+      if (!draft) fileDrafts.set(key, { original: txt, text: txt, mtime });
+      const conflict = draft && draft.mtime !== mtime;
+      prev = head + (conflict ? '<p role="alert">The file changed or moved. Copy your edits before discarding this draft to see the latest version.</p>' : "") +
+        `<textarea id="fedit" spellcheck="false" aria-label="Edit file"></textarea><div class="row" style="gap:8px;margin-top:8px">
+          <button class="btn primary small" data-fx="save" data-path="${esc(f)}" ${conflict || draft?.saving ? "disabled" : ""}>Save</button><button class="btn small" data-fx="canceledit" data-path="${esc(f)}">Discard draft</button></div>`;
+    } else prev = head + textPreview(f, txt);
   }
+  if (stale()) return;
   const row = (i) => `<div class="fitem" ${i.dir ? `data-dir="${esc(i.path)}"` : `data-file="${esc(i.path)}"`} draggable="true" data-drag="${esc(i.path)}">
-      <span class="fname">${i.dir ? "📁" : "📄"} ${esc(i.name)}</span><span class="sz">${i.dir ? "" : fmtSize(i.size)}</span>
+      <span class="fname">${i.dir ? "📁" : "📄"} ${esc(i.name)}</span><span class="sz">${!i.dir && i.mtime ? `<time title="${esc(new Date(i.mtime * 1000).toLocaleString())}" class="${now() - i.mtime < 3600 ? "recent" : ""}"><span data-ago="${Number(i.mtime)}">${ago(i.mtime)}</span> ago</time>` : ""}${i.dir ? "" : fmtSize(i.size)}</span>
       <span class="facts">${i.dir ? `<a class="ib" title="Download as zip" href="${co("/api/files/zip?path=" + encodeURIComponent(i.path))}">⬇</a>`
         : `<a class="ib" title="Download" href="${co("/api/file/download?path=" + encodeURIComponent(i.path))}">⬇</a>`}
         <button class="ib" title="Rename" data-fx="rename" data-path="${esc(i.path)}">✎</button>
@@ -1146,6 +1272,13 @@ async function renderFiles() {
     ${UI.filesPath !== "." ? `<div class="fitem" data-dir="${esc(parentOf(UI.filesPath))}" data-dropdir="${esc(parentOf(UI.filesPath))}">⬑ ..</div>` : ""}
     ${items.length ? items.map(row).join("") : `<div class="fitem empty">(empty folder)</div>`}
     </div><div class="fprev">${prev}</div></div>`;
+  const editor = $("#fedit", el);
+  if (editor) {
+    const draft = fileDrafts.get(draftKey(f));
+    editor.value = draft.text;
+    editor.readOnly = !!draft.saving;
+    editor.oninput = () => { draft.text = editor.value; };
+  }
 }
 function uploadOne(file, dir, onProgress) {
   return new Promise((resolve, reject) => {
@@ -1172,6 +1305,24 @@ async function uploadFiles(files) {
 }
 async function fileAction(t) {
   const fx = t.dataset.fx, path = t.dataset.path;
+  const company = UI.company, key = path && draftKey(path), draft = fileDrafts.get(key);
+  const affected = [];
+  const discardDrafts = () => {
+    for (const [id, entry, text] of affected) {
+      if (fileDrafts.get(id) === entry && entry.text === text && !entry.saving) fileDrafts.delete(id);
+    }
+  };
+  if (["delete", "move", "rename", "canceledit"].includes(fx)) {
+    const prefix = filePath(path).replace(/\/$/, "") + "/";
+    for (const [id, entry] of fileDrafts) {
+      const [biz, file] = JSON.parse(id);
+      if (id !== key && (fx === "canceledit" || biz !== company || !file.startsWith(prefix))) continue;
+      if (entry.saving) return toast("Wait for the save to finish.", "report");
+      affected.push([id, entry, entry.text]);
+    }
+    if (affected.some(([, entry]) => entry.text !== entry.original) && !confirm("Discard your unsaved changes?")) return;
+    if (fx === "canceledit") fileDrafts.delete(key);
+  }
   if (fx === "upload") return $("#fupload").click();
   if (fx === "refresh") return renderFiles();
   if (fx === "trash") { UI.fileMode = "trash"; UI.filePreview = null; return renderFiles(); }
@@ -1183,18 +1334,38 @@ async function fileAction(t) {
     const p = (UI.filesPath === "." ? "" : UI.filesPath + "/") + name;
     await post("/api/files/write", { path: p, text: "", create: true }); UI.filePreview = p; UI.fileMode = "edit"; return renderFiles();
   }
-  if (fx === "save") { await post("/api/files/write", { path, text: $("#fedit").value }); toast("Saved.", "report"); UI.fileMode = null; return renderFiles(); }
+  if (fx === "save") {
+    if (!draft || draft.saving) return;
+    draft.saving = t.disabled = $("#fedit").readOnly = true;
+    try {
+      if (draft.text !== draft.original) {
+        const rows = await api("GET", "/api/files?path=" + encodeURIComponent(parentOf(path)), undefined, company);
+        if (fileTime(rows, path) !== draft.mtime) {
+          toast("File changed or moved. Your edits are still in the draft.", "error");
+          return;
+        }
+        await post("/api/files/write", { path, text: draft.text, expected_mtime: draft.mtime }, company);
+        toast("Saved.", "report");
+      }
+      fileDrafts.delete(key);
+      if (company === UI.company && UI.filePreview === path) UI.fileMode = null;
+    } finally {
+      draft.saving = false;
+      if (company === UI.company && UI.filePreview === path) renderFiles();
+    }
+    return;
+  }
   if (fx === "rename") {
     const name = prompt("New name:", path.split("/").pop()); if (!name || name === path.split("/").pop()) return;
-    const r = await post("/api/files/rename", { path, new_name: name }); if (UI.filePreview === path) UI.filePreview = r.path; return renderFiles();
+    const r = await post("/api/files/rename", { path, new_name: name }); discardDrafts(); if (UI.filePreview === path) UI.filePreview = r.path; return renderFiles();
   }
   if (fx === "move") {
     const dest = prompt("Move to which folder? (a path inside the workspace; . is the top)", parentOf(path)); if (dest == null) return;
-    const r = await post("/api/files/move", { path, dest_dir: dest.trim() || "." }); if (UI.filePreview === path) UI.filePreview = r.path; return renderFiles();
+    const r = await post("/api/files/move", { path, dest_dir: dest.trim() || "." }); discardDrafts(); if (UI.filePreview === path) UI.filePreview = r.path; return renderFiles();
   }
   if (fx === "delete") {
     if (!confirm(`Delete ${path}? You can restore it from Deleted for 30 days.`)) return;
-    await post("/api/files/delete", { path }); if (UI.filePreview === path) { UI.filePreview = null; UI.fileMode = null; } return renderFiles();
+    await post("/api/files/delete", { path }); discardDrafts(); if (UI.filePreview === path) { UI.filePreview = null; UI.fileMode = null; } return renderFiles();
   }
   if (fx === "restore") { const r = await post("/api/files/restore", { id: t.dataset.id }); toast(`Restored ${r.path}.`, "report"); return renderFiles(); }
   if (fx === "empty") { if (confirm("Permanently delete everything in Deleted?")) { await post("/api/files/empty_trash"); renderFiles(); } return; }
@@ -1262,7 +1433,7 @@ function renderDrawer() {
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
       ${actions}</div>`;
   const body = `<div class="kv">
-      <span class="k">Brain</span><span>${brainLine(a, tier)}</span>
+      <span class="k">Model</span><span>${brainLine(a, tier)}</span>
       <span class="k">${a.kind === "leader" ? "Charter" : "Specialty"}</span><span>${esc(a.specialty || "—")}</span>
       <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
       <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>
@@ -1358,7 +1529,10 @@ function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
     try { await onSubmit(v); closeModal(); } catch {}
   };
 }
-function closeModal() { $("#modal").classList.remove("open"); $("#modal").innerHTML = ""; }
+function closeModal(answerChosen = false) {
+  if (!answerChosen && $("#modal .askdlg")) toast("Nothing sent. The question is still open.", "report");
+  $("#modal").classList.remove("open"); $("#modal").innerHTML = "";
+}
 
 function act(kind) {
   const a = S.agents[UI.sel]; if (!a) return;
@@ -1441,6 +1615,12 @@ async function copyText(text) {
 function toast(text, kind = "") {
   const t = document.createElement("div");
   t.className = "toast " + kind; t.textContent = text;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.setAttribute("aria-label", "Dismiss notification");
+  close.textContent = "\u00d7";
+  close.onclick = () => t.remove();
+  t.appendChild(close);
   $("#toasts").appendChild(t);
   setTimeout(() => t.remove(), kind === "error" ? 6000 : 4500);
 }
@@ -1452,12 +1632,19 @@ document.addEventListener("click", (e) => {
   const pc = e.target.closest("[data-planchange]");
   if (pc) { const inp = pc.closest(".q").querySelector("[data-qin]"); if (!/^B\)/.test(inp.value)) inp.value = "B) Change it: " + inp.value; inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); return; }
   const qr = e.target.closest("[data-qreply]");
-  if (qr) { post(`/api/questions/${qr.dataset.qreply}/answer`, { answer: qr.dataset.send }); return; }
+  if (qr) {
+    const id = qr.dataset.qreply;
+    const note = qr.closest(".q")?.querySelector("[data-qin]")?.value.trim() || "";
+    answerQuestion(id, qr.dataset.send, note);
+    return;
+  }
   const qa = e.target.closest("[data-qask],[data-qexplain]");
   if (qa) {
     if (qa.dataset.qexplain) { askCard(qa.dataset.qexplain, ""); return; }
     const inp = qa.closest(".q").querySelector("[data-qin]"), v = inp.value.trim();
-    if (v) askCard(qa.dataset.qask, v); else { toast("Type your question first, or tap Explain this.", "error"); inp.focus(); }
+    if (S.questions[qa.dataset.qask]?.plan_for && emptyChange(v)) return;
+    if (v && !looksAsked(v)) askOrAnswer(v, () => askCard(qa.dataset.qask, v), () => answerQuestion(qa.dataset.qask, v), true);
+    else if (v) askCard(qa.dataset.qask, v); else { toast("Type your question first, or tap Explain this.", "error"); inp.focus(); }
     return;
   }
   const mo = e.target.closest("[data-more]");
@@ -1473,7 +1660,7 @@ document.addEventListener("click", (e) => {
   const t = e.target.closest("[data-ff],[data-collapse],[data-agent],[data-act],[data-view],[data-answer],[data-task],[data-cancel],[data-dir],[data-file],[data-close],[data-openpath]");
   if (!t) return;
   if (t.dataset.openpath) { e.preventDefault(); e.stopPropagation(); const p = t.dataset.openpath; UI.filesPath = parentOf(p); UI.filePreview = p; UI.fileMode = null; goView("files"); return; }
-  if (t.dataset.ff) { UI.feedFilter = t.dataset.ff; document.querySelectorAll("[data-ff]").forEach((b) => b.classList.toggle("on", b === t)); render(); return; }
+  if (t.dataset.ff) { setFeedFilter(t.dataset.ff); renderFeed(); return; }
   if (t.dataset.collapse) { e.stopPropagation(); const id = t.dataset.collapse; UI.collapsed.has(id) ? UI.collapsed.delete(id) : UI.collapsed.add(id); render(); return; }
   if (t.dataset.close !== undefined) return closeModal();
   if (t.dataset.agent) return selectAgent(t.dataset.agent);
@@ -1482,7 +1669,15 @@ document.addEventListener("click", (e) => {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
     ["org", "tasks", "messages", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
-    $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
+    $("#orgTools").hidden = UI.view !== "org";
+    const more = $("#moreViews");
+    if (more && $("#moreLabel")) {
+      const secondary = more.contains(t);
+      $("#moreLabel").textContent = secondary ? t.firstChild.textContent : "More";
+      more.classList.toggle("active", secondary);
+      if (secondary && more.open) more.querySelector("summary").focus();
+      more.open = false;
+    }
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
@@ -1495,11 +1690,18 @@ document.addEventListener("click", (e) => {
   }
   if (t.dataset.answer) {
     const id = t.dataset.answer, v = t.closest(".q").querySelector("[data-qin]").value.trim();
-    if (v) askOrAnswer(v, () => askCard(id, v), () => post(`/api/questions/${id}/answer`, { answer: v }).catch(() => {}));
+    if (S.questions[id]?.plan_for && emptyChange(v)) return;
+    if (v) askOrAnswer(v, () => askCard(id, v), () => answerQuestion(id, v));
     return;
   }
   if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
-  if (t.dataset.task) { UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task; render(); return; }
+  if (t.dataset.task) {
+    const focusTitle = e.target.closest(".tcard .tt");
+    UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task;
+    render();
+    if (focusTitle) document.querySelector(`.tcard[data-task="${CSS.escape(t.dataset.task)}"] .tt`)?.focus({ preventScroll: true });
+    return;
+  }
   if (t.dataset.dir) { UI.filesPath = t.dataset.dir; UI.filePreview = null; if (UI.fileMode === "edit") UI.fileMode = null; renderFiles(); return; }
   if (t.dataset.file) { UI.filePreview = t.dataset.file; renderFiles(); return; }
 });
@@ -1507,15 +1709,36 @@ document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#lhist") && $("#lhist").classList.contains("open")) closeLessonHistory(); else if ($("#modal").classList.contains("open")) closeModal(); else if (!$("#qpanel").hidden) closeQPanel(); else { UI.sel = null; render(); } } });
 async function sendDirective() {
-  const text = $("#dirText").value.trim(); if (!text) return;
-  const plan = !!($("#dirPlan") && $("#dirPlan").checked);
-  await post("/api/directives", { text, to_id: $("#dirTarget").value || null, plan });
-  $("#dirText").value = "";
-  if ($("#dirPlan")) $("#dirPlan").checked = false;
-  autogrow($("#dirText"), 320);
+  const field = $("#dirText"), button = $("#dirSend"), plan = $("#dirPlan");
+  const text = field.value.trim();
+  if (button.disabled) return;
+  if (!text) { field.focus(); return; }
+  const company = UI.company;
+  const target = $("#dirTarget");
+  button.disabled = field.readOnly = target.disabled = plan.disabled = true;
+  button.textContent = "Sending...";
+  try {
+    await post("/api/directives", { text, to_id: target.value || null, plan: plan.checked });
+    if (company !== UI.company) return;
+    field.value = "";
+    plan.checked = false;
+    autogrow(field, 320);
+    toast("Request sent. Follow progress in Updates.", "report");
+  } catch {
+    // api() displays the error. Keep the draft and approval choice for retry.
+  } finally {
+    button.disabled = field.readOnly = target.disabled = plan.disabled = false;
+    button.textContent = "Send";
+    sendLabel();
+  }
 }
 $("#dirSend").onclick = sendDirective;
-$("#dirText").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendDirective(); });
+$("#dirText").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    if (!e.repeat) sendDirective();
+  }
+});
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && e.target.dataset && e.target.dataset.qin) { e.preventDefault(); e.target.closest(".q").querySelector("[data-answer]").click(); } });
 // The directive box grows as you type; the answer boxes too.
 const autogrow = (el, max) => { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + 2, max) + "px"; };
@@ -1528,7 +1751,9 @@ setWide(localStorage.getItem("wf.wide") === "1");
 $("#dirTarget").addEventListener("change", sendLabel);
 function sendLabel() {
   const a = S.agents[$("#dirTarget").value];
-  $("#dirSend").textContent = a ? `Send to ${a.name}` : "Send";
+  const hint = a?.role_tag === "comms" ? "The Chief of Staff will brief the right team." : "Your request goes directly to the selected leader.";
+  if ($("#dirHint")) $("#dirHint").textContent = hint;
+  $("#dirSend").title = "Send request (Ctrl or Command + Enter)";
 }
 // Zoom buttons (absent on a page cached from before they existed).
 if ($("#orgZoomOut")) {
@@ -1602,8 +1827,22 @@ function coBadges(c) {
 const BRIEF_EVERY = { off: "off", "1h": "every hour", "2h": "every 2 hours", "4h": "every 4 hours", daily: "once a day" };
 async function briefNow(btn) {
   btn.disabled = true; btn.textContent = "Writing…";
-  try { await post("/api/briefings/now"); } catch { /* api() already showed why */ }
-  btn.disabled = false; btn.textContent = "Brief me now";
+  const company = UI.company;
+  try {
+    const update = await post("/api/briefings/now");
+    if (company !== UI.company) return;
+    if (update?.kind === "briefing" && !S.feed.some((f) => f.id === update.id)) {
+      S.feed.push(update);
+      if (S.feed.length > 1000) S.feed.shift();
+    }
+    setFeedFilter("reports");
+    UI.lastBrief = null;
+    $("#feed").dataset.k = "";
+    renderFeed();
+    $("#feed").scrollTop = 0;
+    if (isPhone()) $("#feed .latest")?.scrollIntoView({block: "nearest"});
+  } catch { /* api() already showed why */ }
+  finally { btn.disabled = false; btn.textContent = "Brief me now"; }
 }
 function renderCompanies() {
   const list = UI.companies || [], cur = list.find((c) => c.id === UI.company) || UI.companyMeta || {};
@@ -1676,9 +1915,9 @@ $("#coMenu").addEventListener("click", async (e) => {
   closeCoMenu();
   if (t.dataset.coact === "new") form({ title: "New business", submit: "Create", fields: [
       { type: "info", text: "A separate company with its own CEO, Chief of Staff, staff and files. All your businesses share your GPUs and Claude budget." },
-      { name: "name", label: "Name", placeholder: "e.g. Bike Shop" },
-      { name: "brief", type: "textarea", label: "What should it do? (optional: sent to its Chief of Staff as the first directive)" },
-      { type: "info", text: "The team asks you a few quick questions first, then shows you a plan before work starts." },
+      { name: "name", label: "Business name (required)", placeholder: "e.g. Bike Shop" },
+      { name: "brief", type: "textarea", label: "What should your team do first? (optional)", placeholder: "Create a website where customers can book bike repairs." },
+      { type: "info", text: "Add a goal to get a few questions in your Inbox and a plan to review. Leave it blank to create the business without starting work." },
       { name: "skip_questions", type: "checkbox", label: "Skip the questions, just start" }],
     onSubmit: async (v) => { const c = await post("/api/companies", v); await refreshCompanies(); switchCompany(c.id); toast(`Started ${c.name}.`, "report"); } });
   else if (t.dataset.coact === "export") form({ title: `Export "${cur.name}" as a template`, submit: "Download .zip", fields: [
@@ -1728,6 +1967,17 @@ setInterval(() => {   // not while a picture or preview is open
   const lb = $("#lightbox"), md = $("#modal");
   if (UI.view === "gallery" && (!lb || lb.hidden) && !(md && md.classList.contains("open"))) renderGallery();
 }, 15000);
+function setOrgMetrics(show) {
+  $("#view-org").classList.toggle("showMetrics", show);
+  $("#showMetrics")?.setAttribute("aria-pressed", String(show));
+  fitOrg();
+}
+setOrgMetrics(localStorage.getItem("wf.orgMetrics") === "1");
+if ($("#showMetrics")) $("#showMetrics").onclick = () => {
+  const show = !$("#view-org").classList.contains("showMetrics");
+  localStorage.setItem("wf.orgMetrics", show ? "1" : "0");
+  setOrgMetrics(show);
+};
 $("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
 openLast();
 
@@ -1862,7 +2112,7 @@ function renderInsights() {
     <section><h3 class="section-h">Tiers</h3>${tiers}</section></div>`;
   const view = $("#view-insights");
   if (!$("#advisor", view)) {
-    view.innerHTML = `<section class="advisor" id="advisor"><h3 class="section-h">Brain advisor <span class="muted">· which local agents and models can do this, and when Claude is worth it</span></h3>
+    view.innerHTML = `<section class="advisor" id="advisor"><h3 class="section-h">Model advisor <span class="muted">· which local agents and models can do this, and when Claude is worth it</span></h3>
       <div class="arow"><input id="advTask" placeholder="What do you want done? e.g. build a landing page with a hero image"><button class="btn primary" id="advAsk">Ask</button></div>
       <div id="advOut"><div class="muted">Checking capacity…</div></div></section><div id="insightsBody"></div>`;
     $("#advAsk").onclick = () => askAdvisor($("#advTask").value.trim());
@@ -2110,7 +2360,7 @@ function renderBrain() {
   live.forEach((c) => (groups[c.category] ||= []).push(c));
   const html = `${sug.length ? `<section><h3 class="section-h">Suggested by your team <span class="muted">· not shared until you approve</span></h3>${sug.map(brainCard).join("")}</section>` : ""}
     ${live.length ? BRAIN_CATS.filter((k) => groups[k]).map((k) => `<section><h3 class="section-h">${esc(BRAIN_LABEL[k])} <span class="muted">· ${groups[k].length}</span></h3>${groups[k].map(brainCard).join("")}</section>`).join("")
-      : `<div class="empty">No facts yet. Add the basics: what you sell, who buys it, how you sound, your prices.<br>Or press +Brain on a feed line or an answer.</div>`}`;
+      : `<div class="empty">No facts yet. Add the basics: what you sell, who buys it, how you sound, your prices.<br>Or press + Save fact on a feed line or an answer.</div>`}`;
   const body = $("#brainBody");
   if (body && body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
   if (UI.guardCo !== UI.company) { UI.guardCo = UI.company; renderGuardrails(); }
@@ -2139,7 +2389,7 @@ async function renderGuardrails() {
     <div><button class="btn small" id="grAdd">Add a rule</button></div>
     <h3 class="section-h">Allowed words <span class="muted">· never flagged in this business</span></h3>
     <div class="gallow">${g.allow.map((w) => `<span class="chip">${esc(w)} <button class="x" data-grunallow="${esc(w)}" title="Remove">×</button></span>`).join("") || `<span class="muted">None yet.</span>`}</div>
-    ${g.auto_allow.length ? `<div class="hint">Always allowed: ${esc(g.auto_allow.join(", "))} (the business's name, and contact details in its Brain facts).</div>` : ""}
+    ${g.auto_allow.length ? `<div class="hint">Always allowed: ${esc(g.auto_allow.join(", "))} (the business's name, and contact details in its shared facts).</div>` : ""}
     <form class="bform gform" id="grAllowForm"><input id="grAllowWord" maxlength="120" placeholder="e.g. a brand you're licensed to use"><button class="btn">Allow</button></form>
     ${g.pending.length ? `<div class="hint">Waiting for your answer in Questions: ${g.pending.map((p) => esc(p.word)).join(", ")}</div>` : ""}
     <details class="gtry"><summary>Try some text</summary><textarea id="grTry" placeholder="Paste a listing or page text"></textarea><button class="btn small" id="grTryBtn">Check</button><div id="grTryOut"></div></details></section>`;
@@ -2195,7 +2445,7 @@ document.addEventListener("click", (e) => {
     e.preventDefault(); e.stopPropagation();
     const f = S.feed.find((x) => x.id === fb.dataset.brainfeed); if (!f) return;
     const q = answeredQ(f);
-    brainFactForm({ title: "Add to the Brain", submit: "Add fact", text: q ? q.answer : String(f.text || "").trim(), source: q ? "your answer" : "feed" });
+    brainFactForm({ title: "Add a shared fact", submit: "Add fact", text: q ? q.answer : String(f.text || "").trim(), source: q ? "your answer" : "feed" });
     return;
   }
   const b = e.target.closest("[data-bfact]"); if (!b) return;
@@ -2325,18 +2575,26 @@ document.addEventListener("click", (e) => {
 
 // ---------------------------------------------------------------- Inbox tab: every business's questions in one list
 // GET /api/decisions lists the open questions to you in every business (decisions.py). Each card answers in place, in
-// its own business; "✓ Accept recommended" answers with the option the asker marked (recommended), per card or for a
-// whole business; a form you've changed is sent as it is on screen, and a dialog lists every answer in full first. Stale cards (over a day old, asker fired, asked again since) are dimmed and can be withdrawn.
+// its own business; "✓ Accept recommended" answers with the option the asker marked (recommended), on a card without a
+// form or for a whole business; a form you've changed is sent as it is on screen, and a dialog lists every answer in
+// full first. A form card has "Send these answers" instead, and its text box is a note that goes with them, as does
+// what's typed on any card when you tap an option or Dismiss (on the first-questions card, codes or "go with your
+// picks" typed there are read as an answer: kickoff.note_as_answer). Stale cards (over a day old, asker fired, asked again since) show the reason and any available skip action.
 const IBX_KIND = { plan: "plan", goal: "goal proposal", eval: "eval case", exception: "guardrail exception", multi: "several decisions" };
 // Header chip: open questions across every business (this one live, the others from the business list).
 function inboxCount() {
   const here = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").length;
   return here + (UI.companies || []).filter((c) => c.id !== UI.company && !c.archived).reduce((n, c) => n + (c.questions || 0), 0);
 }
-function inboxChip() {
+function updateInboxCount() {
   const n = inboxCount();
-  if (!n) return "";
-  return `<button class="stat ibxchip" data-mview="inbox" title="Questions for you in every business: open the Inbox">Inbox <b>${n}</b></button>`;
+  for (const badge of document.querySelectorAll("#inboxN, #mobileInboxN")) {
+    badge.hidden = !n;
+    badge.textContent = n || "";
+    badge.parentElement.setAttribute("aria-label", n
+      ? `Inbox, ${n} question${n === 1 ? "" : "s"} for you across all businesses`
+      : "Inbox");
+  }
 }
 const ibxColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(c || "") ? c : "#4f8cff");
 const ibxShort = (s, n = 60) => (String(s).length > n ? String(s).slice(0, n - 1) + "…" : String(s));
@@ -2348,35 +2606,49 @@ function ibxForm(e) {
     ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><span class="ibradios">${it.options.map((o) =>
         `<label class="ibr${o.recommended ? " rec" : ""}"><input type="radio" name="ib-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.key)}</b> ${esc(o.label)}</label>`).join("")}</span></div>`
     : `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><input type="text" data-ibfill="${esc(it.n)}" placeholder="Type it in" maxlength="2000"></div>`).join("");
-  return `<div class="ibform">${rows}<div class="row"><button class="btn primary" data-ibsubmit>Send these answers</button></div></div>`;
+  return `<div class="ibform">${rows}</div>`;
 }
-const IBX_TYPED = "you typed a question: press Ask to send it, or clear it";
 const IBX_LONG = 1500;   // a question written by the rules (prompts.TO_THE_BOSS) fits: only longer ones are folded
+function planHeading(text) {
+  return text.replace(/\s+\(dr_[\w-]+\):?\s*$/, "");
+}
 function ibxCard(e) {
-  const head = ibxHead(e), rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
+  const plan = e.kind === "plan";
+  const revision = plan && e.plan_version ? { version: e.plan_version, note: e.plan_note } : plan && e.business_id === UI.company
+    ? Object.values(S.directives).find((d) => d.plan?.qid === e.id)?.plan : null;
+  const head = plan ? planHeading(ibxHead(e)) : ibxHead(e);
+  let rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
+  // Keep steps, risks, cost and any roadmap. Omit only the repeated button labels.
+  if (plan && e.options.length === 3) rest = rest.replace(/\n?A\) Go\r?\nB\) Change it: <your note>\r?\nC\) Stop$/, "");
   const kind = IBX_KIND[e.kind];
-  const opts = e.items.length ? "" : e.options.map((o) => `<button class="btn ${o.recommended ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="Answer: ${esc(o.send)}">${esc(o.key)} · ${esc(ibxShort(o.label, 160))}</button>`).join("");
-  return `<div class="q ibq${e.stale ? " stale" : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
+  const opts = e.items.length ? "" : e.options.map((o) => {
+    const action = plan && ({ A: "Approve plan", B: "Request changes", C: "Stop request" })[o.key];
+    const label = action || `${o.key} \u00b7 ${ibxShort(o.label, 160)}`;
+    const primary = plan ? o.key === "A" : o.recommended;
+    return `<button class="btn ${primary ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="${esc(label)}">${esc(label)}</button>`;
+  }).join("");
+  return `<div class="q ibq${e.stale ? (e.stale_reasons.every((reason) => /^waiting /i.test(reason)) ? " waiting" : " stale") : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
-    ${e.stale ? `<div class="ibstale">Stale: ${esc(e.stale_reasons.join("; "))}</div>` : ""}
+    ${e.stale ? `<div class="ibstale">${esc(e.stale_reasons.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" · "))}</div>` : ""}
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
-    ${!rest ? "" : rest.length <= IBX_LONG ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${revisionLabel(revision)}
+    ${!rest ? "" : rest.length <= IBX_LONG && !e.items.length ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
     ${gallery(e.images, null, true, e.business_id)}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${e.items.length ? ibxForm(e) : ""}
     ${threadHtml(e, e.business_id)}
-    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Ask about any of these…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? "" : `<button class="btn" data-ibfree>Answer</button>`}<button class="btn" data-ibask title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
-    <div class="ibacts">${ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
-      ${!e.stale ? "" : e.can_dismiss ? `<button class="btn" data-ibdismiss title="${esc(e.dismiss_effect)}">Dismiss (withdraw)</button>` : `<span class="muted">${esc(e.dismiss_effect)}</span>`}
+    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Anything to add? Say it in your own words (optional)…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends your choices, and your note if you wrote one.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
+    <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
+      ${!e.stale ? "" : `<div class="ibskip">${e.can_dismiss ? `<button class="btn" data-ibdismiss>Skip this question</button>` : ""}<span>${esc(e.dismiss_effect)}</span></div>`}
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
 }
 function inboxHtml(d) {
-  if (!d.count) return `<div class="empty">Nothing is waiting on you in any business.</div>`;
+  if (!d.count) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
   return d.businesses.filter((b) => b.count).map((b) => {
     const rows = d.questions.filter((e) => e.business_id === b.id);
     return `<section class="ibgroup" data-ibbiz="${esc(b.id)}"><div class="ibhead"><span class="codot" style="background:${esc(ibxColor(b.color))}"></span>
-      <h3 class="section-h">${esc(b.name)} <span class="muted">· ${esc(b.count)}${b.stale ? ` · ${esc(b.stale)} stale` : ""}</span></h3>
+      <h3 class="section-h">${esc(b.name)} <span class="muted">· ${esc(b.count)}</span></h3>
       ${b.ready ? `<button class="btn primary" data-ibbulk="${esc(b.id)}">✓ Accept recommended (${esc(b.ready)})</button>` : ""}</div>
       ${rows.map(ibxCard).join("")}</section>`;
   }).join("");
@@ -2385,13 +2657,34 @@ async function renderInbox() {
   const el = $("#view-inbox");
   if (!el) return;
   if (!$("#ibxBody", el)) {
-    el.innerHTML = `<div class="ibx"><p class="muted">Every open question to you, from every business. A tap on an option answers it there. <b>✓ Accept recommended</b> answers with the option the asker marked "(recommended)"; a question without one waits for you. Dimmed cards are stale: over a day old, from someone who was fired, or asked again since.</p><div id="ibxBody"><div class="empty">Loading…</div></div></div>`;
+    el.innerHTML = `<div class="ibx">
+      <div class="inboxTitle"><h2 id="inboxTitle">Questions for you</h2>
+        <details><summary>How answers work</summary>
+          <p>Questions from all your businesses appear here. Choosing an answer sends it immediately unless the card has a separate Send button. Use Ask to get more information first.</p>
+          <p>Accept recommended uses the suggested answers. Questions without suggestions stay open.</p>
+        </details>
+      </div>
+      <div id="inboxStatus" role="status" hidden></div>
+      <div id="ibxBody"><div class="empty">Loading questions...</div></div></div>`;
   }
   const n = (UI.ibxN = (UI.ibxN || 0) + 1);
-  let d; try { d = await api("GET", "/api/decisions"); } catch { return; }
+  let d;
+  try {
+    d = await api("GET", "/api/decisions");
+  } catch {
+    if (n !== UI.ibxN) return;
+    const status = $("#inboxStatus");
+    const loaded = !!$("#ibxBody").dataset.h;
+    if (!loaded) $("#ibxBody").replaceChildren();
+    status.textContent = loaded ? "Showing the last available questions. Retrying..." : "Could not load your questions. Retrying...";
+    status.hidden = false;
+    return;
+  }
   if (n !== UI.ibxN) return;   // a newer request is on its way
+  $("#inboxStatus").hidden = true;
+  $("#inboxTitle").textContent = d.count ? `${d.count} question${d.count === 1 ? "" : "s"} for you` : "Inbox";
   UI.ibx = d;
-  const body = $("#ibxBody"), key = JSON.stringify({ ...d, questions: d.questions.map((e) => ({ ...e, age_s: 0 })) });
+  const body = $("#ibxBody"), key = JSON.stringify({ ...d, revisions: Object.values(S.directives).map((x) => x.plan?.qid).filter(Boolean), questions: d.questions.map((e) => ({ ...e, age_s: 0 })) });
   if (body.dataset.h === key) return;
   const kept = ibxKeep(body);
   body.innerHTML = inboxHtml(d); body.dataset.h = key;
@@ -2423,7 +2716,9 @@ function ibxPlan(e) {
   if (!card) return { why: "it's no longer on screen" };
   if (!ibxCan(e)) return { why: e.skip_reason };
   const p = { rows: [], picks: {}, fill: {}, need: [] };
-  if (card.querySelector("[data-ibtext]").value.trim()) return { why: e.items.length ? IBX_TYPED : "you typed your own answer: press Answer to send it, or clear it" };
+  const note = card.querySelector("[data-ibtext]").value.trim();
+  if (note && !e.items.length) return { why: "you typed your own answer: press Answer to send it, or clear it" };
+  if (note) p.note = note;
   if (!e.items.length) {
     const o = e.options.find((x) => x.send === e.recommended_answer);
     if (!o) return { why: e.skip_reason || "no option is marked recommended" };
@@ -2464,7 +2759,7 @@ function ibxResult(r) {
 // Show every answer in full, then send exactly those. `left`: cards that aren't included, and why.
 function ibxAccept(list, left = []) {
   const body = list.map(({ e, plan }) => `<section><div><b>${esc(e.business.name)}, ${esc(e.from_name)}:</b> ${esc(ibxHead(e))}</div>
-    <ul>${plan.rows.map((r) => ibxRow(e.id, r)).join("")}</ul></section>`).join("")
+    <ul>${plan.rows.map((r) => ibxRow(e.id, r)).join("")}${plan.note ? `<li><b>Your note:</b> ${esc(plan.note)}</li>` : ""}</ul></section>`).join("")
     + (left.length ? `<section><h4>Not included (${left.length})</h4><ul>${left.map(({ e, why }) => `<li>${esc(ibxHead(e))}<div class="muted">${esc(why)}</div></li>`).join("")}</ul></section>` : "");
   const n = list.length;
   ibxDialog(!n ? "Nothing to accept" : n === 1 ? "Send this answer?" : `Send these ${n} answers?`, body, !n ? "" : n === 1 ? "Send" : `Send all ${n}`, (fm) => {
@@ -2474,7 +2769,9 @@ function ibxAccept(list, left = []) {
       if (!i.value.trim()) { toast(`Type item ${i.dataset.dlgfill} first.`, "error"); i.focus(); return false; }
       fill[i.dataset.dlgq][i.dataset.dlgfill] = i.value.trim();
     }
-    const send = (xs) => { if (xs.length) post("/api/decisions/accept_recommended", { business: xs[0].e.business_id, ids: xs.map(({ e }) => e.id), picks, fill })
+    const notes = Object.fromEntries(list.filter(({ plan }) => plan.note).map(({ e, plan }) => [e.id, plan.note]));
+    const send = (xs) => { if (xs.length) post("/api/decisions/accept_recommended", { business: xs[0].e.business_id, ids: xs.map(({ e }) => e.id), picks, fill, notes })
+      .then((r) => { for (const { e } of xs) if ((r.answered || []).some((a) => a.id === e.id)) { const c = ibxCardEl(e), b = c && c.querySelector("[data-ibtext]"); if (b) b.value = ""; } return r; })
       .then(ibxResult).catch(() => {}).then(renderInbox); };
     const odd = list.map(({ e }) => ({ e, items: ibxOdd(e, fill[e.id]) })).filter((x) => x.items.length);
     if (!odd.length) { send(list); return; }
@@ -2501,9 +2798,90 @@ function ibxAsk(e, text, typed = [text]) {
     renderInbox();
   });
 }
-async function ibxAnswer(e, answer) {
-  try { await post("/api/decisions/answer", { id: e.id, business: e.business_id, answer }); toast(`Answered: ${ibxShort(answer.replace(/\n/g, " · "), 80)}`, "report"); } catch { /* api() said why */ }
-  renderInbox();
+// Ask before a stop choice closes a directive. Leave free-form interpretation to the server.
+const changePlaceholder = (value) => /^\s*B[):]\s*Change it:\s*$/i.test(value);
+function emptyChange(value) {
+  if (!changePlaceholder(value)) return false;
+  toast("Describe what you want changed first.", "error");
+  return true;
+}
+function planFeedback(answer) {
+  const value = answer.trim();
+  const words = (value.toLowerCase().match(/[a-z]+(?:['\u2019][a-z]+)?/g) || []).join(" ");
+  if (/^(?:option\s+)?\(?c\s*(?:[).:,\u2013\u2014-]|$)/i.test(value) ||
+      /^(?:(?:no|nope|please|just|ok|okay|nah)\W+)*(?:stop|cancel|abort|drop|halt|kill)(?:\W+(?:it|this|that|please|now|all|the|plan|directive|thanks|everything|for|whole|thing|work|project))*\W*$/i.test(words)) {
+    return confirm("Stop this request? Any unfinished tasks tied to it will be canceled.") ? "Stop request sent." : null;
+  }
+  if (/^a$/i.test(value)) return "Plan approval sent.";
+  if (/^b[):]/i.test(value)) return "Changes requested.";
+  return "Plan response sent.";
+}
+
+// The same decision can be open in the Inbox and in a question panel.
+const pendingAnswers = new Set();
+async function submitAnswer(business, id, send) {
+  const key = JSON.stringify([business, id]);
+  if (pendingAnswers.has(key)) return;
+  pendingAnswers.add(key);
+  const cards = [...document.querySelectorAll("[data-ibq], [data-qid]")].filter((card) =>
+    (card.dataset.ibco ?? UI.company) === business && (card.dataset.ibq ?? card.dataset.qid) === id);
+  const buttons = cards.flatMap((card) => [...card.querySelectorAll("button:enabled")]);
+  cards.forEach((card) => card.setAttribute("aria-busy", "true"));
+  buttons.forEach((button) => button.disabled = true);
+  let sent = false;
+  try {
+    await send();
+    sent = true;
+    if (UI.view === "inbox") await renderInbox();
+  } catch { /* api() displays the error and the draft remains available. */ }
+  finally {
+    pendingAnswers.delete(key);
+    cards.forEach((card) => card.removeAttribute("aria-busy"));
+    if (!sent) buttons.forEach((button) => button.disabled = false);
+    else cards.filter((card) => card.isConnected).forEach((card) => {
+      card.inert = true;
+      card.insertAdjacentHTML("afterbegin", '<div role="status">Answer sent. Waiting for refresh.</div>');
+    });
+  }
+}
+
+function confirmPlanChoice(answer, note) {
+  if (!/^A(?:[):.]|$)/i.test(answer) || !note) return true;
+  return confirm("Approve this plan as written? Your note will accompany approval. To request changes instead, cancel and send your response.");
+}
+async function answerQuestion(id, answer, note = "") {
+  if (changePlaceholder(note)) note = "";
+  if ((S.questions[id]?.plan_for || S.questions[id]?.roadmap_for) && !confirmPlanChoice(answer, note)) return;
+  const feedback = S.questions[id]?.plan_for ? planFeedback(answer) : "";
+  if (feedback === null) return;
+  const company = UI.company;
+  return submitAnswer(company, id, async () => {
+    if (note) {
+      // Older servers silently ignore an extra note. Keep the draft instead.
+      const spec = await api("GET", "/openapi.json");
+      const path = Object.keys(spec.paths || {}).find((key) => /^\/api\/questions\/[^/]+\/answer$/.test(key));
+      const ref = spec.paths[path]?.post?.requestBody?.content?.["application/json"]?.schema?.$ref;
+      if (!spec.components?.schemas?.[ref?.split("/").pop()]?.properties?.note) {
+        toast("Your note is still here. Open Inbox to send it with your choice on this server.", "error");
+        throw new Error("Notes unavailable");
+      }
+    }
+    await post(`/api/questions/${id}/answer`, { answer, note }, company);
+    toast(feedback || "Answer sent.", "report");
+  });
+}
+
+async function ibxAnswer(e, answer, note = "") {
+  if (changePlaceholder(note)) note = "";
+  if (e.kind === "plan" && !confirmPlanChoice(answer, note)) return;
+  const feedback = e.kind === "plan" ? planFeedback(answer) : "";
+  if (feedback === null) return;
+  return submitAnswer(e.business_id, e.id, async () => {
+    await post("/api/decisions/answer", { id: e.id, business: e.business_id, answer, note });
+    const box = note && ibxCardEl(e)?.querySelector("[data-ibtext]");
+    if (box) box.value = "";
+    toast(feedback || `Answered: ${ibxShort(answer.replace(/\n/g, " / "), 80)}${note ? ", with your note" : ""}`, "report");
+  });
 }
 document.addEventListener("click", (ev) => {
   const t = ev.target.closest("[data-ibask],[data-ibexplain],[data-ibopt],[data-ibfree],[data-ibsubmit],[data-ibaccept],[data-ibbulk],[data-ibdismiss],[data-ibopen]");
@@ -2520,23 +2898,39 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.ibopt) {
     const o = e.options.find((x) => x.key === t.dataset.ibopt);
     if (!o) return;
+    if (e.kind === "plan" && o.key === "B") {
+      const box = card.querySelector("[data-ibtext]");
+      if (!/^B[):]/i.test(box.value)) box.value = "B) Change it: " + box.value;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+      return;
+    }
+    const typed = card.querySelector("[data-ibtext]").value.trim(), note = typed === ibxKept[e.id] ? "" : typed;   // what you'd typed goes with the answer
     if (ibxNeedsText(o)) {
       const v = prompt(`${o.key}) ${o.label}`);
       if (v === null || !v.trim()) return;
       const full = `${o.key}: ${v.trim()}`, box = card.querySelector("[data-ibtext]");
       if (!box.value.trim() || box.value === ibxKept[e.id]) box.value = ibxKept[e.id] = full;   // kept on the card if it isn't sent after all
       // A reply to a customer may well hold a "?"; a note to the team that reads like a question is checked.
-      if (/: type your /i.test(o.label)) ibxAnswer(e, full); else askOrAnswer(v.trim(), () => ibxAsk(e, v.trim(), [full]), () => ibxAnswer(e, full));
+      if (/: type your /i.test(o.label)) ibxAnswer(e, full, note); else askOrAnswer(v.trim(), () => ibxAsk(e, v.trim(), [full]), () => ibxAnswer(e, full, note));
       return;
     }
-    ibxAnswer(e, o.send); return;
+    ibxAnswer(e, o.send, note); return;
   }
   const box = card.querySelector("[data-ibtext]"), own = box.value.trim();
   if (t.dataset.ibexplain !== undefined) { ibxAsk(e, ""); return; }
-  if (t.dataset.ibask !== undefined) { if (own) ibxAsk(e, own); else { toast("Type your question first, or tap Explain this.", "error"); box.focus(); } return; }
+  if (t.dataset.ibask !== undefined) {
+    if (!own) { toast("Type your question first, or tap Explain this.", "error"); box.focus(); return; }
+    if (looksAsked(own)) { ibxAsk(e, own); return; }
+    askOrAnswer(own, () => ibxAsk(e, own), () => {
+      if (e.items.length) ibxCardEl(e)?.querySelector("[data-ibsubmit]")?.click();
+      else if (e.kind !== "plan" || !emptyChange(own)) ibxAnswer(e, own);
+    }, true);
+    return;
+  }
+  if (t.dataset.ibfree !== undefined && e.kind === "plan" && emptyChange(own)) return;
   if (t.dataset.ibfree !== undefined) { if (own) askOrAnswer(own, () => ibxAsk(e, own), () => ibxAnswer(e, own)); else toast("Type an answer first.", "error"); return; }
   if (t.dataset.ibsubmit !== undefined) {
-    if (own) { toast(`Not sent: ${IBX_TYPED}.`, "error"); return; }
     const picks = [], typed = [], blank = [], fill = {};
     for (const it of e.items) {
       if (it.options.length) {
@@ -2549,16 +2943,17 @@ document.addEventListener("click", (ev) => {
     }
     if (!picks.length && !typed.length) { toast("Pick or type an answer first.", "error"); return; }
     const odd = ibxOdd(e, fill);
-    askOrAnswer(ibxOddText(odd), () => ibxAsk(e, ibxOddText(odd), odd.map((x) => x.text)), () => {
+    const go = () => askOrAnswer(ibxOddText(odd), () => ibxAsk(e, ibxOddText(odd), odd.map((x) => x.text)), () => {
       if (blank.length && !confirm(`Item ${blank.join(", ")} has no answer yet. Send the rest without it? The question closes.`)) return;
-      ibxAnswer(e, [picks.join(" "), ...typed].filter(Boolean).join("\n"));
+      ibxAnswer(e, [picks.join(" "), ...typed].filter(Boolean).join("\n"), own);
     }, odd.length > 0);
+    askOrAnswer(own, () => ibxAsk(e, own), go);   // a note that reads like a question is checked first
     return;
   }
   if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e); if (plan.why) toast(`Not sent: ${plan.why}.`, "error"); else ibxAccept([{ e, plan }]); return; }
   if (t.dataset.ibdismiss !== undefined) {
-    if (!confirm(`Withdraw this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\n${e.dismiss_effect}`)) return;
-    post("/api/decisions/dismiss", { id: e.id, business: e.business_id }).catch(() => {}).then(renderInbox);
+    if (!confirm(`Skip this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\n${e.dismiss_effect}`)) return;
+    post("/api/decisions/dismiss", { id: e.id, business: e.business_id, note: own }).catch(() => {}).then(renderInbox);
     return;
   }
   if (t.dataset.ibopen !== undefined) { switchCompany(e.business_id); openQPanel(); }
@@ -3060,10 +3455,10 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned",  gpu_reserve: "GPU reserved", brain_add: "Brain fact added", brain_edit: "Brain fact edited", brain_approve: "Brain fact approved", brain_delete: "Brain fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned",  gpu_reserve: "GPU reserved", brain_add: "Shared fact added", brain_edit: "Shared fact edited", brain_approve: "Shared fact approved", brain_delete: "Shared fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
-  reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
+  reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Model selection",
   approve_output: "Output approved", reject_output: "Output rejected",
   guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
   plan_submit: "Plan submitted", plan_answer: "Plan answered", roadmap_ask: "Roadmap sent to you", roadmap_answer: "Roadmap answered",
@@ -3150,11 +3545,105 @@ function galQuery() {
   return q.toString();
 }
 // Approve / Reject buttons for one output; where = "lb" (picture viewer), "modal" (preview) or a tile index.
+function outputComments(a) {
+  const comments = a.comments || [];
+  if (!comments.length) return "";
+  return `<details class="outputComments"><summary>Comments (${comments.length})</summary>
+    ${comments.slice().reverse().map((c) => `<div><time>${feedTime(c.ts)}</time><p>${esc(c.text)}</p></div>`).join("")}</details>`;
+}
+
+const outputDrafts = new Map();
+function outputDialog(a, comment, send) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "outputDialog";
+  dialog.setAttribute("aria-labelledby", "outputTitle");
+  dialog.innerHTML = `<form>
+    <h3 id="outputTitle">${comment ? "Request changes" : "Approve this output?"}</h3>
+    <b>${esc(a.path)}</b>
+    ${comment ? `<label>What should ${esc(a.agent_name || "the creator")} change?
+      <textarea autofocus required rows="4" name="comment"></textarea></label>
+      <small>Sending this comment creates a change request.</small>`
+    : `<label><input type="checkbox" name="aside"> Set aside the other ${a.alternatives.length}</label>
+      <small>These files will stay available under Set aside.</small>
+      <ul>${a.alternatives.map((path) => `<li>${esc(path)}</li>`).join("")}</ul>`}
+    <div role="alert"></div>
+    <div class="row"><button class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">${comment ? "Send comment" : "Approve"}</button></div>
+  </form>`;
+  document.body.appendChild(dialog);
+  const form = dialog.querySelector("form");
+  const cancel = form.querySelector('[type="button"]');
+  cancel.onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  dialog.oncancel = (event) => { if (cancel.disabled) event.preventDefault(); };
+  dialog.onkeydown = (event) => event.stopPropagation();
+  const company = UI.company;
+  const key = draftKey(a.path, company);
+  if (comment) {
+    const field = form.elements.namedItem("comment");
+    field.value = outputDrafts.get(key) || "";
+    field.oninput = () => field.value ? outputDrafts.set(key, field.value) : outputDrafts.delete(key);
+  }
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (cancel.disabled) return;
+    const data = new FormData(form);
+    const error = form.querySelector('[role="alert"]');
+    const text = String(data.get("comment") || "").trim();
+    if (comment && !text) { error.textContent = "Type your comment first."; return; }
+    if (UI.company !== company) { error.textContent = "Business changed. Reopen the output."; return; }
+    for (const control of form.elements) control.disabled = true;
+    try {
+      await send(comment ? text : data.has("aside") ? a.alternatives : []);
+      dialog.close();
+    } catch (err) {
+      error.textContent = err.message;
+      for (const control of form.elements) control.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-output-action]");
+  if (!button) return;
+  event.stopPropagation();
+  const where = button.dataset.where;
+  const a = where === "lb" ? LB.arts?.[LB.i] : where === "modal" ? UI.galModal : UI.galItems?.[Number(where)];
+  if (!a) return;
+  const company = UI.company;
+  const comment = button.dataset.outputAction === "comment";
+  const undo = a.status === "aside";
+  const send = async (text) => {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = comment ? await post("/api/artifacts/comment", {path: a.path, text})
+        : await post("/api/artifacts/aside", {paths: [a.path], undo});
+      if (comment) outputDrafts.delete(draftKey(a.path, company));
+      if (company !== UI.company) return;
+      if (where === "modal" && UI.galModal === a) closeModal();
+      if (where === "lb" && LB.arts?.[LB.i] === a) closeLightbox();
+      await renderGallery(true);
+      const hint = $("#view-gallery .outputHint");
+      if (hint && UI.company === company) hint.textContent = comment
+        ? `Change request sent to ${result.assignee_name || "the creator"}.`
+        : undo ? "Returned to review." : "Set aside. The file is still available.";
+    } finally { button.disabled = false; }
+  };
+  if (comment) outputDialog(a, true, send);
+  else send().catch(() => {});
+}, true);
+
 function galActs(a, where) {
-  const st = a.status === "approved" ? `<span class="abadge approved">✓ Approved</span>`
+  const st = a.status === "aside" ? '<span class="abadge">Set aside</span>'
+    : a.status === "commented" ? '<span class="abadge">Changes requested</span>'
+    : a.status === "approved" ? `<span class="abadge approved">✓ Approved</span>`
     : a.status === "rejected" ? `<span class="abadge rejected" title="${esc(a.reason)}">✕ Rejected${a.reason ? `: ${esc(a.reason.slice(0, 80))}` : ""}</span>` : "";
   const cap = where === "lb" ? `<span class="lb-who">${esc(a.agent_name || "")}${a.task_title ? " · " + esc(a.task_title) : ""}</span>` : "";
-  return `${cap}${st}<span class="aacts"><button type="button" class="btn danger" data-gno="${esc(where)}">Reject</button>
+  const extra = UI.outputReview ? `<button class="btn" type="button" data-output-action="comment" data-where="${esc(where)}" ${a.exists ? "" : "disabled"}>Comment</button>
+    <button class="btn" type="button" data-output-action="aside" data-where="${esc(where)}">${a.status === "aside" ? "Put back" : "Set aside"}</button>` : "";
+  return `${cap}${st}${outputComments(a)}<span class="aacts">${extra}<button type="button" class="btn danger" data-gno="${esc(where)}">Reject</button>
     <button type="button" class="btn ok" data-gok="${esc(where)}" ${a.status === "approved" ? "disabled" : ""}>Approve</button></span>`;
 }
 // Guardrail findings on an output: risky words found in the file (trademarks, claims, personal data, placeholders).
@@ -3181,24 +3670,52 @@ function galTile(a, i) {
       ${a.task_title ? `<span class="hint atask" title="${esc(a.task_id)}">${esc(a.task_title)}</span>` : ""}${galFindBlock(a)}</div>
     <div class="arow">${galActs(a, String(i))}</div></div>`;
 }
+function showReviewCount(outputs = UI.pendingOutputs || 0) {
+  UI.pendingOutputs = outputs;
+  const facts = (S.brain || []).filter(c => c.status === "suggested").length;
+  document.querySelectorAll(".reviewCount").forEach((badge) => {
+    const kind = badge.dataset.review;
+    const count = kind === "facts" ? facts : kind === "all" ? outputs + facts : outputs;
+    badge.hidden = !count;
+    badge.textContent = count || "";
+    const noun = kind === "facts" ? "suggested fact" : kind === "all" ? "item" : "output";
+    badge.title = count + " " + noun + (count === 1 ? "" : "s") + " to review";
+    badge.setAttribute("aria-label", badge.title);
+  });
+}
+async function refreshReviewCount() {
+  const company = UI.company;
+  const request = UI.countRequest = (UI.countRequest || 0) + 1;
+  try {
+    // Facet counts cover all outputs even when only one row is fetched.
+    const res = await fetch("/api/artifacts?limit=1&status=new", { headers: coHeaders(company) });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (company === UI.company && request === UI.countRequest) showReviewCount(data.counts?.new || 0);
+  } catch { /* Leave the last known count until the next snapshot or output event. */ }
+}
 async function renderGallery(force) {
   const el = $("#view-gallery");
   if (!el) return;
   const g = galState();
   const co0 = UI.company;
+  const seq = UI.gallerySeq = (UI.gallerySeq || 0) + 1;
   let r;
   try {
     const res = await fetch("/api/artifacts?" + galQuery(), { headers: coHeaders() });
     if (res.ok) r = await res.json();
   } catch {}
-  if (UI.company !== co0) return;                  // switched business while this was loading
-  if (!r) { el.innerHTML = `<div class="empty">The gallery isn't available yet.</div>`; return; }
+  if (UI.company !== co0 || seq !== UI.gallerySeq) return;
+  if (!r) { el.dataset.h = ""; el.innerHTML = `<div class="empty">The gallery isn't available yet.</div>`; return; }
+  UI.countRequest = (UI.countRequest || 0) + 1;
+  showReviewCount(r.counts?.new || 0);
   UI.galItems = r.artifacts || [];
-  const c = r.counts || {}, total = (c.new || 0) + (c.approved || 0) + (c.rejected || 0);
+  const c = r.counts || {}, total = Object.values(c).reduce((sum, n) => sum + n, 0);
+  UI.outputReview = "commented" in c && "aside" in c;
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
   const fresh = UI.galItems.filter((a) => a.status === "new").length;
-  const bar = `<div class="galbar">
-    <select id="galStatus" title="Status">${opt("", `All (${total})`, g.status)}${opt("new", `To review (${c.new || 0})`, g.status)}${opt("approved", `Approved (${c.approved || 0})`, g.status)}${opt("rejected", `Rejected (${c.rejected || 0})`, g.status)}</select>
+  const bar = `<p class="outputHint" role="status">Approval is optional. Your team can keep working without it.</p><div class="galbar">
+    <select id="galStatus" title="Status">${opt("", `All (${total})`, g.status)}${opt("new", `To review (${c.new || 0})`, g.status)}${UI.outputReview ? opt("commented", `Changes requested (${c.commented})`, g.status) + opt("aside", `Set aside (${c.aside})`, g.status) : ""}${opt("approved", `Approved (${c.approved || 0})`, g.status)}${opt("rejected", `Rejected (${c.rejected || 0})`, g.status)}</select>
     <select id="galAgent" title="Who made it">${opt("", "Everyone", g.agent)}${(r.agents || []).map((a) => opt(a.id, a.name, g.agent)).join("")}</select>
     <select id="galTask" title="For which task">${opt("", "All tasks", g.task)}${(r.tasks || []).map((t) => opt(t.id, t.title, g.task)).join("")}</select>
     <label class="galimg"><input type="checkbox" id="galImages" ${g.images ? "checked" : ""}> Images only</label>
@@ -3214,8 +3731,11 @@ async function renderGallery(force) {
   on("galTask", (x) => (g.task = x.value));
   on("galImages", (x) => (g.images = x.checked));
 }
-async function galDecide(a, ok, inViewer) {
+async function galDecide(a, ok, inViewer, aside = null) {
   if (!a) return;
+  if (ok && aside === null && UI.outputReview && a.alternatives?.length) {
+    return outputDialog(a, false, (paths) => galDecide(a, true, inViewer, paths));
+  }
   if (ok && galFindings(a).length && !confirm(`${baseName(a.path)} has guardrail findings:\n\n${galFindText(a)}\n\nApprove anyway?`)) return;
   let reason = "";
   if (!ok) {
@@ -3223,11 +3743,18 @@ async function galDecide(a, ok, inViewer) {
     if (!reason) return;
   }
   try {
-    if (ok) await post("/api/artifacts/approve", { paths: [a.path] });
+    if (ok) await post("/api/artifacts/approve", { paths: [a.path], aside: aside || [] });
     else { const r = await post("/api/artifacts/reject", { path: a.path, reason }); a.followup_task_id = r.task_id; }
-  } catch { return; }
+  } catch (error) { if (aside !== null) throw error; return; }
+  if (inViewer && aside?.length && LB.arts) {
+    for (const item of LB.arts) if (aside.includes(item.path)) item.status = "aside";
+  }
   a.status = ok ? "approved" : "rejected"; a.reason = ok ? "" : reason;
-  if (inViewer) { if (LB.arts && LB.i < LB.arts.length - 1) lbStep(1); else showLightbox(); }
+  if (inViewer) {
+    if (aside?.length) closeLightbox();
+    else if (LB.arts && LB.i < LB.arts.length - 1) lbStep(1);
+    else showLightbox();
+  }
   else toast(ok ? `Approved ${baseName(a.path)}` : `Rejected ${baseName(a.path)}: sent back to fix`, "report");
   renderGallery(true);
 }
@@ -3243,18 +3770,20 @@ function galPreview(a, biz) {   // biz: a file from a link in another business's
   if (!m) return;
   // Pages show in a sandboxed frame (no scripts, its own origin): nothing in them runs as the dashboard.
   const body = a.kind === "html" ? `<iframe class="galframe" id="galFrame" sandbox title="${esc(baseName(a.path))}"></iframe>`
-    : a.kind === "text" ? `<pre class="galtext" id="galText">Loading…</pre>` : `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
+    : a.kind === "text" ? `<div class="galtext" id="galText">Loading...</div>` : `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
   m.innerHTML = `<div class="mbox galbox"><h3>${esc(baseName(a.path))}</h3><div class="hint">${esc(a.path)} · ${esc(a.agent_name || "")}</div>${galFindBlock(a).replace("<details ", "<details open ")}${body}
     <div class="foot"><a class="btn" href="${esc(co("/api/file/download?path=" + encodeURIComponent(a.path), biz))}">Download</a>
       <button type="button" class="btn" data-close>Close</button>${a.status ? galActs(a, "modal") : ""}</div></div>`;
   m.classList.add("open");
   UI.galModal = a;
+  const preview = $("#galText"), frame = $("#galFrame");
   if (a.kind === "text" || a.kind === "html") fetch(url, { headers: coHeaders(biz) }).then((r) => r.ok ? r.text() : "(cannot read)")
     .then((t) => {
-      const pre = $("#galText"), fr = $("#galFrame");
-      if (pre) pre.textContent = t.slice(0, 200000);
-      if (fr) fr.srcdoc = t.slice(0, 2000000);
-    }).catch(() => {});
+      if (preview?.isConnected) preview.innerHTML = textPreview(a.path, t, biz);
+      if (frame?.isConnected) frame.srcdoc = t.slice(0, 2000000);
+    }).catch(() => {
+      if (preview?.isConnected) preview.textContent = "Could not load the preview. Close it and try again.";
+    });
 }
 if ($("#view-gallery")) $("#view-gallery").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-gopen],[data-gok],[data-gno],#galApproveAll");
@@ -3308,7 +3837,7 @@ document.addEventListener("click", async (e) => {
 
 // ---------------------------------------------------------------- search (search.py): one box for everything
 const SK_ORDER = ["task", "file", "artifact", "directive", "question", "feed", "brain", "lesson", "row", "agent"];
-const SK_LABEL = { task: "Tasks", file: "Files", artifact: "Outputs (Gallery)", directive: "Directives", question: "Questions", feed: "Feed", brain: "Brain", lesson: "Playbook", row: "Table rows", agent: "Staff" };
+const SK_LABEL = { task: "Tasks", file: "Files", artifact: "Outputs (Gallery)", directive: "Directives", question: "Questions", feed: "Feed", brain: "Shared facts", lesson: "Playbook", row: "Table rows", agent: "Staff" };
 const SR = { q: "", words: [], hits: [], flat: [], sel: 0, seq: 0, all: false, timer: null, err: false };
 // Highlight the query's words in plain text: every piece is escaped on its own, and only our <mark> tags are added.
 function hlText(text, words) {
@@ -3368,7 +3897,7 @@ function renderSearch() {
     ${several ? `<label class="sall"><input type="checkbox" id="sAll" ${SR.all ? "checked" : ""}> All businesses</label>` : ""}
     <button type="button" class="x" data-sclose aria-label="Close search">×</button></div>`;
   if (!SR.q) {
-    box.innerHTML = head + `<div class="shint">Find anything: tasks, files and what's in them, outputs, directives, questions and answers, the feed, Brain facts, lessons and staff. Every word must appear.<br><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd> jumps here; <kbd>↑</kbd><kbd>↓</kbd> and <kbd>Enter</kbd> open a result.</div>`;
+    box.innerHTML = head + `<div class="shint">Find anything: tasks, files and what's in them, outputs, directives, questions and answers, the feed, shared facts, lessons and staff. Every word must appear.<br><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd> jumps here; <kbd>↑</kbd><kbd>↓</kbd> and <kbd>Enter</kbd> open a result.</div>`;
     SR.flat = [];
     return;
   }
@@ -3437,8 +3966,7 @@ function openHit(h) {
       <div class="box">${esc(q.text)}</div>${threadHtml(q)}${q.answer ? `<div><b>Answer${q.answered_by ? " from " + esc(nameOf(q.answered_by)) : ""}</b></div><div class="box">${esc(q.answer)}</div>` : ""}
       ${q.withdraw_reason ? `<div class="hint">Withdrawn: ${esc(q.withdraw_reason)}</div>` : ""}`);
   } else if (k === "feed") {
-    UI.feedFilter = "all";
-    document.querySelectorAll("[data-ff]").forEach((b) => b.classList.toggle("on", b.dataset.ff === "all"));
+    setFeedFilter("all");
     (UI.feedOpen || (UI.feedOpen = new Set())).add(h.id);
     $("#feed").dataset.k = "";
     if (isPhone()) { const b = document.querySelector(`[data-mview="feed"]`); if (b) b.click(); }
@@ -3488,3 +4016,17 @@ if ($("#searchBox")) {
     } else if (e.key === "Escape" && !$("#sresults").hidden) srClose();
   });
 }
+
+const moreViews = $("#moreViews");
+document.addEventListener("click", (event) => {
+  if (moreViews && !moreViews.contains(event.target)) moreViews.open = false;
+});
+moreViews?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    moreViews.open = false;
+    moreViews.querySelector("summary").focus();
+  }
+});
+moreViews?.addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !moreViews.contains(event.relatedTarget)) moreViews.open = false;
+});

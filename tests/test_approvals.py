@@ -124,6 +124,12 @@ def test_categories_cover_the_right_tools(tmp_path):
     assert gates.verdict("A: Approve") == "approve" and gates.verdict("yes") == "approve"
     assert gates.verdict("A lot of reasons not to") == "deny" and gates.verdict("B: Deny") == "deny"
     assert gates.verdict("approve always") == "always" and gates.verdict("C") == "always"
+    assert gates.verdict("C: Approve always") == "always" and gates.verdict("Yes, always allow it") == "always"
+    for yes in ("Yes.", "OK, go ahead", "sure, do it please", "a)", "A - approve", "Approved!"):
+        assert gates.verdict(yes) == "approve", yes
+    for no in ("OK hold on, don't do that yet", "Yes, but not until I've checked the price", "Go back and redo it",
+               "Sure, if you take the link out first", "OK, that's all for now", "A - not yet", "yes?", "always ask me first", "C, maybe later", ""):
+        assert gates.verdict(no) == "deny", no
     cfg["tools"]["require_approval"] = ["shel"]
     from workforce.config import validate
     with pytest.raises(ValueError, match="unknown tool or category shel"):

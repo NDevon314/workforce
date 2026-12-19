@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from . import codex_agent, gpt_backup, hermes_run, local_models, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
-from .providers import ProviderError, make_provider
+from .providers import ProviderError, claude_login, make_provider
 from .roadmaps import holds_start
 from .secrets import redact, scrubbed_env
 from .tools import ToolError, tools_for
@@ -34,6 +34,9 @@ if TYPE_CHECKING:
     from .org import Org
 
 
+LOOKING = ("read_", "search_", "list_", "view_", "team_status", "company_overview", "recommend_",
+           "table_list", "table_query")   # tools that only look
+NOT_REPEATED = ("ERROR: The boss said no", "ERROR: The boss didn't answer", "ERROR: unknown tool")   # repeating is pointless
 BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish"}
 
 
@@ -313,7 +316,7 @@ class BaseRuntime:
                 if s != sig:
                     break
                 repeats += 1
-        if a.stuck and a.stuck_reason.startswith("Repeating") and repeats == 1:
+        if a.stuck and a.stuck_reason.startswith("Repeating") and repeats == 1 and a.kind != "leader":   # leaders: run_turn
             self.org.unflag_stuck(a)
         if tool is None:
             content, err = f"ERROR: unknown tool '{call.name}'. Available: {', '.join(self.tools)}", True
@@ -332,6 +335,7 @@ class BaseRuntime:
                 content, err = f"ERROR: {type(e).__name__}: {e}", True
         limit = int(self.cfg["limits"]["repeat_call_limit"])
         if repeats >= limit and call.name not in ("report_progress",):
+            self.repeated = True
             self.org.flag_stuck(a, f"Repeating the same call {repeats}x: {desc}")
             content += (f"\n\nNOTE: you've made this exact call {repeats} times in a row. Change approach, "
                         f"or report the blocker.")
@@ -401,6 +405,7 @@ class LeaderRuntime(BaseRuntime):
         self._end_turn: str | None = None
         self.current_events: list[dict] = []
         self.turn_tools: list[str] = []
+        self.turn_refused: list[tuple[str, str]] = []      # (tool, why) for what this turn tried to do and was refused
         self.empty_end = False
 
     def end_turn(self, summary: str) -> None:
@@ -440,7 +445,9 @@ class LeaderRuntime(BaseRuntime):
         a.turns += 1
         self._end_turn = None
         self.turn_tools = []
+        self.turn_refused = []
         self.empty_end = False
+        self.repeated = False
         self.recent_sigs.clear()
         self.current_events = events
         kinds = ", ".join(sorted({e.get("kind", "event") for e in events}))
@@ -451,7 +458,11 @@ class LeaderRuntime(BaseRuntime):
         finally:
             self._pinned_tier = None
         if ok and not self.stopped:
-            self.org.after_turn(a, self.turn_tools, self.empty_end)
+            if a.stuck and a.stuck_reason.startswith("Repeating") and not self.repeated:
+                # Not cleared by the first call of a turn: guidance that wakes a leader would then alert its boss again,
+                # every lap. A turn with no repeat is what ends it.
+                self.org.unflag_stuck(a)
+            self.org.after_turn(a, self.turn_tools, self.empty_end, self.turn_refused)
         return ok
 
     async def _turn(self, a, events, kinds) -> bool:
@@ -470,6 +481,8 @@ class LeaderRuntime(BaseRuntime):
             except ProviderError as e:
                 a.inbox[0:0] = events
                 self.set_status(ERROR, "Brain unavailable")
+                if a.stuck_reason.startswith(("Repeating", "Stalled")):     # an old flag would hide the outage, and only
+                    self.org.unflag_stuck(a)                                # an outage that's flagged is retried later
                 self.org.flag_stuck(a, f"Provider error: {e}")
                 return False
             messages.append({"role": "assistant", "text": reply.text, "tool_calls": [c.to_dict() for c in reply.tool_calls]})
@@ -482,6 +495,12 @@ class LeaderRuntime(BaseRuntime):
             results = [await self.exec_tool(c) for c in reply.tool_calls]
             # A refused call didn't happen: a report that was sent back isn't a report (after_turn).
             self.turn_tools += [c.name for c, r in zip(reply.tool_calls, results) if not r.get("is_error")]
+            for c, r in zip(reply.tool_calls, results):     # in order: a refusal followed by a success of that tool is over
+                why = str(r.get("content") or "")
+                if not r.get("is_error"):
+                    self.turn_refused = [x for x in self.turn_refused if x[0] != c.name]
+                elif not c.name.startswith(LOOKING) and not why.startswith(NOT_REPEATED):
+                    self.turn_refused.append((c.name, why))
             messages.append({"role": "tool", "results": results})
             if self._end_turn is not None:
                 break
@@ -544,34 +563,47 @@ class WorkerRuntime(BaseRuntime):
         return [{"role": "user", "content": prompts.worker_task_message(self.org, a, t, first=False)}]
 
     async def _summarize(self, t: "Task", messages: list[dict]) -> str:
-        """A short summary of the work so far, written by the worker's own brain, or by a free local model when the
-        worker runs on a paid tier. Empty when no model answers (the handoff notes still go in)."""
+        """A summary of the work so far, written by the worker's own brain (or whatever stands in for it): the worker
+        goes on from it, so a weaker model's mistakes about what was done become the worker's. A brain with a big window
+        gets more of the conversation and room for the facts it found. When that brain doesn't answer (provider down, a
+        plan limit, a timeout) the free local model writes a short one: a rough summary beats none. Empty when no
+        model answers (the handoff notes still go in)."""
+        from .config import context_window
         tier = self._pinned_tier or self.effective_tier()
-        local = "local" if ("local" in self.cfg["tiers"] and self.cfg["ollama"].get("enabled")
-                            and real_provider(self.cfg["tiers"]["local"]) == "ollama") else None
-        use = local if (self.is_paid(tier) and local) else gpt_backup.cover(self.org, tier) or tier
-        lines = []
-        for m in messages:
-            if m["role"] == "user":
-                lines.append(f"[brief/user] {str(m.get('content', ''))[:2000]}")
-            elif m["role"] == "assistant":
-                calls = "; ".join(f"{c.get('name')}({json.dumps(c.get('args'), default=str)[:300]})" for c in m.get("tool_calls") or [])
-                lines.append(f"[you] {m.get('text', '')[:800]}" + (f" CALLS: {calls}" if calls else ""))
-            elif m["role"] == "tool":
-                for r in m.get("results") or []:
-                    lines.append(f"[{r.get('name')} result] {str(r.get('content', ''))[:600]}")
-        transcript = "\n".join(lines)[-24000:]
-        system = ("You compress an AI worker's progress so it can carry on with a fresh, short context. Write a factual "
-                  "summary under 300 words: what is done (files written, with paths), key facts found, decisions made, "
-                  "what is left to do, and any blockers. No preamble.")
-        user = f"Task: {t.title}\n{t.instructions[:1500]}\n\nWork so far (most recent part):\n{transcript}"
-        try:
-            reply = await asyncio.wait_for(self.provider_for(use).chat(system, [{"role": "user", "content": user}], []), 180)
-        except Exception as e:     # a summary is a bonus: the handoff notes go in regardless
-            self.org.log(self.agent, "note", f"Couldn't write a context summary ({type(e).__name__}); using handoff notes only.")
-            return ""
-        self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use, subscription=reply.subscription)
-        return (reply.text or "").strip()[:3000]
+        use = gpt_backup.cover(self.org, tier) or tier
+        err: Exception | None = None
+        pool = self.org.compute
+        for n, use in enumerate(dict.fromkeys([use, "local"])):
+            if n and not (any(h.kind == "ollama" and h.up for h in pool.hosts) and not pool.reserved()):
+                continue                # a stand-in that can't answer now would only make the worker wait for nothing
+            big = not n and context_window(self.cfg, use) >= 100_000      # the stand-in gets the small sizes
+            each, most, words = (1500, 60_000, 500) if big else (600, 24_000, 300)
+            lines = []
+            for m in messages:
+                if m["role"] == "user":
+                    lines.append(f"[brief/user] {str(m.get('content', ''))[:2000]}")
+                elif m["role"] == "assistant":
+                    calls = "; ".join(f"{c.get('name')}({json.dumps(c.get('args'), default=str)[:300]})" for c in m.get("tool_calls") or [])
+                    lines.append(f"[you] {m.get('text', '')[:800]}" + (f" CALLS: {calls}" if calls else ""))
+                elif m["role"] == "tool":
+                    for r in m.get("results") or []:
+                        lines.append(f"[{r.get('name')} result] {str(r.get('content', ''))[:each]}")
+            transcript = "\n".join(lines)[-most:]
+            system = ("You compress an AI worker's progress so it can carry on with a fresh, short context. Write a factual "
+                      f"summary under {words} words: what is done (only files a write or edit call really made, with paths), "
+                      "the key facts found with their sources and exact figures, decisions made, what is left to do, and any "
+                      "blockers. Say nothing was written yet if that's so. No preamble.")
+            user = f"Task: {t.title}\n{t.instructions[:1500]}\n\nWork so far (most recent part):\n{transcript}"
+            try:
+                reply = await asyncio.wait_for(self.provider_for(use).chat(system, [{"role": "user", "content": user}], []), 60 if n else 180)
+            except Exception as e:     # the worker's own brain is out: the local one writes it
+                err = err or e
+                continue
+            self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use, subscription=reply.subscription)
+            return (reply.text or "").strip()[:5000 if big else 3000]
+        # A summary is a bonus: the handoff notes go in regardless.
+        self.org.log(self.agent, "note", f"Couldn't write a context summary ({type(err).__name__}); using handoff notes only.")
+        return ""
 
     def abort_task(self, task_id: str) -> None:
         if self.current_task and self.current_task.id == task_id and self.job and not self.job.done():
@@ -770,6 +802,10 @@ class WorkerRuntime(BaseRuntime):
         self.set_status(ACTING, f"Claude Code: {t.title}")
         a.progress = None
         env = dict(os.environ)
+        if cc.get("lean", True) and Path(run_cwd).resolve() == Path(self.org.root).resolve():
+            # Staff work from Workforce's prompt, not from your own CLAUDE.md, memory, skills, plugins, MCP servers and
+            # hooks. A session imported from your own project keeps them: it is your session, in your folder.
+            cmd, env = claude_login.lean(cmd, env)
         on_sub = bool(cc.get("use_subscription", True)) or not env.get(
             self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))
         if cc.get("use_subscription", True):

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run, wait_for
+from workforce.models import new_id
 from workforce import chat, plans
 from workforce.org import Org, OrgError
 from workforce.providers import ProviderError, Reply, ToolCall
@@ -169,7 +170,7 @@ def test_work_for_a_leader_is_a_directive_and_still_needs_the_plan(tmp_path, mon
     async def go():
         org = await company(tmp_path)
         boss = top(org)
-        chat.send(org, boss.id, "Build me a web shop")
+        chat.send(org, boss.id, "Build me a web shop. " * 30)       # big enough to need a plan, by the boss's own words
         assert await wait_for(lambda: org.directives)
         d = next(iter(org.directives.values()))
         assert d.to_id == boss.id and d.from_id == "human" and "Build me a web shop" in d.text
@@ -472,7 +473,11 @@ def test_a_message_sent_while_they_type_is_answered_next(tmp_path, monkeypatch):
     run(go())
 
 
-def test_chat_is_no_way_around_a_plan_or_the_first_questions(tmp_path, monkeypatch):
+def _msg(text):
+    return [{"id": new_id("ms"), "by": "boss", "text": text, "ts": 1.0}]
+
+
+def test_what_you_say_in_a_chat_goes_into_the_plan_you_havent_approved(tmp_path, monkeypatch):
     Brain(monkeypatch, work())
     steps = ["Draw one page", "Draw the rest", "Print a sample"]
 
@@ -480,22 +485,63 @@ def test_chat_is_no_way_around_a_plan_or_the_first_questions(tmp_path, monkeypat
         org = await company(tmp_path)
         boss = top(org)
         org.runtimes[boss.id].pause()
-        msg = {"id": "ms_1", "by": "boss", "text": "Could you make it blue?", "ts": 1.0}
         d = org.directive("Build the shop. " * 40, to_id=boss.id)
-        chat.hand_over(org, boss, [msg], "Make it blue", "Make it blue.", False, theirs=True)
-        extra = list(org.directives.values())[-1]
-        assert extra.id != d.id and extra.plan_state == "needed", "the plan is still to come: this needs one too"
-        plans.submit(org, boss.id, d.id, steps=steps)
-        with pytest.raises(OrgError, match="waiting for your answer"):
-            chat.hand_over(org, boss, [msg], "Make it blue", "", False, theirs=True)
-        n = len(org.directives)
-        d.status = "closed"
-        org.kickoff_next = True
-        first = org.directive("Make games.", to_id=boss.id)
-        assert first.kickoff
-        with pytest.raises(OrgError, match="a few questions"):
-            chat.hand_over(org, boss, [msg], "Make it blue", "", False, theirs=True)
-        assert len(org.directives) == n + 1
+        # The plan is still to come: the words join the request, and there's no second plan to approve.
+        line = chat.hand_over(org, boss, _msg("Could you make it blue?"), "Make it blue", "Make it blue.", False, theirs=True)
+        assert len(org.directives) == 1 and "in their own words: Could you make it blue?" in d.text
+        assert "one plan to approve" in line["text"] and "Could you make it blue?" in boss.inbox[-1]["text"]
+        # The plan waits for an answer: the words are the change, as if typed on its card.
+        q = plans.submit(org, boss.id, d.id, steps=steps)
+        line = chat.hand_over(org, boss, _msg("Use green and a bigger logo"), "Green", "", False, theirs=True)
+        assert d.plan_state == "changes" and d.plan["note"] == "Use green and a bigger logo" and q.status != "open"
+        assert "change to the plan" in line["text"] and "Use green and a bigger logo" in boss.inbox[-1]["text"]
+        # It's being revised: the words are added to what they asked for.
+        line = chat.hand_over(org, boss, _msg("And a gift box"), "Gift box", "", False, theirs=True)
+        assert d.plan["note"] == "Use green and a bigger logo\nAnd a gift box" and "Added to the changes" in line["text"]
+        assert "And a gift box" in boss.inbox[-1]["text"] and len(org.directives) == 1 and not org.tasks
+        # A chat can't approve a plan or stop it: only its card does.
+        q = plans.submit(org, boss.id, d.id, steps=steps)
+        for words, button in (("Yes, go ahead", "Go"), ("Cancel that", "Stop")):
+            with pytest.raises(OrgError, match=f"can't approve or stop it. Press \"{button}\""):
+                chat.hand_over(org, boss, _msg(words), "", "", False, theirs=True)
+        assert d.plan_state == "pending" and q.status == "open" and len(org.directives) == 1
+        await org.stop()
+    run(go())
+
+
+def test_what_you_say_in_a_chat_goes_with_the_first_questions(tmp_path, monkeypatch):
+    from test_kickoff import QS, SHORT, _org
+    from workforce import brain, kickoff
+
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        d = org.directive(SHORT)
+        # Not asked yet: it joins the first request, so they don't ask about it.
+        line = chat.hand_over(org, ceo, _msg("Keep it for children under ten"), "", "", False, theirs=True)
+        assert "Keep it for children under ten" in d.text and "Added to your first request" in line["text"]
+        assert len(org.directives) == 1 and not org.tasks
+        # Asked: it shows on the card, nobody has to explain it, and it goes with the answers.
+        q = kickoff.ask(org, cos.id, QS)
+        line = chat.hand_over(org, ceo, _msg("Check in with me every day"), "", "", False, theirs=True)
+        assert q.thread[-1]["note"] and not q.asked_back() and "goes with your answers" in line["text"]
+        assert not any(ev.get("kind") == "ask_back" for ev in cos.inbox)
+        org.answer(q.id, by="human", answer="1B 2A 3A 4C")
+        assert "Check in with me every day" in d.kickoff["answer"]
+        assert any("Check in with me every day" in c["text"] and c.get("pinned") for c in brain.active(org))
+        await org.stop()
+    run(go())
+
+
+def test_a_short_chat_line_needs_no_plan_however_long_the_summary(tmp_path, monkeypatch):
+    async def go():
+        org = await company(tmp_path)
+        boss = top(org)
+        org.runtimes[boss.id].pause()
+        line = chat.hand_over(org, boss, _msg("Make the cover blue"), "Blue cover", "The boss wants a blue cover. " * 30, False, theirs=True)
+        d = next(iter(org.directives.values()))
+        assert len(d.text) > plans.min_chars(org) and d.plan_state == "" and "plan to approve" not in line["text"]
+        chat.hand_over(org, boss, _msg("Build the whole shop. " * 30), "Shop", "", False, theirs=True)
+        assert list(org.directives.values())[-1].plan_state == "needed"
         await org.stop()
     run(go())
 
@@ -587,28 +633,36 @@ def test_no_second_call_once_the_budget_is_used_up(tmp_path, monkeypatch):
     run(go())
 
 
-def test_chat_is_no_way_around_a_brief_s_plan_or_a_roadmap(tmp_path):
+def test_what_you_say_reaches_a_brief_s_plan_and_a_roadmap(tmp_path):
     async def go():
         org = await company(tmp_path)
         boss, cos = top(org), org.comms_agent()
         for a in (boss, cos):
             org.runtimes[a.id].pause()
-        msg = [{"id": "ms_1", "by": "boss", "text": "Make it blue", "ts": 1.0}]
         d = org.directive("Build the shop. " * 40)
+        line = chat.hand_over(org, cos, _msg("Sell candles only"), "", "", False, theirs=True)     # no brief yet
+        assert "Sell candles only" in d.text and cos.name in line["text"]
         b = org.forward_directive(cos.id, "Objective: the shop.", origin_id=d.id)
-        chat._held(org, cos)
+        line = chat.hand_over(org, cos, _msg("Make it blue"), "", "", False, theirs=True)          # the CEO's plan is to come
+        assert "Make it blue" in b.text and boss.name in line["text"] and "Make it blue" in boss.inbox[-1]["text"]
         plans.submit(org, boss.id, b.id, steps=["Draw one page", "Draw the rest", "Print a sample"])
-        with pytest.raises(OrgError, match="plan is waiting for your answer"):      # said to the Chief of Staff, not the CEO
-            chat.hand_over(org, cos, msg, "Make it blue", "", False, theirs=True)
+        line = chat.hand_over(org, cos, _msg("Three scents to start"), "", "", False, theirs=True)  # said to the Chief of Staff, not the CEO
+        assert b.plan_state == "changes" and b.plan["note"] == "Three scents to start" and boss.name in line["text"]
+        assert len(org.directives) == 2
+        plans.submit(org, boss.id, b.id, steps=["Draw one page", "Draw the rest", "Print a sample"])
         org.answer(b.plan["qid"], by="human", answer="A")
 
         (org.root / "plan").mkdir(exist_ok=True)
         (org.root / "plan" / "roadmap.md").write_text("# Roadmap\n\n## Milestone 1\nA shop with three candles.\n", encoding="utf-8")
         from workforce import roadmaps
         roadmaps.submit(org, boss.id, "plan/roadmap.md")
-        with pytest.raises(OrgError, match="roadmap plan/roadmap.md is waiting"):
-            chat.hand_over(org, boss, msg, "Make it blue", "", False, theirs=True)
-        chat.hand_over(org, boss, msg, "Make it blue", "", False)         # the boss's own button always works
+        rec = roadmaps._files(org)["plan/roadmap.md"]
+        with pytest.raises(OrgError, match="roadmap plan/roadmap.md is waiting for your answer, and a chat can't approve"):
+            chat.hand_over(org, boss, _msg("Looks good"), "", "", False, theirs=True)
+        line = chat.hand_over(org, boss, _msg("Five candles in milestone 1"), "", "", False, theirs=True)
+        assert roadmaps.state(org, rec) == "changes" and rec["note"] == "Five candles in milestone 1"
+        assert "change to the roadmap plan/roadmap.md" in line["text"]
+        chat.hand_over(org, boss, _msg("Make it blue"), "Make it blue", "", False)         # the boss's own button always works
         await org.stop()
     run(go())
 

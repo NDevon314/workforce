@@ -18,12 +18,14 @@ class AcceptIn(BaseModel):
     business: str = ""
     picks: dict[str, dict[str, str]] = Field(default_factory=dict)  # {question id: {item number: key}}, as on screen
     fill: dict[str, dict[str, str]] = Field(default_factory=dict)   # {question id: {item number: text}}
+    notes: dict[str, str] = Field(default_factory=dict)             # {question id: what the boss wrote on the card}
 
 
 class AnswerIn(BaseModel):
     id: str
     answer: str
     business: str = ""
+    note: str = ""          # what the boss wrote next to their choices: it goes with the answer
 
 
 class AskBackIn(BaseModel):
@@ -36,6 +38,7 @@ class DismissIn(BaseModel):
     id: str
     business: str = ""
     reason: str = ""
+    note: str = ""          # what was typed on the card and not sent: it's passed on, like a note with an answer
 
 
 def decisions_router(companies, same_site) -> APIRouter:
@@ -62,16 +65,21 @@ def decisions_router(companies, same_site) -> APIRouter:
             raise HTTPException(400, "Give the ids of the questions to answer.")
         if len(body.ids) > decisions.MAX_ACCEPT:
             raise HTTPException(400, f"At most {decisions.MAX_ACCEPT} questions at a time.")
-        return decisions.accept_recommended(orgs(), body.ids, body.fill, body.business, body.picks)
+        if any(len(v or "") > decisions.FILL_MAX for v in body.notes.values()):
+            raise HTTPException(400, f"A note is too long: keep each under {decisions.FILL_MAX} characters.")
+        return decisions.accept_recommended(orgs(), body.ids, body.fill, body.business, body.picks,
+                                            {k: v for k, v in body.notes.items() if (v or "").strip()})
 
     @r.post("/api/decisions/answer", dependencies=[Depends(same_site)])
     async def answer(body: AnswerIn):
         text = (body.answer or "").strip()
         if not text:
             raise HTTPException(400, "Type an answer first.")
+        if len(body.note) > decisions.FILL_MAX:
+            raise HTTPException(400, f"Your note is too long: keep it under {decisions.FILL_MAX} characters.")
         org, q = one(body.id, body.business)
         try:
-            org.answer(q.id, by="human", answer=text)
+            org.answer(q.id, by="human", answer=text, note=body.note)
         except OrgError as e:
             raise HTTPException(400, str(e))
         return {"ok": True, "business_id": org.company_id}
@@ -88,9 +96,11 @@ def decisions_router(companies, same_site) -> APIRouter:
 
     @r.post("/api/decisions/dismiss", dependencies=[Depends(same_site)])
     async def dismiss(body: DismissIn):
+        if len(body.note) > decisions.FILL_MAX:
+            raise HTTPException(400, f"Your note is too long: keep it under {decisions.FILL_MAX} characters.")
         org, q = one(body.id, body.business)
         try:
-            decisions.dismiss(org, q.id, body.reason)
+            decisions.dismiss(org, q.id, body.reason, body.note)
         except OrgError as e:
             raise HTTPException(400, str(e))
         return {"ok": True, "business_id": org.company_id}

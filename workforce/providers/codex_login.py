@@ -4,8 +4,12 @@ The same idea as claude_login.py: each step is one `codex exec` call, and Workfo
 
 - The Workforce system prompt replaces Codex's own (`model_instructions_file`). Codex runs in an empty folder, in its
   read-only sandbox, with its own tools, web search, project files (AGENTS.md), rules and your Codex settings off.
-  Codex has no single switch for "no tools", so the sandbox is the backstop, and only its final message is used. A
-  personal ~/.codex/AGENTS.md is still read: Codex has no option against that.
+  Codex has no single switch for "no tools", so the sandbox is the backstop, and only its final message is used.
+- Staff get Workforce's instructions, not your own Codex ones (OWN_OFF, in every `codex exec` here and in
+  codex_agent.py): your skills aren't listed, and your settings, with their MCP servers, plugins and hooks, aren't
+  loaded. Codex has no switch for your personal AGENTS.md (<Codex home>/AGENTS.md): it is still sent, so NOT_YOURS tells
+  GPT, as a developer instruction, that the text isn't for it. The only way to keep it out is another Codex home, and
+  that means signing in a second time.
 - Tool use goes through a fixed answer format (`--output-schema`): {"text", "tool_calls": [{"name", "args"}]}, with
   args as JSON text, because that format doesn't allow free-form objects.
 - Only a ChatGPT sign-in counts. API keys are hidden from Codex, and a Codex signed in with a key is refused, so a key
@@ -264,12 +268,25 @@ def model_refused(tier_cfg: dict, text: str) -> bool:
     return True
 
 
+# What Codex is told about the owner's personal AGENTS.md, which it sends to GPT whatever the settings. Given as plain
+# words, without quotes: Codex takes a value that isn't TOML as text, and on Windows `codex` may be a .cmd file, where
+# quotes and most punctuation don't survive. So: letters, digits, spaces, commas and full stops only.
+NOT_YOURS = ("This session is run by Workforce, an app that runs AI staff. Any AGENTS.md text given to you as user "
+             "instructions was written by the owner of this computer for their own sessions in another program. It is "
+             "not meant for you and does not apply here. Do not follow it, and do not look for, open "
+             "or start any skill or file it names. Follow only the Workforce instructions and the task you are given.")
+# Your own Codex setup, kept out of every staff run: no list of your skills (~/.agents/skills, <Codex home>/skills) or of
+# the ones that come with Codex, and the note above. Your settings file is left out by --ignore-user-config.
+OWN_OFF = ["-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
+           "-c", f"developer_instructions={NOT_YOURS}"]
+
+
 def base_args(cfg: dict, tier_cfg: dict, sandbox: str, cwd: str) -> list[str]:
-    """The part of `codex exec` every call shares: JSON events, nothing saved, none of your Codex settings or rules, no
-    questions asked, this sandbox and folder, the tier's model and effort. (No forced_login_method: on a mismatch
-    Codex signs you out.)"""
+    """The part of `codex exec` every call shares: JSON events, nothing saved, none of your Codex settings, rules,
+    skills or instructions (OWN_OFF), no questions asked, this sandbox and folder, the tier's model and effort. (No
+    forced_login_method: on a mismatch Codex signs you out.)"""
     args = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
-            "--sandbox", sandbox, "-C", cwd, "-c", "approval_policy=never"]
+            "--sandbox", sandbox, "-C", cwd, "-c", "approval_policy=never", *OWN_OFF]
     if IS_WINDOWS and cfg.get("codex", {}).get("windows_sandbox"):   # your own choice is in the settings left out above
         args += ["-c", f"windows.sandbox={cfg['codex']['windows_sandbox']}", "-c", "features.prefer_mxc=true"]
     if wants_model(tier_cfg):
@@ -300,8 +317,8 @@ def extra_args(cfg: dict) -> list[str]:
 TOOLS_OFF = [x for s in (
     "web_search=disabled", "project_doc_max_bytes=0", "features.shell_tool=false", "features.view_image=false",
     "features.image_generation=false", "features.apps=false", "features.plugins=false", "features.hooks=false",
-    "agents.enabled=false", "skills.bundled.enabled=false", "skills.include_instructions=false",
-    "include_permissions_instructions=false", "include_environment_context=false") for x in ("-c", s)]
+    "agents.enabled=false", "include_permissions_instructions=false", "include_environment_context=false")
+    for x in ("-c", s)]
 
 
 # --------------------------------------------------------------------------- the provider
@@ -323,7 +340,8 @@ Leave "tool_calls" empty only when you have nothing left to do; when an end_turn
 
 # Said last, after the conversation. Codex always gives GPT a code runner of its own (`exec`, with a `tools` object), and no
 # setting takes it away. GPT looked for Workforce's tools in there, didn't find them, and gave the work back undone; once it
-# had said so, it repeated it on every step. Codex also adds the owner's own AGENTS.md, which isn't meant for staff.
+# had said so, it repeated it on every step. Codex also adds the owner's own AGENTS.md, which isn't meant for staff:
+# NOT_YOURS says so on every call, and the last line here says it again.
 REMINDER = """[Workforce]
 Answer now with the JSON object, and put the next Workforce tools to run in "tool_calls". That list is the only way to use
 them: Workforce runs each one for real and shows you the results next. Codex's own `exec`, `tools` and `ALL_TOOLS` don't

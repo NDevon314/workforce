@@ -41,6 +41,8 @@ def may_use_shell(cfg: dict) -> bool:
 
 
 def command(cfg: dict, tier: dict, path: str, root: str, extra: list[str]) -> list[str]:
+    """The whole `codex exec` line. base_args also keeps your own Codex setup out (codex_login.OWN_OFF): the engineer
+    gets Workforce's prompt and no list of your skills, and is told that your personal AGENTS.md isn't meant for it."""
     sub, *shared = codex_login.base_args(cfg, tier, "workspace-write", root)
     cmd = [path, sub, *extra, *shared]   # ours last: they win
     for s in ("project_doc_max_bytes=0", "features.hooks=false", "features.apps=false", "features.plugins=false"):

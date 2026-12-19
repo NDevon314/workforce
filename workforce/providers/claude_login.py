@@ -3,8 +3,9 @@
 When there is no ANTHROPIC_API_KEY but `claude` is installed and signed in, the paid brain tiers (executive, manager,
 senior, junior) run each step as one `claude -p` call:
 
-- The Workforce system prompt replaces Claude Code's own (`--system-prompt-file`), and `--safe-mode --tools ""` turns
-  off Claude Code's tools, CLAUDE.md, plugins, hooks and MCP servers, so the model sees only what Workforce gives it.
+- The Workforce system prompt replaces Claude Code's own (`--system-prompt-file`), and `--tools ""` with `lean` below
+  turns off Claude Code's tools and your own CLAUDE.md, memory, skills, plugins, hooks and MCP servers, so the model
+  sees only what Workforce gives it.
 - Tool use goes through structured output (`--json-schema`): the model answers with {"text", "tool_calls": [{"name",
   "args"}]}, and Workforce runs those calls itself, exactly as it does for the API. The runtime's loop, step caps,
   repeat detection and budgets are unchanged. (Exposing Workforce tools as an MCP server instead would hand the whole
@@ -59,6 +60,24 @@ def subscription_env(cfg: dict) -> dict:
     for k in _key_envs(cfg):
         env.pop(k, None)
     return env
+
+
+# Claude Code loads its owner's own setup into every session: the personal CLAUDE.md, auto memory, skills, plugins, MCP
+# servers (the claude.ai connectors too) and hooks. Staff get Workforce's instructions only. All of it is from
+# `claude --help` and the environment variables page of Claude Code's docs. The sign-in isn't touched: same Claude
+# folder, same credentials (so never --bare, which doesn't read the sign-in, and never another CLAUDE_CONFIG_DIR).
+LEAN_FLAGS = ["--safe-mode",                 # no CLAUDE.md, skills, plugins, hooks, MCP servers, custom commands or agents
+              "--strict-mcp-config",         # only MCP servers named on the command line: none
+              "--disable-slash-commands"]    # no skills or commands, the ones that come with Claude Code included
+LEAN_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false",       # don't fetch the claude.ai account's connectors
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",       # don't load or write the owner's memory for this folder
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}        # no CLAUDE.md of any kind
+
+
+def lean(cmd: list[str], env: dict) -> tuple[list[str], dict]:
+    """A `claude` command and its environment with your own Claude Code setup switched off, for a staff run. The one
+    place to change what staff runs leave out (brain steps here, Claude Code workers in runtime.py)."""
+    return [*cmd, *(f for f in LEAN_FLAGS if f not in cmd)], {**env, **LEAN_ENV}
 
 
 def status_for(path: str, env: dict | None = None) -> dict:
@@ -196,8 +215,7 @@ class ClaudeLoginProvider(Provider):
 
     def _cmd(self, path: str, prompt_file: str, tools: list[dict]) -> list[str]:
         cmd = [path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-               "--no-session-persistence", "--tools", "", "--safe-mode", "--strict-mcp-config",
-               "--disable-slash-commands", "--system-prompt-file", prompt_file,
+               "--no-session-persistence", "--tools", "", *LEAN_FLAGS, "--system-prompt-file", prompt_file,
                "--max-turns", str(int(self.cc.get("brain_max_turns", 6)))]
         if tools:
             cmd += ["--json-schema", json.dumps(reply_schema([t["name"] for t in tools]), separators=(",", ":"))]
@@ -239,10 +257,11 @@ class ClaudeLoginProvider(Provider):
         return self._parse(out, err, rc, tools)
 
     async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:
+        cmd, env = lean(cmd, subscription_env(self.cfg))
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, env=subscription_env(self.cfg), limit=2 ** 24,
+                stderr=asyncio.subprocess.PIPE, env=env, limit=2 ** 24,
                 start_new_session=not IS_WINDOWS)
         except OSError as e:
             raise ProviderError(f"Could not start Claude Code ({cmd[0]}): {e}") from e

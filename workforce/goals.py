@@ -18,6 +18,7 @@ import time
 
 from .models import new_id
 from .secrets import redact
+from .yesno import picked
 
 STATUSES = ["open", "met", "dropped"]
 MAX_GOALS = 30
@@ -377,15 +378,11 @@ def propose(org, by: str, text: str, metric: str = "", due: str = "", why: str =
     return q
 
 
-_OPT = re.compile(r"^\s*([ab])\s*(?:[).:\-\u2013\u2014]|$)", re.I)
-
-
 def verdict(answer: str) -> str:
     """add | skip | other. Only a plain A or yes adds the goal; anything else is passed back to the proposer."""
     a = (answer or "").strip()
-    m = _OPT.match(a)
-    if m:
-        return "add" if m.group(1).lower() == "a" else "skip"
+    if key := picked(a, {"A": "Add it to the business goals", "B": "Don't add it"}) or picked(a, {"A": "Add it to the eval set"}):
+        return "add" if key == "A" else "skip"
     if re.fullmatch(r"(?i)(yes|yep|ok|okay|add|add it|approve|approved|sure)[.!]*", a):
         return "add"
     if re.fullmatch(r"(?i)(no|nope|don['\u2019]?t|don['\u2019]?t add( it)?|do not add( it)?|skip|reject)[.!]*", a):

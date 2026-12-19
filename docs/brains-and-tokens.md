@@ -53,6 +53,13 @@ Optional. GPT staff run through OpenAI's own `codex` program on your ChatGPT sig
 While you're signed in, leaders treat GPT and Claude as equals: they pick whichever suits the job, and share hires between
 the two when both do, so each plan's limit lasts longer. Tell your Chief of Staff if you want more of one.
 
+**Staff use Workforce's instructions, not your personal ones.** Codex and Claude Code normally load what you set up for
+yourself: a personal `AGENTS.md` or `CLAUDE.md`, memory, skills, plugins, MCP servers and hooks. Staff runs leave all of
+that out, and your sign-in stays where it is. Two limits: Codex has no switch for a personal `AGENTS.md`, so Workforce
+tells GPT that the text isn't meant for it; and a Claude Code session you imported from your own project keeps your
+setup. A `CLAUDE.md` or skills inside the business's own folder are left out too. `claude_code.lean: false` gives Claude
+Code workers your whole setup back, and is the one to use if you gave them tools with `extra_args`.
+
 **It's a helper or a short backup, not a full replacement for Claude.** ChatGPT Plus allows a limited number of messages
 every 5 hours, plus a weekly limit, shared with your own ChatGPT use, and each Workforce step counts as a message. Smaller
 models go much further: OpenAI's estimates for Plus in December 2026 were 350–3,000 messages per 5 hours on Luna, 35–285

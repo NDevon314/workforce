@@ -955,6 +955,9 @@ def unallow(org, word: str, by: str = "human") -> list[str]:
 
 
 # --------------------------------------------------------------------------- exceptions: a leader asks the boss
+EXCEPTION = {"A": "Allow (adds it to this business's allow-list)", "B": "Keep blocked"}
+
+
 def ask_exception(org, from_id: str, word: str, question: str = ""):
     """A one-tap question to the boss: allow these words in this business's customer-facing files? An open question
     for the same words is returned instead of asking again."""
@@ -983,7 +986,7 @@ def ask_exception(org, from_id: str, word: str, question: str = ""):
     reason = " ".join(str(question or "").split())[:600]
     text = "\n".join([f"Guardrail exception: {who} asks to use \"{w}\" in this business's customer-facing files{why}.",
                       *([f"Why: {reason}"] if reason else []),
-                      "A) Allow (adds it to this business's allow-list)", "B) Keep blocked"])
+                      *(f"{k}) {label}" for k, label in EXCEPTION.items())])
     q = org.ask(from_id, text, to_id="human", fixed=True)
     s = load(org)
     s["pending"] = {k: v for k, v in s["pending"].items()
@@ -1001,7 +1004,7 @@ def on_answer(org, q) -> bool:
     if not p:
         return False
     from .tools.approval import verdict
-    ok = verdict(q.answer) != "deny"
+    ok = verdict(q.answer, EXCEPTION) != "deny"
     word = p.get("word", "")
     if ok:
         try:
