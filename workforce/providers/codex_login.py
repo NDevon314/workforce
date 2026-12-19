@@ -378,13 +378,13 @@ class CodexLoginProvider(Provider):
         st = await asyncio.to_thread(login_status, self.cfg)   # may start a program: off the event loop
         if not st.get("loggedIn"):
             raise ProviderError(f"GPT can't be used: {st.get('reason')}.")
-        turns = _per_loop("brains", lambda: asyncio.Semaphore(max(1, int(self.cx.get("brain_max_concurrent", 1)))))
+        turns = _per_loop("brains", lambda: asyncio.Semaphore(max(1, int(self.cx.get("brain_max_concurrent", 3)))))
         while True:
             try:
                 await asyncio.wait_for(turns.acquire(), 15)
                 break
             except asyncio.TimeoutError:
-                self._beat("Waiting for a turn on GPT (one at a time)")   # still alive: not stuck
+                self._beat("Waiting for a turn on GPT")   # still alive: not stuck
         try:
             until = limited_until()
             if until:

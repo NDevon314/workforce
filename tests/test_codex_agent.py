@@ -267,7 +267,7 @@ def test_stopping_kills_the_run(tmp_path, codex, how):
             assert t.status == "failed" and "Workforce stopped it" in t.result
         await asyncio.sleep(max(0.0, calls()[0]["start"] + 5 - time.time()))
         assert not (tmp_path / "late").exists(), "the run was killed"
-        assert not codex_agent._lock().locked()
+        assert codex_agent._turns(org.cfg)._value == 3, "its turn is free again"
         if how != "stop":
             await org.stop()
     run(go())
@@ -306,16 +306,20 @@ def test_local_mode_never_runs_codex(tmp_path, codex):
     run(go())
 
 
-def test_one_gpt_engineer_runs_at_a_time(tmp_path, codex):
-    program, _, calls = codex
+@pytest.mark.parametrize("at_once", [1, 3])
+def test_gpt_engineers_work_side_by_side_up_to_the_limit(tmp_path, codex, at_once):
+    program, plan, calls = codex
+    plan("slow")
 
     async def go():
         org, staff = await _org(tmp_path, program, n=2)
+        org.cfg["codex"]["agent_max_concurrent"] = at_once
         tasks = [_assign(org, w) for w in staff]
         for t in tasks:
             await _finish(org, t)
         assert [t.status for t in tasks] == ["done", "done"]
-        assert calls()[1]["start"] >= float((tmp_path / "ends").read_text().splitlines()[0])
+        waited = calls()[1]["start"] >= float((tmp_path / "ends").read_text().splitlines()[0])
+        assert waited == (at_once == 1)
         await org.stop()
     run(go())
 

@@ -94,24 +94,27 @@ def recommend(org: "Org", task: str = "") -> dict:
     for cat in _categories(task):
         _, local_pref, cloud_pref = CATEGORIES[cat]
         local = next((t for t in local_pref if t in tiers and tiers[t]["ready"] and not tiers[t]["paid"]), None)
-        cloud = next((t for t in cloud_pref if t in tiers and tiers[t]["ready"] and tiers[t]["paid"]), None)
+        paid = [t for t in cloud_pref if t in tiers and tiers[t]["ready"] and tiers[t]["paid"]]
+        cloud = paid[0] if paid else None
+        gpt = next((t for t in paid if real_provider(org.cfg["tiers"][t]) in GPT), None)
+        best = f"{cloud} or {gpt}" if gpt and gpt != cloud else cloud     # Claude and GPT are equals: name both
         if cat == "images":
             comfy_up = [h["name"] for h in cap["comfyui"] if h["up"]] or (["demo"] if org.cfg.get("mock_mode") else [])
             img = f"Images render on ComfyUI ({', '.join(comfy_up)})." if comfy_up else "No ComfyUI machine is up, so images can't be rendered yet."
         else:
             img = ""
         if mode == "cloud":
-            advice = f"Cloud mode: use {cloud} for speed." if cloud else "Cloud mode, but no Claude or GPT tier is ready."
+            advice = f"Cloud mode: use {best} for speed." if cloud else "Cloud mode, but no Claude or GPT tier is ready."
         elif mode == "local":
             advice = f"Local mode: use {local}." if local else f"Local mode, but no local {cat} option is ready."
         elif local and cat in ("bulk", "writing", "images"):
-            advice = f"Use {local} (free); quality is usually fine. Switch to {cloud} if it's customer-facing or tricky." if cloud else f"Use {local} (free)."
+            advice = f"Use {local} (free); quality is usually fine. Switch to {best} if it's customer-facing or tricky." if cloud else f"Use {local} (free)."
         elif local and cloud:
-            advice = f"Use {cloud} if quality or speed matters; {local} is a free option for drafts and low-stakes work."
+            advice = f"Use {best} if quality or speed matters; {local} is a free option for drafts and low-stakes work."
         elif local:
             advice = f"Use {local} (free); no Claude or GPT option is ready."
         elif cloud:
-            advice = f"Use {cloud}; no local option is ready."
+            advice = f"Use {best}; no local option is ready."
         else:
             advice = "Nothing is ready for this. Check Setup."
         recs.append({"category": cat, "local": local, "cloud": cloud, "advice": (advice + " " + img).strip()})

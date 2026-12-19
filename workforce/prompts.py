@@ -127,21 +127,18 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
     local_note = {
         "local": "\n\nBRAIN MODE: LOCAL. To save Claude tokens, paid tiers currently run on local models. Keep tasks small "
                  "and very explicit, and check results carefully.",
-        "cloud": "\n\nBRAIN MODE: CLOUD (speed). Everything runs on Claude, and local tiers are upgraded automatically. Optimize "
+        "cloud": "\n\nBRAIN MODE: CLOUD (speed). Everything runs on Claude or GPT, and local tiers are upgraded automatically. Optimize "
                  "for speed: parallelize, hire enough people, don't wait on slow local options.",
         "auto": "\n\nBRAIN MODE: AUTO. You choose. Use free local tiers when they're ready and good enough (drafts, bulk, "
-                "images, routine code via OpenClaw/Hermes); use Claude tiers for judgment, quality-critical or tricky work. "
+                "images, routine code via OpenClaw/Hermes); use Claude or GPT tiers for judgment, quality-critical or tricky work. "
                 "Call recommend_brains to see what's ready before hiring.",
     }.get(org.brain_mode, "")
-    from .config import GPT, real_provider
     from .providers.codex_login import limited_until
-    on_gpt = sum(x.alive and real_provider(org.cfg["tiers"].get(x.tier, {})) in GPT for x in org.agents.values())
-    gpt_rule = ("- GPT (the `gpt_` tiers) runs on the boss's ChatGPT plan, so it spares Claude's limit. When a writing or "
-                "research job is too hard for local, make about one hire in three `gpt_senior` instead of `senior`, and use "
-                "it for a second opinion on important work by a Claude colleague. Keep it light, 2 GPT people at most in "
-                f"the whole company (it has {on_gpt} now{', so hire no more' if on_gpt >= 2 else ''}): the "
-                "ChatGPT plan is small too, and only one GPT step runs at a time. Don't move people who are doing well onto "
-                "GPT. What the boss says about using GPT comes first.\n"
+    gpt_rule = ("- Claude and GPT are equals here. For each hire that needs more than a local model, pick whichever suits the "
+                "job: `gpt_lead` beside `manager`, `gpt_senior` beside `senior`, `gpt_coder` beside `coder`. When both suit "
+                "it, share the hires between them: each runs on its own plan with its own limit, so a mixed team keeps "
+                "working longer. Don't re-tier people who are doing well just to even it out. What the boss says about "
+                "using either one comes first.\n"
                 if "gpt_senior" in h["worker_tiers"] and org.brain_mode != "local" and not limited_until() else "")
     gpt_note = " (`gpt_coder`: GPT, through Codex)" if "gpt_coder" in h["worker_tiers"] else ""
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
@@ -209,7 +206,7 @@ Worker tiers:
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
 {tools_note}- `coder`-type tiers are Claude Code engineers{gpt_note}, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
-- Paid Claude tokens are limited. Use local tiers wherever quality allows; save Claude tiers for judgment-heavy work.
+- Paid tokens (Claude and GPT) are limited. Use local tiers wherever quality allows; save paid tiers for judgment-heavy work.
 {gpt_rule}{local_note}
 """
 

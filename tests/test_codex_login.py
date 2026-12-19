@@ -234,17 +234,19 @@ def test_offered_while_signed_in_and_taken_off_after(tmp_path, monkeypatch, code
         assert h["leader_tiers"][0] == "manager" and h["worker_tiers"][0] == "senior", "the defaults stay Claude"
         org = Org(cfg)
         ceo = org.hire(kind="leader", tier="executive", title="CEO", specialty="", parent_id=None, by="system")
-        assert "spares Claude's limit" in prompts.leader_system(org, ceo)      # when to hire GPT
+        assert "Claude and GPT are equals" in prompts.leader_system(org, ceo)      # when to hire GPT
         org.hire(kind="worker", tier="gpt_coder", title="Engineer", specialty="", parent_id=ceo.id, by=ceo.id)
-        assert "it has 1 now)" in prompts.leader_system(org, ceo)
-        org.hire(kind="worker", tier="gpt_senior", title="Writer", specialty="", parent_id=ceo.id, by=ceo.id)
-        assert "it has 2 now, so hire no more)" in prompts.leader_system(org, ceo)
+        for i in range(3):      # no cap on GPT staff
+            org.hire(kind="worker", tier="gpt_senior", title=f"Writer {i}", specialty="", parent_id=ceo.id, by=ceo.id)
+        codex_login.note_limit()
+        assert "Claude and GPT are equals" not in prompts.leader_system(org, ceo), "not while ChatGPT is at its limit"
+        monkeypatch.setattr(codex_login, "_limited_until", 0.0)
         with pytest.raises(OrgError, match="only be used for workers"):
             org.hire(kind="leader", tier="gpt_coder", title="Lead", specialty="", parent_id=ceo.id, by=ceo.id)
         monkeypatch.setenv("FAKE_CODEX_LOGIN", "")
         await asyncio.to_thread(codex_login.login_status, cfg, True)
         assert config.offer_gpt(cfg) and "gpt_lead" not in h["leader_tiers"] and "gpt_coder" not in h["worker_tiers"]
-        assert "spares Claude's limit" not in prompts.leader_system(org, ceo)
+        assert "Claude and GPT are equals" not in prompts.leader_system(org, ceo)
         assert not config.offer_gpt(cfg)
         with pytest.raises(OrgError, match="signed in with ChatGPT"):
             org.hire(kind="worker", tier="gpt_senior", title="Writer", specialty="", parent_id=ceo.id, by="human")

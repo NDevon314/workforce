@@ -30,16 +30,10 @@ LOCAL_MODE = "Local mode is on, so GPT isn't used."
 
 _SANDBOX = re.compile(r"windows[ -]sandbox|\bmxc\b", re.I)
 
-_turn: tuple[object, asyncio.Lock] | None = None
-
-
-def _lock() -> asyncio.Lock:
-    """One GPT engineer at a time (one lock per event loop)."""
-    global _turn
-    loop = asyncio.get_running_loop()
-    if _turn is None or _turn[0] is not loop:
-        _turn = (loop, asyncio.Lock())
-    return _turn[1]
+def _turns(cfg: dict) -> asyncio.Semaphore:
+    """How many GPT engineers work at once, across every business (codex.agent_max_concurrent)."""
+    return codex_login._per_loop("agents", lambda: asyncio.Semaphore(
+        max(1, int(cfg.get("codex", {}).get("agent_max_concurrent", 3)))))
 
 
 def may_use_shell(cfg: dict) -> bool:
@@ -65,22 +59,22 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                                        "with Workforce's own tools instead of Codex.")
         rt._pinned_tier = BRAIN_TIER
         return await rt._run_tool_loop(t)
-    lock = _lock()
+    turns = _turns(rt.cfg)
     while True:
         await rt.checkpoint()
-        if lock.locked():
+        if turns.locked():
             rt.note_wait("Waiting for another GPT engineer to finish")
         try:
-            await asyncio.wait_for(lock.acquire(), 15)
+            await asyncio.wait_for(turns.acquire(), 15)
         except asyncio.TimeoutError:
             continue
         if not rt.paused:
             break
-        lock.release()      # paused while waiting: let the others go first
+        turns.release()      # paused while waiting: let the others go first
     try:
         await _run_codex(rt, t, tier_name)
     finally:
-        lock.release()
+        turns.release()
 
 
 def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:
