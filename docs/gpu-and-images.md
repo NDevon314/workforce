@@ -97,11 +97,11 @@ gpu:
   unload_ollama: true      # unload Ollama's models before an image job
   free_comfyui: true       # ask ComfyUI to free its memory before model work resumes
   yield_to_outside_jobs: true   # image jobs Workforce didn't start hold the card too (see below)
-  model_switch_after_s: 120     # longest a request waits for Ollama to switch to its model
+  model_switch_after_s: 120     # prefer a waiting model after this long, once safe
   reload_alert_per_hour: 10     # more model loads than this in an hour: one line in the feed
   watch_s: 5                    # how often the shared card is looked at (0 = never)
-  host_check_s: 60              # Windows: how often to check Ollama's model is really in VRAM (0 = never)
-  reload_from_system_ram: true  # unload it once while the GPU is idle when it's mostly in system RAM
+  host_check_s: 30              # Windows: how often to check Ollama's model is really in VRAM (0 = never)
+  reload_from_system_ram: true  # release idle models during a memory pause
 ```
 
 Hosts are on the same card when they're on the same machine (`localhost`, `127.0.0.1` and `0.0.0.0` all count as this
@@ -141,45 +141,17 @@ Ollama on a 16 GB card holds one model at a time. Two tiers on different models 
 for the local tiers and `mimo-v2.6-ctx64k:9b` with 64K for Hermes) make it swap, and each swap reads 5–7 GB from disk.
 A model with a different context size counts as a different model, because Ollama reloads it.
 
-So on a shared card, requests are grouped by model and context size. While one model is loaded, its waiting requests go
-first. Workforce switches to another model only when the loaded one has no work running or waiting, or once the other
-has waited `gpu.model_switch_after_s` (120 s). An OpenClaw or Hermes run counts for its tier's `model`. When the
-`hermes` tier names none, Workforce reads the model from Hermes' own settings, if Hermes uses an Ollama on this computer
-that Workforce knows. That model only counts next to one that's known not to fit on the card with it.
+Workforce groups requests for the same model and context size. Once a different model has waited
+`gpu.model_switch_after_s`, it gets priority at the next safe opportunity. A Hermes or OpenClaw run
+can ask Ollama for another answer at any time, so an incompatible model waits for that whole run to
+finish. This also applies when Workforce cannot confirm that both models fit. Same-model requests
+can share the card, subject to the host's concurrency limit.
 
-**A leader and a Hermes run on different models.** A run holds the card for its whole length, and Ollama may load the
-leader's model next to the run's, even when the two don't fit: it can misjudge how much of the card is free. Measured
-on a 16 GB card with ROCm, where `gemma4:12b` needs about 9 GB and `mimo-v2.6-ctx64k:9b` with 64K about 7 GB:
-
-| On the card | Output tokens/s |
-|---|---|
-| gemma4:12b alone | 40 to 65 |
-| mimo-v2.6-ctx64k:9b alone, or just after gemma began loading next to it | 40 to 50 |
-| both loaded, both answering | 10 to 16 each |
-| both loaded, only gemma answering | 15 to 20 |
-
-Having both in memory is what makes it slow, not only both answering at once. So when the two don't fit, they take turns:
-
-1. A leader's request waits while the run has the card, at most `gpu.model_switch_after_s`. It doesn't wait for the
-   whole run, which can take an hour.
-2. Then Workforce has Ollama unload the run's model once its current answer is done (it's never cut off), and the
-   leader's turn begins. If that answer takes over 10 minutes more, the request runs next to it after all.
-3. For the next `gpu.model_switch_after_s` the leader's other requests go at once. After that the leader's model is
-   unloaded, once, and the run has the card to itself until a leader has waited again.
-
-**The two still overlap during a leader's turn.** Hermes talks to Ollama directly, so Workforce can't hold its requests
-back: after its next tool call it asks its model again, and Ollama loads that model after the leader's current answer or
-next to it. The first answer of a turn often runs alone; the later ones mostly run next to the run's model, both slow.
-So turns keep the run fast between a leader's turns, and the leader pays for it. In a simulation of a leader with 20
-short requests during a run, with the speeds above, the run took 33 minutes instead of 80 and the leader 24 instead of
-11. One request in four waited 2 to 3 minutes, the others not at all. To avoid both the waits and the overlap,
-put both on one model with one context size.
-
-Workforce estimates whether two models fit from their size on disk, their context and the card's memory, with 2 GB to
-spare. The card's memory is what ComfyUI last reported, or what the graphics driver says when ComfyUI hasn't run yet. When
-the two fit, or when a size isn't known, there are no turns for Hermes' own model: nobody waits and nothing is unloaded.
-Workforce only unloads the run's model and the one whose turn is over, never a model that another program loaded. All this
-needs a card that Ollama and ComfyUI share.
+Before loading the next local model, Workforce checks Ollama's list of loaded models. It asks
+incompatible idle models to leave and checks that they have gone. If the card is still occupied
+after ten minutes, the request fails so it can be retried. The check also works without ComfyUI.
+When starting Ollama on a single card, Workforce defaults to `OLLAMA_MAX_LOADED_MODELS=1`. A value
+in the owner's environment or Ollama settings takes precedence.
 
 Workforce also counts how often Ollama loads a model (from `GET /api/ps`). The count for the last hour is in
 `/api/state` (`compute[].gpu_lease.reloads_last_hour`, next to `loaded_model` and `outside`). Past
@@ -251,14 +223,19 @@ PCIe), and it fills RAM. Ollama's own `size_vram` (in `ollama ps` and `/api/ps`)
 GPU memory counters do: Task Manager's Details tab, columns "Dedicated GPU memory" and "Shared GPU memory", for
 `llama-server.exe`.
 
-Workforce reads those counters every `gpu.host_check_s` (60 s) on Windows, for an Ollama on this computer:
-1. When Ollama's model is loaded and more than half of it (at least 1.5 GB) is in shared memory, the GPU chip says so,
-   for example "Ollama's model is mostly in system RAM (3.3 GB VRAM, 6.4 GB shared)". `/api/state` has
-   `ollama_gpu_memory_gb` and `ollama_in_system_ram` under `compute[].gpu_lease`. The feed gets one line.
-2. Once the GPU is idle (no model requests, image jobs or outside ComfyUI jobs), Workforce unloads the model once, so the
-   next request loads it again, into VRAM if the driver places it there.
-3. If it's still in shared memory after that reload, the feed says reloading doesn't fix it on this computer, and
-   Workforce doesn't try again until it sees a good load. Turn the reload off with `gpu.reload_from_system_ram: false`.
+The Compute row shows the latest available readings for RAM, graphics memory, the page file
+and free disk space. Workforce checks Windows memory and disk space about every 30 seconds.
+It also checks Ollama's list of loaded models and Windows graphics counters. Reading these
+figures does not ask a model for an answer.
+
+The guard pauses new model loads and image jobs after two consecutive RAM readings below
+1.5 GB free. The RAM pause clears above 3 GB. It also waits while several models are loaded
+or more than half of a model is in system memory. Requests for a loaded model can continue.
+The guard releases unused models after a minute without requests or runs. It sends one notice
+per shortage, at least 30 minutes apart. Remote machines stay available.
+
+Allow 2.5 GB for ComfyUI itself when estimating how many models fit. Asking ComfyUI to
+release idle models leaves this base usage in place. Workforce leaves Windows paging settings alone.
 
 What we found on the RX 9070 XT (Ollama 0.40.23, Vulkan, AMD driver 32.0.32029.2010, 18 December 2026). We
 tested on a separate `llama-server` on another port, with Ollama's own binary, model files and flags, while Workforce

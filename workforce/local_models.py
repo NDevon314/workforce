@@ -270,6 +270,10 @@ def card_memory() -> int | None:
 
 
 def _read_card() -> int | None:
+    return max(_adapter_sizes(), default=None)
+
+
+def _adapter_sizes() -> list[int]:
     if shutil.which("nvidia-smi"):
         try:
             out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"], timeout=10,
@@ -278,7 +282,7 @@ def _read_card() -> int | None:
             out = ""
         mib = [int(x) for x in out.split() if x.isdigit()]
         if mib:
-            return sum(mib) * 2 ** 20          # Ollama spreads a model over several NVIDIA cards
+            return [size * 2 ** 20 for size in mib]
     sizes = []
     if os.name == "nt":
         import winreg
@@ -294,7 +298,7 @@ def _read_card() -> int | None:
         sizes.append(int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 0.75))   # shared with the system
     else:
         sizes += [int(p.read_text()) for p in Path("/sys/class/drm").glob("card*/device/mem_info_vram_total")]
-    return max(sizes, default=None)
+    return sizes
 
 
 # --------------------------------------------------------------------------- asking Ollama
@@ -441,7 +445,7 @@ def in_use(cfg: dict, compute, host, model: str, loaded: bool) -> bool:
     g = compute._shared_lease(host)
     if g is not None and any(k[0] == name for keys in (g.active_keys, g.waiting_keys, g.long_keys) for k in keys):
         return True
-    if g is None and (host.inflight or host.queued) and (loaded or name in tiers_on(cfg)):
+    if (g is None or not (g.active_keys or g.waiting_keys)) and (host.inflight or host.queued) and (loaded or name in tiers_on(cfg)):
         return True           # no list of models is kept for a card that isn't shared
     local_agents = compute.local_runs or (g.long if g is not None else 0)     # OpenClaw or Hermes is working
     return bool(local_agents and (name in agents_on(cfg) or any(

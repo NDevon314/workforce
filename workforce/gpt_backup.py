@@ -25,9 +25,11 @@ clock = time.time
 
 
 # ---------------------------------------------------------------------------------------------- the limit
-def model_of(org: "Org", tier: str) -> str:
+def model_of(org: "Org", tier: str, agent=None) -> str:
     """fable, opus, sonnet or haiku: whose own limit this tier is under, besides the plan's general one."""
-    model = str(org.cfg["tiers"].get(tier, {}).get("model") or "").lower()
+    from .model_picker import settings
+    tc = settings(org.cfg, agent, tier) if agent else org.cfg["tiers"].get(tier, {})
+    model = str(tc.get("model") or "").lower()
     return next((m for m in MODELS if m in model), "")
 
 
@@ -37,9 +39,9 @@ def _active(org: "Org", now: float | None = None) -> dict:
     return {k: lim for k, lim in (org.ledger.claude_limit.get("limits") or {}).items() if lim["until"] > now}
 
 
-def limited_until(org: "Org", now: float | None = None, tier: str | None = None) -> float:
+def limited_until(org: "Org", now: float | None = None, tier: str | None = None, agent=None) -> float:
     """When work goes back to Claude (on this tier), or 0 when no limit of the Claude plan stops it."""
-    return max([lim["until"] for k, lim in _active(org, now).items() if not k or tier is None or k == model_of(org, tier)]
+    return max([lim["until"] for k, lim in _active(org, now).items() if not k or tier is None or k == model_of(org, tier, agent)]
                or [0.0])
 
 
@@ -95,9 +97,9 @@ def claude_error(org: "Org") -> ProviderError | None:
 
 
 # ---------------------------------------------------------------------------------------------- GPT instead
-def cover(org: "Org", tier: str, now: float | None = None) -> str | None:
+def cover(org: "Org", tier: str, now: float | None = None, agent=None) -> str | None:
     """The GPT tier standing in for this Claude tier right now, or None: no limit, switched off, or GPT can't run."""
-    if (not limited_until(org, now, tier) or org.brain_mode == "local" or not on_plan(org, tier)
+    if (not limited_until(org, now, tier, agent) or org.brain_mode == "local" or not on_plan(org, tier)
             or not org.cfg.get("codex", {}).get("backup")):
         return None
     gpt = next((n for n, tc in org.cfg["tiers"].items()
@@ -108,7 +110,7 @@ def cover(org: "Org", tier: str, now: float | None = None) -> str | None:
 def picks_up(org: "Org", a: "Agent | None", tier: str, key: str, why: str, stopped_ts: float, now: float) -> bool:
     """Can GPT take over work the Claude limit stopped? Straight away the first time. If that fails too, again after 2
     minutes, 8, 32 and so on, so a GPT that doesn't work can't send the same work round and round."""
-    if not a or not a.alive or not infra.plan_limit(why) or not cover(org, org.effective_for(tier), now):
+    if not a or not a.alive or not infra.plan_limit(why) or not cover(org, org.effective_for(tier), now, a):
         return False
     picks = org.ledger.claude_limit["picks"]
     n = picks.get(key, 0)
@@ -134,10 +136,11 @@ def tick(org: "Org") -> None:
     active = _active(org, now)
     if not active:
         return
-    covered = {org.effective_for(a.tier) for a in org.agents.values() if a.alive}
-    covered = {t for t in covered if cover(org, t, now)}
+    from .model_picker import route
+    covered = {model_of(org, t, a) for a in org.agents.values() if a.alive
+               and cover(org, t := org.effective_for(route(org.cfg, a)), now, a)}
     for model, lim in active.items():
-        if not covered or model and ("" in active or model not in {model_of(org, t) for t in covered}):
+        if not covered or model and ("" in active or model not in covered):
             continue                             # a model's own limit is news only when it's what stops that model
         said, resets = org.gpt_cover_said.get(model), lim["resets"]
         if said is not None and not (said and resets > said + 3600):   # a later limit (the weekly one) is news
@@ -149,12 +152,12 @@ def tick(org: "Org") -> None:
                   else f"{what} is reached, so GPT is covering for {who} until the limit resets.", from_id="system")
 
 
-def claude_worked(org: "Org", tier: str) -> None:
+def claude_worked(org: "Org", tier: str, agent=None) -> None:
     """A model call on this tier went through. After a limit, that's the proof that Claude is back: say so once."""
     led = org.ledger
     if not (led.claude_limit or any(o.gpt_cover_said for o in led.orgs)) or not on_plan(org, tier):
         return
-    over = {"", model_of(org, tier)} - set(_active(org))      # another model's own limit isn't proved over by this one
+    over = {"", model_of(org, tier, agent)} - set(_active(org))      # another model's own limit isn't proved over by this one
     left = {k: lim for k, lim in (led.claude_limit.get("limits") or {}).items() if k not in over}
     led.claude_limit = {**led.claude_limit, "limits": left} if left else {}
     for o in led.orgs:

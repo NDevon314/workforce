@@ -89,6 +89,10 @@ class SettingsIn(BaseModel):
     claude_plan_local_pct: float | None = None
 
 
+class ModelIn(BaseModel):
+    choice: str
+
+
 class TierIn(BaseModel):
     tier: str
     reason: str = "Set by the boss"
@@ -253,6 +257,8 @@ def create_app(cfg: dict) -> FastAPI:
     from .triggers_api import triggers_router; app.include_router(triggers_router(cur_org, same_site, companies))  # noqa: E702
     # Phone notifications: real push (Web Push) to saved devices when pywebpush is installed; see push.py.
     from .push import PushHub, push_router  # noqa: E402
+    from .notifications import notification_router
+    app.include_router(notification_router(companies, same_site))
     push_hub = PushHub(cfg)
     for _o in companies.orgs.values():
         push_hub.attach(_o)
@@ -511,6 +517,14 @@ def create_app(cfg: dict) -> FastAPI:
     async def guidance(agent_id: str, body: TextIn):
         guard(lambda: org.coach("human", agent_id, body.text))
         return {"ok": True}
+
+    @app.get("/api/agents/{agent_id}/models")
+    async def agent_models(agent_id: str):
+        return guard(lambda: org.model_options(agent_id))
+
+    @app.post("/api/agents/{agent_id}/model")
+    async def change_model(agent_id: str, body: ModelIn):
+        return guard(lambda: org.set_model(agent_id, body.choice)).to_dict()
 
     @app.post("/api/agents/{agent_id}/tier")
     async def set_tier(agent_id: str, body: TierIn):

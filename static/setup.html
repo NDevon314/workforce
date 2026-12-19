@@ -47,7 +47,10 @@
     details summary { cursor: pointer; color: var(--muted); }
     .agent .acts { display: flex; gap: 6px; flex-wrap: wrap; }
     .agent .job, .mrow .job { font-size: 11.5px; color: var(--muted); display: grid; gap: 4px; }
-    .agent .job .last, .mrow .job .last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .setup details, .setup pre.cmd { min-width: 0; overflow-wrap: anywhere; }
+    .setup details .cmd { max-height: 15rem; overflow: auto; }
+    #apprList details { margin-left: 22px; }
+    #advanced details summary { margin: 8px 0; }
     .bar.big { height: 6px; }
     .models { display: grid; gap: 6px; }
     .mrow { display: grid; grid-template-columns: 1.3fr 2fr 110px 150px; gap: 10px; align-items: center; padding: 8px 10px;
@@ -123,7 +126,7 @@
     <details><summary>How Claude access and billing work</summary>
     <ul>
       <li><b>No key, Claude Code signed in:</b> they run on your Claude Pro/Max subscription through Claude Code
-        (<code>claude -p</code>), like the Claude Code engineers (the <code>coder</code> tier). Install and sign in to Claude Code
+        just like your Claude Code engineers. Install and sign in to Claude Code
         under “Agents and models” below. Usage counts against your plan's limits, not a per-token bill.</li>
       <li><b>With a key:</b> they use the Claude API, billed per token from <code>console.anthropic.com</code>, separately from a subscription.</li>
     </ul>
@@ -202,10 +205,10 @@ comfyui:
     <div class="msg" id="modelMsg"></div>
     <details id="addAgentBox">
       <summary>Add another agent program</summary>
-      <p style="margin-top:8px">Any command-line agent that takes a task and prints its answer can become a worker tier.
+      <p style="margin-top:8px">You can hire a program as a worker if it accepts a task from the command line and prints an answer.
         Write <code>{prompt}</code> where the task goes, <code>{workspace}</code> for the company folder and <code>{model}</code> for the model.</p>
       <div class="form">
-        <label>Name (becomes its tier)<input id="caName" placeholder="aider"></label>
+        <label>Name used in settings<input id="caName" placeholder="aider"></label>
         <label>Display name<input id="caLabel" placeholder="Aider (local)"></label>
         <label>Command<input id="caBin" placeholder="aider"></label>
         <label>Arguments<input id="caArgs" placeholder="--yes-always --message {prompt}"></label>
@@ -266,18 +269,22 @@ comfyui:
       <b>Approve always</b> (that exact action, in that business, from then on). Applies right away.</p>
     <div id="apprList" class="checks"></div>
     <div class="msg" id="apprMsg"></div>
-    <p style="font-size:12px">Claude Code workers can't stop mid-task to ask, so with <b>Run shell commands</b> ticked they get no shell at all.</p>
+    <p style="font-size:12px">Claude Code workers can't stop mid-task to ask, so with <b>Run commands on this computer</b> ticked they get no shell at all.</p>
   </section>
 
   <section class="sec" id="advanced">
-    <h2>6 · Advanced: configuration <span class="badge" id="cfgPath"></span></h2>
-    <p>Tiers (which brain each job grade uses), hiring rules, limits, GPU machines and agents. Changes apply after a restart.</p>
-    <textarea id="cfgText" spellcheck="false"></textarea>
-    <div class="row">
-      <button class="btn" id="cfgValidate">Validate</button>
-      <button class="btn primary" id="cfgSave">Validate &amp; save</button>
-      <span class="msg" id="cfgMsg"></span>
-    </div>
+    <h2>6 · Advanced settings</h2>
+    <p>Edit the models each role uses, hiring rules, limits and computers. Changes apply after a restart.</p>
+    <details>
+      <summary>Details and configuration editor</summary>
+      <label for="cfgText">Settings file <span class="badge" id="cfgPath"></span></label>
+      <textarea id="cfgText" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="btn" id="cfgValidate">Check for errors</button>
+        <button class="btn primary" id="cfgSave">Check and save</button>
+        <span class="msg" id="cfgMsg"></span>
+      </div>
+    </details>
   </section>
 </div>
 <script src="/static/setup.js"></script>

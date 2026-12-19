@@ -111,3 +111,23 @@ async def wait_for(cond, timeout=20.0, step=0.05):
 
 def run(coro):
     return asyncio.run(coro)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_local_compute(monkeypatch):
+    """Protect normal desktop ports. MockTransport and fake servers on test ports still work."""
+    import httpx
+    from workforce import resource_guard
+
+    monkeypatch.setattr(resource_guard, "sample", lambda: {"ram_free": 8, "disk_free": 20})
+    real = httpx.AsyncHTTPTransport.handle_async_request
+
+    async def isolated(self, request):
+        url = request.url
+        if url.host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} and url.port in {11434, 8188}:
+            if request.method == "GET" and url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []}, request=request)
+            raise httpx.ConnectError("Desktop services are offline in tests", request=request)
+        return await real(self, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", isolated)

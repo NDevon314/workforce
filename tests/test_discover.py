@@ -555,7 +555,12 @@ def test_comfy_autostart_defaults_on():
 def test_ollama_starts_with_the_configs_environment(monkeypatch):
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
     monkeypatch.setenv("KEEP_ME", "yes")
-    assert discover.ollama_env({"ollama": {}}) is None and discover.ollama_env({"ollama": {"env": None}}) is None
+    limit = "OLLAMA_MAX_LOADED_MODELS"
+    monkeypatch.delenv(limit, raising=False)
+    assert discover.ollama_env({})[limit] == "1"
+    assert discover.ollama_env({"ollama": {"env": {limit: 3}}})[limit] == "3"
+    monkeypatch.setenv(limit, "2")
+    assert discover.ollama_env({})[limit] == "2"
     env = discover.ollama_env({"ollama": {"env": {"hip_visible_devices": "", "OLLAMA_VULKAN": 0}}})
     assert not any(k.upper() == "HIP_VISIBLE_DEVICES" for k in env)
     assert env["OLLAMA_VULKAN"] == "0" and env["KEEP_ME"] == "yes"
@@ -577,3 +582,24 @@ def test_a_list_for_ollama_env_is_refused(tmp_path):
     cfg["ollama"]["env"] = ["OLLAMA_VULKAN=0"]
     with pytest.raises(ValueError, match="ollama.env"):
         validate(cfg)
+
+
+def test_quit_ignores_own_launch_pair_and_project_path(monkeypatch):
+    monkeypatch.setattr(discover.os, "getpid", lambda: 101)
+    monkeypatch.setattr(discover.os, "getppid", lambda: 100)
+    cmd = "python.exe -m workforce --app"
+    rows = [(101, cmd), (100, cmd), (102, r'python.exe tool.py "C:\My PC\workforce"')]
+    assert not discover._other_workforce(rows)
+    assert discover._other_workforce(rows + [(103, cmd)])
+
+    assert discover._other_workforce(rows + [(104, "/usr/bin/python /opt/workspace/bin/workforce --app")])
+
+
+def test_ollama_multi_card_keeps_its_default(monkeypatch):
+    for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+                "GGML_VK_VISIBLE_DEVICES", "OLLAMA_MAX_LOADED_MODELS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(discover, "_multiple_cards", lambda: True)
+    assert "OLLAMA_MAX_LOADED_MODELS" not in discover.ollama_env({})
+    monkeypatch.setattr(discover, "_multiple_cards", lambda: False)
+    assert discover.ollama_env({})["OLLAMA_MAX_LOADED_MODELS"] == "1"

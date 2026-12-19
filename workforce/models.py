@@ -114,6 +114,8 @@ class Agent:
     task_history: list[str] = field(default_factory=list)
     # Improvement plan (pip.py): None, or {started_ts, reason, goals, until_tasks, status: active|failed, results: [...]}
     pip: dict | None = None
+    model_choice: str = ""
+    model_label: str = ""
     pip_streak: int = 0       # own failures in a row with health in the red; a plan opens at limits.pip_after_failures
     log: deque = field(default_factory=lambda: deque(maxlen=2000))
 
@@ -198,6 +200,9 @@ class Question:
     about: list = field(default_factory=list)      # ids of the questions this one asks the boss about (about_question)
     thread: list = field(default_factory=list)     # [{by, text, ts}]: the boss asks back ("human"), an agent explains
     future: Any = None
+    closed_ts: float | None = None
+    owner_note: str = ""     # original line breaks, including notes delivered separately from a choice
+    request_id: str = ""     # ordinary questions sent with a directive
 
     def asked_back(self) -> list[str]:
         """What the boss has asked about this open question since the last explanation. A note of theirs (words from a
@@ -213,7 +218,10 @@ class Question:
     def to_dict(self) -> dict:
         """As the dashboard sees it: with `multi`, `ambiguous` and the one-tap `choices` (decisions.py)."""
         from .decisions import flags
-        return {**self.to_saved(), **flags(self)}
+        live = self.to_saved()
+        for key in ("owner_note", "closed_ts", "request_id"):
+            live.pop(key)  # history details are fetched only when the owner opens Answered
+        return {**live, **flags(self)}
 
     def to_saved(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k != "future"}

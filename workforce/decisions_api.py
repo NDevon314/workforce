@@ -6,7 +6,7 @@ None of these depend on X-Company: a question is found by its id in whichever bu
 search)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import decisions
@@ -69,6 +69,11 @@ def decisions_router(companies, same_site) -> APIRouter:
             raise HTTPException(400, f"A note is too long: keep each under {decisions.FILL_MAX} characters.")
         return decisions.accept_recommended(orgs(), body.ids, body.fill, body.business, body.picks,
                                             {k: v for k, v in body.notes.items() if (v or "").strip()})
+
+    @r.get("/api/decisions/history")
+    async def history(business: str = "", search: str = "", offset: int = Query(0, ge=0),
+                      limit: int = Query(30, ge=1, le=100)):
+        return decisions.history(orgs(), companies.meta, business, search, offset, limit)
 
     @r.post("/api/decisions/answer", dependencies=[Depends(same_site)])
     async def answer(body: AnswerIn):

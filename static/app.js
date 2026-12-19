@@ -120,6 +120,7 @@ function loadSnapshot(d) {
 function apply(ev) {
   const d = ev.data;
   if (window.wfNotify) window.wfNotify.event(ev);
+  if (["feed", "lesson", "chat_unread", "question"].includes(ev.type)) window.refreshNotices?.();
   if (window.wfChat && (ev.type === "chat" || ev.type === "chat_unread" || ev.type === "agent")) setTimeout(() => window.wfChat.event(ev), 0);   // chat.js, once S is up to date
   switch (ev.type) {
     case "agent": S.agents[d.id] = d; break;
@@ -146,9 +147,9 @@ function apply(ev) {
       }
       if (!UI.seenFeed.has(d.id)) {
         UI.seenFeed.add(d.id);
-        if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + d.text.slice(0, 160), "report");
-        if (d.kind === "briefing") toast("Briefing. " + d.text.replace(/\*\*/g, "").slice(0, 160), "report");
-        if (d.kind === "alert" || d.kind === "question") toast(d.text.slice(0, 180), "alert");
+        if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + plainText(d.text).slice(0, 160), "report", true);
+        if (d.kind === "briefing") toast("Briefing. " + plainText(d.text).replace(/\*\*/g, "").slice(0, 160), "report", true);
+        if (d.kind === "alert" || d.kind === "question") toast(plainText(d.text).slice(0, 180), "alert", true);
       }
       break;
     case "settings": S.settings = d; break;
@@ -160,7 +161,7 @@ function apply(ev) {
     case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
     case "lesson_updated": if (UI.view === "playbook") renderPlaybook(); if (UI.lhist && d.id === UI.lhist) openLessonHistory(UI.lhist); break;
     case "lesson":
-      toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report");
+      toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report", true);
       if (UI.view === "playbook") renderPlaybook();
       break;
     case "artifact":
@@ -193,17 +194,84 @@ const isGpt = (p) => p === "codex" || p === "codex_agent";
 const standIn = (n) => isGpt((S.config.tiers[n] || {}).provider) ? { cls: "upgrade", what: "GPT, covering for Claude until its limit resets:", mode: "" }
   : isPaidTier(n) ? { cls: "upgrade", what: "cloud upgrade", mode: " (cloud mode)" } : { cls: "fallback", what: "local fallback", mode: " (local mode)" };
 const viaNote = (p) => viaLogin(p) ? " · runs on your Claude subscription through Claude Code (no API key)" : "";
-function tierChip(a) {
-  const tier = S.config.tiers[a.tier] || {};
-  if (!a.effective_tier) return `<span class="prov ${provOf(a)}" title="${esc(tier.label || a.tier)}: ${esc(a.model)}${viaNote(provOf(a))}">${esc(a.tier)}</span>`;
-  const eff = S.config.tiers[a.effective_tier] || {};
-  const by = standIn(a.effective_tier);
-  return `<span class="prov ${by.cls}" title="${esc(tier.label || a.tier)} is running on ${by.what} ${esc(eff.label || a.effective_tier)}${by.mode}"><s>${esc(a.tier)}</s> → ${esc(a.effective_tier)}</span>`;
+function modelName(a) {
+  const active = S.config.tiers[a.effective_tier || a.tier] || {};
+  return a.model_label || active.model || a.model || provName(active.provider || a.provider);
 }
+function tierChip(a) {
+  const label = esc(modelName(a)), cls = esc(a.effective_tier ? standIn(a.effective_tier).cls : provOf(a));
+  if (!alive(a)) return `<span class="prov ${cls}">${label}</span>`;
+  return `<button type="button" class="prov modelChip ${cls}" data-pick-model="${esc(a.id)}"
+    aria-label="Change model for ${esc(a.name)}, currently ${label}" title="Change model for ${esc(a.name)}">${label} &#9662;</button>`;
+}
+
+async function pickModel(a) {
+  if (!alive(a) || $(".modelDialog[open]")) return;
+  const company = UI.company, url = "/api/agents/" + encodeURIComponent(a.id);
+  const dialog = document.createElement("dialog");
+  dialog.className = "outputDialog modelDialog";
+  dialog.setAttribute("aria-labelledby", "modelTitle");
+  dialog.innerHTML = `<form>
+    <h3 id="modelTitle">Change model for ${esc(a.name)}</h3>
+    <div class="modelCurrent" role="status">Loading available models...</div>
+    <div class="modelChoices" role="radiogroup" aria-label="Available models"></div>
+    <div class="hint">Applies from the next step or task. Work already in progress can finish.</div>
+    <div role="alert"></div>
+    <div class="row"><button type="button" class="btn">Cancel</button>
+      <button type="submit" class="btn primary" disabled>Save model</button></div></form>`;
+  document.body.appendChild(dialog);
+  const form = dialog.querySelector("form"), cancel = form.querySelector("[type=button]");
+  const save = form.querySelector("[type=submit]"), error = form.querySelector("[role=alert]");
+  const choices = form.querySelector(".modelChoices"), current = form.querySelector(".modelCurrent");
+  dialog.onclose = () => dialog.remove();
+  dialog.onkeydown = (event) => event.stopPropagation();
+  dialog.oncancel = (event) => { if (cancel.disabled) event.preventDefault(); };
+  cancel.onclick = () => dialog.close();
+  form.onsubmit = (event) => event.preventDefault();
+  dialog.showModal();
+  try {
+    const data = await api("GET", url + "/models", undefined, company);
+    if (!dialog.open || UI.company !== company) return dialog.close();
+    current.innerHTML = `In use now &middot; <strong>${esc(data.current)}</strong>`;
+    choices.innerHTML = data.choices.map((item) => `<label>
+      <input type="radio" name="model" value="${esc(item.id)}" ${item.selected ? "checked" : ""}>
+      <span><strong>${esc(item.label)}</strong><small>${esc(item.hint)}</small></span>
+      ${item.selected ? '<span class="modelSaved">Current choice</span>' : ""}</label>`).join("");
+    const initial = form.querySelector(":checked");
+    (initial || form.querySelector("input"))?.focus();
+    form.onchange = () => { save.disabled = form.querySelector(":checked") === initial; };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      if (UI.company !== company || !alive(S.agents[a.id])) return dialog.close();
+      const choice = form.querySelector(":checked").value;
+      for (const field of form.elements) field.disabled = true;
+      error.textContent = "";
+      try {
+        await post(url + "/model", { choice }, company);
+        dialog.close();
+        if (UI.company === company) toast(`Model saved for ${a.name}.`, "report");
+      } catch (err) {
+        error.textContent = err.message;
+        for (const field of form.elements) field.disabled = false;
+      }
+    };
+  } catch (err) {
+    current.textContent = "";
+    error.textContent = err.message;
+  }
+}
+document.addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-pick-model]");
+  if (!chip) return;
+  event.stopPropagation();
+  pickModel(S.agents[chip.dataset.pickModel]);
+}, true);
 function isPaidTier(n) { return PAID.has((S.config.tiers[n] || {}).provider); }
 function brainMode() { const st = S.settings || {}; return st.brain_mode || (st.local_only ? "local" : "auto"); }
 // What the agent actually runs on: the fallback/upgrade tier's model when one is in effect, not the hired tier's.
 function brainLine(a, tier) {
+  if (a.model_choice) return `Personal choice: ${esc(a.model_choice)}<br>Role default: ${esc(tier.label || a.tier)}`;
   const eff = a.effective_tier && S.config.tiers[a.effective_tier];
   if (!eff) return `${esc(tier.label || a.tier)} · ${esc(provName(provOf(a)))}:${esc(a.model)}${viaLine(provOf(a))}`;
   return `${esc(eff.label || a.effective_tier)} · ${esc(provName(eff.provider))}:${esc(eff.model)}${viaLine(eff.provider)}${effNote(a)}<br><span class="muted">Hired as ${esc(tier.label || a.tier)}</span>`;
@@ -309,7 +377,19 @@ function renderSettings() {
     ? `<span class="host down" title="${esc(`Local model and image jobs wait until ${res.until_text}. Nothing is auto-started meanwhile.`)}"><span class="hdot"></span>GPU reserved · ${esc(res.why)} · until ${esc(res.until_text)}</span><button class="btn small" data-gpu-release>End reservation</button>`
     : `<button class="btn small" data-gpu-reserve title="Pause local model and image jobs for a while, to use the graphics card for something else">Reserve GPU…</button>`;
   const el = $("#computeStrip");
-  const html = chips ? `<span class="section-h">Compute</span>${chips}${cards}${resv}` : "";
+  const local = (S.compute || []).filter(h => h.resources);
+  const stats = local[0]?.resources;
+  const gpu = local.find(h => h.up && h.vram_free_gb != null);
+  const memory = mock || !stats ? "" : [
+    stats.ram_free != null && `RAM ${stats.ram_free} GB free`,
+    gpu ? `Graphics ${gpu.vram_free_gb} GB free` :
+      stats.graphics_used != null ? `Graphics ${stats.graphics_used} GB used by Ollama` :
+      stats.graphics_total > 0 && `Graphics ${stats.graphics_total} GB total`,
+    stats.disk_free != null && `Disk ${stats.disk_free} GB free`,
+    stats.page_used != null && `Page file ${stats.page_used} GB used`,
+    stats.wait
+  ].filter(Boolean).map(t => `<span class="host ${t === stats.wait ? "down" : "unk"}">${esc(t)}</span>`).join("");
+  const html = chips ? `<span class="section-h">Compute</span>${chips}${cards}${memory}${resv}` : "";
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.hidden = !chips; }
 }
 // How full an agent's context window is (input tokens of its latest model call). Amber from 70%, red from 90%.
@@ -691,7 +771,7 @@ function planCard(q) {
   const steps = cur ? cur.steps : String(q.text || "").split("\n").filter((l) => /^\s*-\s/.test(l)).map((l) => l.replace(/^\s*-\s*/, ""));
   const head = String(q.text || "").trim().split("\n")[0];
   return `<div class="q" data-qid="${esc(q.id)}">
-    <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${esc(q.id)}</span></div>
+    <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span>${exactDetails(q.id)}</div>
     <div class="qfirst">${linkPaths(planHeading(head))}</div>
     ${revisionLabel(cur)}
     ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "", roadmap: cur && cur.roadmap })}
@@ -706,7 +786,7 @@ function qCard(q) {
   const long = rest.split("\n").length > 24 || rest.length > 1500;
   const qr = quickReplies(q);
   return `<div class="q" data-qid="${q.id}">
-    <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${q.id}</span></div>
+    <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span>${exactDetails(q.id)}</div>
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
     ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
     ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
@@ -835,12 +915,13 @@ function renderFeed() {
     const who = f === latest ? "Latest briefing" : f.kind === "directive" ? "you" : f.kind === "briefing" ? "Briefing" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
     const d = f.directive_id && S.directives[f.directive_id];
     const pics = (f.images || []).length;
-    const more = f === latest || pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
+    const summary = plainText(f.text);
+    const more = summary !== f.text || f === latest || pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
     const kind = resolved.has(f) ? "resolved" : f.kind;
     return `<div class="fi ${kind}${f === latest ? " latest" : ""}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[kind] || kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[kind] || kind}">${kind === "resolved" ? "&#10003;" : KIND_ICON[kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button></div>
+      <div class="fl"><span class="ic k" aria-label="${label[kind] || kind}">${kind === "resolved" ? "&#10003;" : KIND_ICON[kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(summary).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button></div>
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
-      ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}${f === latest ? `<div class="briefLinks"><button class="btn small" data-mview="gallery">View outputs</button><button class="btn small" data-mview="tasks">Check tasks</button></div>` : ""}</div>` : ""}</div>`;
+      ${more ? `<div class="ft"><div class="md">${readable(f.text, "", md)}</div>${gallery(f.images, f.pairs)}${f === latest ? `<div class="briefLinks"><button class="btn small" data-mview="gallery">View outputs</button><button class="btn small" data-mview="tasks">Check tasks</button></div>` : ""}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">${UI.feedFilter === "hr" ? "No staff changes or alerts yet." : Object.keys(S.directives).length ? "Your team's updates will appear here." : "Start with one goal in the box above. Select the approval option to review a plan before work starts."}</div>`;
   back();
 }
@@ -895,7 +976,7 @@ function card(a) {
     <div class="r1"><span class="dot" title="${a.status}"></span>${comms ? `<span class="cicon" title="Chief of Staff: your communications office">📣</span>` : ""}<span class="nm">${esc(a.name)}</span>
       ${pipBadge(a)}${tierChip(a)}</div>
     <div class="ttl" title="${esc(a.specialty)}">${esc(titled(a) ? (a.specialty || a.title).split(/[.\n]/)[0].slice(0, 70) : a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
-    <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : a.activity)}</div>
+    <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : plainText(a.activity))}</div>
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
     ${temps.length ? `<div class="tk temps" title="Temporary staff for wide research, let go when it's done">🔎 ${temps.map((k) => `<span data-agent="${esc(k.id)}">${esc(k.name)}</span>`).join(", ")}</div>` : ""}
     ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
@@ -1008,7 +1089,7 @@ new ResizeObserver(() => { clearTimeout(UI.fitT); UI.fitT = setTimeout(fitOrg, 8
 })();
 
 // ---------------------------------------------------------------- render: tasks
-// "For directive: ..." on an open task card: the directive (and the boss's words it came from) and the chain of
+// "For your request: ..." on an open task card: the directive (and the boss's words it came from) and the chain of
 // assignments from it down to this task.
 function taskChain(t) {
   const d = t.directive_id && S.directives[t.directive_id];
@@ -1018,7 +1099,7 @@ function taskChain(t) {
   const origin = d && d.origin_id && S.directives[d.origin_id];
   const short = (x) => esc(x.length > 90 ? x.slice(0, 90) + "…" : x);
   const steps = up.map((p) => `${short(p.title)} <span class="muted">(${esc(p.assignee_id ? nameOf(p.assignee_id) : "nobody")})</span>`);
-  return `<div class="tchain">${d ? `<div>For directive: <a href="#" data-dtree="${esc(origin ? origin.id : d.id)}">${short(origin ? origin.text : d.text)}</a>${origin ? ` <span class="muted">(brief: ${short(d.text)})</span>` : ""}</div>` : ""}
+  return `<div class="tchain">${d ? `<div>For your request: <a href="#" data-dtree="${esc(origin ? origin.id : d.id)}">${short(origin ? origin.text : d.text)}</a>${origin ? ` <span class="muted">(brief: ${short(d.text)})</span>` : ""}</div>` : ""}
     ${steps.length ? `<div class="muted">Via: ${steps.join(" › ")} › <b>this task</b></div>` : ""}</div>`;
 }
 // Definition-of-done checks on a task card: each check and whether it passed at the last finish.
@@ -1063,13 +1144,13 @@ function fanoutDetail(t) {
   const ks = fanoutKids(t).sort((a, b) => ((f.rows || {})[a.id] || 0) - ((f.rows || {})[b.id] || 0));
   const link = t.status === "done" || t.status === "failed"
     ? `<div class="fanfile">Table: <a href="#" data-openpath="${esc(f.path)}">${esc(f.path)}</a> · <a href="#" data-openpath="${esc(f.csv)}">${esc(f.csv)}</a></div>` : "";
-  return `<div class="tm">Tier ${esc(f.tier)} · ${esc(f.max_parallel)} at a time · columns: ${esc((f.columns || []).join(", "))}</div>${link}
+  return `<div class="tm">${esc(displayModel(f.tier))} · ${esc(f.max_parallel)} at a time · columns: ${esc((f.columns || []).join(", "))}</div>${link}
     <ul class="fanrows">${ks.map((x) => `<li class="${esc(x.status)}"><span class="ic">${ic[x.status] || "○"}</span> ${esc(x.fanout_item)}${x.assignee_id ? ` <span class="muted">(${esc(nameOf(x.assignee_id))})</span>` : ""}</li>`).join("")}</ul>`;
 }
 function taskBody(t) {
-  const brief = `<b>Brief</b>\n${esc(t.instructions)}`;
-  const result = t.result ? `<b>${t.status === "done" ? "What they delivered" : "Result"}</b><div class="md">${md(t.result, UI.company)}</div>` : "";
-  const notes = t.handoff_notes ? `<b>Handoff notes</b>\n${esc(t.handoff_notes)}` : "";
+  const brief = `<b>Brief</b>\n${readable(t.instructions)}`;
+  const result = t.result ? `<b>${t.status === "done" ? "What they delivered" : "Result"}</b><div class="md">${readable(t.result, "", (text) => md(text, UI.company))}</div>` : "";
+  const notes = t.handoff_notes ? `<b>Handoff notes</b>\n${readable(t.handoff_notes)}` : "";
   return (t.status === "done" ? [result, notes, brief] : [brief, result, notes]).filter(Boolean).map((section) => `<div>${section}</div>`).join("");
 }
 function renderTasks() {
@@ -1083,7 +1164,7 @@ function renderTasks() {
     const list = ts.filter((t) => st.includes(t.status));
     if (!list.length && st[0] !== "in_progress") return "";
     return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${!list.length ? `<div class="hint">No tasks in progress.</div>` : ""}${list.slice(0, 80).map((t) => `
-      <div class="tcard ${t.status}" data-task="${t.id}"><button type="button" class="tt" aria-expanded="${UI.openTask === t.id}">${esc(t.title)} ${fanoutChip(t)}</button>
+      <div class="tcard ${t.status}" data-task="${t.id}"><button type="button" class="tt" aria-expanded="${UI.openTask === t.id}">${esc(plainText(t.title))} ${fanoutChip(t)}</button>
       <div class="tm">${st.length > 1 ? `<span class="badge">${esc(t.status)}</span> ` : ""}${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
       ${doneChecks(t, UI.openTask === t.id)}
@@ -1490,7 +1571,7 @@ function renderDrawer() {
       <button class="btn small" data-act="budget">Budget</button>
       ${a.kind === "worker" && !myTasks.length ? `<button class="btn small" data-act="promote">⇧ Promote</button>` : ""}
       <button class="btn small" data-act="coach">🎯 Coach</button>
-      <button class="btn small" data-act="retier">⇅ Change tier</button>
+      <button class="btn small" data-act="model">Change model</button>
       ${a.kind === "worker" ? `<button class="btn small" data-act="restart">⟳ Fresh context</button>` : ""}
       <button class="btn small" data-act="move">⇄ Move</button>
       <button class="btn small danger" data-act="replace">♻ Fire &amp; replace</button>
@@ -1502,9 +1583,10 @@ function renderDrawer() {
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
       ${actions}</div>`;
   const body = `<div class="kv">
-      <span class="k">Model</span><span>${brainLine(a, tier)}</span>
+      <span class="k">Model</span><div>${esc(modelName(a))}<details><summary>Details</summary>${brainLine(a, tier)}
+        ${isAlive ? '<button class="btn small" data-act="retier">Change default tier</button>' : ""}</details></div>
       <span class="k">${a.kind === "leader" ? "Charter" : "Specialty"}</span><span>${esc(a.specialty || "—")}</span>
-      <span class="k">Activity</span><span>${esc(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
+      <span class="k">Activity</span><span>${readable(a.activity)} <span style="color:var(--dim)">(${ago(a.last_activity_ts)} ago)</span></span>
       <span class="k">Record</span><span>${a.tasks_done} done · ${a.tasks_failed} failed · stuck ${a.times_stuck}× · ${a.kind === "leader" ? a.turns + " turns" : a.steps + " steps"}</span>
       ${a.ctx_window ? `<span class="k">Context</span><span>${ctxBar(a, true)}${fmtTok(a.ctx_tokens)} of ${fmtTok(a.ctx_window)} (${Math.round(a.ctx_pct)}%)${a.restarts ? ` · compacted or restarted ${a.restarts}×` : ""}${a.runaway ? ` · <b style="color:var(--amber)">runaway: ${esc(a.runaway)}</b>` : ""}</span>` : ""}
       <span class="k" title="Total tokens used since hired, not context. Never a reason to restart or fire.">Tokens used</span><span title="Total tokens used since hired, not context. Never a reason to restart or fire.">${fmtTok(a.tokens_in)} in · ${fmtTok(a.tokens_out)} out since hired${a.cost_usd ? " · $" + a.cost_usd.toFixed(3) : ""}</span>
@@ -1514,11 +1596,11 @@ function renderDrawer() {
     ${perfBlock(a)}
     ${pipBlock(a)}
     ${a.role_tag ? `<div><div class="section-h">Role</div><div class="box" style="margin-top:6px">${esc(a.role_tag)}</div></div>` : ""}
-    ${a.guidance ? `<div><div class="section-h">Coaching notes from management</div><div class="box guidance" style="margin-top:6px">${esc(a.guidance)}</div></div>` : ""}
-    ${myTasks.length ? `<div><div class="section-h">${a.kind === "leader" ? "Assignments" : "Current & queued"}</div>${myTasks.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${esc(t.instructions)}</div>`).join("")}</div>` : ""}
+    ${a.guidance ? `<div><div class="section-h">Coaching notes from management</div><div class="box guidance" style="margin-top:6px">${readable(a.guidance)}</div></div>` : ""}
+    ${myTasks.length ? `<div><div class="section-h">${a.kind === "leader" ? "Assignments" : "Current & queued"}</div>${myTasks.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${readable(t.instructions)}</div>`).join("")}</div>` : ""}
     ${a.kind === "leader" && delegated.length ? `<div><div class="section-h">Delegated, still open</div><div class="box" style="margin-top:6px">${delegated.map((t) => `• ${esc(t.title)} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : "UNASSIGNED")} [${t.status}]`).join("\n")}</div></div>` : ""}
-    ${a.kind === "leader" ? `<div><div class="section-h">Notebook</div><div class="box" style="margin-top:6px">${esc(a.notebook || "(empty)")}</div></div>` : ""}
-    ${a.kind === "leader" && a.last_turn_summary ? `<div><div class="section-h">Last turn</div><div class="box" style="margin-top:6px">${esc(a.last_turn_summary)}</div></div>` : ""}
+    ${a.kind === "leader" ? `<div><div class="section-h">Notebook</div><div class="box" style="margin-top:6px">${readable(a.notebook || "(empty)")}</div></div>` : ""}
+    ${a.kind === "leader" && a.last_turn_summary ? `<div><div class="section-h">Last turn</div><div class="box" style="margin-top:6px">${readable(a.last_turn_summary)}</div></div>` : ""}
     <div><div class="section-h">Activity log</div><div class="log" id="dlog" style="margin-top:6px"></div></div>
     ${history.length ? `<div><div class="section-h">Task history</div>${history.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${esc(t.result)}</div>`).join("")}</div>` : ""}`;
   const key = JSON.stringify([a, S.metrics.agents[a.id], myTasks.map((t) => t.status), delegated.map((t) => t.status + t.assignee_id), history.length, Math.floor(now() / 5)]);
@@ -1530,17 +1612,31 @@ function renderDrawer() {
     const same = dr.dataset.who === a.id, inner = () => dr.querySelectorAll(".dbody .box, .dbody .le .tx");
     const top = same && $(".dbody", dr) ? $(".dbody", dr).scrollTop : 0;
     const boxes = new Map(same ? [...inner()].filter((x) => x.scrollTop > 0).map((x) => [x.textContent, x.scrollTop]) : []);
+    const expanded = new Set(same ? [...dr.querySelectorAll("details[open]")].map((x) => x.textContent) : []);
     dr.innerHTML = head + `<div class="dbody">${body}</div>`;
     dr.dataset.k = key;
     dr.dataset.who = a.id;
     UI.logRendered = { id: null, n: 0 };
     renderLog(a.id, keepScroll, stick);
+    if (expanded.size) dr.querySelectorAll("details").forEach((x) => { if (expanded.has(x.textContent)) x.open = true; });
     if (boxes.size) inner().forEach((x) => { if (boxes.has(x.textContent)) x.scrollTop = boxes.get(x.textContent); });
     $(".dbody", dr).scrollTop = top;
   } else renderLog(a.id);
 }
+function plainText(text, kind) { return PlainWords.describe(text, S, kind); }
+function exactDetails(text) {
+  return `<details class="exactDetails"><summary>Details</summary><pre>${esc(text)}</pre></details>`;
+}
+function readable(text, kind = "", format = esc) {
+  const summary = plainText(text, kind);
+  return summary === text ? format(text) : format(summary) + exactDetails(text);
+}
+function displayModel(key) {
+  const tier = S.config.tiers[key];
+  return tier?.model || tier?.label || String(key || "Default model").replaceAll("_", " ");
+}
 function logLine(e) {
-  return `<div class="le ${e.kind}"><span class="ts">${clock(e.ts)}</span><span class="kd">${e.kind}</span><span class="tx">${esc(e.text)}</span></div>`;
+  return `<div class="le ${e.kind}"><span class="ts">${clock(e.ts)}</span><span class="kd">${esc(({tool:"Action",thought:"Update",result:"Result",system:"Team"})[e.kind] || e.kind)}</span><div class="tx">${readable(e.text, e.kind)}</div></div>`;
 }
 function renderLog(id, keepScroll = null, stick = true) {
   const el = $("#dlog"); if (!el) return;
@@ -1648,6 +1744,7 @@ function act(kind) {
       { type: "info", text: "Standing instructions they'll see in every task (replaces their current notes). Replacements inherit them." },
       { name: "text", type: "textarea", label: "Coaching notes", value: a.guidance || "", placeholder: "- Re-read the brief before starting\n- Name output files explicitly" }],
       onSubmit: (v) => post(`/api/agents/${id}/guidance`, { text: v.text }) }),
+    model: () => pickModel(a),
     retier: () => form({ title: `Change ${a.name}'s tier`, submit: "Change tier", fields: [
       { type: "info", text: "Same person, notes and work; a different brain from their next turn or task. Free tiers save Claude tokens." },
       { name: "tier", type: "select", label: "New tier", value: a.tier, options: tierOptions(a.kind, a.kind === "leader") },
@@ -1681,7 +1778,8 @@ async function copyText(text) {
   let ok = false; try { ok = document.execCommand("copy"); } catch {}
   ta.remove(); return ok;
 }
-function toast(text, kind = "") {
+function toast(text, kind = "", recorded = false) {
+  if (!recorded) window.savePopup?.(text);
   const t = document.createElement("div");
   t.className = "toast " + kind; t.textContent = text;
   const close = document.createElement("button");
@@ -1725,7 +1823,7 @@ document.addEventListener("click", (e) => {
   const mo = e.target.closest("[data-more]");
   if (mo) { const b = mo.previousElementSibling; b.classList.toggle("clamp"); mo.textContent = b.classList.contains("clamp") ? "Show more" : "Show less"; return; }
   const fi = e.target.closest("[data-fi]");
-  if (fi && fi.querySelector(".ft") && !e.target.closest("a,button,textarea,input")) {
+  if (fi && fi.querySelector(".ft") && !e.target.closest("a,button,textarea,input,details")) {
     const open = UI.feedOpen || (UI.feedOpen = new Set());
     fi.classList.toggle("open") ? open.add(fi.dataset.fi) : open.delete(fi.dataset.fi);
     return;
@@ -1771,6 +1869,7 @@ document.addEventListener("click", (e) => {
   }
   if (t.dataset.cancel) { e.stopPropagation(); const why = prompt("Why cancel this task?"); if (why) post(`/api/tasks/${t.dataset.cancel}/cancel`, { text: why }); return; }
   if (t.dataset.task) {
+    if (e.target.closest("details")) return;
     const focusTitle = e.target.closest(".tcard .tt");
     UI.openTask = UI.openTask === t.dataset.task ? null : t.dataset.task;
     render();
@@ -2166,13 +2265,13 @@ function renderInsights() {
     || `<div class="muted">No directives yet.</div>`;
 
   const tiers = `<table class="grid"><thead><tr><th>Tier</th><th>Cost</th><th>Staff</th><th>Tokens</th><th>Done</th><th>Failed</th><th>Success</th></tr></thead><tbody>
-    ${(M.tiers || []).filter((t) => t.headcount || t.tokens || t.done || t.failed).map((t) => `<tr><td><b>${esc(t.tier)}</b> <span class="muted">${esc(t.label)}</span></td>
+    ${(M.tiers || []).filter((t) => t.headcount || t.tokens || t.done || t.failed).map((t) => `<tr><td><b>${esc(displayModel(t.tier))}</b> <span class="muted">${esc(t.label)}</span></td>
       <td><span class="badge ${t.paid ? "paid" : "free"}">${t.paid ? "paid" : "free"}</span></td><td>${t.headcount}</td><td>${fmtTok(t.tokens)}</td><td>${t.done}</td><td>${t.failed}</td>
       <td><span class="kpi b-${successBand(t.success_pct)}">${fmtPct(t.success_pct)}</span></td></tr>`).join("") || `<tr><td colspan="7" class="muted">No activity yet.</td></tr>`}
   </tbody></table>`;
 
   const am = Object.values(M.agents || {}).filter((m) => m.alive);
-  const row = (m, extra) => `<tr data-agent="${m.id}"><td><i class="bd" style="background:${BAND[m.health_band]}"></i>${esc(m.name)} <span class="muted">${esc((S.agents[m.id] || {}).title || "")}</span></td><td>${esc(m.tier)}</td>${extra}</tr>`;
+  const row = (m, extra) => `<tr data-agent="${m.id}"><td><i class="bd" style="background:${BAND[m.health_band]}"></i>${esc(m.name)} <span class="muted">${esc((S.agents[m.id] || {}).title || "")}</span></td><td>${esc(displayModel(m.tier))}</td>${extra}</tr>`;
   const top = [...am].sort((a, b) => b.tasks_done - a.tasks_done).slice(0, 8);
   const worst = [...am].filter((m) => m.health != null).sort((a, b) => a.health - b.health).slice(0, 8);
   const boards = `<div class="two">
@@ -2220,7 +2319,7 @@ async function askAdvisor(task) {
     ${r.recommendations.map((x) => `<tr><td><b>${esc(x.category)}</b></td><td>${tierCell(x.local, false)}</td><td>${tierCell(x.cloud, true)}</td><td>${esc(x.advice)}</td></tr>`).join("")}</tbody></table>` : "";
   const tiers = (r.tiers || []).length ? `<details class="tierready"><summary>Tier readiness (${r.tiers.filter((t) => t.ready).length}/${r.tiers.length} ready)</summary>
     <table class="grid"><thead><tr><th>Tier</th><th>Label</th><th>Cost</th><th>Ready</th><th>Why</th></tr></thead><tbody>
-    ${r.tiers.map((t) => `<tr><td><b>${esc(t.tier)}</b></td><td>${esc(t.label || "")}</td><td><span class="badge ${t.paid ? "paid" : "free"}">${t.paid ? "paid" : "free"}</span></td>
+    ${r.tiers.map((t) => `<tr><td><b>${esc(displayModel(t.tier))}</b></td><td>${esc(t.label || "")}</td><td><span class="badge ${t.paid ? "paid" : "free"}">${t.paid ? "paid" : "free"}</span></td>
       <td class="${t.ready ? "" : "red"}">${t.ready ? "✓" : "✗"}</td><td class="muted">${esc(t.why || "")}</td></tr>`).join("")}</tbody></table></details>` : "";
   out.innerHTML = `${r.summary ? `<div class="advsum"><span class="badge">${esc(r.mode || brainMode())} mode</span> ${esc(r.summary)}</div>` : ""}
     <div class="capstrip"><span class="section-h">Capacity</span>${machines.join("") || `<span class="muted">no GPU machines configured</span>`}${agents.join("")}${ready.join("")}</div>
@@ -2730,20 +2829,99 @@ function inboxHtml(d) {
       ${rows.map(ibxCard).join("")}</section>`;
   }).join("");
 }
+function historyCard(q) {
+  const date = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const status = q.status === "answered" ? "Answered" : q.status === "expired" ? "Expired" : "Withdrawn";
+  const text = (title, value) => value ? `<div><strong>${title}</strong><p>${esc(value)}</p></div>` : "";
+  return `<article class="decisionRecord">
+    <div class="ibhead"><span class="badge">${status}</span><strong>${esc(q.business.name)}</strong>
+      <span>${esc(q.kind)}</span><span>${q.closed_ts ? date(q.closed_ts) : "Asked " + date(q.ts)}</span></div>
+    <div class="muted">Asked by ${esc(q.from_name)}${q.closed_ts ? " on " + date(q.ts) : ""}</div>
+    <p>${esc(plainText(q.text))}</p>${plainText(q.text) === q.text ? "" : exactDetails(q.text)}
+    ${text("Your answer", q.answer)}${text("Your note", q.note)}${text("Reason", q.reason)}
+    ${q.context ? `<details><summary>What this was about</summary><p>${esc(q.context)}</p></details>` : ""}
+  </article>`;
+}
+
+function setupInboxHistory() {
+  const pane = $("#ibxHistory"), list = $("#ibxHistoryList"), more = $("#ibxMore");
+  const search = $("#ibxHistorySearch"), scope = $("#ibxHistoryScope"), status = $("#ibxHistoryStatus");
+  let version = 0, timer;
+  async function load(append = false) {
+    clearTimeout(timer);
+    if (pane.hidden) return;
+    const request = ++version;
+    const biz = scope.value === "current" ? UI.company : "";
+    if (!append) list.replaceChildren();
+    const params = new URLSearchParams({ offset: list.childElementCount, search: search.value.trim(), business: biz || "" });
+    status.textContent = "Loading history\u2026";
+    more.hidden = true;
+    try {
+      const page = await api("GET", "/api/decisions/history?" + params);
+      if (request !== version) return;
+      list.insertAdjacentHTML("beforeend", page.questions.map(historyCard).join(""));
+      more.hidden = list.childElementCount >= page.count;
+      status.textContent = page.count ? `Showing ${list.childElementCount} of ${page.count}, newest first`
+        : search.value.trim() ? "No matches. Try different words or all businesses." : "No answered or withdrawn questions here yet.";
+    } catch {
+      if (request === version) status.textContent = "Could not load history. Select Refresh to try again.";
+    }
+  }
+  function show(history) {
+    ++version;
+    ++UI.ibxN;
+    clearTimeout(timer);
+    pane.hidden = !history;
+    $("#ibxBody").hidden = history;
+    $("#inboxStatus").hidden = true;
+    $("#ibxHelp").hidden = history;
+    $("#ibxOpen").setAttribute("aria-pressed", String(!history));
+    $("#ibxAnswered").setAttribute("aria-pressed", String(history));
+    $("#inboxTitle").textContent = history ? "Decision history" : "Inbox";
+    if (history) load(); else renderInbox();
+  }
+  $("#ibxOpen").onclick = () => show(false);
+  $("#ibxAnswered").onclick = () => show(true);
+  $("#ibxRefresh").onclick = scope.onchange = () => load();
+  more.onclick = () => load(true);
+  search.oninput = () => {
+    ++version;
+    clearTimeout(timer);
+    more.hidden = true;
+    timer = setTimeout(() => load(), 250);
+  };
+}
+
 async function renderInbox() {
   const el = $("#view-inbox");
   if (!el) return;
   if (!$("#ibxBody", el)) {
     el.innerHTML = `<div class="ibx">
       <div class="inboxTitle"><h2 id="inboxTitle">Questions for you</h2>
-        <details><summary>How answers work</summary>
+        <details id="ibxHelp"><summary>How answers work</summary>
           <p>Questions from all your businesses appear here. Choosing an answer sends it immediately unless the card has a separate Send button. Use Ask to get more information first.</p>
           <p>Accept recommended uses the suggested answers. Questions without suggestions stay open.</p>
         </details>
       </div>
+      <div class="historySwitch" role="group" aria-label="Inbox view">
+        <button class="btn" id="ibxOpen" aria-pressed="true">Open</button>
+        <button class="btn" id="ibxAnswered" aria-pressed="false">Answered</button>
+      </div>
+      <section id="ibxHistory" hidden>
+        <div class="historyFilters">
+          <input id="ibxHistorySearch" type="search" placeholder="Search questions, answers and notes" aria-label="Search decision history">
+          <select id="ibxHistoryScope" aria-label="Businesses in history"><option value="all">All businesses</option><option value="current">This business</option></select>
+          <button class="btn" id="ibxRefresh">Refresh</button>
+        </div>
+        <p id="ibxHistoryStatus" class="muted" role="status"></p>
+        <div id="ibxHistoryList"></div>
+        <button class="btn" id="ibxMore" hidden>Show older decisions</button>
+      </section>
       <div id="inboxStatus" role="status" hidden></div>
       <div id="ibxBody"><div class="empty">Loading questions...</div></div></div>`;
+    setupInboxHistory();
   }
+  if (!$("#ibxHistory").hidden) { $("#ibxRefresh").click(); return; }
   const n = (UI.ibxN = (UI.ibxN || 0) + 1);
   let d;
   try {
@@ -3036,7 +3214,7 @@ document.addEventListener("click", (ev) => {
   }
   if (t.dataset.ibopen !== undefined) { switchCompany(e.business_id); openQPanel(); }
 });
-setInterval(() => { if (UI.view === "inbox" && !document.hidden) renderInbox(); }, 5000);
+setInterval(() => { if (UI.view === "inbox" && !document.hidden && $("#ibxHistory")?.hidden) renderInbox(); }, 5000);
 
 // ---------------------------------------------------------------- Evals tab: saved test cases, re-run to compare
 // A set is a few test cases for one role. Run it on a tier; each run is compared with the one before it, so a change
@@ -3065,11 +3243,11 @@ function graderText(g) {
 }
 function evalRunning(run) {
   if (!run) return "";
-  return `<div class="evbusy">Running <b>${esc(run.name)}</b> on ${esc(run.tier)}: case ${Math.min(run.done + 1, run.total)} of ${run.total}${run.case ? ` · ${esc(run.case)}` : ""}${run.activity ? ` · ${esc(run.activity)}` : ""}</div>`;
+  return `<div class="evbusy">Running <b>${esc(run.name)}</b> on ${esc(displayModel(run.tier))}: case ${Math.min(run.done + 1, run.total)} of ${run.total}${run.case ? ` · ${esc(run.case)}` : ""}${run.activity ? ` · ${esc(run.activity)}` : ""}</div>`;
 }
 function evalSetCard(s) {
   const l = s.last;
-  const last = l ? `<span class="gprog">last run ${esc(pctTxt(l.pass_rate))} (${l.passed}/${l.passed + l.failed}) on ${esc(l.tier)}, ${esc(ago(l.ts))} ago</span> ${evalChange(s.change)}`
+  const last = l ? `<span class="gprog">last run ${esc(pctTxt(l.pass_rate))} (${l.passed}/${l.passed + l.failed}) on ${esc(displayModel(l.tier))}, ${esc(ago(l.ts))} ago</span> ${evalChange(s.change)}`
     : `<span>never run</span>`;
   return `<div class="evset" data-evset="${esc(s.id)}">
     <div class="gt">${esc(s.name)}</div>
@@ -3110,7 +3288,7 @@ function evalRun(r, open, i = 0, total = 1) {
   const rows = (r.results || []).map((x) => `<div class="evres ${esc(x.status)}"><div><span class="evst ${esc(x.status)}">${esc(EVAL_STATUS[x.status] || x.status)}</span> <b>${esc(x.title)}</b> <span class="muted">${esc(x.reason || "")} · ${esc(String(x.duration_s))} s · ${fmtTok(x.tokens)} tok</span></div>
     ${x.output ? `<pre>${esc(x.output)}</pre>` : ""}</div>`).join("");
   return `<details class="evrun"${open ? " open" : ""}><summary><b>${esc(pctTxt(r.pass_rate))}</b> (${r.passed}/${graded}) ${evalChange(cmp && cmp.change)}
-    <span class="muted">· ${esc(new Date(r.ts * 1000).toLocaleString())} · ${esc(r.tier)}${r.model ? ` (${esc(r.model)})` : ""} · ${esc(String(r.duration_s))} s · ${fmtTok(r.tokens)} tok${extra ? ` · ${esc(extra)}` : ""}${cmp ? ` · vs ${esc(cmp.prev_tier)}` : ""}</span>
+    <span class="muted">· ${esc(new Date(r.ts * 1000).toLocaleString())} · ${esc(displayModel(r.tier))}${r.model ? ` (${esc(r.model)})` : ""} · ${esc(String(r.duration_s))} s · ${fmtTok(r.tokens)} tok${extra ? ` · ${esc(extra)}` : ""}${cmp ? ` · vs ${esc(cmp.prev_tier)}` : ""}</span>
     ${cmp && cmp.newly_failing.length ? `<span class="red">· ${cmp.newly_failing.length} newly failing</span>` : ""}</summary>
     ${r.note && r.status !== "done" ? `<div class="amber">${esc(r.note)}</div>` : ""}
     ${r.status === "done" && !cmp && i < total - 1 ? `<div class="muted">No earlier finished run with the same cases to compare with.</div>` : ""}
@@ -3137,7 +3315,7 @@ async function renderEvalSet(el, id) {
       ${busy && busy.set_id === s.id ? `<button class="btn danger" data-eact="cancel">Cancel run</button>` : ""}
       <span class="hint">Claude tiers count against your budgets. Judge checks use the junior tier, and are skipped when Claude has no room.</span></div>
     ${evalRunning(busy)}
-    ${last ? `<div class="evlast">Last run: <b>${esc(pctTxt(last.pass_rate))}</b> on ${esc(last.tier)}${cmp ? ` · was ${esc(pctTxt(cmp.prev_pass_rate))} on ${esc(cmp.prev_tier)} ${evalChange(cmp.change)}` : ""}</div>${evalFlips(cmp)}` : ""}
+    ${last ? `<div class="evlast">Last run: <b>${esc(pctTxt(last.pass_rate))}</b> on ${esc(displayModel(last.tier))}${cmp ? ` · was ${esc(pctTxt(cmp.prev_pass_rate))} on ${esc(cmp.prev_tier)} ${evalChange(cmp.change)}` : ""}</div>${evalFlips(cmp)}` : ""}
     <section><h3 class="section-h">Cases <span class="muted">· ${s.cases.length}</span></h3>
       <div><button class="btn" data-eact="addcase">+ Add case</button> <button class="btn" data-eact="fromtask">+ From a finished task</button></div>
       ${s.cases.length ? s.cases.map((c) => evalCaseCard(c, last)).join("") : `<div class="empty">No cases yet. Add a typical task and a check for its answer.</div>`}</section>
@@ -3240,7 +3418,7 @@ async function renderTables() {
   try { d = await api("GET", "/api/tables"); } catch { return; }
   if (UI.view !== "tables" || UI.tbl) return;
   const list = d.tables || [];
-  el.innerHTML = `<div class="tables"><p class="muted">Records the business keeps: orders, leads, a page manifest. Agents read them with <code>table_query</code> and add or change rows with <code>table_add_row</code> and <code>table_update_row</code>; leaders can make a new table. A <b>private</b> column (a customer's email) is hidden from workers and never shows in the feed, the audit log or search. Up to ${d.caps.tables} tables of ${d.caps.rows.toLocaleString()} rows each.</p>
+  el.innerHTML = `<div class="tables"><p class="muted">Records the business keeps: orders, leads, a page manifest. Staff can find, add and edit records. Team leads can also create tables. A <b>private</b> column (a customer's email) is hidden from workers and never shows in the feed, the audit log or search. Up to ${d.caps.tables} tables of ${d.caps.rows.toLocaleString()} rows each.</p>
     <div class="tbar"><button class="btn primary" data-tact="new">+ New table</button><button class="btn" data-tact="import">Import CSV</button></div>
     ${d.in_prompts ? `<div class="hint">Leaders' briefings say: ${esc(d.in_prompts)}</div>` : ""}
     ${list.length ? list.map((t) => `<div class="tcardx" data-tslug="${esc(t.slug)}">
@@ -3533,9 +3711,9 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned",  gpu_reserve: "GPU reserved", brain_add: "Shared fact added", brain_edit: "Shared fact edited", brain_approve: "Shared fact approved", brain_delete: "Shared fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
-  tier: "Tier changed", restart: "Restarted", compact: "Context compacted", pause: "Paused", resume: "Resumed", retry: "Retried",
-  directive: "Directive", brief: "Brief", directive_closed: "Directive closed", answer: "Answered", cancel_task: "Task cancelled",
+const AUDIT_ACTIONS = { model: "Model changed", lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned",  gpu_reserve: "GPU reserved", brain_add: "Shared fact added", brain_edit: "Shared fact edited", brain_approve: "Shared fact approved", brain_delete: "Shared fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+  tier: "Default model changed", restart: "Restarted", compact: "Work summarized", pause: "Paused", resume: "Resumed", retry: "Retried",
+  directive: "Request", brief: "Brief", directive_closed: "Request closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Model selection",
   approve_output: "Output approved", reject_output: "Output rejected",
   guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
@@ -3550,6 +3728,14 @@ function auditQuery() {
   if (UI.auditAgent) q.set("agent", UI.auditAgent);
   if (UI.auditAction) q.set("action", UI.auditAction);
   return q.toString();
+}
+function auditSummary(e) {
+  const x = e.detail || {};
+  if (e.action === "tier") return esc(displayModel(x.before) + " to " + displayModel(x.after));
+  if (e.action === "model") return esc(x.before + " to " + x.after);
+  if (x.reason || x.title || x.answer) return esc(plainText(String(x.reason || x.title || x.answer)).slice(0, 180));
+  if (typeof x.before === "object" || typeof x.after === "object") return "Settings updated";
+  return auditDetail(e);
 }
 function auditDetail(e) {
   const x = e.detail || {};
@@ -3594,11 +3780,11 @@ async function renderAudit() {
     <select id="audAction" title="Kind of action">${opt("", "All actions", UI.auditAction || "")}${Object.entries(AUDIT_ACTIONS).map(([k, v]) => opt(k, v, UI.auditAction || "")).join("")}</select>
     <a class="btn small" href="${esc(co("/api/audit.csv" + (auditQuery() ? "?" + auditQuery() : "")))}" download="workforce-audit.csv" title="Download what's shown, as a spreadsheet">⬇ CSV</a></div>`;
   const rows = r.entries.map((e) => `<tr><td title="${esc(new Date(e.ts * 1000).toLocaleString())}">${dayHhmm(e.ts)}</td>
-    <td>${esc(e.actor.id === "human" ? "You" : e.actor.id === "system" ? "Workforce" : e.actor.name)}</td>
-    <td><span class="badge">${esc(AUDIT_ACTIONS[e.action] || e.action)}</span></td>
-    <td>${e.action.startsWith("directive") || e.action === "brief" || e.action.startsWith("plan_") ? `<a href="#" data-dtree="${esc(e.entity.id)}">${esc(e.entity.name)}</a>` : esc(e.entity.name)}</td>
-    <td class="auddet">${auditDetail(e)}</td></tr>`).join("");
-  const html = `${tools}<p class="muted">Every hire, firing, move, promotion, coaching change, tier change, restart, pause, directive, answer and task cancellation, newest first. Saved in <code>.workforce/audit.jsonl</code> in the workspace.</p>
+    <td>${esc(e.actor.id === "human" ? "You" : e.actor.id === "system" ? "Workforce" : plainText(e.actor.name))}</td>
+    <td><span class="badge">${esc(AUDIT_ACTIONS[e.action] || e.action.replaceAll("_", " "))}</span></td>
+    <td>${e.action.startsWith("directive") || e.action === "brief" || e.action.startsWith("plan_") ? `<a href="#" data-dtree="${esc(e.entity.id)}">${esc(plainText(e.entity.name))}</a>` : esc(plainText(e.entity.name))}</td>
+    <td class="auddet">${auditSummary(e)}${exactDetails(JSON.stringify(e, null, 2))}</td></tr>`).join("");
+  const html = `${tools}<p class="muted">See who changed what, newest first. Open Details for the exact record.</p>
     ${rows ? `<table class="grid audit"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>On</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="empty">Nothing recorded${UI.auditAgent || UI.auditAction ? " for this filter" : " yet"}.</div>`}`;
   if (el.dataset.h === html) return;
@@ -4023,6 +4209,11 @@ function openHit(h) {
   const inp = $("#searchBox"); if (inp) inp.blur();
   if (h.company_id && h.company_id !== UI.company) { UI.pendingHit = h; switchCompany(h.company_id); return; }
   const k = h.kind;
+  if (k === "message") return window.wfChat?.open(h.id);
+  if (k === "page") {
+    if (/^[a-z_]+$/.test(h.id)) goView(h.id);
+    return showRecord("Notification", `<div class="box">${esc(h.snippet)}</div>`);
+  }
   if (k === "task") {
     UI.openTask = h.id; goView("tasks");
     setTimeout(() => flash(document.querySelector(`.tcard[data-task="${CSS.escape(h.id)}"]`)), 80);

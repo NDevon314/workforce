@@ -98,10 +98,10 @@ gpu:
   unload_ollama: true
   free_comfyui: true
   yield_to_outside_jobs: true   # image jobs Workforce didn't start (your own scripts) hold the card too; never touched
-  model_switch_after_s: 120     # group requests by model; switch models after the other has waited this long
+  model_switch_after_s: 120     # prefer a waiting model after this long, once safe
   reload_alert_per_hour: 10     # more Ollama model loads than this in an hour: a line in the feed
-  host_check_s: 60              # Windows: check Ollama's model is really in VRAM, not shared system RAM (0 = never)
-  reload_from_system_ram: true  # when it isn't, unload it once while the GPU is idle so it loads again
+  host_check_s: 30              # memory guard and Windows graphics counters (up to 30 seconds, 0 disables)
+  reload_from_system_ram: true  # release idle models during a memory pause
 
 # ---------------------------------------------------------------- Claude Code workers (tier provider: claude_code)
 claude_code:

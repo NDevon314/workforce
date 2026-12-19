@@ -756,3 +756,55 @@ def test_api_routes(tmp_path, monkeypatch):
         assert "imap" in c.get("/api/inbox").json()
         acts = [json.loads(x)["action"] for x in (o2.meta / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
         assert acts.count("inbox_accept") == 1 and "inbox_dismiss" in acts and acts.count("answer") == 2
+
+
+def test_answered_history_api(tmp_path, monkeypatch):
+    with _app(tmp_path, monkeypatch) as c:
+        first = c.get("/api/companies").json()["current"]
+        shop = c.post("/api/companies", json={"name": "Sunrise Workshop"}).json()["id"]
+        orgs = c.app.state.companies.orgs
+        for org in orgs.values():
+            for rt in org.runtimes.values():
+                rt.pause()
+        a, b = orgs[first], orgs[shop]
+        x = a.ask(a.comms_agent().id, "Paper?", to_id="human", fixed=True)
+        y = b.ask(b.comms_agent().id, "Cover?", to_id="human")
+        b.ask(b.comms_agent().id, "Still open?", to_id="human")
+        other = b.ask(b.top_leaders()[0].id, "Internal?", to_id=b.comms_agent().id)
+        b.withdraw_question(other.id, by=other.from_id, reason="Internal choice")
+        b.withdraw_question(y.id, by=y.from_id, reason="Already supplied")
+        a.answer(x.id, by="human", answer="Matte " * 600, note="Use recycled\npaper.")
+        url = "/api/decisions/history"
+        data = c.get(url).json()
+        assert data["count"] == 2
+        item, gone = data["questions"]
+        assert item["answer"] == x.answer and item["note"] == "Use recycled\npaper."
+        assert item["closed_ts"] >= item["ts"] and item["from_name"] == a.comms_agent().name
+        assert gone["status"] == "cancelled" and gone["reason"] == "Already supplied"
+        assert c.get(url, params={"business": shop, "search": "SUPPLIED"}).json()["count"] == 1
+        assert c.get(url, params={"business": first, "search": "recycled"}).json()["count"] == 1
+        assert c.get(url, params={"business": shop, "search": "recycled"}).json()["count"] == 0
+        assert c.get(url, params={"offset": 1, "limit": 1}).json()["questions"] == [gone]
+        assert c.post(url).status_code == 405
+        assert "owner_note" not in x.to_dict()
+        assert x.to_saved()["owner_note"] == item["note"]
+        # Older snapshots predate stored notes and closing times. Retrieve recorded notes from the audit log.
+        x.owner_note, x.closed_ts = "", None
+        old = c.get(url, params={"business": first}).json()["questions"][0]
+        assert old["note"] == "Use recycled / paper." and old["closed_ts"]
+
+
+def test_answered_history_keeps_special_questions_and_context(tmp_path):
+    from workforce.models import Directive, Question
+
+    org = Org(make_cfg(tmp_path))
+    org.directives["d"] = Directive("d", "Design a kite", "lead")
+    for kind, props in [("Plan", {"plan_for": "d"}), ("Roadmap", {"roadmap_for": "docs/kite.md"}),
+                        ("First questions", {"kickoff_for": "d"}), ("Approval", {"gated_tool": "send_message"})]:
+        q = Question(kind, "system", "human", "Proceed?", status="answered", answer="A", answered_by="human",
+                     closed_ts=100, owner_note="Test note", **props)
+        org.questions[q.id] = Question(**q.to_saved())
+    rows = decisions.history([org], {})["questions"]
+    assert {row["kind"]: row["context"] for row in rows} == {
+        "Plan": "Design a kite", "First questions": "Design a kite", "Roadmap": "docs/kite.md", "Approval": "send_message"}
+    assert all(row["note"] == "Test note" and row["answer"] == "A" for row in rows)

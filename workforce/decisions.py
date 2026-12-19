@@ -715,6 +715,64 @@ def business_of(org, meta: dict | None = None) -> dict:
             "color": meta.get("color") or ""}
 
 
+def _old_history(org, ids):
+    """Before closing times were saved, the audit log recorded answers and separately delivered notes."""
+    from .audit_api import MAX_LIMIT, read_audit
+    times, notes = {}, {}
+    if ids:
+        try:
+            events = read_audit(org, action="answer,boss_note,inbox_dismiss", limit=MAX_LIMIT)
+        except OSError:
+            events = []
+        for event in events:
+            key = (event.get("entity") or {}).get("id")
+            if key in ids:
+                times.setdefault(key, event.get("ts"))
+                if event["action"] == "boss_note":
+                    notes[key] = "\n".join((event.get("detail") or {}).get("notes") or [])
+    return times, notes
+
+
+def history(orgs, meta, business="", search="", offset=0, limit=30):
+    """Read-only. Include the complete stored wording, even where a feed excerpt has rolled off."""
+    rows = []
+    needle = search.strip().casefold()
+    for org in orgs:
+        biz = business_of(org, meta.get(org.company_id))
+        if business and biz["id"] != business:
+            continue
+        closed = [q for q in org.questions.values() if q.to_id in BOSS and q.status in ("answered", "cancelled", "expired")]
+        times, notes = _old_history(org, {q.id for q in closed if not q.closed_ts})
+        requests = {}
+        for f in org.feed:
+            if f.question_id and f.directive_id:
+                requests[f.question_id] = f.directive_id
+            if f.kind == "withdrawn" and f.question_id:
+                times.setdefault(f.question_id, f.ts)
+        for q in closed:
+            a = org.agents.get(q.from_id)
+            kind = ("Plan" if q.plan_for else "Roadmap" if q.roadmap_for else "First questions" if q.kickoff_for
+                    else "Approval" if q.approval or q.gated_tool else "Question")
+            d = org.directives.get(q.plan_for or q.kickoff_for or q.request_id or requests.get(q.id))
+            context = d.text if d else q.roadmap_for or q.gated_tool
+            name = a.name if a else "Workforce" if q.from_id == "system" else q.from_id
+            note = q.owner_note or notes.get(q.id, "")
+            if not note and not q.closed_ts and f"\n{ADDED}: " in q.answer:
+                note = q.answer.rsplit(f"\n{ADDED}: ", 1)[1]
+            answer = q.answer
+            if note:
+                flat = " / ".join(line.strip() for line in note.splitlines() if line.strip())
+                answer = answer.removesuffix(f"\n{ADDED}: {flat}")
+            fields = [biz["name"], name, kind, context, q.text, answer, note, q.withdraw_reason]
+            if needle and not any(needle in (field or "").casefold() for field in fields):
+                continue
+            rows.append(dict(id=q.id, business=biz, from_name=name, kind=kind, context=context,
+                             text=q.text, answer=answer, note=note, status=q.status, reason=q.withdraw_reason,
+                             ts=q.ts, closed_ts=q.closed_ts or times.get(q.id)))
+    rows.sort(key=lambda row: row["closed_ts"] or row["ts"], reverse=True)
+    return {"count": len(rows), "questions": rows[offset:offset + limit]}
+
+
 def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dict:
     """Open questions to the boss in every business (in the order given), newest first in each."""
     now = time.time() if now is None else now
@@ -819,6 +877,7 @@ def dismiss(org, qid: str, reason: str = "", note: str = "") -> None:
     notes = boss_notes(org, q, note)                            # what they wrote on it first goes on, like with an answer
     reason = " ".join(str(reason or "").split())[:200] or "dismissed by the boss from the decision inbox"
     org.withdraw_question(qid, by="human", reason=reason)
+    q.owner_note = note
     org.audit("human", "inbox_dismiss", qid, {"asked_by": q.from_id, "question": q.text[:300], "reason": reason,
                                                "kind": kind})
     if kind in ("goal", "eval", "exception"):      # their own "B": the proposal is cleared and the asker hears no

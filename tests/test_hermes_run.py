@@ -262,3 +262,33 @@ def test_other_local_agents_show_a_long_silence_as_slow_when_the_model_answers()
     w.heard = time.monotonic() - 300
     assert w.look("busy") == ("alive", "No output for 5 min, but its model is answering: slow, not stuck")
     assert w.look("unloaded") == ("", ""), "left to the stuck check"
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_model_preparation_failure_holds_and_retries_without_penalty(tmp_path, home, monkeypatch, timeout):
+    import httpx
+    from workforce.compute import ComputePool
+
+    async def go():
+        attempts = []
+        async def prepare(*args):
+            attempts.append(1)
+            if len(attempts) == 1:
+                if timeout:
+                    raise TimeoutError("previous model still present")
+                raise httpx.ConnectError("offline")
+        monkeypatch.setattr(ComputePool, "_make_room", prepare)
+        org, worker, task = await _start(tmp_path, "busy")
+        try:
+            assert await wait_for(lambda: task.status == "blocked"), task.result
+            assert task.infra_service == "ollama" and not worker.tasks_failed
+            assert not org.compute.leases["local"].llm
+            host = next(h for h in org.compute.hosts if h.kind == "ollama")
+            host.up, host.last_check = True, task.blocked_ts + 1
+            (home / "go").touch()
+            assert task in org.retry_blocked()
+            assert await wait_for(lambda: task.status == "done"), task.result
+            assert len(attempts) == 2 and not worker.tasks_failed
+        finally:
+            await org.stop()
+    run(go())

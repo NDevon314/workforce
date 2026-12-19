@@ -278,6 +278,30 @@ def _ordinary_card(q):
     return not (q.approval or q.fixed or q.gated_tool or q.images or q.pairs or q.plan_for or q.kickoff_for or q.roadmap_for)
 
 
+def _earlier_answer(org, current, asker):
+    """A private pointer for the asker. Never resolve, withdraw or approve a question here."""
+    def topic(q):
+        if (q.approval or q.gated_tool or q.plan_for or q.kickoff_for or q.roadmap_for or q.fixed
+                or q.to_id != "human" or q.images or q.pairs):
+            return set()
+        text = q.text.casefold()
+        if re.search(r"\d|\b(never|no|not|without|except|approve|permission|authorize|pay|send|delete)\b|n['\u2019]t", text):
+            return set()
+        skip = set("what which do should use choose prefer we i for the a an our you your would please like to is on in".split())
+        return set(re.findall(r"\w+", text)) - skip
+
+    terms = topic(current)
+    if len(terms) < 3:
+        return ""
+    matches = [q for q in org.questions.values() if q.status == "answered" and q.answered_by == "human"
+               and q.from_id == asker and q.answer and q.ts <= current.ts and topic(q) == terms]
+    if not matches:
+        return ""
+    old = max(matches, key=lambda q: q.closed_ts or q.ts)
+    return (f"\nRelated earlier decision (context only, not approval). The new question stays open. "
+            f"Earlier question: {old.text[:350]} Answer: {old.answer[:500]}")
+
+
 def _check_boss_question(rt, text, replaces=None, *, separate=False):
     """Decline repeated decisions before creating a card. Never answer, edit or close one for the boss."""
     from ..decisions import parse
@@ -327,7 +351,7 @@ async def ask_boss(rt, args):
         _check_boss_question(rt, args["question"], args.get("replaces"), separate=args.get("separate_reason"))
     q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=images, pairs=pairs, approval=approval)
     return (f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")
-            + picture_warning(visual, q.images))
+            + picture_warning(visual, q.images) + _earlier_answer(rt.org, q, rt.agent.id))
 
 
 @tool("withdraw_question",
@@ -364,7 +388,7 @@ async def pass_question_to_boss(rt, args):
     if old and old.to_id == rt.agent.id and old.status == "open" and _ordinary_card(old):
         _check_boss_question(rt, old.text, separate="forwarded question")
     q = rt.org.pass_to_boss(args["question_id"], by=rt.agent.id)
-    return f"The boss has {q.id} now. The answer goes straight to {rt.org.name_of(q.from_id)}; nothing more for you to do."
+    return f"The boss has {q.id} now. The answer goes straight to {rt.org.name_of(q.from_id)}; nothing more for you to do." + _earlier_answer(rt.org, q, rt.agent.id)
 
 
 @tool("explain_question",
@@ -432,7 +456,7 @@ async def report_to_boss(rt, args):
     if not new:
         return f"Reported to {reader}." + warn
     replaced = [x for x in id_list(args.get("replaces")) if x not in new]
-    return f"Asked {reader} ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}") + warn
+    return f"Asked {reader} ({new[0]})." + withdraw_replaced(rt, replaced, f"replaced by {new[0]}") + warn + _earlier_answer(rt.org, rt.org.questions[new[0]], rt.agent.id)
 
 
 @tool("create_routine",

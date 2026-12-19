@@ -353,16 +353,28 @@ def _log_file(name: str) -> Path:
     return d / f"{name}.log"
 
 
-def ollama_env(cfg: dict) -> dict | None:
+def ollama_env(cfg: dict) -> dict:
     """The environment to start Ollama with: this one plus `ollama: env:` from the config (a blank value removes that
-    variable). None when nothing is set there."""
+    variable). Keep one model resident by default on a single local card."""
     extra = (cfg.get("ollama") or {}).get("env") or {}
-    if not extra:
-        return None
     names = {str(k).upper() for k in extra}
     env = {k: v for k, v in os.environ.items() if k.upper() not in names}
     env.update({str(k): str(v) for k, v in extra.items() if v not in (None, "")})
+    limit = "OLLAMA_MAX_LOADED_MODELS"
+    if limit not in names and limit not in {k.upper() for k in env}:
+        devices = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES")
+        visible = next((v for k, v in env.items() if k.upper() in devices and v), "")
+        if (visible and "," not in visible) or (not visible and not _multiple_cards()):
+            env[limit] = "1"
     return env
+
+
+def _multiple_cards():
+    from .local_models import _adapter_sizes
+    try:
+        return sum(size >= 4_000_000_000 for size in _adapter_sizes()) > 1
+    except OSError:
+        return False
 
 
 def start_ollama(found: dict | None = None, env: dict | None = None) -> str:
@@ -501,7 +513,7 @@ def start_comfy(install: dict, hidden: bool = False) -> str:
 
 
 # --------------------------------------------------------------------------- stopping things (quitting Workforce)
-_WORKFORCE_CMD = re.compile(r"(?:-m\s+workforce|[\\/]workforce(?:\.exe|-script\.py)?[\"']?)(?=\s|$)", re.I)
+_WORKFORCE_CMD = re.compile(r"(?:-m\s+workforce|/bin/workforce|[\\/]workforce(?:\.exe|-script\.py)[\"']?)(?=\s|$)", re.I)
 
 
 def _other_workforce(procs: list[tuple[int, str]]) -> bool:

@@ -32,6 +32,9 @@
       <button data-mode="cloud" role="radio" title="Cloud: fastest. Everything runs on Claude">Cloud ⚡</button>
     </div>
     <button class="btn" id="newDivision" title="Hire a new top-level leader (a new division, or a layer above existing leaders)">+ New division</button>
+    <button class="btn" id="notificationBell" aria-label="Notifications" aria-haspopup="dialog" title="Notifications">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 1 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7ZM10 20a2.5 2.5 0 0 0 4 0"/></svg><span hidden></span>
+    </button>
     <button class="btn" id="notifyBtn" data-notify hidden title="Get a notification when an agent asks you something">🔔 Notify me</button>
     <a class="btn" href="/setup" title="API key, GPU machines, local agents, config">⚙ Setup</a>
     <button class="btn" id="quitBtn" title="Save everything and close Workforce">⏻ Quit</button>
@@ -167,10 +170,12 @@
 <div id="drawer"></div>
 <div id="modal"></div>
 <div id="toasts" aria-live="polite" aria-relevant="additions"></div>
+<script src="/static/plain.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/chat.js"></script>
 <script src="/static/import.js"></script>
 <script src="/static/mobile.js"></script>
+<script src="/static/notifications.js"></script>
 <script src="/static/notify.js"></script>
 </body>
 </html>

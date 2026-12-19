@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, gpt_backup, hermes_run, local_models, plain, prompts
+from . import codex_agent, gpt_backup, hermes_run, local_models, model_picker, plain, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -132,8 +132,8 @@ class BaseRuntime:
         """The tier to work on: the agent's own, or its local fallback in local-only mode. The card shows the GPT tier
         while GPT covers for Claude; llm() makes that choice again at each step."""
         tier = self.agent.tier
-        eff = self.org.effective_for(tier)
-        gpt = gpt_backup.cover(self.org, eff)
+        eff = self.org.effective_for(model_picker.route(self.cfg, self.agent))
+        gpt = gpt_backup.cover(self.org, eff, agent=self.agent)
         shown = self._whole_tier or gpt or eff
         new = None if shown == tier else shown
         if self.agent.effective_tier != new:
@@ -148,7 +148,7 @@ class BaseRuntime:
         Claude plan has plenty of room, so idle Claude capacity takes work off the queue instead of everyone waiting."""
         org, lim = self.org, self.cfg["limits"]
         need = int(lim.get("spill_to_claude_queue") or 0)
-        if not need or org.brain_mode != "auto" or self.is_paid(tier):
+        if self.agent.model_choice or not need or org.brain_mode != "auto" or self.is_paid(tier):
             return tier
         via = getattr(org, "claude_via", None)
         if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
@@ -180,7 +180,7 @@ class BaseRuntime:
 
     def provider_for(self, tier: str):
         if tier not in self._providers:
-            self._providers[tier] = make_provider(self.cfg["tiers"][tier], self.cfg, self)
+            self._providers[tier] = make_provider(model_picker.settings(self.cfg, self.agent, tier), self.cfg, self)
         return self._providers[tier]
 
     @property
@@ -269,7 +269,7 @@ class BaseRuntime:
         specs = self.tool_specs()
         attempt = 0
         while attempt < 3:
-            use = gpt_backup.cover(self.org, tier) or tier      # GPT while the Claude plan is at its limit
+            use = gpt_backup.cover(self.org, tier, agent=self.agent) or tier      # GPT while the Claude plan is at its limit
             try:
                 reply = await self.provider_for(use).chat(system, messages, specs)
                 self.agent.steps += 1
@@ -282,10 +282,10 @@ class BaseRuntime:
             except ProviderError as e:
                 last_err = self._cover_err or (gpt_backup.claude_error(self.org) if use != tier else None) or e
                 self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
-                if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier):
+                if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier, agent=self.agent):
                     continue                  # the Claude plan's limit: the same step again, on GPT
                 if e.limit == "gpt" and use == tier or (
-                        use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier)):
+                        use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier, agent=self.agent)):
                     break                     # GPT is at its limit too: trying again won't help
                 attempt += 1
                 if attempt < 3:
@@ -596,7 +596,7 @@ class WorkerRuntime(BaseRuntime):
         model answers (the handoff notes still go in)."""
         from .config import context_window
         tier = self._pinned_tier or self.effective_tier()
-        use = gpt_backup.cover(self.org, tier) or tier
+        use = gpt_backup.cover(self.org, tier, agent=self.agent) or tier
         err: Exception | None = None
         pool = self.org.compute
         for n, use in enumerate(dict.fromkeys([use, "local"])):
@@ -712,7 +712,7 @@ class WorkerRuntime(BaseRuntime):
             tier = self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
             if real_provider(self.cfg["tiers"][tier]) == "claude_code":    # one run does the whole task: pick its brain now
-                gpt = gpt_backup.cover(self.org, tier)
+                gpt = gpt_backup.cover(self.org, tier, agent=self.agent)
                 self._cover_err = gpt_backup.claude_error(self.org) if gpt else None
                 tier = self._whole_tier = gpt or tier
                 self.effective_tier()
@@ -787,7 +787,7 @@ class WorkerRuntime(BaseRuntime):
     async def _run_claude_code(self, t: "Task", tier_name: str) -> None:
         a = self.agent
         cc = self.cfg["claude_code"]
-        tier = self.cfg["tiers"][tier_name]
+        tier = model_picker.settings(self.cfg, a, tier_name)
         notes = self.take_notes()
         prompt = prompts.claude_code_prompt(self.org, a, t, notes)
         # On Windows, long multi-line prompts don't survive cmd.exe quoting, so pipe the prompt in instead.
@@ -944,9 +944,14 @@ class WorkerRuntime(BaseRuntime):
                 model, ctx = own, own_ctx
             there = {m for h in self.org.compute.hosts if h.kind == "ollama" for m in h.models}
             watched = model if own and (not named or local_models.full(model) in there) else ""
-        async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait, model=model, ctx=ctx,
-                                             named=named):
-            await self._run_cli_agent_once(t, tier_name, str(watched or ""))
+        from .compute import LocalModelUnavailable
+        try:
+            async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait, model=model, ctx=ctx,
+                                                 named=named):
+                await self._run_cli_agent_once(t, tier_name, str(watched or ""))
+        except LocalModelUnavailable as exc:
+            if t.open:
+                self.org.complete(t.id, by=self.agent.id, ok=False, result=str(exc))
 
     async def _find_stand_in(self, t: "Task", tier: dict) -> bool:
         """The agent's model is turned off. What runs instead is only known once Ollama answers (discover.adapt), so after

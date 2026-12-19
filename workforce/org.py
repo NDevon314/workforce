@@ -10,8 +10,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, pip, plain, plans,
-               recovery, roadmaps)
+from . import (budgets, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, model_picker, pip, plain,
+               plans, recovery, roadmaps)
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -259,6 +259,9 @@ class Org:
             if a.alive:
                 self._spawn(a)
         self._check_claude_access()
+        for rt in self.runtimes.values():
+            if rt.agent.model_choice:
+                rt.effective_tier()
         if not self.top_leaders():
             self.hire(kind="leader", tier=self.cfg["hiring"]["top_tier"], title="CEO",
                       specialty="Run the company: turn the boss's directives into departments and teams that deliver.",
@@ -497,6 +500,7 @@ class Org:
 
     # ------------------------------------------------------------------ emit / log / usage
     def emit_agent(self, a: Agent) -> None:
+        a.model_label = model_picker.label(model_picker.settings(self.cfg, a, a.effective_tier or a.tier))
         self.bus.emit("agent", a.to_dict())
         self._dirty = True
 
@@ -1123,7 +1127,7 @@ class Org:
                 continue
             a = self.agents.get(t.assignee_id or "")
             gpt = t.infra_service == "claude" and gpt_backup.picks_up(
-                self, a, t.run_tier or a.tier if a else "", t.id, t.result, t.blocked_ts, now)
+                self, a, t.run_tier or model_picker.route(self.cfg, a) if a else "", t.id, t.result, t.blocked_ts, now)
             if not gpt and not self._service_back(t, now):
                 continue
             if not gpt:                           # GPT taking over isn't one of the retries Claude gets
@@ -1292,6 +1296,8 @@ class Org:
         for q in self.questions.values():
             if q.from_id == a.id and q.status == "open":
                 q.status = "cancelled"
+                q.closed_ts = time.time()
+                q.withdraw_reason = "The person who asked left the team."
                 if q.future and not q.future.done():
                     q.future.cancel()
                 self.bus.emit("question", q.to_dict())
@@ -1468,6 +1474,8 @@ class Org:
         a = self.live(agent_id)
         if a.kind != "worker":
             raise OrgError(f"{a.name} is already a leader.")
+        if a.model_choice and self.whole_agent(a, model_picker.route(self.cfg, a)):
+            raise OrgError("The boss chose a worker-only model. Ask them to change it before promotion.")
         self._authorize(by, a.id)
         if any(t.open and t.assignee_id == a.id for t in self.tasks.values()):
             raise OrgError(f"{a.name} has open tasks; wait until they're idle.")
@@ -1836,6 +1844,8 @@ class Org:
             answer, note = kickoff.note_as_answer(q, answer, note)     # codes typed in the note box are an answer
             answer, aside = decisions.with_notes(self, q, kickoff.fill(q, answer), note)
             answer, saved = decisions.settle(self, q, answer)
+        q.closed_ts = time.time()
+        q.owner_note = note if by == "human" else ""
         q.status, q.answer, q.answered_by = "answered", answer, by
         self.pass_boss_notes(q, aside, "answered")
         if by == "human" and q.from_id in self.agents:
@@ -2087,6 +2097,7 @@ class Org:
         if q.status != "open":
             raise OrgError(f"Question {qid} is already {q.status}.")
         reason = (reason or "").strip() or "no longer needed"
+        q.closed_ts = time.time()
         q.status, q.withdraw_reason = "cancelled", reason
         self._drop_ask_back(q)
         q.answered_by = "human" if by == "human" else "system"      # "human": the boss dismissed it
@@ -2123,7 +2134,8 @@ class Org:
     def expire_question(self, qid: str) -> None:
         q = self.questions.get(qid)
         if q and q.status == "open":
-            q.status = "expired"
+            q.status, q.closed_ts = "expired", time.time()
+            self._dirty = True
             self.bus.emit("question", q.to_dict())
 
     def _report_directive(self, by: str, directive_id: str | None) -> str | None:
@@ -2196,7 +2208,8 @@ class Org:
             return imgs
         qid = None
         if needs_reply:
-            q = Question(new_id("q"), by, "human", text, images=imgs, pairs=prs, approval=approval, about=about)
+            q = Question(new_id("q"), by, "human", text, images=imgs, pairs=prs, approval=approval, about=about,
+                         request_id=d.id if d else "")
             self.questions[q.id] = q
             self.bus.emit("question", q.to_dict())
             qid = q.id
@@ -2377,6 +2390,29 @@ class Org:
         self.emit_agent(a)
         self._feed("hr", f"{self.name_of(by)} coached {a.name}.", from_id=by)
 
+    def model_options(self, agent_id: str) -> dict:
+        a = self.live(agent_id)
+        return {"choices": model_picker.options(self, a), "current": a.model_label}
+
+    def set_model(self, agent_id: str, choice: str) -> Agent:
+        """Human dashboard only. Shared tier settings and running calls are untouched."""
+        a = self.live(agent_id)
+        selected = next((row for row in model_picker.options(self, a) if row["id"] == choice), None)
+        if not selected:
+            raise OrgError("That model is unavailable for this person. Reopen the list and choose another.")
+        old = model_picker.label(model_picker.settings(self.cfg, a, model_picker.route(self.cfg, a)))
+        a.model_choice = choice
+        rt = self.runtimes[a.id]
+        rt._providers.clear()
+        tier = rt.effective_tier()
+        if rt._pinned_tier and not self.whole_agent(a, tier) and not self.whole_agent(a, rt._pinned_tier):
+            rt._pinned_tier = tier
+        new = model_picker.label(model_picker.settings(self.cfg, a, model_picker.route(self.cfg, a)))
+        self.log(a, "system", f"The boss chose {new}." if choice else f"The boss restored the default model, {new}.")
+        self.audit("human", "model", a.id, {"before": old, "after": new, "default": not choice})
+        self.emit_agent(a)
+        return a
+
     def set_tier(self, by: str, agent_id: str, tier: str, reason: str = "") -> Agent:
         from .config import tier_available
         a = self.live(agent_id)
@@ -2422,7 +2458,7 @@ class Org:
         """After each model call: how full the agent's context is, and whether its task looks like a runaway."""
         from .config import context_window
         if ctx_tokens > 0:
-            gpt_backup.claude_worked(self, tier)
+            gpt_backup.claude_worked(self, tier, a)
         if a.current_task_id:
             a.task_steps += 1
         if a.progress != a.progress_seen:
@@ -2696,7 +2732,7 @@ class Org:
             tries = self.__dict__.setdefault("_held_tries", {}).get(aid, 0)
             if a.kind == "worker" or a.status != ERROR:
                 continue
-            if service == "claude" and gpt_backup.picks_up(self, a, a.tier, a.id, a.stuck_reason, ts, now):
+            if service == "claude" and gpt_backup.picks_up(self, a, model_picker.route(self.cfg, a), a.id, a.stuck_reason, ts, now):
                 held.pop(aid, None)
                 self.resume(a.id, by="system", reason="GPT is covering for Claude")
                 done.append(a.id)
@@ -3015,6 +3051,7 @@ class Org:
         for d in data.get("agents", []):
             log = d.pop("log", [])
             a = Agent(**d)
+            a.model_label = model_picker.label(model_picker.settings(self.cfg, a, a.effective_tier or a.tier))
             a.log = deque((LogEntry(**e) for e in log), maxlen=2000)
             self.agents[a.id] = a
         for d in data.get("tasks", []):
@@ -3093,7 +3130,7 @@ class Org:
                 if q.future:
                     q.future, q.detached = None, True
             elif q.gated_tool or (asker and asker.kind == "worker" and not q.detached):
-                q.status = "expired"   # nobody is waiting on it any more (a gated call asks again if still wanted)
+                q.status, q.closed_ts = "expired", time.time()   # nobody is waiting on it any more (a gated call asks again if still wanted)
         for a in self.agents.values():
             if not a.alive:
                 continue

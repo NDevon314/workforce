@@ -64,7 +64,7 @@ $("#keySave").onclick = async () => {
   if (!key) return;
   try {
     const r = await call("POST", "/api/setup/api_key", { key });
-    if (r.ok) { $("#keyInput").value = ""; msg($("#keyMsg"), `Saved (${r.key_hint}). Claude tiers are available now.`, true); loadStatus(); }
+    if (r.ok) { $("#keyInput").value = ""; msg($("#keyMsg"), `Saved (${r.key_hint}). Staff can use Claude now.`, true); loadStatus(); }
     else msg($("#keyMsg"), r.error, false);
   } catch (e) { msg($("#keyMsg"), e.message, false); }
 };
@@ -92,15 +92,21 @@ $("#cfgSave").onclick = () => saveCfg(true);
 // ---------------------------------------------------------------- agents and models
 let CAT = null, polling = null;
 const jobBusy = (j) => j && (j.status === "running" || j.status === "window");
+// Keep the same details open when installation progress refreshes.
+function refreshCards(selector, html) {
+  const open = new Set([...document.querySelectorAll(selector + " details[open]")].map((d) => d.dataset.detail));
+  $(selector).innerHTML = html;
+  for (const d of document.querySelectorAll(selector + " details[data-detail]")) d.open = open.has(d.dataset.detail);
+}
 function jobLine(j) {
   if (!j) return "";
   const pct = j.progress != null ? Math.round(j.progress) : null;
   const label = j.status === "window" ? "Installing in its own window…" : j.status === "running" ? (pct != null ? `Working… ${pct}%` : "Working…")
     : j.status === "done" ? "Done" : "Failed";
-  const last = (j.log || []).slice(-1)[0] || "";
+  const log = (j.log || []).join("\n");
   return `<div class="job"><span class="${j.status === "failed" ? "bad" : j.status === "done" ? "ok" : ""}">${esc(label)}</span>
     ${pct != null && jobBusy(j) ? `<div class="bar big"><i style="width:${pct}%"></i></div>` : ""}
-    ${last ? `<span class="last" title="${esc((j.log || []).join("\n"))}">${esc(last)}</span>` : ""}</div>`;
+    ${log ? `<details data-detail="log-${esc(j.kind)}-${esc(j.target)}"><summary>Details and progress log</summary><pre class="cmd">${esc(log)}</pre></details>` : ""}</div>`;
 }
 // GPT on the ChatGPT plan: one badge for the Codex card and the GPT box.
 function gptBadge(g) {
@@ -108,7 +114,7 @@ function gptBadge(g) {
   if (!g.enabled) return ["installed · off in the config", ""];
   if (g.limited_until) {
     const t = new Date(g.limited_until * 1000), far = t - Date.now() > 20 * 3600e3;
-    return ["limit reached until " + t.toLocaleString([], far ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" }), "warn"];
+    return ["limit reached, expected back around " + t.toLocaleString([], far ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" }), "warn"];
   }
   return g.signed_in ? ["installed · signed in", "ok"] : ["installed · not signed in", "warn"];
 }
@@ -178,12 +184,14 @@ function agentCard(a) {
   if (!a.command && !a.installed) acts.push(`<span class="hint">No one-click installer here${a.docs ? `: see <code>${esc(a.docs)}</code>` : "."}</span>`);
   if (a.custom) acts.push(`<button class="btn small danger" data-remove="${a.key}" style="margin-left:auto">Remove</button>`);
   return `<div class="agent"><div class="row"><b>${esc(a.name)}</b><span style="margin-left:auto">${badge}</span></div>
-    <span class="hint">${esc(a.what)}${a.tier ? ` Tier: <code>${esc(a.tier)}</code>` : ""}</span>
+    <span class="hint">${esc(a.what)}</span>
     ${a.installed && rd ? `<span class="hint">${esc(rd.detail)}${rd.ready ? "" : " Workforce sets it up on your local Ollama when it starts, or click Set up automatically."}</span>`
       : gpt && gpt.reason ? `<span class="hint">${esc(gpt.reason)}</span>` : a.installed && a.setup_note && !(gpt && gpt.signed_in) ? `<span class="hint">${esc(a.setup_note)}</span>` : ""}
     ${a.installed && rd ? modelChooser(a.key, busy) : ""}
     <div class="acts">${acts.join("")}</div>
-    ${a.command ? `<details><summary>Show the install command</summary><pre class="cmd">${esc(a.command)}</pre></details>` : ""}
+    ${a.command || a.tier ? `<details data-detail="agent-${esc(a.key)}"><summary>Details${a.command ? " and install command" : ""}</summary>
+      ${a.tier ? `<div>Role in settings <code>${esc(a.tier)}</code></div>` : ""}
+      ${a.command ? `<pre class="cmd">${esc(a.command)}</pre>` : ""}</details>` : ""}
     ${jobLine(a.job)}</div>`;
 }
 // One installed model: what it takes, whether it fits the graphics card, and the switch and Uninstall button.
@@ -196,12 +204,14 @@ function memoryText(v) {
   return `<span>${amount}${v.estimate && v.loaded ? ". Loaded now" : ""}</span>${fit ? `<span class="badge ${cls}">${fit}</span>` : ""}`;
 }
 function installedRow(i, up) {
-  const who = [i.used_by.length ? `your ${i.used_by.join(", ")} tier${i.used_by.length > 1 ? "s" : ""}` : "", i.agent].filter(Boolean).join(" and ");
-  const why = !i.on ? (i.off_with ? `Off together with ${i.off_with}.` : `Turned off: staff don't use it. ${i.instead}`)
-    : who ? `Used by ${who}.` : i.copy ? "Not used now." : "Not used by a tier yet; leaders can still pick it.";
+  const who = [i.used_by.length ? `${i.used_by.length} staff role${i.used_by.length > 1 ? "s" : ""}` : "", i.agent].filter(Boolean).join(" and ");
+  const why = !i.on ? (i.off_with ? `Off together with ${i.off_with}.` : "Off. Staff do not use this model.")
+    : who ? `Used by ${who}.` : i.copy ? "Not used now." : "No roles use this model yet. Team leads can still choose it.";
   const shared = i.shares_with.length ? `Shares its download with ${i.shares_with.join(", ")}.` : "";
   return `<div class="mrow inst${i.on ? "" : " off"}"><div class="minfo"><b>${esc(i.model)}</b>
-      <span class="sub">${esc(why)}${i.copy ? " A long-memory copy Workforce made for Hermes." : ""}</span></div>
+      <span class="sub">${esc(why)}${i.copy ? " A long-memory copy Workforce made for Hermes." : ""}</span>
+      ${i.used_by.length || i.instead ? `<details data-detail="installed-${esc(i.host)}-${esc(i.model)}"><summary>Details</summary>
+        ${i.used_by.length ? "Roles in settings: " + esc(i.used_by.join(", ")) : ""} ${esc(i.instead)}</details>` : ""}</div>
     <div class="minfo sub">${i.disk_gb != null ? `<span>${i.disk_gb} GB on disk. ${esc(shared)}</span>` : ""}${memoryText(i.memory)}</div>
     <div class="macts"><label title="Off: it stays on disk, but staff don't use it"><input type="checkbox" data-model-on="${esc(i.model)}"
         ${i.on ? "checked" : ""} ${i.off_with ? "disabled" : ""}> ${i.on ? "On" : "Off"}</label>
@@ -214,7 +224,7 @@ function modelRows(m, host) {
     return jobBusy(j) ? jobLine(j)
       : `<button class="btn small" data-pull="${esc(model)}">Download</button>${j && j.status === "failed" ? jobLine(j) : ""}`;
   };
-  const row = (model, why, extra, rightHtml) => `<div class="mrow"><b>${esc(model)}</b><span class="sub">${why}</span>
+  const row = (model, why, extra, rightHtml) => `<div class="mrow"><b>${esc(model)}</b><div class="sub">${why}</div>
       <span class="sub">${extra}</span><span>${rightHtml}</span></div>`;
   const have = new Set((m.installed || []).map((i) => i.model));
   const installed = (m.installed || []).filter((i) => !host || i.host === host.name);
@@ -227,11 +237,11 @@ function modelRows(m, host) {
     : `<div class="hint">No models yet. Download one below.</div>`);
   const missing = m.tier_models.filter((t) => !t.present);
   if (missing.length) {
-    out.push(`<div class="section-h">Asked for by your tiers, not downloaded (optional)</div>`);
+    out.push(`<div class="section-h">Missing models from your settings (optional)</div>`);
     out.push(missing.map((t) => {
-      const using = Object.entries(t.using || {});
-      const why = "Your " + esc(t.tiers.join(", ")) + " tier" + (t.tiers.length > 1 ? "s" : "") + " would prefer this. " +
-        (using.length ? "Meanwhile using " + using.map(([tier, mod]) => `<b>${esc(mod)}</b>`).filter((v, i, a) => a.indexOf(v) === i).join(", ") + ", which you already have." : "");
+      const using = [...new Set(Object.values(t.using || {}))];
+      const why = (using.length ? "Using " + using.map((mod) => `<b>${esc(mod)}</b>`).join(", ") + " instead." : "This model is listed in your settings.") +
+        `<details data-detail="missing-${esc(t.model)}"><summary>Details</summary>Roles in settings: ${esc(t.tiers.join(", "))}</details>`;
       const rec = m.recommended.find((r) => r.model === t.model);
       return row(t.model, why, rec ? esc([rec.size, rec.fits ? "needs " + rec.fits : ""].filter(Boolean).join(" · ")) : "", right(t.model));
     }).join(""));
@@ -245,7 +255,7 @@ function modelRows(m, host) {
 }
 function drawAgents() {
   if (document.activeElement?.matches("[data-agentmodel]")) return;   // not while that list is open
-  $("#agents").innerHTML = CAT.items.map(agentCard).join("");
+  refreshCards("#agents", CAT.items.map(agentCard).join(""));
 }
 document.addEventListener("change", (e) => { if (e.target.dataset.agentmodel) pickModel(e.target); });
 const hostLabel = (h) => h.name === "main" || /localhost|127\.0\.0\.1/.test(h.url) ? "This computer" : h.name;
@@ -287,7 +297,7 @@ async function loadCatalog() {
   if (!hosts.length) msg(warn, "Ollama is turned off in the configuration.", false);
   else if (host && host.up === false && !CAT.mock) msg(warn, "Ollama isn't running on this computer. Install it above (or start it), then download models here.", false);
   else { warn.textContent = ""; warn.className = "msg"; }
-  $("#models").innerHTML = modelRows(m, host);
+  refreshCards("#models", modelRows(m, host));
   $("#modelList").innerHTML = m.recommended.map((r) => `<option value="${esc(r.model)}">`).join("");
   const busy = CAT.jobs.some(jobBusy);
   if (busy && !polling) polling = setInterval(loadCatalog, 1500);
@@ -392,7 +402,7 @@ $("#caAdd").onclick = async () => {
   try {
     const r = await call("POST", "/api/install/custom_agent", body);
     if (!r.ok) return msg($("#caMsg"), r.error, false);
-    msg($("#caMsg"), r.installed ? `Added. Managers can hire it now as tier ${r.name}.` : `Added. Install it above to make it hireable.`, true);
+    msg($("#caMsg"), r.installed ? `Added. Managers can now hire ${r.name}.` : `Added. Install it above to make it hireable.`, true);
     loadCatalog();
   } catch (e) { msg($("#caMsg"), e.message, false); }
 };
@@ -402,8 +412,12 @@ function renderApprovals(a) {
   const list = $("#apprList");
   if (!list) return;
   const on = new Set(a.selected || []);
-  list.innerHTML = (a.categories || []).map((c) => `<label><input type="checkbox" data-appr="${esc(c.key)}"${on.has(c.key) ? " checked" : ""}>
-    <span>${esc(c.label)} <span class="hint">${c.tools.length ? esc(c.tools.join(", ")) : "no tool does this yet"}</span></span></label>`).join("");
+  const labels = { spend: "Assign someone a paid model", shell: "Run commands on this computer" };
+  refreshCards("#apprList", (a.categories || []).map((c) => `<div>
+    <label><input type="checkbox" data-appr="${esc(c.key)}"${on.has(c.key) ? " checked" : ""}>
+      <span>${esc(labels[c.key] || c.label)}${c.tools.length ? "" : " (not available yet)"}</span></label>
+    ${c.tools.length ? `<details class="hint" data-detail="approval-${esc(c.key)}"><summary>Details</summary>${esc(c.tools.join(", "))}</details>` : ""}
+    </div>`).join(""));
   const n = (a.categories || []).filter((c) => on.has(c.key)).length;
   if ($("#apprBadge")) { $("#apprBadge").textContent = n ? `${n} on` : "off"; $("#apprBadge").className = "badge" + (n ? " ok" : ""); }
 }

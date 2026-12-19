@@ -34,7 +34,7 @@ class FakeGpuBox:
         self.calls.append(f"{request.method} {request.url.port} {path}")
         if request.url.port == 11434:
             if path == "/api/ps":
-                return httpx.Response(200, json={"models": [{"name": m, "expires_at": self.expires_at}
+                return httpx.Response(200, json={"models": [{"name": m, "expires_at": self.expires_at, **getattr(self, "sizes", {})}
                                                             for m in self.loaded]})
             if path == "/api/generate":
                 body = json.loads(request.content)
@@ -79,13 +79,13 @@ def _shared_pool(**gpu):
                         "gpu": {"watch_s": 0, "host_check_s": 0, **gpu}})
 
 
-async def _enter(pool, kind, who, waits=None):
+async def _enter(pool, kind, who, waits=None, model=None):
     """Start pool.use() in the background; returns (task, release) once it holds the slot."""
     release = asyncio.Event()
     got = asyncio.Event()
 
     async def job():
-        async with pool.use(kind, who=who, on_wait=(waits.append if waits is not None else None)):
+        async with pool.use(kind, model, who=who, on_wait=(waits.append if waits is not None else None)):
             got.set()
             await release.wait()
     task = asyncio.ensure_future(job())
@@ -164,7 +164,7 @@ def test_models_on_one_card_run_together_and_comfyui_free_errors_are_not_fatal(m
 
 def test_different_machines_dont_share_unless_grouped(box):
     async def go():
-        apart = ComputePool({"ollama": {"hosts": [{"name": "main", "url": "http://localhost:11434"}]},
+        apart = ComputePool({"gpu": {"watch_s": 0}, "ollama": {"hosts": [{"name": "main", "url": "http://localhost:11434"}]},
                              "comfyui": {"hosts": [{"name": "box", "url": "http://192.168.1.50:8188"}]}})
         assert all(h["gpu_lease"] is None for h in apart.status())
         llm, rl, gl = await _enter(apart, "ollama", "Ada")
@@ -462,70 +462,44 @@ def test_reads_windows_gpu_memory_counters():
     assert parse_gpu_counters("", {7212}) is None
 
 
-def test_model_in_system_ram_is_reloaded_once_then_reported(box):
+def test_majority_spill_keeps_resident_steps_and_releases_only_after_a_minute(box):
     async def go():
-        notes: list[str] = []
-        mem = {"now": (3.3, 6.4)}
-        pool = _shared_pool(host_check_s=0.001)
+        pool = _shared_pool(host_check_s=1)
+        notes = []
         pool.on_alert = notes.append
-
         async def probe():
-            return mem["now"]
+            return 3.3, 6.4
         pool.gpu_memory_probe = probe
-
-        # Busy: noticed and reported, but not unloaded under a running request.
-        llm, rl, gl = await _enter(pool, "ollama", "Ada")
-        await asyncio.wait_for(gl.wait(), 5)
         await pool.watch_once()
-        lease = pool.status()[0]["gpu_lease"]
-        assert lease["ollama_in_system_ram"] and lease["ollama_gpu_memory_gb"] == {"dedicated": 3.3, "shared": 6.4}
-        assert "mostly in system RAM (3.3 GB VRAM, 6.4 GB shared)" in lease["text"]
-        assert len(notes) == 1 and "6.4 GB in system RAM" in notes[0]
-        assert box.loaded == ["gemma4:12b"]
-        rl.set()
-        await llm
-
-        await asyncio.sleep(0.01)
-        await pool.watch_once()                 # idle now: unloaded once, so it loads again into VRAM
-        assert box.loaded == [] and box.count("POST 11434 /api/generate") == 1
-        assert len(notes) == 1, "not reported twice"
-
-        box.loaded = ["gemma4:12b"]             # it loaded again, still in system RAM
         g = pool.leases["local"]
-        g.host_reload_ts -= 200
-        await asyncio.sleep(0.01)
+        assert g.host_backed and len(notes) == 1 and pool.memory_wait
+        assert "mostly in system RAM" in g.view()["text"]
+        async def step():
+            async with pool.use("ollama", LEADER):
+                await pool.watch_once()
+            async with pool.hold_gpu(model=LEADER):
+                await pool.watch_once()
+        await asyncio.wait_for(step(), 2)
+        g.last_use[LEADER] -= 59
         await pool.watch_once()
-        assert box.count("POST 11434 /api/generate") == 1, "no second unload: reloading didn't help"
-        assert len(notes) == 2 and "still mostly in shared system RAM after a reload" in notes[1]
-
-        mem["now"] = (7.6, 0.3)                 # a good load later: back to normal, a reload may be tried again
-        await asyncio.sleep(0.01)
+        assert box.loaded and not box.count("/api/generate")
+        g.last_use[LEADER] -= 2
         await pool.watch_once()
-        lease = pool.status()[0]["gpu_lease"]
-        assert not lease["ollama_in_system_ram"] and not g.host_reload_tried and "system RAM" not in lease["text"]
+        assert not box.loaded and box.count("/api/generate") == 1
+        await pool.watch_once()
+        assert not pool.memory_wait
+        box.loaded = [LEADER]
+        await pool.watch_once()
+        assert pool.memory_wait and len(notes) == 1
     run(go())
 
 
-def test_a_failed_reload_is_remembered_across_restarts(tmp_path):
+def test_restart_respects_half_hour_notice_cooldown():
     from workforce import compute
     now = time.time()
-    assert not compute._reload_failed_recently(now)
-    compute._remember_reload_failed(now)
-    assert compute._reload_failed_recently(now + 3600)
-    assert not compute._reload_failed_recently(now + 2 * 86400)
-
-
-
-def test_the_system_ram_alert_is_not_repeated_after_a_restart():
-    from workforce import compute
-    now = time.time()
-    assert not compute._alerted_recently(now)
-    compute._remember_reload_failed(now)            # both notes live in one file and keep each other
     compute._remember_alerted(now)
-    assert compute._alerted_recently(now + 3600) and compute._reload_failed_recently(now + 3600)
-    assert not compute._alerted_recently(now + 7 * 3600)
-    compute._forget_reload_failed()                  # a good load clears both
-    assert not compute._alerted_recently(now) and not compute._reload_failed_recently(now)
+    assert compute._alerted_recently(now + 1799)
+    assert not compute._alerted_recently(now + 1801)
 
 
 RUN, LEADER = "mimo-v2.6-ctx64k:9b", "gemma4:12b"
@@ -547,34 +521,19 @@ async def _leader(pool, seen, waits=None):
         seen.append(time.monotonic())
 
 
-def test_a_leader_gets_a_turn_on_a_small_card_next_to_an_agent_run(box):
+@pytest.mark.parametrize("card", [17.1, None])
+def test_a_leader_waits_for_the_run_then_unloads_it(box, card):
     async def go():
-        pool = _two_models(17.1, model_switch_after_s=0)
+        pool = _two_models(card, model_switch_after_s=0)
         box.loaded, box.answering = [RUN], {RUN}
+        seen = []
         async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
-            seen, waits, t0 = [], [], time.monotonic()
-            lead = asyncio.ensure_future(_leader(pool, seen, waits))
-            await asyncio.sleep(0.9)
-            assert not seen and box.loaded == [RUN], "the run's answer isn't cut off"
-            assert any("finishes its answer, then makes room" in w for w in waits)
-            assert all(infra.cause(w) for w in waits), "waiting for the card never counts as stuck"
-            pool.cfg["gpu"]["model_switch_after_s"] = 60
-            box.answering = set()          # its answer is done: Ollama can let the model go
-            box.loaded = []
-            await asyncio.wait_for(lead, 5)
-            assert seen[0] - t0 >= 0.9
-            # The run asked its model again meanwhile and is being answered. The leader's next request goes at once all
-            # the same: it doesn't wait for that answer, nor the whole time again.
-            box.loaded, box.answering, asked = [LEADER, RUN], {RUN}, box.count("/api/generate")
-            t0 = time.monotonic()
-            await asyncio.wait_for(_leader(pool, seen), 5)
-            assert time.monotonic() - t0 < 2 and box.count("/api/generate") == asked
-            # Once that turn is over, the next one waits for the run again (and isn't locked out for good).
-            pool.leases["local"].turn = (pool.leases["local"].turn[0], 0)
-            later = asyncio.ensure_future(_leader(pool, seen))
-            await asyncio.sleep(0.3)
-            assert not later.done()
-            later.cancel()
+            task = asyncio.create_task(_leader(pool, seen))
+            await asyncio.sleep(0.05)
+            assert not task.done() and not box.count("/api/generate")
+            box.answering.clear()
+        await asyncio.wait_for(task, 3)
+        assert seen and not box.loaded
     run(go())
 
 
@@ -614,45 +573,18 @@ def test_models_that_fit_together_dont_take_turns(box):
     run(go())
 
 
-@pytest.mark.parametrize("card_gb,run_gb", [(None, 6.6), (17.1, None)])
-def test_nothing_changes_when_a_size_isnt_known(box, card_gb, run_gb):
-    async def go():
-        pool = _two_models(card_gb, model_switch_after_s=60)
-        next(h for h in pool.hosts if h.kind == "ollama").model_gb[RUN] = run_gb
-        box.loaded, box.answering = [RUN], {RUN}
-        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
-            for _ in range(2):
-                await asyncio.wait_for(_leader(pool, []), 3)
-            async with pool.use("ollama", LEADER, who="Ada", ctx=16384):
-                async def second_run():
-                    async with pool.hold_gpu(who="Hugo", model=RUN, ctx=65536):
-                        pass
-                await asyncio.wait_for(second_run(), 3)
-            await pool.watch_once()
-        assert not box.count("/api/generate") and not pool.leases["local"].turn
-        # A model that the run's tier names counted before too: it still does.
-        async with pool.hold_gpu(who="Claw", model=RUN, ctx=65536, named=True):
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(_leader(pool, []), 0.4)
-    run(go())
-
-
-def test_one_model_with_two_context_sizes_gets_turns_too(box):
+def test_different_contexts_wait_even_after_timeout(box):
     async def go():
         pool = _two_models(34.2, model_switch_after_s=0)
-        box.loaded, box.answering = [RUN], {RUN}
-
-        async def ask():
-            async with pool.use("ollama", RUN, who="Ada", ctx=16384):
+        async with pool.hold_gpu(model=RUN, ctx=65536):
+            async with pool.use("ollama", RUN, ctx=65536):
                 pass
-        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
-            await asyncio.wait_for(ask(), 3)
-            pool.cfg["gpu"]["model_switch_after_s"] = 60
+            async def ask():
+                async with pool.use("ollama", RUN, ctx=16384):
+                    pass
             with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(ask(), 0.4)
-            pool.leases["local"].turn = (model_key(RUN, 16384), time.monotonic() + 60)
-            await asyncio.wait_for(ask(), 3)
-        assert not box.count("/api/generate"), "Ollama reloads it by itself"
+                await asyncio.wait_for(ask(), 0.1)
+        await asyncio.wait_for(ask(), 2)
     run(go())
 
 
@@ -681,40 +613,14 @@ def test_the_cards_size_is_kept_and_comes_from_its_driver_when_comfyui_cant_say(
     run(go())
 
 
-def test_a_run_gets_the_card_back_after_a_leaders_turn(box):
+def test_unconfirmed_unload_does_not_allow_second_load(box):
     async def go():
-        pool = _two_models(17.1, model_switch_after_s=0.1)
-        next(h for h in pool.hosts if h.kind == "ollama").model_gb["my-chat:8b"] = 5.0
-        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
-            # Ollama put the run's model next to the leader's. Another program loaded a third one.
-            box.loaded = there = [LEADER, RUN, "my-chat:8b"]
-            lease = pool.leases["local"]
-            await pool.watch_once()
-            assert box.loaded == there, "nobody had a turn: nothing to clear"
-            lease.turn = (model_key(LEADER, 16384), time.monotonic() + 60)
-            await pool.watch_once()
-            assert box.loaded == there, "still the leader's turn"
-            lease.turn = (lease.turn[0], 0)
-            await pool.watch_once()
-            assert box.loaded == [RUN, "my-chat:8b"], "only the model whose turn is over"
-            box.loaded = there
-            await pool.watch_once()
-            assert box.loaded == there and box.count("/api/generate") == 1, "once"
-            lease.turn = (model_key(LEADER, 16384), 0)
-        await pool.watch_once()
-        assert box.loaded == there and not lease.turn, "no run holds the card: nothing to clear"
-    run(go())
-
-
-def test_the_next_leaders_turn_unloads_the_model_of_the_one_before(box):
-    async def go():
-        pool = _two_models(17.1, model_switch_after_s=0)
-        next(h for h in pool.hosts if h.kind == "ollama").model_gb["qwen:14b"] = 9.0
-        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
-            box.loaded = [LEADER, RUN, "my-chat:8b"]
-            pool.leases["local"].turn = (model_key(LEADER, 16384), 0)
-            async with pool.use("ollama", "qwen:14b", who="Bob", ctx=16384):
-                assert box.loaded == ["my-chat:8b"]
+        pool = _two_models(17.1)
+        pool.MAKE_ROOM_S = 0
+        box.loaded = [RUN]
+        with pytest.raises(TimeoutError):
+            await _leader(pool, [])
+        assert not pool.leases["local"].llm
     run(go())
 
 
@@ -731,3 +637,285 @@ def test_model_state_tells_answering_from_loaded(box):
         async with pool.use("ollama", LEADER, who="Ada", ctx=16384):
             assert await pool.model_state(RUN) == "waiting", "another request has the card"
     run(go())
+
+
+def test_low_memory_drains_work_then_recovers(box):
+    async def go():
+        pool = _shared_pool(host_check_s=1)
+        stats = {"ram_free": 1.2, "page_used": 9, "disk_free": 40}
+        pool.resource_probe = lambda: stats.copy()
+        async def video():
+            return (8, 0)
+        pool.gpu_memory_probe = video
+        notes = []
+        pool.on_alert = notes.append
+        running, release, started = await _enter(pool, "ollama", "A")
+        await asyncio.wait_for(started.wait(), 2)
+        await pool.watch_once()
+        assert not pool.memory_wait
+        await pool.watch_once()
+        assert not pool.memory_wait, "polls between RAM readings do not count"
+        pool.sample_after = 0
+        await pool.watch_once()
+        queued, finish, admitted = await _enter(pool, "ollama", "B", model=RUN)
+        await asyncio.sleep(0.05)
+        assert not admitted.is_set() and box.loaded and len(notes) == 1
+        assert pool.status()[0]["resources"]["page_used"] == 9
+        release.set()
+        await running
+        await pool.watch_once()
+        assert box.loaded
+        pool.leases["local"].last_use[LEADER] -= 61
+        await pool.watch_once()
+        assert not box.loaded and not admitted.is_set() and len(notes) == 1
+        stats["ram_free"] = 3
+        pool.sample_after = 0
+        await pool.watch_once()
+        assert pool.memory_wait
+        stats["ram_free"] = 7
+        pool.sample_after = 0
+        await pool.watch_once()
+        await asyncio.wait_for(admitted.wait(), 2)
+        finish.set()
+        await queued
+    run(go())
+
+
+def test_ollama_only_spill_blocks_local_work_but_not_a_remote_card(box):
+    async def go():
+        pool = ComputePool({"ollama": {"hosts": [
+            {"name": "desk", "url": "http://localhost:11434"},
+            {"name": "other", "url": "http://other.invalid:11434"}]},
+            "comfyui": {"enabled": False}, "gpu": {"watch_s": 0, "reload_from_system_ram": False}})
+        pool.resource_probe = lambda: {"ram_free": 8, "disk_free": 20}
+        async def probe():
+            return None
+        pool.gpu_memory_probe = probe
+        box.loaded = [RUN]
+        box.sizes = {"size": 8e9, "size_vram": 3e9}
+        await pool.watch_once()
+        assert pool.memory_wait and not box.count("/api/generate")
+        async with pool.use("ollama", LEADER) as host:
+            assert host.name == "other"
+        async def local():
+            async with pool.use("ollama", LEADER, pin="desk"):
+                raise AssertionError("new local work started under pressure")
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(local(), 0.1)
+    run(go())
+
+
+def test_an_unknown_agent_model_never_loses_the_card(box):
+    async def go():
+        pool = _two_models(17.1, model_switch_after_s=0)
+        async with pool.hold_gpu(who="Unknown"):
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(_leader(pool, []), 0.1)
+            assert not box.count("/api/generate")
+    run(go())
+
+@pytest.mark.parametrize("name,ded,shared,free", [
+    ("example:9b", 6.1, 2.1, [5, 6, 7, 9, 5]),
+    ("example:14b", 7.4, 4.3, [1.9, 2.2, 3.8, 1.9, 2.1]),
+    ("example:14b", 7.4, 4.3, [1, 1, 1, 1, 1]),
+])
+def test_five_local_steps_no_reload(box, name, ded, shared, free):
+    async def go():
+        pool = _shared_pool(host_check_s=1)
+        box.loaded = [name]
+        box.sizes = {"size": (ded + shared) * 1e9, "size_vram": ded * 1e9}
+        async def probe():
+            return ded, shared
+        pool.gpu_memory_probe = probe
+        for ram in free:
+            pool.resource_probe = lambda: {"ram_free": ram}
+            pool.sample_after = 0
+            await pool.watch_once()
+            assert bool(pool.memory_wait) == (ram < 1.5 and pool.hosts[0].served > 0)
+            async with pool.use("ollama", name, ctx=65536):
+                assert box.loaded == [name]
+            await pool.watch_once()
+        assert pool.hosts[0].served == 5 and not box.count("/api/generate")
+        assert len(pool.leases["local"].loads) == 1
+    run(asyncio.wait_for(go(), 3))
+
+
+def test_starved_model_drains_long_runs(box):
+    async def go():
+        pool = _two_models(17.1, model_switch_after_s=0)
+        box.loaded = [RUN]
+        order = []
+        async def next_run():
+            async with pool.hold_gpu(model=RUN):
+                order.append("another run")
+        async def leader():
+            async with pool.use("ollama", LEADER):
+                order.append("leader")
+        async with pool.hold_gpu(model=RUN):
+            first = asyncio.create_task(leader())
+            await asyncio.sleep(0)
+            second = asyncio.create_task(next_run())
+            await asyncio.sleep(0)
+            assert not order
+        await asyncio.gather(first, second)
+        assert order == ["leader", "another run"]
+    run(asyncio.wait_for(go(), 3))
+
+
+def test_idle_comfyui_counts_towards_capacity(box):
+    pool = _two_models(22)
+    g = pool._lease("local")
+    keys = model_key(RUN, 65536), model_key(LEADER, 16384)
+    assert pool._fits(g, *keys) is False
+    next(h for h in pool.hosts if h.kind == "comfyui").up = False
+    assert pool._fits(g, *keys) is True
+    assert not box.count("/free")
+
+
+def _short_of_memory(pool, box, ram=2.2):
+    """The state the guard leaves after two low readings, with one model loaded."""
+    pool.memory_wait = "This computer is low on memory."
+    pool.resources = {"ram_free": ram}
+    pool._lease("local").ps_seen = set(box.loaded)
+
+
+def test_short_of_memory_others_still_get_their_turn_and_the_loaded_model_leaves_first(box):
+    async def go():
+        pool = _shared_pool(model_switch_after_s=0.2)
+        box.loaded = [LEADER]
+        _short_of_memory(pool, box)
+        seen, stop = [], False
+        async def stream():                       # staff who always have more work for the loaded model
+            while not stop:
+                async with pool.use("ollama", LEADER):
+                    await asyncio.sleep(0.01)
+        async def other():
+            async with pool.use("ollama", RUN):
+                seen.append(list(box.loaded))
+        busy = [asyncio.create_task(stream()) for _ in range(2)]
+        await asyncio.sleep(0.05)
+        waiting = asyncio.create_task(other())
+        await asyncio.sleep(0.05)
+        assert not seen, "it waits its time first"
+        await asyncio.wait_for(waiting, 3)
+        assert seen == [[]], "the other model was gone before this one loads"
+        stop = True
+        pool.memory_wait = ""
+        await asyncio.wait_for(asyncio.gather(*busy), 3)
+    run(go())
+
+
+def test_short_of_memory_an_image_gets_its_turn_once_the_model_is_unloaded(box):
+    async def go():
+        pool = _shared_pool()
+        box.loaded = [LEADER]
+        _short_of_memory(pool, box)
+        async with pool.use("comfyui"):
+            assert not box.loaded
+    run(asyncio.wait_for(go(), 3))
+
+
+def test_nothing_of_ours_to_unload_waits_only_while_memory_is_really_short(box):
+    pool = _shared_pool(model_switch_after_s=0)
+    box.loaded = []
+    _short_of_memory(pool, box, ram=1.0)
+    g, key = pool._lease("local"), model_key(LEADER)
+    assert not pool._memory_ok(g, "llm", key, 0) and not pool._memory_ok(g, "image", None, 0)
+    pool.resources = {"ram_free": 2.0}       # between the two limits: a small computer may never reach the upper one
+    assert pool._memory_ok(g, "llm", key, 0) and pool._memory_ok(g, "image", None, 0)
+
+
+def test_two_models_that_fit_together_are_not_a_shortage(box):
+    async def go():
+        pool = _shared_pool(host_check_s=1)
+        box.loaded = ["small:1b", "small:3b"]
+        mem = (5.0, 0.3)
+        async def probe():
+            return mem
+        pool.gpu_memory_probe = probe
+        box.sizes = {"size": 2.5e9, "size_vram": 2.5e9}
+        await pool.watch_once()
+        assert not pool.memory_wait
+        mem = (13.5, 6.0)                        # together they spill
+        pool.leases["local"].host_checked = 0
+        await pool.watch_once()
+        assert pool.memory_wait
+    run(go())
+
+
+def test_short_of_memory_an_image_waits_for_a_model_that_is_still_answering(box):
+    async def go():
+        pool = _shared_pool()
+        box.loaded, box.answering, box.expires_at = [LEADER], {LEADER}, "2020-01-01T10:00:00Z"
+        _short_of_memory(pool, box)
+        started = asyncio.Event()
+        async def image():
+            async with pool.use("comfyui"):
+                started.set()
+        job = asyncio.create_task(image())
+        await asyncio.sleep(0.4)
+        assert not started.is_set()
+        box.answering, box.loaded = set(), []
+        await asyncio.wait_for(job, 2)
+    run(go())
+
+
+def test_short_of_memory_an_image_never_holds_up_staff_when_the_owner_keeps_both_on_the_card(box):
+    async def go():
+        pool = _shared_pool(unload_ollama=False)
+        box.loaded = [LEADER]
+        _short_of_memory(pool, box)
+        async with pool.use("comfyui"):
+            assert box.loaded == [LEADER]
+        async with pool.use("ollama", LEADER):
+            pass
+    run(asyncio.wait_for(go(), 3))
+
+
+def test_an_agent_with_an_unknown_model_gets_its_turn_alone_while_memory_is_short(box):
+    async def go():
+        pool = _shared_pool(model_switch_after_s=0.2)
+        box.loaded = [LEADER]
+        _short_of_memory(pool, box)
+        stop = False
+        async def stream():
+            while not stop:
+                async with pool.use("ollama", LEADER):
+                    await asyncio.sleep(0.01)
+        busy = [asyncio.create_task(stream()) for _ in range(2)]
+        await asyncio.sleep(0.02)
+        async def agent():
+            async with pool.hold_gpu(who="Unknown"):
+                assert not box.loaded
+        await asyncio.wait_for(agent(), 3)
+        stop, pool.memory_wait = True, ""
+        await asyncio.wait_for(asyncio.gather(*busy), 3)
+    run(go())
+
+
+def test_the_card_counts_as_empty_only_when_every_model_is_gone():
+    async def go():
+        answers = []
+        async def ask(*replies):
+            answers[:] = replies
+            def handler(request):
+                if request.url.path == "/api/generate":
+                    return httpx.Response(200, json={"done": True})
+                r = answers.pop(0) if len(answers) > 1 else answers[0]
+                if isinstance(r, Exception):
+                    raise r
+                return r
+            pool = _shared_pool()
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+                return await pool._unload_ollama(c, pool.hosts[0])
+        def ps(*models):
+            return httpx.Response(200, json={"models": [{"name": n, "expires_at": "2020-01-01T10:00:00Z" if busy else ""}
+                                                        for n, busy in models]})
+        idle, busy = ("a:1", False), ("b:1", True)
+        assert await ask(ps(idle, busy), ps(busy)) is False, "one left, the other is still answering"
+        assert await ask(ps(idle, busy), ps()) is True
+        assert await ask(ps(idle), httpx.Response(500)) is False
+        assert await ask(httpx.ReadTimeout("slow")) is False
+        assert await ask(httpx.Response(200, text="not json")) is False
+        assert await ask(httpx.ConnectError("refused")) is True, "Ollama isn't running"
+    run(asyncio.wait_for(go(), 5))
