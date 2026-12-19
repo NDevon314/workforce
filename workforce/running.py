@@ -1,14 +1,19 @@
 """running.json in the workspaces folder: there while Workforce runs, removed when it's closed on purpose.
 
 A crash, a kill or a power cut leaves it behind, so a program that watches Workforce can tell "it crashed" (its port
-doesn't answer and running.json exists) from "the user closed it". Nothing here may stop Workforce starting or closing."""
+doesn't answer and running.json exists) from "the user closed it". Nothing here may stop Workforce starting or closing,
+except another Workforce already open on the same folder (only_copy)."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import time
+import webbrowser
 from pathlib import Path
+
+import httpx
 
 
 def _read(file: Path) -> dict:
@@ -29,7 +34,76 @@ async def _answers(port) -> bool:
         return False
 
 
-async def keep(file: Path, port: int, server) -> None:
+def _lock(file: Path) -> int | None:
+    """Hold this file until release() or the end of this process, however it ends: the system lets go of it, so a crash
+    or a reused process id can't leave it held. Returns None while another process holds it, -1 if it can't be locked."""
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(file, os.O_RDWR | os.O_CREAT)   # not inherited by the programs Workforce starts
+    except OSError:
+        return -1
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 1 << 20, os.SEEK_SET)   # past the text, which others may read
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            os.lseek(fd, 0, os.SEEK_SET)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        os.close(fd)
+        return None if e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) else -1
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, json.dumps({"pid": os.getpid()}).encode())
+    except OSError:
+        pass
+    return fd
+
+
+def release(fd: int) -> None:
+    if fd >= 0:
+        os.close(fd)
+
+
+def _responds(url: str) -> bool:
+    """A real reply, not just an open port: a frozen program's port still accepts connections."""
+    try:
+        httpx.get(f"{url}/api/auth/status", timeout=5, trust_env=False)
+        return True
+    except (httpx.HTTPError, httpx.InvalidURL):
+        return False
+
+
+def only_copy(file: Path, wait_s: float = 60, silent_s: float = 20) -> int:
+    """Call before loading any business: two copies on one folder would run every agent twice and overwrite each other.
+    Returns what to release() once everything is saved. If another Workforce has this folder, opens that one and exits;
+    one that is still saving as it closes is waited for, then this one starts."""
+    lockfile = file.with_name("running.lock")
+    end, silent_since = time.monotonic() + wait_s, None
+    while (fd := _lock(lockfile)) is None:
+        d, now = _read(file), time.monotonic()
+        if d.get("pid") and d["pid"] == _read(lockfile).get("pid"):   # not one left by an earlier crash
+            url = f"http://{d.get('host') or '127.0.0.1'}:{d.get('port')}"
+            if _responds(url):
+                print(f"Workforce is already open, so this opens it in your browser: {url}")
+                try:
+                    webbrowser.open(url)
+                except Exception:
+                    pass
+                raise SystemExit(0)
+            silent_since = silent_since or now
+        else:   # still starting, or closing
+            silent_since = None
+        if now >= end or (silent_since and now - silent_since >= silent_s):
+            raise SystemExit("Workforce is still running but not responding, so a second copy wasn't started. "
+                             "Wait a minute and try again, or close it first.")
+        time.sleep(0.5)
+    return fd
+
+
+async def keep(file: Path, port: int, server, host: str = "127.0.0.1") -> None:
     """Write it once the server has its port (a second Workforce that can't get one never does), unless it belongs to
     another Workforce that is still running on another port. Remove it as soon as the server is told to stop."""
     while not server.started:
@@ -37,13 +111,18 @@ async def keep(file: Path, port: int, server) -> None:
     old = _read(file).get("port")
     if old and old != port and await _answers(old):
         return
-    try:
-        tmp = file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"pid": os.getpid(), "port": port, "started": time.time()}), encoding="utf-8")
-        os.replace(tmp, file)
-    except OSError as e:
-        print(f"Couldn't write {file}: {e}")
-        return
+    tmp = file.with_suffix(".tmp")
+    for last in (False, True):
+        try:
+            tmp.write_text(json.dumps({"pid": os.getpid(), "port": port, "host": host, "started": time.time()}),
+                           encoding="utf-8")
+            os.replace(tmp, file)
+            break
+        except OSError as e:
+            if last:
+                print(f"Couldn't write {file}: {e}")
+                return
+        await asyncio.sleep(1)   # Windows refuses while another program is reading the old one
     while not server.should_exit:   # don't wait for the lifespan: a slow request or a second Ctrl+C can hold it up
         await asyncio.sleep(0.5)
     remove(file)

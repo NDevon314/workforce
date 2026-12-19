@@ -82,6 +82,9 @@ does the same, and Workforce also saves every few seconds, so a crash or power c
 (a reply a model was halfway through writing is redone). While Workforce runs, `workspaces/running.json` holds its process
 id, port and start time; closing it normally removes the file and a crash leaves it, so a script of yours can tell them apart.
 
+Starting Workforce again while it's open on the same workspaces folder opens the running one in your browser instead of
+a second copy.
+
 Quitting also closes Ollama and ComfyUI on this computer, whether or not Workforce started them, just as starting
 Workforce starts them. Programs on other machines are left alone, and so are these two while another Workforce is still
 open. To keep one running, set `stop_on_quit: false` under `ollama:` or `comfyui:` in `config.yaml`.

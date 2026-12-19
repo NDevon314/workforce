@@ -178,7 +178,9 @@ def create_app(cfg: dict) -> FastAPI:
         await companies.start(load=not cfg.get("fresh"))
         app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
         marker = companies.base / "running.json"
-        marking = (asyncio.create_task(running.keep(marker, cfg["server"]["bound_port"], app.state.server))
+        host = cfg["server"].get("bound_host") or "127.0.0.1"
+        host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+        marking = (asyncio.create_task(running.keep(marker, cfg["server"]["bound_port"], app.state.server, host))
                    if app.state.mark_running else None)
         yield
         if marking:
@@ -190,12 +192,14 @@ def create_app(cfg: dict) -> FastAPI:
             closed = await asyncio.to_thread(discover.stop_helpers, cfg, companies.compute.hosts)
             if closed:
                 print("Closed " + " and ".join(closed) + ".")
+        running.release(app.state.only_copy)   # everything is saved: a Workforce waiting to start may go ahead
 
     app = FastAPI(title="Workforce", lifespan=lifespan)
     app.state.companies = companies
     app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too
     app.state.serving = lambda: True  # ...but not one that never got its port: another program may be using them
     app.state.mark_running = False    # and this: running.json is there while it runs (see running.py)
+    app.state.only_copy = -1          # ...and this: what running.only_copy() returned
     app.state.org = companies.orgs[companies.default_id]
     app.state.metrics = companies.metrics[companies.default_id]
 

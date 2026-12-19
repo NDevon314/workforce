@@ -29,6 +29,8 @@ def main() -> None:
     cfg = load_config(args.config, mock=args.mock, overrides=overrides)
     cfg["fresh"] = args.fresh
     cfg["config_path"] = str(Path(args.config).resolve()) if args.config else str(ROOT / "config.yaml")
+    from . import running
+    only = -1 if args.mock else running.only_copy(Path(cfg["workspace_root"]).resolve().parent / "running.json")
     if args.local:
         cfg["brain_mode"] = "local"
     if getattr(args, "cloud", False):
@@ -64,6 +66,7 @@ def main() -> None:
         cfg["server"]["bound_port"] = port
         app = create_app(cfg)
         app.state.close_helpers = app.state.mark_running = not args.mock
+        app.state.only_copy = only
         run_app(app, host=host, port=port)
         return
     cfg["server"]["bound_port"] = port
@@ -71,6 +74,7 @@ def main() -> None:
     print(f"Workforce {'(MOCK MODE) ' if args.mock else ''}dashboard: http://{shown}:{port}   workspace: {cfg['workspace_root']}")
     app = create_app(cfg)
     app.state.close_helpers = app.state.mark_running = not args.mock
+    app.state.only_copy = only
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
     app.state.serving = lambda: server.started
     app.state.server = server
