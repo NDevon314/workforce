@@ -65,6 +65,19 @@ function connect() {
     schedule();
   };
 }
+// Workforce's own window forgets its storage when it closes, so the server remembers which business was open last.
+async function openLast() {
+  if (!UI.company) {
+    try { const r = await api("GET", "/api/companies"); if (!UI.company) UI.company = r.last_open || null; } catch {}
+  }
+  if (!UI.wsGen) connect();     // a notification may have opened a business already
+}
+function noteOpened(id) {
+  if (UI.openedNoted === id) return;    // a reconnect isn't the boss opening it again
+  UI.openedNoted = id;
+  fetch(`/api/companies/${encodeURIComponent(id)}/opened`, { method: "POST" }).catch(() => {});
+}
+window.addEventListener("focus", () => { if (UI.ready && UI.company) { UI.openedNoted = null; noteOpened(UI.company); } });   // another device may have opened another one since
 function loadSnapshot(d) {
   S.agents = Object.fromEntries(d.agents.map((a) => [a.id, a]));
   S.tasks = Object.fromEntries(d.tasks.map((t) => [t.id, t]));
@@ -80,11 +93,12 @@ function loadSnapshot(d) {
   S.feed.forEach((f) => UI.seenFeed.add(f.id));
   UI.logRendered = { id: null, n: 0 };
   $("#mockBadge").hidden = !S.config.mock;
-  if (d.company) { UI.company = d.company.id; UI.companyMeta = d.company; localStorage.setItem("wf.company", d.company.id); }
+  if (d.company) { UI.company = d.company.id; UI.companyMeta = d.company; localStorage.setItem("wf.company", d.company.id); noteOpened(d.company.id); }
   if (d.companies) UI.companies = d.companies;
   renderCompanies();
   UI.ready = true;
   if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
+  if (window.wfChat) window.wfChat.snapshot();
   if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
   if (UI.view === "goals" && typeof renderGoals === "function") renderGoals();
   if (UI.pendingHit && UI.pendingHit.company_id === UI.company) {   // a search result from another business
@@ -94,6 +108,7 @@ function loadSnapshot(d) {
 function apply(ev) {
   const d = ev.data;
   if (window.wfNotify) window.wfNotify.event(ev);
+  if (window.wfChat && (ev.type === "chat" || ev.type === "chat_unread" || ev.type === "agent")) setTimeout(() => window.wfChat.event(ev), 0);   // chat.js, once S is up to date
   switch (ev.type) {
     case "agent": S.agents[d.id] = d; break;
     case "task": S.tasks[d.id] = d; break;
@@ -117,6 +132,7 @@ function apply(ev) {
       if (!UI.seenFeed.has(d.id)) {
         UI.seenFeed.add(d.id);
         if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + d.text.slice(0, 160), "report");
+        if (d.kind === "briefing") toast("Briefing. " + d.text.replace(/\*\*/g, "").slice(0, 160), "report");
         if (d.kind === "alert" || d.kind === "question") toast(d.text.slice(0, 180), "alert");
       }
       break;
@@ -343,7 +359,7 @@ function md(text, biz) {
   for (const raw of String(text || "").split("\n")) {
     const line = raw.replace(/\s+$/, ""), ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/), h = line.match(/^#{1,4}\s+(.*)$/);
     if (ul || ol) {
-      const want = ul ? "ul" : "ol"; if (list !== want) { close(); out.push(`<${want}>`); list = want; }
+      const want = ul ? "ul" : "ol"; if (list !== want) { close(); out.push(ol && +ol[1] !== 1 ? `<ol start="${+ol[1]}">` : `<${want}>`); list = want; }
       out.push(`<li>${mdInline(ul ? ul[1] : ol[2], biz)}</li>`);
     } else if (!line.trim()) { close(); out.push(`<div class="gap"></div>`); }
     else { close(); out.push(h ? `<div class="mh">${mdInline(h[1], biz)}</div>` : `<div>${mdInline(line, biz)}</div>`); }
@@ -555,7 +571,7 @@ function planOf(d) {
 function planBlock(p, withState) {
   const steps = (p.steps || []).map((s) => `<li>${linkPaths(s)}</li>`).join("");
   return `<div class="plan">${withState ? `<div class="pm">${esc(PLAN_LABEL[p.state] || p.state)}${p.version > 1 ? ` · version ${esc(p.version)}` : ""}${p.by ? ` · by ${esc(nameOf(p.by))}` : ""}</div>` : ""}
-    ${steps ? `<ol>${steps}</ol>` : ""}${p.risks ? `<div class="pm"><b>Risks:</b> ${linkPaths(p.risks)}</div>` : ""}${p.cost_estimate ? `<div class="pm"><b>Cost:</b> ${linkPaths(p.cost_estimate)}</div>` : ""}${p.note ? `<div class="pm"><b>Your note:</b> ${linkPaths(p.note)}</div>` : ""}</div>`;
+    ${steps ? `<ol>${steps}</ol>` : ""}${p.risks ? `<div class="pm"><b>Risks:</b> ${linkPaths(p.risks)}</div>` : ""}${p.cost_estimate ? `<div class="pm"><b>Cost:</b> ${linkPaths(p.cost_estimate)}</div>` : ""}${(p.roadmap || []).map((l) => `<div class="pm">${linkPaths(l)}</div>`).join("")}${p.note ? `<div class="pm"><b>Your note:</b> ${linkPaths(p.note)}</div>` : ""}</div>`;
 }
 // Asking back instead of answering ("Explain this", or your own question): the question stays open, and its card shows
 // what you asked and what they explained.
@@ -617,7 +633,7 @@ function planCard(q) {
   return `<div class="q" data-qid="${esc(q.id)}">
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${esc(q.id)}</span></div>
     <div class="qfirst">${linkPaths(head)}</div>
-    ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "" })}
+    ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "", roadmap: cur && cur.roadmap })}
     <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">A · Go</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">B · Change it…</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">C · Stop</button></div>
     ${threadHtml(q)}
     ${answerRow(q, "What should change? Or ask about it…")}</div>`;
@@ -634,7 +650,7 @@ function qCard(q) {
     ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
     ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
     ${q.multi && q.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : q.multi ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
-    ${qr.length ? `<div class="qr">${qr.map((o) => `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
+    ${qr.length ? `<div class="qr">${qr.map((o) => q.roadmap_for && /<your note>/.test(o.text) ? `<button class="btn small" data-planchange="${q.id}" title="Type what to change">B · Change it…</button>` : `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
     ${threadHtml(q)}
     ${answerRow(q, "Your answer, or a question back…")}</div>`;
 }
@@ -691,10 +707,10 @@ document.addEventListener("click", (e) => {
 }, true);
 // A feed line for a question you've answered (its "+Brain" saves the answer, not the question).
 const answeredQ = (f) => { const q = f.kind === "question" && f.question_id && S.questions[f.question_id]; return q && q.status === "answered" && q.answered_by === "human" && q.answer ? q : null; };
-const KIND_ICON = { directive: "➤", brief: "✎", report: "✓", question: "?", withdrawn: "↶", alert: "!", hr: "👤", system: "·", lesson: "★" };
+const KIND_ICON = { directive: "➤", brief: "✎", report: "✓", question: "?", withdrawn: "↶", alert: "!", hr: "👤", system: "·", lesson: "★", briefing: "☰" };
 function renderFeed() {
   const el = $("#feed");
-  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
+  const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert", "briefing"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
   const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
   const gone = (f) => f.kind === "question" && f.question_id && (S.questions[f.question_id] || {}).status === "cancelled";
   const plansKey = Object.values(S.directives).map((x) => x.plan_state || "").join("");
@@ -702,10 +718,12 @@ function renderFeed() {
   if (el.dataset.k === key) return;
   const back = (el.dataset.k || "").startsWith(UI.feedFilter) ? holdPlace(el, ".fi", "fi") : () => {};
   el.dataset.k = key;
-  const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
+  const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson", briefing: "Briefing" };
   const open = UI.feedOpen || (UI.feedOpen = new Set());
+  const nb = items.find((f) => f.kind === "briefing");      // the newest briefing is shown whole
+  if (nb && UI.lastBrief !== nb.id) { open.delete(UI.lastBrief); open.add(UI.lastBrief = nb.id); }
   el.innerHTML = items.length ? items.map((f) => {
-    const who = f.kind === "directive" ? "you" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
+    const who = f.kind === "directive" ? "you" : f.kind === "briefing" ? "Briefing" : f.from_id && f.from_id !== "human" ? nameOf(f.from_id) : "";
     const d = f.directive_id && S.directives[f.directive_id];
     const pics = (f.images || []).length;
     const more = pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
@@ -1090,6 +1108,7 @@ async function renderFiles() {
     const head = `<div class="fhead"><b title="${esc(f)}">${esc(f.split("/").pop())}</b><span class="acts">
       <a class="btn small" href="${dl}">Download</a>
       ${isText(f) && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="edit" data-path="${esc(f)}">Edit</button>` : ""}
+      ${/(road[ _-]?map|business[ _-]?plan)/i.test(f.split("/").pop()) && isText(f) ? `<button class="btn small" data-fx="approveask" data-path="${esc(f)}" title="Get an approval card for this roadmap. Work already under way carries on; new work from it waits for your Go">Ask me to approve</button>` : ""}
       <button class="btn small" data-fx="rename" data-path="${esc(f)}">Rename</button>
       <button class="btn small" data-fx="move" data-path="${esc(f)}">Move</button>
       ${onThisPC() ? `<button class="btn small" data-fx="reveal" data-path="${esc(f)}">Show in folder</button>` : ""}
@@ -1179,6 +1198,7 @@ async function fileAction(t) {
   }
   if (fx === "restore") { const r = await post("/api/files/restore", { id: t.dataset.id }); toast(`Restored ${r.path}.`, "report"); return renderFiles(); }
   if (fx === "empty") { if (confirm("Permanently delete everything in Deleted?")) { await post("/api/files/empty_trash"); renderFiles(); } return; }
+  if (fx === "approveask") { await post("/api/files/ask_approval", { path }); return toast("It's under \"Questions for you\" now. New work from it waits for your Go.", "report"); }
   if (fx === "reveal") { await post("/api/files/reveal", { path }); return toast("Opened in File Explorer on this PC.", "report"); }
   if (fx === "copypath") {
     const r = await fetch(co("/api/files/abspath?path=" + encodeURIComponent(path)), { headers: coHeaders() }).then((x) => x.json());
@@ -1354,8 +1374,7 @@ function act(kind) {
       { type: "info", text: "Definition of done (optional), one check per line. When they report success these are checked; a failed check sends the task back to them (twice at most)." },
       { name: "done_checks", type: "textarea", label: "Done checks", placeholder: "exists site/index.html\nglob art/batch3/*.png 18\nimage_min art/batch3/*.png 2400x3000\npdf_pages_min book/book.pdf 30\ntext_contains README.md ## Install" }],
       onSubmit: (v) => post(`/api/agents/${id}/task`, { title: v.title, instructions: v.instructions, done_checks: v.done_checks || null }) }),
-    message: () => form({ title: `Message ${a.name}`, submit: "Send", fields: [{ name: "text", type: "textarea", label: a.kind === "worker" ? "Delivered at their next step" : "Delivered at their next turn" }],
-      onSubmit: (v) => post(`/api/agents/${id}/message`, { text: v.text }) }),
+    message: () => window.wfChat.open(id),
     directive: () => form({ title: `Directive to ${who(a)}`, submit: "Send", fields: [
       { type: "info", text: a.parent_id ? "A direct order skips the chain of command. Their top executive is told for awareness." : "" },
       { name: "text", type: "textarea", label: "What should they make happen?" },
@@ -1462,12 +1481,13 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "messages", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").style.visibility = UI.view === "org" ? "visible" : "hidden";
     if (UI.view === "files") renderFiles(); else if (UI.view === "playbook") renderPlaybook(); else if (UI.view === "import") renderImport();
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
     else if (UI.view === "inbox") renderInbox();
+    else if (UI.view === "messages") window.wfChat.show();
     else if (UI.view === "evals") renderEvals();
     else if (UI.view === "tables") renderTables();
     else if (UI.view === "audit") renderAudit(); else if (UI.view === "gallery") renderGallery(true); else render();
@@ -1579,6 +1599,12 @@ function coBadges(c) {
           c.stuck ? `<span class="cob stuck" title="stuck">${c.stuck} stuck</span>` : "",
           c.questions ? `<span class="cob q" title="questions for you">${c.questions} ?</span>` : ""].join("");
 }
+const BRIEF_EVERY = { off: "off", "1h": "every hour", "2h": "every 2 hours", "4h": "every 4 hours", daily: "once a day" };
+async function briefNow(btn) {
+  btn.disabled = true; btn.textContent = "Writing…";
+  try { await post("/api/briefings/now"); } catch { /* api() already showed why */ }
+  btn.disabled = false; btn.textContent = "Brief me now";
+}
 function renderCompanies() {
   const list = UI.companies || [], cur = list.find((c) => c.id === UI.company) || UI.companyMeta || {};
   const others = list.filter((c) => c.id !== cur.id && !c.archived);
@@ -1595,6 +1621,7 @@ function renderCompanies() {
     <div class="cosep"></div>
     <button class="coitem" data-coact="new">+ New business</button>
     <button class="coitem" data-coact="template">New business from template…</button>
+    <button class="coitem" data-coact="briefings">Briefings from "${esc(cur.name || "")}": ${esc(BRIEF_EVERY[S.settings.briefings_every] || "…")}</button>
     <button class="coitem" data-coact="rename">Rename "${esc(cur.name || "")}"</button>
     <button class="coitem" data-coact="export">Export "${esc(cur.name || "")}" as template</button>
     ${active.length > 1 ? `<button class="coitem danger" data-coact="archive">Archive "${esc(cur.name || "")}"</button>` : ""}
@@ -1627,6 +1654,7 @@ async function togglePause(id) {
   UI.pausing = null;
   await refreshCompanies();
 }
+$("#briefNow").onclick = (e) => briefNow(e.currentTarget);
 $("#coPause").onclick = () => togglePause(UI.company);
 $("#pausedBar").addEventListener("click", (e) => { const b = e.target.closest("[data-copause]"); if (b) togglePause(b.dataset.copause); });
 function closeCoMenu() { $("#coMenu").hidden = true; }
@@ -1649,7 +1677,9 @@ $("#coMenu").addEventListener("click", async (e) => {
   if (t.dataset.coact === "new") form({ title: "New business", submit: "Create", fields: [
       { type: "info", text: "A separate company with its own CEO, Chief of Staff, staff and files. All your businesses share your GPUs and Claude budget." },
       { name: "name", label: "Name", placeholder: "e.g. Bike Shop" },
-      { name: "brief", type: "textarea", label: "What should it do? (optional: sent to its Chief of Staff as the first directive)" }],
+      { name: "brief", type: "textarea", label: "What should it do? (optional: sent to its Chief of Staff as the first directive)" },
+      { type: "info", text: "The team asks you a few quick questions first, then shows you a plan before work starts." },
+      { name: "skip_questions", type: "checkbox", label: "Skip the questions, just start" }],
     onSubmit: async (v) => { const c = await post("/api/companies", v); await refreshCompanies(); switchCompany(c.id); toast(`Started ${c.name}.`, "report"); } });
   else if (t.dataset.coact === "export") form({ title: `Export "${cur.name}" as a template`, submit: "Download .zip", fields: [
       { type: "info", text: "A .zip with the org chart (titles, tiers, specialties, coaching notes, notebooks), routines, team budgets and the playbook. No tasks, history, token counts or keys: anything that looks like a key is replaced with [REDACTED]." },
@@ -1678,6 +1708,10 @@ $("#coMenu").addEventListener("click", async (e) => {
       await refreshCompanies(); switchCompany(c.id);
       toast(`Started ${c.name} from the template. Everyone is paused: press Resume to start.`, "report");
     } });
+  else if (t.dataset.coact === "briefings") form({ title: `Briefings from "${cur.name}"`, submit: "Save", fields: [
+      { type: "info", text: "A short update in the feed and on your phone: what's done, what's being worked on and what's next. Only while there is work and something has changed." },
+      { name: "every", type: "select", label: "How often", value: S.settings.briefings_every, options: Object.entries(BRIEF_EVERY).map(([value, l]) => ({ value, label: l[0].toUpperCase() + l.slice(1) })) }],
+    onSubmit: (v) => post("/api/briefings", v) });
   else if (t.dataset.coact === "rename") form({ title: "Rename business", fields: [{ name: "name", label: "Name", value: cur.name || "" }],
     onSubmit: async (v) => { await post(`/api/companies/${encodeURIComponent(cur.id)}/rename`, v); refreshCompanies(); } });
   else if (t.dataset.coact === "archive") form({ title: `Archive "${cur.name}"?`, submit: "Archive", danger: true, fields: [
@@ -1695,7 +1729,7 @@ setInterval(() => {   // not while a picture or preview is open
   if (UI.view === "gallery" && (!lb || lb.hidden) && !(md && md.classList.contains("open"))) renderGallery();
 }, 15000);
 $("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
-connect();
+openLast();
 
 
 // ---------------------------------------------------------------- metrics & colour coding
@@ -3032,7 +3066,7 @@ const AUDIT_ACTIONS = { lesson_retire: "Lesson retired", lesson_edit: "Lesson ed
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Brain mode",
   approve_output: "Output approved", reject_output: "Output rejected",
   guardrail_add: "Guardrail added", guardrail_edit: "Guardrail changed", guardrail_delete: "Guardrail deleted", guardrail_defaults: "Built-in guardrails", guardrail_allow: "Guardrail word allowed", guardrail_unallow: "Guardrail word un-allowed",
-  plan_submit: "Plan submitted", plan_answer: "Plan answered",
+  plan_submit: "Plan submitted", plan_answer: "Plan answered", roadmap_ask: "Roadmap sent to you", roadmap_answer: "Roadmap answered",
   eval_set_add: "Eval set added", eval_set_edit: "Eval set edited", eval_set_delete: "Eval set deleted", eval_case_add: "Eval case added",
   eval_case_edit: "Eval case edited", eval_case_delete: "Eval case deleted", eval_run: "Eval run", eval_cancel: "Eval run cancelled",
   table_create: "Table made", table_edit: "Table renamed", table_delete: "Table deleted", table_column_add: "Table column added",

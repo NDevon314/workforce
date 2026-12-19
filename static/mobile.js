@@ -4,7 +4,7 @@
   const body = document.body;
   const nav = document.getElementById("mnav");
   if (!nav) return;
-  const VIEWS = ["org", "tasks", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
+  const VIEWS = ["org", "tasks", "messages", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
 
   function closeDrawer() {
     const lh = document.getElementById("lhist");   // a lesson's history (Playbook): closes when you switch panes
@@ -22,6 +22,7 @@
     if (VIEWS.includes(p)) {
       const tab = document.querySelector(`.tab[data-view="${p}"]`);
       if (tab && !tab.classList.contains("on")) tab.click();
+      else if (p === "messages" && window.wfChat) window.wfChat.show();      // back from Talk: what's on screen is read now
     }
     closeDrawer();
     const view = document.getElementById(VIEWS.includes(p) ? "view-" + p : p === "feed" ? "feed" : "mmore");

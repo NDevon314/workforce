@@ -158,6 +158,7 @@ class Task:
     fanout: dict = field(default_factory=dict)
     fanout_of: str = ""
     fanout_item: str = ""
+    routine_id: str = ""          # the routine that gave it out
     research_only: bool = False   # read-only research given out while its directive's plan waits for the boss (plans.py)
     created_ts: float = field(default_factory=time.time)
     updated_ts: float = field(default_factory=time.time)
@@ -189,6 +190,8 @@ class Question:
     approval: bool = False                         # asks the boss to approve image work, or a gated action
     gated_tool: str = ""                           # set when a tool call waits on this approval (tools.require_approval)
     plan_for: str = ""                             # a leader's plan for this directive, waiting for Go (plans.py)
+    kickoff_for: str = ""                          # a new business's kickoff questions for this directive (kickoff.py)
+    roadmap_for: str = ""                          # the roadmap file this asks the boss to approve (roadmaps.py)
     fixed: bool = False                            # Workforce wrote the options (a proposal, an email draft): one choice
     recorded: bool = False                         # the boss's answer is saved in docs/boss-decisions/ (decisions.py)
     about: list = field(default_factory=list)      # ids of the questions this one asks the boss about (about_question)
@@ -229,6 +232,7 @@ class Directive:
     # directive to the Chief of Staff (the briefs it writes from it need the plan).
     plan_state: str = ""
     plan: dict = field(default_factory=dict)   # {steps, risks, cost_estimate, by, ts, version, qid, note, answered_ts}
+    kickoff: dict = field(default_factory=dict)   # a new business's first directive: {state, qid, items, answer} (kickoff.py)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)

@@ -739,6 +739,10 @@ def dismiss_effect(org, q, kind: str, handled: dict) -> tuple[bool, str]:
         return True, "The reply isn't sent, and its writer is told."
     if q.gated_tool:
         return True, "The action is refused."
+    if q.roadmap_for:
+        return True, "It comes back in an hour. No new building work for it goes out until you answer."
+    if q.kickoff_for:
+        return True, "They start with their recommended choices."
     return True, {"plan": "The leader is asked to revise the plan or drop it. No work goes out until you say Go.",
                   "goal": "It counts as \"Don't add it\".", "eval": "It counts as \"Don't add it\".",
                   "exception": "The words stay blocked."}.get(kind, "The asker is told to use their judgment.")
@@ -747,7 +751,7 @@ def dismiss_effect(org, q, kind: str, handled: dict) -> tuple[bool, str]:
 def dismiss(org, qid: str, reason: str = "") -> None:
     """Take a question off the boss's list without an answer, and make sure the work behind it moves on: a proposal
     counts as declined, an email draft is withdrawn, and the asker is told."""
-    from . import evals, goals, guardrails, inbox as mail
+    from . import evals, goals, guardrails, inbox as mail, kickoff, roadmaps
     from .org import OrgError
     q = org.questions.get(qid)
     if q is None:
@@ -772,6 +776,10 @@ def dismiss(org, qid: str, reason: str = "") -> None:
         org.notify(q.from_id, {"kind": "plan", "ref": q.plan_for, "text":
                    f"The boss dismissed your plan for {q.plan_for} ({qid}) without a Go. Revise it and call submit_plan "
                    "again, or drop it if it's no longer needed. No work goes out until the boss says Go."})
+    elif q.roadmap_for:
+        roadmaps.dismissed(org, q)
+    elif q.kickoff_for and kickoff.on_answer(org, q, dismissed=True):
+        pass
     elif not blocked and q.from_id in org.agents:
         org.notify(q.from_id, {"kind": "withdrawn", "ref": qid, "text":
                    f"The boss dismissed your question {qid}: \"{_first_line(q.text, 200)}\". Use your judgment and carry "

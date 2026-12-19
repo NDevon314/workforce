@@ -141,6 +141,10 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
                 "using either one comes first.\n"
                 if "gpt_senior" in h["worker_tiers"] and org.brain_mode != "local" and not limited_until() else "")
     gpt_note = " (`gpt_coder`: GPT, through Codex)" if "gpt_coder" in h["worker_tiers"] else ""
+    from .roadmaps import on as roadmaps_on
+    roadmap_rule = ("- The boss approves the business's roadmap, and every real change to it. Keep it in one .md file with "
+                    "'roadmap' or 'business plan' in its name (progress goes under a '## Progress' heading), and send it "
+                    "with send_roadmap. New building work for it waits for their Go.\n" if roadmaps_on(org) else "")
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}
 {_brain_block(org)}
@@ -177,7 +181,7 @@ Worker tiers:
   input with an obvious placeholder (e.g. [PHONE NUMBER]) and keep building around it. Never review and revise a
   document twice when you could ship the work itself. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
-- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
 - Anything the boss wants done regularly (a daily summary, a weekly check) is a routine (create_routine), not something to remember to assign.
@@ -303,6 +307,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
         parts.append("## Open directives from the boss\n" + "\n".join(
             f"- {d.id}: {_clip(d.text, 2000)}" + (f"\n{directive_note(org, d)}" if directive_note(org, d) else "")
             for d in dirs))
+    from .roadmaps import note as roadmap_note
+    if roadmap := roadmap_note(org, a):
+        parts.append(roadmap)
     goals = _goals_block(org, a)
     if goals:
         parts.append(goals)
@@ -498,6 +505,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
 
 
 def comms_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
+    from .boss_brief import prompt_line as briefs_line
     ceo = sorted(org.top_leaders(), key=lambda x: x.hired_ts)
     ceo_s = f"{ceo[0].name} ({ceo[0].title}, id {ceo[0].id})" if ceo else "(no CEO yet)"
     return f"""You are {a.name}, the boss's {a.title}: the communications office between the human owner ("the boss") and the
@@ -516,7 +524,7 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    time and say you can change course.
 4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first,
    then the one file or folder to open, then any decision needed (as a separate question). Use close_directive=true with the boss's ORIGINAL directive id
-   once it's fully delivered.
+   once it's fully delivered.{briefs_line(org)}
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
 6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear. If only the boss can decide:
@@ -638,12 +646,13 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", _notebook_block(org, a, "(empty)")]
     raw = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if raw:
+        from .kickoff import note as kickoff_note
         lines = []
         for d in raw:
             briefs = [b for b in org.directives.values() if b.origin_id == d.id]
             lines.append(f"- {d.id}: \"{_clip(d.text, 600)}\"  → briefs: " +
                          (", ".join(f"{b.id} to {org.name_of(b.to_id)} [{b.status}{_plan_tag(org, b)}]" for b in briefs)
-                          or "none yet"))
+                          or "none yet") + (f"\n{kickoff_note(org, d)}" if kickoff_note(org, d) else ""))
         parts.append("## The boss's open requests\n" + "\n".join(lines))
     goals = _goals_block(org, a)
     if goals:

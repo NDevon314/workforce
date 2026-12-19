@@ -16,6 +16,7 @@ from . import codex_agent, gpt_backup, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
+from .roadmaps import holds_start
 from .secrets import redact, scrubbed_env
 from .tools import ToolError, tools_for
 from .tools import approval as gates
@@ -245,12 +246,17 @@ class BaseRuntime:
 
     def tool_specs(self) -> list[dict]:
         """The tools offered to the model this step. Some are left out while they can't be used, to keep small
-        prompts small: submit_plan until a plan can be needed, the table tools until the business has a table."""
+        prompts small: submit_plan until a plan can be needed, ask_kickoff except at the start of a business, the table
+        tools until the business has a table."""
+        from .kickoff import offered as kickoff_due
         from .plans import offered
+        from .roadmaps import on as roadmaps_on
         from .tables import count as table_count
         has_tables = bool(table_count(self.org))
         return [t.spec() for t in self.tools.values()
                 if (t.name != "submit_plan" or offered(self.org, self.agent))
+                and (t.name != "ask_kickoff" or kickoff_due(self.org, self.agent))
+                and (t.name != "send_roadmap" or roadmaps_on(self.org))
                 and ("needs_tables" not in t.tags or has_tables)]
 
     async def llm(self, system: str, messages: list[dict]):
@@ -411,6 +417,7 @@ class LeaderRuntime(BaseRuntime):
                     await self.resume_evt.wait()
                 events = list(self.agent.inbox)
                 self.agent.inbox.clear()
+                self.current_events = events     # set before the turn starts, so a quit right now puts them back
                 self.org.emit_agent(self.agent)
                 self.job = asyncio.get_running_loop().create_task(self.run_turn(events))
                 try:
@@ -602,7 +609,12 @@ class WorkerRuntime(BaseRuntime):
             while self.agent.queue and not self.stopped:
                 if self.paused:
                     await self.resume_evt.wait()
-                tid = self.agent.queue.pop(0)
+                tid = next((i for i in self.agent.queue if not (i in self.org.tasks and
+                                                                holds_start(self.org, self.org.tasks[i]))), None)
+                if tid is None:      # all of it waits for the boss's Go on a roadmap, which wakes us
+                    await asyncio.sleep(0)      # whatever woke us, the rest of Workforce gets its turn
+                    break
+                self.agent.queue.remove(tid)
                 t = self.org.tasks.get(tid)
                 if not t or t.status != "queued" or t.assignee_id != self.agent.id:
                     continue
@@ -628,7 +640,7 @@ class WorkerRuntime(BaseRuntime):
                     self.kill_process()
             if self.shadow_status != ERROR:
                 self.agent.progress = None
-                self.set_status(IDLE, "Idle: waiting for work")
+                self.set_status(IDLE, "Waiting for your Go on the roadmap" if self.agent.queue else "Idle: waiting for work")
 
     async def run_task(self, t: "Task") -> None:
         if t.run_tier and t.run_tier in self.cfg["tiers"]:     # an automatic recovery moved this task to a stronger tier

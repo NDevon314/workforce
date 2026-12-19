@@ -40,8 +40,10 @@ Workforce can tell you when an agent asks you something, so you don't have to ke
 You then get a notification for:
 
 - every new question for you (in every business with real push; otherwise in the business you have open);
+- an answer in [Messages](features.md#messages) that you haven't seen yet;
 - alerts: a daily Claude budget reached, a directive that has gone quiet, and similar. Budget alerts always come
-  through; other alerts come at most once every 2 minutes per business.
+  through; other alerts come at most once every 2 minutes per business;
+- each [briefing](features.md#briefings): what's done, what's being worked on and what's next.
 
 When a question offers options like **A)** and **B)**, the notification has buttons for the first two. Tapping one
 answers the question straight away. Tapping the notification itself opens the questions panel for that business.

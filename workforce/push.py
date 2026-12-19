@@ -6,7 +6,8 @@
   only by you. It is never written to the repo or to a log.
 - Each phone or browser that turns on "Notify me" is saved in ~/.workforce/push_devices.json. A device signed in from
   another machine stops getting pushes when it signs out (or "Sign out all devices" is used).
-- Pushes go out for a new question to the boss, and for alerts (budget reached, a stalled directive, and so on).
+- Pushes go out for a new question to the boss, a briefing (boss_brief.py), an unread answer in Messages (chat.py),
+  and for alerts (budget reached, a stalled directive, and so on).
   Alerts are spaced out so a noisy afternoon doesn't buzz the phone every minute; budget alerts always go out.
 """
 from __future__ import annotations
@@ -231,6 +232,18 @@ def alert_payload(org, text: str, budget: bool) -> dict:
             "tag": f"wf-alert-{org.company_id}", "data": {"kind": "alert", "company": org.company_id or None}}
 
 
+def briefing_payload(org, text: str) -> dict:
+    return {"title": f"{org.company_name or 'Workforce'}: briefing", "body": redact(text).replace("**", "")[:400],
+            "tag": f"wf-brief-{org.company_id}", "data": {"kind": "briefing", "company": org.company_id or None}}
+
+
+def message_payload(org, d: dict) -> dict:
+    """Someone answered the boss in Messages, and the answer isn't on anyone's screen (chat.py)."""
+    return {"title": _clip(f"{d.get('name')} · {org.company_name or 'Workforce'}", 80), "body": _clip(redact(str(d.get("text") or "")), 240),
+            "tag": f"wf-m-{org.company_id}-{d.get('agent_id')}",
+            "data": {"kind": "message", "company": org.company_id or None, "chat": d.get("agent_id")}}
+
+
 class PushHub:
     """Listens to every business's events and pushes the ones the boss should hear about to saved devices."""
 
@@ -265,6 +278,9 @@ class PushHub:
                     self._seen.pop(k)
             if self.ready():
                 self.send(question_payload(org, data), ttl=QUESTION_TTL_S, urgency="high")
+        elif type_ == "chat_unread":
+            if self.ready():
+                self.send(message_payload(org, data), ttl=QUESTION_TTL_S, urgency="high")
         elif type_ == "feed" and data.get("kind") == "alert":
             text = str(data.get("text") or "")
             budget = "budget" in text.lower()
@@ -274,6 +290,9 @@ class PushHub:
             if self.ready():
                 self._last_alert[org.company_id] = now
                 self.send(alert_payload(org, text, budget), ttl=ALERT_TTL_S, urgency="normal")
+
+        elif type_ == "feed" and data.get("kind") == "briefing" and self.ready():
+            self.send(briefing_payload(org, str(data.get("text") or "")), ttl=ALERT_TTL_S, urgency="normal")
 
     def send(self, payload: dict, only: str | None = None, ttl: int = ALERT_TTL_S, urgency: str = "normal") -> None:
         if self.inline:

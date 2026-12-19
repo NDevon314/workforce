@@ -5,7 +5,8 @@ A card is {id, text, category, source, ts, pinned, status, by}. status is "activ
 (a leader proposed it with add_brain_fact; it stays out of prompts until the boss approves it in the Brain tab).
 
 Gap filling: when the Brain has fewer than GAP_MIN_CARDS facts, the Chief of Staff asks the boss one short question
-naming the three most useful missing facts, at most once a day, and never again once the boss has answered one.
+naming the three most useful missing facts, at most once a day, and never again once the boss has answered one. A
+business that starts with the kickoff questions (kickoff.py) never asks it: those answers are Brain facts.
 """
 from __future__ import annotations
 
@@ -161,6 +162,8 @@ def gap_due(org, now: float | None = None) -> bool:
         return False
     if not any(d.from_id == "human" for d in org.directives.values()):
         return False   # the boss hasn't started using this business yet
+    if any(d.kickoff for d in org.directives.values()):
+        return False   # the kickoff questions cover it
     asked = _gap_questions(org)
     if any(q.status in ("open", "answered") for q in asked):
         return False   # waiting on one, or the boss already answered: never ask again

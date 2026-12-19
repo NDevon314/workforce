@@ -72,6 +72,7 @@ class Companies:
                 data = json.loads(self.registry.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 data = {}
+        self.last_open = str(data.get("last_open") or "")    # the business the boss looked at last, on any device
         for m in data.get("companies", []):
             if m.get("id") and m.get("workspace"):
                 self.meta[m["id"]] = m
@@ -86,7 +87,7 @@ class Companies:
     def _save_registry(self) -> None:
         self.base.mkdir(parents=True, exist_ok=True)
         tmp = self.registry.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": 1, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"version": 1, "last_open": self.last_open, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
         os.replace(tmp, self.registry)
 
     def _unique_id(self, base: str) -> str:
@@ -161,6 +162,13 @@ class Companies:
             raise CompanyError(f"No business with id '{cid}'.")
         return org
 
+    def opened(self, cid: str) -> None:
+        """The boss is looking at this business now: the next time Workforce opens, it opens on it."""
+        self.get(cid)
+        if cid != self.last_open:
+            self.last_open = cid
+            self._save_registry()
+
     def summary(self, cid: str) -> dict:
         m = dict(self.meta[cid])
         org = self.orgs.get(cid)
@@ -204,9 +212,10 @@ class Companies:
             cand, n = name[:NAME_MAX - len(sfx)] + sfx, n + 1
         return cand
 
-    async def create(self, name: str, brief: str = "", prepare=None) -> dict:
+    async def create(self, name: str, brief: str = "", prepare=None, kickoff: bool = True) -> dict:
         """A new business. `prepare(folder)` (optional) fills its empty folder before its staff start, e.g. with a
-        template's saved state and files (templates.py)."""
+        template's saved state and files (templates.py). kickoff: the boss's first directive there starts with a few
+        questions (kickoff.py); never for a template."""
         name = self._check_name(name)
         cid = self._unique_id(slugify(name))
         stem = ("demo-" if self.cfg.get("mock_mode") else "") + cid
@@ -228,6 +237,8 @@ class Companies:
         self._save_registry()
         org = self._make(cid)
         await self._start_one(cid, load=True)
+        org.kickoff_next = kickoff and prepare is None
+        org._dirty = True
         if brief.strip():
             org.directive(brief.strip())
         for other in self.active_orgs():

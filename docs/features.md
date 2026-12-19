@@ -10,8 +10,11 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Org chart and cards](#org-chart-and-cards)
 - [Agent drawer](#agent-drawer)
 - [Right panel](#right-panel)
+- [Briefings](#briefings)
 - [Questions panel](#questions-panel)
+- [Kickoff questions](#kickoff-questions)
 - [Plan approval](#plan-approval)
+- [Roadmap approval](#roadmap-approval)
 - [Tasks](#tasks)
 - [Routines](#routines)
 - [Webhooks](#webhooks)
@@ -43,7 +46,7 @@ starts new work.
 | **Directive** (to the Chief of Staff) | Directive box, default target | The Chief of Staff | It writes a clear brief (objective, deliverables, constraints, success criteria) and sends it to the CEO or the department that owns the work. Reports come back to you as plain summaries. | Any new piece of work. You don't need to write a good prompt. |
 | **Straight to** a top-level leader | Directive box target "Straight to → …" | A top-level leader, usually the CEO | Skips the Chief of Staff. The leader plans and delegates it. | When you've already written a clear brief. |
 | **Direct order** | Directive box target "Direct order → …", or **➜ Give directive** in a leader's drawer | Any leader below the top | Skips the chain of command. That leader's top executive gets an FYI so it isn't surprised. | Urgent work for one department. |
-| **Message** | **✉ Message** in the drawer | One agent | A one-off note. A leader reads it on its next turn (it's woken for it). A worker reads it at its next step; an idle worker reads it when its next task starts. Claude Code, OpenClaw and Hermes workers only see it when their next run starts. No task is created. | A correction or extra detail for work already under way. |
+| **Message** | The **Messages** tab, or **✉ Message** in the drawer | One agent | A conversation: they answer you there. Work you ask for goes on their list, and a line says how. See [Messages](#messages). | A question, a quick talk, or a change to what one person is doing. |
 | **Coaching notes** | **🎯 Coach** in the drawer | One agent, permanently | Standing instructions shown in every task or turn from now on. Saving replaces the previous notes (up to 2,500 characters). A replacement inherits them. The feed logs "coached". | Habits: "re-read the brief before starting", "name output files explicitly". |
 
 "Guidance" is the API's name for coaching notes (`POST /api/agents/{id}/guidance`). Leaders can coach their own
@@ -51,6 +54,32 @@ reports with the `coach` tool, and do so after reviews and retrospectives.
 
 To add something every agent should know, add a fact to the [Brain](#brain) (what the business is: brand voice,
 products, prices, customers, rules) or a lesson to the [Playbook](#playbook) (how to do the work better).
+
+## Messages
+
+The **Messages** tab is for talking with one person at a time. Pick someone on the left and write. Enter sends;
+Shift+Enter starts a new line.
+
+- **They answer right there**, usually within a few seconds, idle or busy. The answer is a short extra call to their own
+  brain, so someone in the middle of a task answers without stopping it. They know their current task, their list, what
+  they finished lately, the [Brain](#brain) and your conversation so far.
+- **Claude Code, OpenClaw and Hermes staff** can't hold a side conversation, so the closest chat brain answers for them:
+  Claude for an engineer, your local model for the local agents.
+- **Questions start no work.** When you ask for work or a change, Workforce hands it over and a dashed line says how:
+  - a leader gets it as a directive (a direct order), so [plan approval](#plan-approval) applies as usual;
+  - a worker gets a task on their list;
+  - a worker on an API, GPT or local model gets a change to the task they're doing now as a note, read at the next step.
+    Claude Code, Codex and the local agents can't be told anything part-way, so they get a follow-up task instead.
+- **Give as work**, under your own message, hands that message over word for word. Use it when a line says nothing was started.
+- **A chat can't approve anything.** Approvals, question cards and budgets work as everywhere else.
+- **Paused** person or business: your message is kept and answered once you resume. Nothing runs meanwhile.
+- **No answer yet** has a reason under the conversation: waiting for the graphics card, Claude's limit and when it ends,
+  or a brain that's down and when it's tried again.
+- A conversation keeps its last 200 messages and is saved with the business. After someone is fired you can still read it.
+- An answer you haven't seen after a few seconds shows a notification if **Notify me** is on.
+
+One answer uses roughly 2,500 to 5,000 tokens on the agent's own tier, counted like the rest of their use (free on a
+local model).
 
 ## The numbers: health, busy, success, context, cost
 
@@ -214,7 +243,7 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 |---|---|---|
 | **⏸ Pause / ▶ Resume** | Everyone | Pause holds the agent at its next step; on macOS and Linux a running Claude Code, OpenClaw or Hermes process is suspended too. Resume carries on. Their card shows "⏸ Paused". |
 | **↻ Retry** | Agents in error | Clears the error and the stuck flag, and tries again. |
-| **✉ Message** | Everyone | A one-off note. See [which way to use](#talking-to-agents-which-way-to-use). |
+| **✉ Message** | Everyone | Opens your conversation with them. See [Messages](#messages). |
 | **＋ Assign task** | Workers | Give them a task yourself: Title, Brief, and optional [done checks](#done-checks-definition-of-done). |
 | **➜ Give directive** | Leaders | A directive straight to this leader. Below the top, it's a direct order and their top executive is told. |
 | **+ Hire report** | Leaders | Hire under this leader: Kind (worker or leader), Title, Tier, Specialty / charter, First task (optional). Tiers that aren't installed are greyed out. |
@@ -312,6 +341,28 @@ compaction and restarts, so nobody asks you the same thing twice.
 - The latest 250 items are shown.
 - Reports, alerts, questions and new lessons also pop up briefly in the corner.
 
+## Briefings
+
+Each business sends you a short update, so you don't have to keep checking the tasks:
+
+> **Done:** Seed catalogue written, shipping prices compared, and three label designs made.<br>
+> **Now:** Building the shop page, covering ten products and the checkout.<br>
+> **Next:** Product photos, then the first newsletter.
+
+- A fourth line, **Waiting on you**, appears only when a question is open.
+- They come every 2 hours while there is work. The first is 2 hours after work starts. Change it for one business in the
+  [business menu](#business-menu) (**Briefings**: off, every hour, 2 hours, 4 hours or once a day), and for all of them
+  with `briefings: every:` in `config.yaml`.
+- Nothing is sent when nothing has changed or the business is paused. Ones missed while Workforce was closed become a
+  single one, half an hour after it opens.
+- **Brief me now**, above the feed, writes one at once.
+- A briefing is in the feed (the newest is opened for you), and on your phone if [notifications](phone.md#notifications)
+  are on. It isn't a question: there's nothing to answer.
+- The facts come from Workforce's records. One short call to the Junior tier (about 1,400 tokens) puts them in plain
+  words. When no model can do it, or its reply leaves a line out or has a number that isn't in the records, you get a
+  plain list of the task titles instead. `briefings: tier: ""` always gives the plain list.
+- Work you already got a final report on isn't told again, and the Chief of Staff leaves routine progress to briefings.
+
 ## Questions panel
 
 Click the red **Questions for you** in the header, or the number on the phone's **Talk** button. It shows only the
@@ -362,6 +413,26 @@ answer goes to the business that asked. You don't have to switch.
 Accepting, dismissing and asking back are in the [Audit](#audit) log (`inbox_accept`, `inbox_dismiss`, `ask_back`), next to the usual `answer`.
 This isn't the [Email inbox](#email-inbox), which turns incoming mail into tasks.
 
+## Kickoff questions
+
+A new business asks you a few quick questions before it does anything, so it doesn't start building on a guess.
+
+- **When**: on your first directive to a business made with **+ New business**, whether you type it in the form or send
+  it later. Businesses you already had, templates and imported sessions don't ask.
+- **The questions**: one card from the Chief of Staff with 4 to 6 short questions about your request, such as what to
+  finish first, how big, what it may spend, who it's for, and the look. Each has 2 to 4 choices with a recommended one,
+  and what you already said is skipped.
+- **Answering**: pick on the form in the **Inbox**, type codes ("1B 2A"), answer in your own words, or say "go with your
+  picks". Dismissing the card means the same as "go with your picks". Anything you leave out uses the recommended choice.
+- **Until you answer**, nothing goes out: briefs, plans, tasks, routines and research are refused, also for anything else
+  you ask for meanwhile, which then gets a plan too. Tasks you hand out yourself go ahead. If the question is withdrawn
+  or lost, it's asked again.
+- **Your answers** go into the [Brain](#brain) and onto the brief the CEO gets, so nobody asks again. Then the CEO
+  sends you a [plan](#plan-approval) and waits for your Go, even if your request was one line. With
+  `limits.plan_approval: off` there's no plan and work starts after your answers.
+- **Turning it off**: tick **Skip the questions, just start** in the form for one business, or set
+  `limits.kickoff_questions: false` in `config.yaml` for all new ones.
+
 ## Plan approval
 
 Like plan mode in a coding agent: for a big directive, the leader who owns it writes a short plan first, and you
@@ -392,6 +463,50 @@ approve it before any work goes out. A team never spends a day on the wrong appr
   wake-up asks for one.
 - Plans and your answers are saved with the business, so they survive a restart. Each one is in the [Audit](#audit)
   log (`plan_submit`, `plan_answer`).
+
+## Roadmap approval
+
+Your team's roadmap, and every real change to it, comes to you for a Go.
+
+**The rule:** no new building work goes out while a roadmap waits for your Go; research and drafting can. Work that was
+already under way carries on.
+
+- **What counts as a roadmap**: a text file whose name ends in "roadmap" or "business plan" (`plan/roadmap.md`,
+  `BUSINESS_PLAN.md`, `roadmap_v2.md`), at most two folders deep, or any file a leader sends you as one. A plan for a
+  single task never asks.
+- **The card** in **Questions for you** says what gets built first, what comes next and the key choices (tools, money),
+  and links the file. For a change it says what changed.
+  - **A · Go**: the work goes out.
+  - **B · Change it…**: type what to change. The team rewrites the file and the new version comes to you by itself.
+  - **C · Stop this work**: nothing that names the file goes out any more. The directive it's for closes too. When
+    Workforce can't tell which one that is, you approved another roadmap for it, or you asked for the card yourself, it
+    closes none and tells you which are still open; queued work that came from it is still cancelled. On a change it's **Keep the
+    old one**: the version you approved goes back into the file, with the ticks and progress it had before the change.
+    The leader gets what was added since. If the file is locked, Workforce tells you and keeps trying.
+- **However it's written**: Workforce reads the files themselves, so it doesn't matter whether Claude Code, Codex or
+  another tool wrote it. If the leader doesn't describe the roadmap, Workforce sends the card with a summary taken from
+  the file.
+- **Not asked**: ticked boxes, dates and times, status words, small spelling fixes, anything under a heading that is only
+  Progress, Status, Changelog or Sources, and your own edits in **Files**. It's always compared with the version you
+  approved, so small edits can't add up to a change. When it isn't clear, you're asked. After **Change it**, the next
+  version comes to you whatever changed in it, even if it's only a date.
+- **Asked once**: a roadmap that's ready while the directive's [plan](#plan-approval) waits for you goes on the plan's
+  card, and one Go covers both. One where every line is in a step of the plan you approved counts as approved. Several edits
+  close together replace the open card, and so does a rewrite under a new name in the same folder (`roadmap_v2.md`).
+  After **Change it**, a Go on another file for the same directive settles the old one too. An `.html` next to a `.md` of
+  the same name is its export: only the `.md` counts.
+- **What waits**: new work from your team for the same directive, and any work that names the file. With a first roadmap,
+  that includes tasks in a queue that nobody started. A routine waits when it names the roadmap. Tasks you give out
+  yourself go through, also when a leader hands them on, and so do your other directives. When Workforce can't tell which
+  directive a roadmap belongs to, work for all the directives you gave before it waits.
+- **Nothing gets stuck**: a card that's withdrawn, expires or loses its author is sent again, and one you dismiss comes
+  back after an hour. Deleting or emptying a roadmap you never approved ends the wait. If nobody makes the
+  changes you asked for, the leader is reminded, and then you're told.
+- **A roadmap you already have** counts as approved when this first loads; only later changes ask. To go over one
+  anyway, open it in **Files** and press **Ask me to approve** (it works while the business is paused). New work from it
+  then waits for your answer, and what's running carries on whatever you answer.
+- Turn it off with `limits.roadmap_approval: false` in `config.yaml`, then restart Workforce. Cards and answers are in
+  the [Audit](#audit) log (`roadmap_ask`, `roadmap_answer`).
 
 ## Tasks
 
@@ -1020,11 +1135,13 @@ Click the business name at the top left.
 
 - Every business is listed with "N working", "N stuck", "N ?" (questions) and its staff count. Click one to switch.
 - **+ New business**: a separate company with its own CEO, Chief of Staff, staff and folder. The optional "What should
-  it do?" goes to its Chief of Staff as its first directive.
+  it do?" goes to its Chief of Staff as its first directive. It asks you a few
+  [kickoff questions](#kickoff-questions) before any work starts.
 - **New business from template…**: pick a template `.zip` and, if you like, a name. You get a new business with the
   template's staff, titles, tiers, coaching notes, notebooks, team budgets, routines and playbook. With no name it's
   called "<name> (copy)". Everyone starts **paused**, so nothing runs or spends tokens until you press **Resume** on
   the people you want working. A tier this computer doesn't have becomes the usual tier for that job.
+- **Briefings from "<name>"**: how often it sends you a [briefing](#briefings).
 - **Rename**.
 - **Export "<name>" as template**: downloads the business as a `.zip` you can keep, share, or start new businesses
   from. It holds the org chart, coaching notes, notebooks, team budgets, routines, playbook, brain mode and business
@@ -1043,7 +1160,7 @@ and settings. See [Running several businesses](how-it-works.md#running-several-b
 
 On a narrow screen the dashboard switches to a phone layout with a bottom bar:
 
-- **Org**, **Tasks**, **Files**.
+- **Org**, **Tasks**, **Messages** (talk with one person; a number shows unread answers), **Files**.
 - **🔍** (top bar): [Search](#search) across the business.
 - **Talk**: the directive box, questions and feed. A number shows how many questions wait for you; tap it for the
   [Questions panel](#questions-panel).

@@ -57,6 +57,9 @@ DEFAULTS: dict = {
             "brave_api_key_env": "BRAVE_API_KEY", "allow_private": False, "max_fetch_chars": 12000},
     # A Chief of Staff between you and the CEO: turns loose prompts into clear briefs and summarizes reports back.
     "comms": {"enabled": True, "tier": "manager", "title": "Chief of Staff"},
+    # Regular briefings to the boss (boss_brief.py): every off | 1h | 2h | 4h | daily, per business in the dashboard.
+    # tier: who puts the facts in plain words ("" = no model, a plain list).
+    "briefings": {"every": "2h", "tier": "junior"},
     # Self-improvement: performance reviews, retrospectives and a shared playbook of lessons.
     "improvement": {"review_every_tasks": 8, "retrospectives": True, "max_lessons_in_prompt": 8},
     # Eval sets (evals.py): seed_example adds one example set to a business that has none (off: live businesses untouched).
@@ -125,6 +128,8 @@ DEFAULTS: dict = {
         "directive_stale_after_s": 259200,  # ...but leave directives older than this (3 days) alone
         "plan_approval": "big",           # off | big | always: the leader's plan needs the boss's Go before work goes out
         "plan_min_chars": 400,            # "big": a directive from the boss longer than this (or ticked "Plan first")
+        "roadmap_approval": True,         # a roadmap, and each real change to it, needs the boss's Go (roadmaps.py)
+        "kickoff_questions": True,        # a new business asks the boss a few questions before it starts (kickoff.py)
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
         "budget_counts_local": False,     # team/company budgets count only paid (Claude) tokens; true counts local too
         "spill_to_claude_queue": 2,       # Auto mode: when this many local model requests are waiting, new local work
@@ -377,6 +382,9 @@ def validate(cfg: dict) -> None:
     from .plans import norm_mode
     if norm_mode(cfg.get("limits", {}).get("plan_approval", "big")) is None:
         raise ValueError("limits.plan_approval must be off, big or always")
+    from .boss_brief import norm_every
+    if not isinstance(cfg.get("briefings"), dict) or norm_every(cfg["briefings"].get("every", "2h")) is None:
+        raise ValueError("briefings.every must be off, 1h, 2h, 4h or daily")
     if not isinstance((cfg.get("ollama") or {}).get("env") or {}, dict):
         raise ValueError('ollama.env must be names and values, e.g. {OLLAMA_VULKAN: "0"}')
     tiers = cfg["tiers"]

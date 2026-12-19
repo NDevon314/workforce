@@ -12,7 +12,10 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/directives` | `{text, to_id?, plan?}`. `plan: true` is the **Plan first** box: the leader's plan needs your Go before work goes out (see [Plan approval](#plan-approval)). Returns the directive, with `plan_first`, `plan_state` and `plan` |
 | POST | `/api/hire` | `{kind, tier?, title, specialty, name?, parent_id?, first_task?}` |
 | POST | `/api/insert_layer` | `{over: [ids], title, specialty, tier?}` |
-| POST | `/api/agents/{id}/message` | `{text}` |
+| POST | `/api/agents/{id}/message` | `{text}`: a one-way note. The dashboard uses `/api/chats` |
+| GET | `/api/chats` | `{chats: [{agent_id, last, unread, read, typing, note, can_send}]}`: your conversations with staff ([Messages](features.md#messages)) |
+| GET · POST | `/api/chats/{agent_id}` | the conversation, with `msgs: [{id, by: boss/agent/workforce, text, ts, handed?}]` · `{text}` writes to them; the answer arrives as a `chat` event on `/ws` |
+| POST | `/api/chats/{agent_id}/read` · `/work` | `{ts}` marks answers up to then as read · `{message_id}` hands one of your messages over as work |
 | POST | `/api/agents/{id}/fire` | `{reason, replace, tier?}` |
 | POST | `/api/agents/{id}/pause` · `/resume` | resume also retries an agent in error |
 | POST | `/api/gpu/reserve` | `{minutes, why?}` holds local model and image jobs for that long (0 ends it); see [Reserving the GPU](how-it-works.md#reserving-the-gpu) |
@@ -48,6 +51,8 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/push/unsubscribe` | `{device_id}` or `{endpoint}` |
 | POST | `/api/push/test` | `{device_id}`: send a test notification |
 | POST | `/api/tasks/{id}/cancel` | `{text}` (reason) |
+| POST | `/api/briefings` | `{every}`: how often this business briefs you: `off`, `1h`, `2h`, `4h` or `daily` |
+| POST | `/api/briefings/now` | write a briefing now. Returns the feed item; 409 while one is being written |
 | GET | `/api/routines` | recurring tasks, plus example schedules |
 | POST | `/api/routines` | `{title, brief, assignee_id, schedule}` schedule: `daily 09:00`, `weekdays 08:30`, `weekly mon 10:00`, `every 4 hours`, `every 30 minutes`, `manual` (only Run now or its webhook) |
 | PATCH | `/api/routines/{id}` | `{enabled?, schedule?, title?, brief?, assignee_id?, hook_queue?}` |
@@ -89,10 +94,13 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/tables/import/preview` | `{table, csv, types?}`: `table` is an existing table or a new name; for a new table `types` (`{column: type}`) replaces the guessed types. Returns `{token, table, new, columns, guessed, types, skipped_columns, count, sample, errors, error_count, problem, can_import}`; nothing changes |
 | POST | `/api/tables/import/confirm` | `{token}` imports the previewed rows: `{table, added}`. 410 when the preview expired (30 minutes) or was used |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
+| POST | `/api/files/ask_approval` | `{path}` sends you the [approval card](features.md#roadmap-approval) for a roadmap the business already has: `{question_id, path}`. Asking again returns the open card. Works while the business is paused |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |
 | GET | `/api/audit?agent=&action=&since=&limit=` | audit log, newest first (see below) |
 | GET | `/api/audit.csv?agent=&action=&since=&limit=` | the same, as a CSV download |
 | GET | `/api/directives/{id}/tree` | every task done for a directive, nested by delegation (see below) |
+| GET | `/api/companies` | `{current, companies, last_open}`: `last_open` is the business the dashboard showed last, "" when there is none |
+| POST | `/api/companies/{id}/opened` | remembers this business as the one to open on next time |
 | GET | `/api/companies/{id}/export?include_files=1` | the business as a template `.zip` (see below). `include_files` is optional |
 | POST | `/api/companies/import` | multipart form: `file` (the template `.zip`), `name?`. Starts a new business from it (see below) |
 

@@ -116,6 +116,44 @@ async def submit_plan(rt, args):
             "event. End your turn now.")
 
 
+@tool("send_roadmap",
+      "Send the business's roadmap (or business plan) to the boss for approval, the first time and whenever it changes in "
+      "substance. Say it in plain words for someone on a phone. New building work for it waits for their Go; research_only "
+      "tasks can go out meanwhile. A file with another name counts as a roadmap once you send it. Not for one task's plan.",
+      {"path": S("The file, e.g. plan/roadmap.md."),
+       "first": S("What gets built first, one line."),
+       "next": S("What comes after that, one line."),
+       "key_choices": S("The choices that matter: tools, platform, money. One or two lines."),
+       "changes": S("Only for a change: what changed and why, one or two lines.")},
+      ["path", "first", "next", "key_choices"])
+@_org_err
+async def send_roadmap(rt, args):
+    from .. import roadmaps
+    return roadmaps.submit(rt.org, rt.agent.id, args.get("path") or "", first=args.get("first") or "",
+                           then=args.get("next") or "", choices=args.get("key_choices") or "",
+                           changes=args.get("changes") or "")
+
+
+@tool("ask_kickoff",
+      "A new business's first request: ask the boss the few things that decide what gets built, before anything goes out. "
+      "One call, 4-6 questions (3 if the request already answers the rest): what to finish first, size and scope, money "
+      "it may spend, who it's for, look and tone, how often to ask them. Make each one about THIS business, in plain "
+      "words for someone reading on a phone.",
+      {"questions": {"type": "array", "items": {"type": "object", "properties": {
+          "topic": {"type": "string", "enum": ["first_result", "size", "money", "customers", "look", "contact", "other"]},
+          "question": {"type": "string", "description": "Under 15 words, e.g. 'What should we finish first?'"},
+          "options": {"type": "array", "items": {"type": "string"}, "description":
+                      "2-4 real choices, a few words each, the one you recommend FIRST. No letters or numbers."}},
+          "required": ["topic", "question", "options"]}},
+       "directive_id": S("The directive (auto-filled).")}, ["questions"])
+@_org_err
+async def ask_kickoff(rt, args):
+    from .. import kickoff
+    q = kickoff.ask(rt.org, rt.agent.id, args.get("questions"), args.get("directive_id") or "")
+    return (f"The boss has your questions ({q.id}). Their answer arrives as an event; nothing goes out before that. "
+            "End your turn now.")
+
+
 @tool("reassign_task", "Move a task you assigned (open or failed) to another direct report. Work-so-far notes go with it.",
       {"task_id": S("Task id."), "agent_id": S("New assignee (direct report).")}, ["task_id", "agent_id"])
 @_org_err
@@ -354,13 +392,14 @@ async def report_to_boss(rt, args):
       {"title": S("Short task title, e.g. 'Daily sales summary'."), "brief": S("The full brief each run gets."),
        "agent_id": S("Who does it: anyone in your organization."),
        "schedule": S("Local 24-hour time: 'daily 09:00', 'weekdays 08:30', 'weekly mon 10:00', 'every 4 hours' or "
-                     "'every 30 minutes' (at least 15).")},
+                     "'every 30 minutes' (at least 15)."),
+       "directive_id": S("Optional: the directive this is for, when you have several open.")},
       ["title", "brief", "agent_id", "schedule"])
 @_org_err
 async def create_routine(rt, args):
     from .. import routines
     r = routines.create(rt.org, by=rt.agent.id, title=args["title"], brief=args["brief"], assignee_id=args["agent_id"],
-                        schedule=args["schedule"])
+                        schedule=args["schedule"], directive_id=str(args.get("directive_id") or ""))
     return f"Routine {r.id} set up: \"{r.title}\" for {rt.org.name_of(r.assignee_id)}, {r.schedule}.\n" + routines.describe(rt.org, r)
 
 

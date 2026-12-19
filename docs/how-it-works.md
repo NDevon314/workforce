@@ -94,6 +94,9 @@ The alert goes to its direct leader's inbox (or to you, for a top-level agent). 
 
 ## Plan approval
 
+A new business's first directive also waits for your answers to a few questions (`workforce/kickoff.py`, see
+[Kickoff questions](features.md#kickoff-questions)), and then counts as big however short it is.
+
 A big directive gets a plan you approve before any work goes out. See [Plan approval](features.md#plan-approval) for
 what you see.
 
@@ -130,6 +133,11 @@ what you see.
 - **Saved.** The plan (steps, risks, cost, version, question id, your note) is on the directive in `state.json`.
   A leader's plan question stays open over a restart, so the answer still lands. Audit actions: `plan_submit`,
   `plan_answer`.
+
+A business's roadmap waits for your Go the same way, whatever wrote the file (`workforce/roadmaps.py`, see
+[Roadmap approval](features.md#roadmap-approval)). The files are compared with the version you approved when a task
+finishes, before an agent hands out work, and every 30 seconds. The approved and the sent text are kept in
+`.workforce/roadmaps/`.
 
 ## Stalls
 
@@ -365,6 +373,7 @@ The business menu at the top left (next to the Workforce logo) switches between 
   halfway goes back in the queue. You can still read everything, answer questions and send messages; they wait until
   **▶ Unpause**. A request to approve a risky action closes, and is asked again if it's still needed. A picture ComfyUI is
   already drawing finishes. It stays paused when you restart Workforce. The other businesses carry on.
+- Workforce opens on the business you had open last.
 - **Rename** and **Archive** are in the same menu. Archiving stops a business's staff and keeps its files and memory;
   restore it from the menu's *Archived* list any time.
 - Businesses are listed in `workspaces/companies.json`. Your original workspace is the first business.

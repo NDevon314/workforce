@@ -161,3 +161,20 @@ def test_dashboard_files_are_revalidated_so_updates_show(tmp_path, monkeypatch):
         for path in ("/", "/static/app.js", "/static/style.css"):
             r = c.get(path)
             assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+
+
+def test_workforce_reopens_on_the_business_open_last(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        r = c.get("/api/companies").json()
+        assert r["last_open"] == ""
+        first = r["current"]
+        second = c.post("/api/companies", json={"name": "Second shop"}).json()["id"]
+        assert c.post(f"/api/companies/{second}/opened").status_code == 200
+        assert c.post("/api/companies/nope/opened").status_code == 400
+        assert c.get("/api/companies").json()["current"] == first, "a request that names no business still means the first one"
+
+    with TestClient(create_app(cfg)) as c:          # closed and opened again
+        assert c.get("/api/companies").json()["last_open"] == second
+        c.post(f"/api/companies/{second}/archive")
+        assert c.get("/api/companies").json()["last_open"] == "", "an archived business isn't opened"

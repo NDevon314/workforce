@@ -21,6 +21,12 @@ comms:
   tier: manager
   title: Chief of Staff
 
+# Regular briefings to you: done since the last one, being done now, what's next. Sent while there is work and something
+# has changed. This is the default; change it per business in the business menu (Briefings).
+briefings:
+  every: 2h           # off | 1h | 2h | 4h | daily
+  tier: junior        # puts the facts in plain words with one short call. "" = no model, just a plain list
+
 # Self-improvement: performance reviews every N finished tasks per team, retrospectives after each directive,
 # and how many playbook lessons get injected into each prompt.
 improvement:
@@ -222,6 +228,9 @@ limits:
                                   # waits for your Go before any work goes out. big = longer than plan_min_chars,
                                   # or ticked "Plan first". A ticked box asks for a plan even when this is off.
   plan_min_chars: 400
+  roadmap_approval: true          # the team sends you its roadmap, and every real change to it, for your Go; new
+                                  # building work waits for it. Roadmaps a business already has count as approved.
+  kickoff_questions: true         # a new business asks you a few quick questions before it starts on your first request
   # Context watch: whichever comes first, the share of the window or the size in tokens. 0 turns a check off.
   ctx_warn_pct: 70                # the Chief of Staff is told at this share of an agent's context window...
   ctx_warn_tokens: 40000          # ...or at this many tokens of context

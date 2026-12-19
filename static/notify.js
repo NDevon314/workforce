@@ -129,7 +129,7 @@
       if (reg) { await reg.showNotification(title, { icon: ICON, badge: ICON, renotify: false, ...opts }); return; }
       const { actions, ...rest } = opts;   // plain notifications (no service worker) can't have buttons
       const n = new Notification(title, { icon: ICON, ...rest });
-      n.onclick = () => { window.focus(); openFrom({ company: (rest.data || {}).company, questions: (rest.data || {}).kind === "question" }); n.close(); };
+      n.onclick = () => { window.focus(); openFrom({ company: (rest.data || {}).company, chat: (rest.data || {}).chat, questions: (rest.data || {}).kind === "question" }); n.close(); };
     } catch {}
   }
   async function closeTag(tag) {
@@ -150,6 +150,10 @@
         data: { kind: "question", company: ui.company || null, qid: d.id, answers: answers.map((o) => o.send) },
         actions: answers.map((o, i) => ({ action: "a" + i, title: clip(o.text, 40) })),
       });
+    } else if (ev.type === "chat_unread") {        // an answer in Messages that nobody has on screen
+      if (N.push || !away()) return;
+      show(clip(`${d.name} · ${company}`, 80), { body: clip(plain(d.text), 240), tag: `wf-m-${ui.company || ""}-${d.agent_id}`,
+        data: { kind: "message", company: ui.company || null, chat: d.agent_id } });
     } else if (ev.type === "feed" && d.kind === "alert") {
       if (N.push || !away()) return;
       const text = String(d.text || ""), budget = /budget/i.test(text);
@@ -157,6 +161,10 @@
       N.lastAlert = Date.now();
       show(`${company}: ${budget ? "budget" : "alert"}`, { body: clip(plain(text), 240), tag: `wf-alert-${ui.company || ""}`,
         data: { kind: "alert", company: ui.company || null } });
+    } else if (ev.type === "feed" && d.kind === "briefing") {
+      if (N.push || !away()) return;
+      show(`${company}: briefing`, { body: clip(String(d.text || "").replace(/\*\*/g, ""), 400), tag: `wf-brief-${ui.company || ""}`,
+        data: { kind: "briefing", company: ui.company || null } });
     }
   }
   // A fresh snapshot (first load, reconnect, business switch): questions already waiting are known, not new. After a
@@ -171,6 +179,7 @@
   function openFrom(m) {
     const ui = cur();
     if (m.company && ui.company !== undefined && m.company !== ui.company && typeof switchCompany === "function") switchCompany(m.company);
+    if (m.chat && window.wfChat) window.wfChat.open(m.chat);
     if (m.questions && document.getElementById("qpanel") && typeof openQPanel === "function") openQPanel();
   }
   window.wfNotify = { event: onEvent, snapshot: onSnapshot };
@@ -191,9 +200,9 @@
 
   // Opened from a notification: /?openq=1&company=<id>
   const qp = new URLSearchParams(location.search);
-  if (qp.has("openq") || qp.has("company")) {
+  if (qp.has("openq") || qp.has("company") || qp.has("chat")) {
     history.replaceState(history.state, "", location.pathname);
-    openFrom({ company: qp.get("company"), questions: qp.has("openq") });
+    openFrom({ company: qp.get("company"), chat: qp.get("chat"), questions: qp.has("openq") });
   }
 
   paint();

@@ -268,7 +268,7 @@ def import_router(get_org, same_site, companies=None) -> APIRouter:
             day = str(c.get("created_at") or time.strftime("%Y-%m-%d"))[:10]
             md = imp.conversation_markdown(c)
         try:
-            summary = await companies.create(free_business_name(body.name or title))
+            summary = await companies.create(free_business_name(body.name or title), kickoff=False)   # "approve first" covers it
         except CompanyError as e:
             raise HTTPException(400, str(e))
         org = companies.orgs[summary["id"]]

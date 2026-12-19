@@ -284,7 +284,10 @@ def business_plan_directive(*, source: str, title: str, transcript: str, events:
         "3. A phased roadmap: milestones for each phase, and the first tasks for each department. Put it in BUSINESS_PLAN.md.",
     ]
     if approve_first:
-        lines.append("4. Then report the plan to the boss in a short summary and ask for approval. Don't hire beyond the "
+        how = ("send BUSINESS_PLAN.md to the boss with send_roadmap to ask for approval (once: don't also ask in a report)"
+               if cfg.get("limits", {}).get("roadmap_approval", True) else
+               "report the plan to the boss in a short summary and ask for approval")
+        lines.append(f"4. Then {how}. Don't hire beyond the "
                      "CEO and Chief of Staff or start phase 1 until the boss says yes; adjust the plan if asked.")
     else:
         lines.append("4. Then hire the first teams and start phase 1 right away. Report the plan to the boss as you go.")

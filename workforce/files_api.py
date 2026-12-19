@@ -22,7 +22,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from . import roadmaps
 from .auth import is_local
+from .models import OrgError
 from .tools import ToolError
 from .tools.base import safe_path
 
@@ -150,6 +152,7 @@ def files_router(get_org, same_site) -> APIRouter:
         finally:
             if part.exists():
                 part.unlink()
+        roadmaps.boss_wrote(get_org(), rel(target))
         return {"ok": True, "path": rel(target), "name": target.name, "size": size}
 
     @r.post("/api/files/mkdir", dependencies=guard)
@@ -205,7 +208,19 @@ def files_router(get_org, same_site) -> APIRouter:
         tmp = p.with_name(f".edit-{uuid.uuid4().hex}")
         tmp.write_bytes(data)
         os.replace(tmp, p)
+        roadmaps.boss_wrote(get_org(), rel(p))
         return {"ok": True, "path": rel(p), "size": len(data)}
+
+    @r.post("/api/files/ask_approval", dependencies=guard)
+    async def ask_approval(body: PathIn):
+        """Send the boss the approval card for a roadmap the business already has (roadmaps.review). Works while the
+        business is paused."""
+        p = resolve(body.path)
+        try:
+            q = roadmaps.review(get_org(), rel(p))
+        except OrgError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True, "question_id": q.id, "path": rel(p)}
 
     @r.post("/api/files/delete", dependencies=guard)
     async def delete(body: PathIn):

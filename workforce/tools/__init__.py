@@ -16,6 +16,7 @@ def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
     if role_tag == "comms":
         keep = {"report_to_boss", "answer_question", "pass_question_to_boss", "explain_question", "update_notebook",
                 "end_turn", "send_message", "withdraw_question",
+                "ask_kickoff",                     # a new business's first questions to the boss
                 "restart_agent", "cancel_task",    # the Chief of Staff watches context and runaways
                 "complete_task",                   # and closes tasks given to it (email from the watched inbox)
                 "update_goal", "propose_goal"}     # and records goal progress from the reports it summarizes

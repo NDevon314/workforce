@@ -21,6 +21,7 @@ Open it at http://127.0.0.1:8765, or in the desktop window. On a phone it switch
   - move, promote
   - ⟳ Fresh context (workers): restart the current task with handoff notes instead of the long conversation
   - fire, or fire & replace with a choice of tier
+- **Messages:** talk with one person at a time; they answer there, and work you ask for goes on their list (see [Messages](features.md#messages))
 - **Tasks:** a board with columns Unassigned, Queued, In progress, **Blocked (not their fault)** (waiting on Ollama, ComfyUI or the Claude limit; retried by itself), Done, and Failed / cancelled. Click a task to see its brief, result and handoff notes, or cancel it.
 - **Files:** manage the company workspace:
   - browse folders, preview text and images (ComfyUI output)
@@ -34,7 +35,7 @@ Open it at http://127.0.0.1:8765, or in the desktop window. On a phone it switch
   - the red "Questions for you" bubble in the header (and the count on the phone's Talk button) opens a panel with only
     the open questions, from any tab: one card each, with the answer box and one-tap buttons. Answered cards drop out as
     you go. If other businesses have questions too, a link there switches to them. Close it with ×, Esc or Back
-  - the feed of directives, reports, alerts and HR events, with filters
+  - the feed of directives, reports, [briefings](features.md#briefings), alerts and HR events, with filters and **Brief me now**
 
 ## Seeing what's going on
 

@@ -117,6 +117,7 @@ class AnswerIn(BaseModel):
 class CompanyIn(BaseModel):
     name: str
     brief: str = ""
+    skip_questions: bool = False   # just start: no kickoff questions (kickoff.py)
 
 
 class QuitIn(BaseModel):
@@ -235,6 +236,7 @@ def create_app(cfg: dict) -> FastAPI:
     from .files_api import files_router; app.include_router(files_router(cur_org, same_site))  # noqa: E702
     from .import_api import import_router; app.include_router(import_router(cur_org, same_site, companies))  # noqa: E702
     from .routines_api import routines_router; app.include_router(routines_router(cur_org, same_site))  # noqa: E702
+    from .boss_brief import boss_brief_router; app.include_router(boss_brief_router(cur_org, same_site))  # noqa: E702
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     from .brain_api import brain_router; app.include_router(brain_router(cur_org, same_site))  # noqa: E702
     from .goals_api import goals_router; app.include_router(goals_router(cur_org, same_site))  # noqa: E702
@@ -258,6 +260,7 @@ def create_app(cfg: dict) -> FastAPI:
     from .templates_api import templates_router; app.include_router(templates_router(companies, same_site))  # noqa: E702
     from .memory_api import memory_router; app.include_router(memory_router(cur_org, same_site))  # noqa: E702
     from .lessons_api import lessons_router; app.include_router(lessons_router(cur_org, same_site))  # noqa: E702
+    from .chat import chat_router; app.include_router(chat_router(cur_org, same_site))  # noqa: E702
     # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).
     # Added after SelectCompany so it runs first: nothing reaches a business without signing in.
     from .auth import AuthMiddleware  # noqa: E402
@@ -287,12 +290,17 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.get("/api/companies")
     async def list_companies():
-        return {"current": cur_id(), "companies": companies.list()}
+        return {"current": cur_id(), "companies": companies.list(),
+                "last_open": companies.last_open if companies.last_open in companies.orgs else ""}
+
+    @app.post("/api/companies/{cid}/opened", dependencies=[Depends(same_site)])
+    async def company_opened(cid: str):
+        return guard(lambda: companies.opened(cid))
 
     @app.post("/api/companies", dependencies=[Depends(same_site)])
     async def new_company(body: CompanyIn):
         try:
-            return await companies.create(body.name, body.brief)
+            return await companies.create(body.name, body.brief, kickoff=not body.skip_questions)
         except CompanyError as e:
             raise HTTPException(400, str(e))
 

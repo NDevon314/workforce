@@ -45,10 +45,10 @@ self.addEventListener("notificationclick", (e) => {
     return;
   }
   const wantQ = d.kind === "question";
-  const url = "/?" + (wantQ ? "openq=1&" : "") + (d.company ? "company=" + encodeURIComponent(d.company) : "");
+  const url = "/?" + (wantQ ? "openq=1&" : "") + (d.chat ? "chat=" + encodeURIComponent(d.chat) + "&" : "") + (d.company ? "company=" + encodeURIComponent(d.company) : "");
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
     const c = list.find((w) => new URL(w.url).origin === self.location.origin);
-    if (c) { c.postMessage({ type: "wf-open", company: d.company || null, questions: wantQ }); return c.focus(); }
+    if (c) { c.postMessage({ type: "wf-open", company: d.company || null, chat: d.chat || null, questions: wantQ }); return c.focus(); }
     return self.clients.openWindow(url);
   }));
 });

@@ -53,11 +53,12 @@ def min_chars(org) -> int:
     return int(org.cfg["limits"].get("plan_min_chars", 400) or 400)
 
 
-def initial_state(org, text: str, by: str, plan_first: bool, origin=None, to_comms: bool = False) -> str:
-    """The plan_state a new directive starts in."""
+def initial_state(org, text: str, by: str, plan_first: bool, origin=None, to_comms: bool = False,
+                  first: bool = False) -> str:
+    """The plan_state a new directive starts in. first: it starts a new business (kickoff.py), so it counts as big."""
     if by == "human":
         m = mode(org)
-        need = plan_first or m == "always" or (m == "big" and len((text or "").strip()) > min_chars(org))
+        need = plan_first or m == "always" or (m == "big" and (first or len((text or "").strip()) > min_chars(org)))
     else:   # a brief the Chief of Staff wrote from a boss directive that needs a plan
         need = bool(origin is not None and origin.plan_state in ("brief", *WAITING))
     if not need:
@@ -141,6 +142,9 @@ def gate(org, d, research_only: bool) -> None:
 # ------------------------------------------------------------------ prompt lines (kept short: local models)
 def directive_note(org, d) -> str:
     """One line for a leader's briefing under an open directive, or ""."""
+    from . import kickoff
+    if line := kickoff.note(org, d):
+        return line
     st = state(org, d)
     if st == "needed":
         return "  Plan first: submit_plan, then wait for the boss's Go."
@@ -203,6 +207,8 @@ def submit(org, by: str, directive_id: str = "", steps=None, risks: str = "", co
         raise _err(f"Directive {d.id} isn't yours to plan; {org.name_of(d.to_id)} owns it.")
     if d.status != "open":
         raise _err(f"Directive {d.id} is already {d.status}.")
+    from . import kickoff
+    kickoff.gate(org, by, d)
     st = state(org, d)
     if st == "approved":
         raise _err(f"The boss already approved your plan for {d.id}. Go ahead and assign the work.")
@@ -221,11 +227,14 @@ def submit(org, by: str, directive_id: str = "", steps=None, risks: str = "", co
         lines.append(f"Risks: {risks}")
     if cost:
         lines.append(f"Cost: {cost}")
-    lines += OPTIONS
+    from . import roadmaps
+    with_it = roadmaps.for_plan(org, d)      # a roadmap they haven't approved yet: one card, one Go
+    lines += with_it + OPTIONS
     q = org.ask(by, "\n".join(lines), to_id="human", plan_for=d.id)
+    roadmaps.plan_sent(org, d, q.id)
     version = int((d.plan or {}).get("version") or 0) + 1
-    d.plan = {"steps": clean, "risks": risks, "cost_estimate": cost, "by": by, "ts": time.time(), "version": version,
-              "qid": q.id, "note": (d.plan or {}).get("note", "") if st == "changes" else ""}
+    d.plan = {"steps": clean, "roadmap": with_it, "risks": risks, "cost_estimate": cost, "by": by, "ts": time.time(),
+              "version": version, "qid": q.id, "note": (d.plan or {}).get("note", "") if st == "changes" else ""}
     d.plan_state = "pending"
     org.audit(by, "plan_submit", d.id, {"question_id": q.id, "version": version, "steps": clean, "risks": risks,
                                         "cost_estimate": cost})
@@ -305,6 +314,8 @@ def on_answer(org, q) -> bool:
     kind, note = verdict(q.answer)
     leader = d.plan.get("by") or d.to_id
     d.plan["answered_ts"] = time.time()
+    from . import roadmaps
+    roadmaps.plan_answered(org, q.id, kind)      # also when the directive closed meanwhile: they did answer
     if d.status != "open":
         org.audit("human", "plan_answer", d.id, {"question_id": q.id, "verdict": kind, "note": note,
                                                  "skipped": f"directive already {d.status}"})
@@ -364,6 +375,7 @@ def view(org, did: str) -> dict | None:
             p = dict(x.plan or {})
             return {"directive_id": x.id, "state": st, "steps": p.get("steps") or [], "risks": p.get("risks", ""),
                     "cost_estimate": p.get("cost_estimate", ""), "note": p.get("note", ""),
+                    "roadmap": p.get("roadmap") or [],
                     "version": p.get("version", 0), "question_id": p.get("qid", ""),
                     "by": p.get("by") or x.to_id, "by_name": org.name_of(p.get("by") or x.to_id),
                     "ts": p.get("ts"), "answered_ts": p.get("answered_ts")}

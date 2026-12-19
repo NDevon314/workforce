@@ -14,6 +14,7 @@ import time
 from dataclasses import fields
 from datetime import datetime, timedelta
 
+from . import roadmaps
 from .models import PAUSED, Routine, Task, new_id
 from .org import OrgError
 
@@ -148,12 +149,21 @@ def _authorize(org, by: str, r: Routine) -> None:
 
 
 # ---------------------------------------------------------------- actions
-def create(org, *, by: str, title: str, brief: str, assignee_id: str, schedule: str) -> Routine:
+def create(org, *, by: str, title: str, brief: str, assignee_id: str, schedule: str, directive_id: str = "") -> Routine:
     title, brief = str(title or "").strip(), str(brief or "").strip()
     if not title or not brief:
         raise OrgError("A routine needs a title and a brief.")
     sched = normalize(schedule)
     a = _check_assignee(org, by, assignee_id)
+    if by not in ("human", "system"):     # a routine's tasks are work like any other: no way around a hold
+        from . import kickoff, plans
+        if directive_id and directive_id not in org.directives:
+            raise OrgError(f"No directive {directive_id}")
+        parent, did = org.link_for(by, None, directive_id or None)
+        d = org.directives.get(did or "")
+        if d or not org._from_boss(org.tasks.get(parent or "")):      # as in Org.assign
+            kickoff.gate(org, by, d)
+        plans.gate_assign(org, by, d, False)
     dup = next((r for r in org.routines.values() if r.enabled and r.assignee_id == a.id
                 and r.title.lower() == title.lower()), None)
     if dup:
@@ -227,6 +237,9 @@ def _why_not(org, r: Routine, a) -> str:
     rt = org.runtimes.get(a.id)
     if a.status == PAUSED or (rt and getattr(rt, "paused", False)):
         return f"{a.name} is paused"
+    stopped = roadmaps.stops_routine(org, r)
+    if stopped:
+        return stopped
     last = org.tasks.get(r.last_task_id or "")
     if last and last.open:
         return f"the last run ({last.id}) is still open"
@@ -245,9 +258,10 @@ def _deliver(org, r: Routine, a, now: float, extra: str = "", via: str = "") -> 
     """Create the task as the routine's creator would with assign_task (assigned_by = created_by). `extra` is added
     after the brief (a webhook's incoming data); `via` says what started this run ("webhook")."""
     how = f"started by its {via}" if via else r.schedule
+    roadmaps.scan(org)      # like a task an agent hands out: it waits when its roadmap changed (roadmaps.holds_start)
     t = Task(new_id("tk"), r.title[:120],
              f"{r.brief}\n\n(Recurring routine {r.id}, {how}; run {r.runs + 1}.)" + (f"\n\n{extra}" if extra else ""),
-             assigned_by=r.created_by)
+             assigned_by=r.created_by, routine_id=r.id)
     org.tasks[t.id] = t
     creator = org.agents.get(r.created_by)
     if creator:

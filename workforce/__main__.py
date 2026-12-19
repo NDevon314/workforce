@@ -75,7 +75,8 @@ def main() -> None:
     app = create_app(cfg)
     app.state.close_helpers = app.state.mark_running = not args.mock
     app.state.only_copy = only
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                           timeout_graceful_shutdown=5))   # a slow request never holds up saving and closing
     app.state.serving = lambda: server.started
     app.state.server = server
     app.state.request_exit = lambda: setattr(server, "should_exit", True)   # the dashboard's Quit button

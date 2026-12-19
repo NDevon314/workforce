@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, donechecks, gpt_backup, guardrails, infra, lesson_history, pip, plans, recovery
+from . import budgets, donechecks, gpt_backup, guardrails, infra, kickoff, lesson_history, pip, plans, recovery, roadmaps
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -136,9 +136,12 @@ class Org:
         self.questions: dict[str, Question] = {}
         self.directives: dict[str, Directive] = {}
         self.routines: dict = {}             # recurring tasks (routines.py)
+        self.boss_briefs: dict = {}          # regular briefings to the boss (boss_brief.py)
         self.always_allowed: set[tuple[str, str]] = set()   # (tool, action key) the boss approved for good
         self.answer_hooks: list = []         # fn(question) -> True when it handled the answer (inbox.py: email drafts)
         self.feed: deque[FeedItem] = deque(maxlen=1000)
+        self.roadmaps: dict = {}             # the business's roadmaps and the boss's word on each (roadmaps.py)
+        self.kickoff_next = False            # a new business: the boss's next directive is its kickoff (kickoff.py)
         self._dirty = False
         self._bg: list[asyncio.Task] = []
         self.started = False
@@ -169,6 +172,9 @@ class Org:
         self.eval_running: dict | None = None   # the one eval run going now, if any (not saved)
         self.eval_job = None                 # ...and its asyncio task, so it can be cancelled
         self.artifacts: list[dict] = []     # outputs agents wrote, for the Gallery (artifacts.py)
+        self.chats: dict[str, dict] = {}     # agent id -> the boss's conversation with them (chat.py)
+        self.chat_live: dict[str, dict] = {}     # ...what's going on in each right now (not saved)
+        self.chat_wake = asyncio.Event()
         self._tables = None                  # records tables, one file each under .workforce/tables (tables.py)
         self._review_counts: dict[str, int] = {}
         self.company_budget: dict = {}       # tokens, cost_usd, period, state (budgets.py)
@@ -189,6 +195,10 @@ class Org:
             self.load_state()
             if not self.cfg["hiring"].get("personal_names", False):
                 self.use_title_names()
+        try:
+            roadmaps.begin(self)
+        except OSError as e:
+            self.log_watchdog_error("roadmap", e)
         for a in self.agents.values():
             if a.alive:
                 self._spawn(a)
@@ -220,10 +230,14 @@ class Org:
         self._bg.append(loop.create_task(self._watchdog()))
         from .routines import run_forever as run_routines
         self._bg.append(loop.create_task(run_routines(self)))
+        from .boss_brief import run_forever as run_briefings
+        self._bg.append(loop.create_task(run_briefings(self)))
         from .memory import run_forever as run_memory_cleanup
         self._bg.append(loop.create_task(run_memory_cleanup(self)))
         from . import inbox
         self._bg.append(loop.create_task(inbox.run_forever(self)))
+        from .chat import run_forever as run_chats
+        self._bg.append(loop.create_task(run_chats(self)))
 
     async def stop(self) -> None:
         for t in self._bg:
@@ -691,11 +705,17 @@ class Org:
             raise OrgError(str(e))
         assignee = self.live(assignee_id)
         self._authorize(by, assignee.id, direct=True)
+        given = (parent_task_id, directive_id)
         parent_task_id, directive_id = self.link_for(by, parent_task_id, directive_id)
         parent = self.tasks.get(parent_task_id or "")
+        if given[0] and not given[1] and self._from_boss(parent):     # the boss's own task: not for a guessed directive
+            directive_id = parent.directive_id
         research_only = bool(research_only or (parent and parent.research_only))
         for_d = self.directives.get(directive_id or "")
+        if not (for_d is None and self._from_boss(parent)):
+            kickoff.gate(self, by, for_d)    # a new business: the boss answers a few questions first
         plans.gate_assign(self, by, for_d, research_only)   # a big directive's plan waits for the boss's Go first
+        roadmaps.gate(self, by, for_d, research_only, parent, f"{title}\n{instructions}")   # ...and so does a roadmap they haven't approved
         if research_only and plans.waiting(self, for_d) and not instructions.startswith("Research only"):
             instructions = ("Research only: read, search and report back what you find. Build, buy, send or publish "
                             "nothing yet; the plan for this work is still waiting for the boss.\n\n" + instructions)
@@ -706,6 +726,16 @@ class Org:
             self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
         self._deliver(t, assignee)
         return t
+
+    def _from_boss(self, t: Task | None) -> bool:
+        """Is this task part of one the boss handed out themself?"""
+        seen = set()
+        while t and t.id not in seen:
+            if t.assigned_by == "human":
+                return True
+            seen.add(t.id)
+            t = self.tasks.get(t.parent_task_id or "")
+        return False
 
     def link_for(self, by: str, parent_task_id: str | None, directive_id: str | None) -> tuple[str | None, str | None]:
         """The assignment and the directive new work from `by` serves: as given, or worked out (their one open
@@ -779,6 +809,8 @@ class Org:
         a.current_task_id = t.id
         if self.runtimes.get(a.id):
             self.runtimes[a.id].task_notes = []
+            from .chat import settle_notes
+            settle_notes(self, a)      # a chat message meant for the task before this one isn't about this one
         a.progress = 0
         self._restarting.discard(a.id)
         a.task_steps = a.progress_step = 0
@@ -867,6 +899,10 @@ class Org:
             from . import research
             research.child_closed(self, t)
         else:
+            try:     # a roadmap this task wrote or changed goes to the boss; its leader describes it
+                note += roadmaps.after_task(self, t)
+            except Exception as e:   # noqa: BLE001 - never loses the result
+                self.log_watchdog_error("roadmap", e)
             self.notify(t.assigned_by, {
                 "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
                 "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
@@ -1169,12 +1205,23 @@ class Org:
             a.replaced_by = repl.id
         heir = repl.id if repl else a.parent_id   # None means the top level
 
+        begun = kickoff.begun(self)
         for d in self.directives.values():
             if d.to_id == a.id and d.status == "open":
                 if heir:
                     d.to_id = heir
+                elif self.top_leaders() and kickoff.waiting(self, d):    # or nobody could ask, and nothing could start
+                    kickoff.hand_to(self, d, min(self.top_leaders(), key=lambda x: x.hired_ts))
                 elif a.role_tag != "comms" and self.top_leaders():
                     d.to_id = sorted(self.top_leaders(), key=lambda x: x.hired_ts)[0].id
+                elif self.top_leaders() and d.from_id == "human" and d.id not in begun:    # nobody briefed anyone on it yet
+                    d.to_id = min(self.top_leaders(), key=lambda x: x.hired_ts).id
+                    d.plan_state = "needed" if d.plan_state == "brief" else d.plan_state
+                    if not kickoff.held(self, d):       # a held one is announced when the questions are answered
+                        self.notify(d.to_id, {"kind": "directive", "ref": d.id, "text":
+                                              f"Directive {d.id} from the boss ({a.name} left before passing it on):\n{d.text}"
+                                              + ("\nPlan first: submit_plan, then wait for the boss's Go before assigning work."
+                                                 if d.plan_state == "needed" else "")})
                 self.bus.emit("directive", d.to_dict())
         team = self.reports(a.id)
         for sub in team:
@@ -1405,7 +1452,8 @@ class Org:
         self._dirty = True
 
     def settings(self) -> dict:
-        return {"brain_mode": self.brain_mode, "local_only": self.local_only, "claude_usage": dict(self.claude_usage),
+        from .boss_brief import every as briefings_every
+        return {"brain_mode": self.brain_mode, "briefings_every": briefings_every(self), "local_only": self.local_only, "claude_usage": dict(self.claude_usage),
                 "gpt_usage": dict(self.ledger.gpt_usage),
                 "claude_key_missing": getattr(self, "claude_key_missing", False),
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
@@ -1506,13 +1554,15 @@ class Org:
         if target.kind != "leader":
             raise OrgError("Directives go to leaders. Use a message for a worker.")
         d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"))
+        d.kickoff = {"state": "ask"} if kickoff.starts(self, by) else {}
+        held = kickoff.open_one(self) if by == "human" and not d.kickoff else None    # the first request still waits
         d.plan_state = plans.initial_state(self, text, by, d.plan_first, self.directives.get(origin_id or ""),
-                                           to_comms=target.role_tag == "comms")
+                                           to_comms=target.role_tag == "comms", first=bool(d.kickoff or held))
         self.directives[d.id] = d
         self.bus.emit("directive", d.to_dict())
         self.audit(by, "directive" if by == "human" else "brief", d.id,
                    {"to_id": target.id, "origin_id": origin_id, "text": text[:2000],
-                    **({"plan": d.plan_state} if d.plan_state else {})})
+                    **({"plan": d.plan_state} if d.plan_state else {}), **({"kickoff": True} if d.kickoff else {})})
         if by == "human":
             self._feed("directive", text, from_id="human", directive_id=d.id)
         else:
@@ -1525,8 +1575,13 @@ class Org:
         else:
             prefix = "" if target.parent_id is None else "DIRECT ORDER from the boss (bypassing your chain of command). Report back with report_to_boss. "
             msg = f"{prefix}Directive {d.id} from the boss:\n{text}"
-        if d.plan_state == "needed":
+        if d.kickoff:
+            msg = f"Directive {d.id} from the boss:\n{text}\n{kickoff.ASK}"
+        elif d.plan_state == "needed":
             msg += "\nPlan first: submit_plan, then wait for the boss's Go before assigning work."
+        if held:
+            msg += (f"\nNothing goes out yet: the boss hasn't answered the kickoff questions for {held.id}. If this belongs to "
+                    "that work, put it in the same brief once they have, and close this one.")
         self.notify(target.id, {"kind": "directive", "ref": d.id, "text": msg})
         via_comms = by in self.agents and self.agents[by].role_tag == "comms"
         if target.parent_id and (by == "human" or via_comms):
@@ -1550,9 +1605,14 @@ class Org:
             mine = [d for d in self.directives.values() if d.to_id == by and d.status == "open"]
             if len(mine) == 1:
                 origin_id = mine[0].id
+            elif any(d.plan_state == "brief" for d in mine):     # unsaid, the brief would go out without the plan the boss gets
+                raise OrgError("Which directive is this brief for? Give origin_directive_id: "
+                               + ", ".join(f"{d.id} ({d.text[:60]})" for d in mine))
         if origin_id and origin_id not in self.directives:
             raise OrgError(f"No directive {origin_id}")
-        d = self.directive(brief, to_id=to_id, by=a.id, origin_id=origin_id)
+        origin = self.directives.get(origin_id or "")
+        kickoff.gate(self, by, origin)      # a new business: the boss's answers come before any brief
+        d = self.directive(kickoff.with_answers(self, origin, brief), to_id=to_id, by=a.id, origin_id=origin_id)
         self.log(a, "system", f"Forwarded brief {d.id} to {self.name_of(d.to_id)}")
         return d
 
@@ -1600,7 +1660,8 @@ class Org:
 
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
             images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "",
-            fixed: bool = False, about: list | None = None) -> Question:
+            fixed: bool = False, about: list | None = None, kickoff_for: str = "",
+            roadmap_for: str = "") -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
@@ -1608,7 +1669,8 @@ class Org:
         if approval and not imgs and not gated_tool:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
-                     plan_for=plan_for, fixed=fixed, about=list(about or []))
+                     plan_for=plan_for, fixed=fixed, about=list(about or []), kickoff_for=kickoff_for,
+                     roadmap_for=roadmap_for)
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q
@@ -1632,7 +1694,7 @@ class Org:
         saved = ""
         if by == "human":      # several decisions in one answer: codes spelled out, and saved where agents can read them
             from . import decisions
-            answer, saved = decisions.settle(self, q, answer)
+            answer, saved = decisions.settle(self, q, kickoff.fill(q, answer))
         q.status, q.answer, q.answered_by = "answered", answer, by
         if by == "human" and q.from_id in self.agents:
             self.agents[q.from_id].boss_wrote_ts = time.time()
@@ -1653,7 +1715,11 @@ class Org:
             from .evals import on_answer as eval_answer
             if eval_answer(self, q):   # A) Add / B) Don't on a leader's proposed eval case
                 return q
+            if kickoff.on_answer(self, q):   # a new business's first questions
+                return q
             if plans.on_answer(self, q):   # A) Go / B) Change it / C) Stop on a leader's plan
+                return q
+            if roadmaps.on_answer(self, q):   # ...or on a roadmap
                 return q
         if budgets.on_answer(self, q.id, answer):   # a budget stop: raise and resume, or keep paused
             return q
@@ -1935,6 +2001,8 @@ class Org:
         comms = reader = self.report_line(by, directive_id, question=needs_reply)
         directive_id = self._report_directive(by, directive_id)
         d = self.directives.get(directive_id or "")
+        if close and d:
+            kickoff.check_close(self, by, d)
         if reader and not (d and d.origin_id):      # their own boss. Somebody else's directive isn't theirs to close
             shown = f"\nImages attached: {', '.join(imgs)}" if imgs else ""
             self.notify(reader.id, {"kind": "report", "from": by, "text": f"Report from {a.name} ({a.title}):\n{text}{shown}"})
@@ -1976,6 +2044,7 @@ class Org:
             self.bus.emit("directive", d.to_dict())
             self._dirty = True
             self.audit(by, "directive_closed", d.id, {"origin_id": d.origin_id})
+            kickoff.on_close(self, d)
 
     # ------------------------------------------------------------------ self-improvement
     def _retro(self, a: Agent, d: Directive) -> None:
@@ -2472,6 +2541,7 @@ class Org:
             self.retry_blocked(now)
             self.resume_held(now)
             for name, tick in (("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
+                               ("roadmap", lambda: roadmaps.tick(self, now)),
                                ("wide research", self._research_tick),
                                ("waiting questions", lambda: self.pass_overdue(now))):
                 try:   # one failing check never stops the watchdog
@@ -2502,8 +2572,8 @@ class Org:
     def directive_moving(self, d: Directive) -> bool:
         """Is anything still happening for this directive? Open tasks in the owner's team, briefs out with other
         leaders, a question waiting for an answer, or someone in the team busy."""
-        if plans.pending(self, d):
-            return True   # waiting on the boss's answer to its plan: that's the boss's move, not a stall
+        if plans.pending(self, d) or kickoff.held(self, d) or roadmaps.with_boss(self, d):
+            return True   # waiting on the boss's answer to its plan, roadmap or kickoff questions: that's the boss's move, not a stall
         owner = d.to_id
         below = {x.id for x in self.subtree(owner)}
         team = below | {owner}
@@ -2531,7 +2601,7 @@ class Org:
         return "the boss with report_to_boss"
 
     def stall_note(self, a: Agent, d: Directive) -> str:
-        plan = plans.stall_note(self, a, d)
+        plan = kickoff.stall_note(self, d) or plans.stall_note(self, a, d)
         if plan:
             return plan
         return (f"SYSTEM CHECK: your team's tasks are all done and your directive {d.id} is still open: review the "
@@ -2545,7 +2615,8 @@ class Org:
         self.__dict__.get("_held_tries", {}).pop(a.id, None)   # a turn ran: a later outage starts its retries afresh
         if not a.alive:
             return
-        asked = {"report_to_boss", "ask_boss", "submit_plan"} & set(tools_used)
+        roadmaps.after_turn(self, a)
+        asked = {"report_to_boss", "ask_boss", "submit_plan", "ask_kickoff", "send_roadmap"} & set(tools_used)
         stalled = [] if asked else self.stalled_directives(a)
         if not stalled and not empty:
             a.stalls = 0
@@ -2566,6 +2637,9 @@ class Org:
         self._escalate_stall(a, d)
 
     def _escalate_stall(self, a: Agent, d: Directive) -> None:
+        if kickoff.ask_default(self, d):
+            a.stalls = 0
+            return
         tier = a.effective_tier or a.tier
         local = self.cfg["tiers"].get(tier, {}).get("real_provider", self.cfg["tiers"].get(tier, {}).get("provider")) == "ollama"
         why = (f"Stalled on directive {d.id}: its team has nothing open, but it ended {a.stalls} turns in a row "
@@ -2584,7 +2658,7 @@ class Org:
         now = now or time.time()
         live = [d for d in self.directives.values() if d.status == "open" and d.to_id in self.agents
                 and self.agents[d.to_id].alive and self.agents[d.to_id].status != PAUSED and not self._stale(d, now)
-                and not plans.pending(self, d)]   # a plan waiting for the boss's Go isn't idle
+                and not plans.pending(self, d) and not roadmaps.with_boss(self, d) and not kickoff.held(self, d)]   # waiting for the boss's Go isn't idle
         busy = (any(t.open for t in self.tasks.values()) or any(q.status == "open" for q in self.questions.values())
                 or any(a.alive and (a.status in (*ACTIVE_STATES, BLOCKED) or a.inbox) for a in self.agents.values()))
         if not live or busy:
@@ -2624,7 +2698,8 @@ class Org:
         now = now or time.time()
         top = next((a for a in self.top_leaders() if a.alive and a.role_tag != "comms"), None)
         if (not top or top.status != IDLE and top.status != WAITING or top.inbox or top.status == PAUSED
-                or any(d.status == "open" for d in self.directives.values())):
+                or any(d.status == "open" for d in self.directives.values())
+                or self.kickoff_next and lim.get("kickoff_questions", True)):     # a new business waits for its first request
             self._capacity_idle_since = None
             return
         idle = [a for a in self.agents.values() if a.alive and a.role_tag != "comms" and a.status == IDLE and not a.queue
@@ -2685,12 +2760,16 @@ class Org:
             "eval_sets": self.eval_sets,
             "eval_proposals": self.eval_proposals,
             "routines": [r.to_state() for r in self.routines.values()],
+            "boss_briefs": self.boss_briefs,
+            "roadmaps": self.roadmaps,
             "artifacts": self.artifacts,
+            "chats": self.chats,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
                          "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
+                         "kickoff_next": self.kickoff_next,
                          "always_allowed": sorted([t, k] for t, k in self.always_allowed)},
             "company_budget": self.company_budget,
         }
@@ -2739,8 +2818,13 @@ class Org:
         self.eval_runs = _evals.load_runs(self.meta)
         from .routines import load as load_routines
         self.routines = load_routines(data.get("routines"))
+        from .boss_brief import load as load_briefs
+        self.boss_briefs = load_briefs(data.get("boss_briefs"))
+        self.roadmaps = roadmaps.load(data.get("roadmaps"))
         from .artifacts import load as load_artifacts
         self.artifacts = load_artifacts(data.get("artifacts"))
+        from .chat import load as load_chats
+        self.chats = load_chats(data.get("chats"))
         st = data.get("settings") or {}
         if st:
             saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")
@@ -2756,6 +2840,7 @@ class Org:
             self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
             self.ledger.claude_limit = self.ledger.claude_limit or st.get("claude_limit") or {}
             self.gpt_cover_said = st.get("gpt_cover_said") or {}
+            self.kickoff_next = bool(st.get("kickoff_next"))
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
         self._recover("The system restarted mid-task.", "The system restarted.")

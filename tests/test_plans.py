@@ -1,6 +1,7 @@
 """Plan approval: a big directive's leader sends the boss a short plan (submit_plan) and no work goes out until the boss
 says A) Go. B) Change it sends a note back for a revision, C) Stop closes the directive. Plans survive a restart, and a
 directive waiting on the boss's answer is never chased as a stall."""
+import asyncio
 import json
 
 import pytest
@@ -83,6 +84,7 @@ def test_api_takes_plan_flag_and_bad_setting_is_refused(tmp_path):
     from workforce.server import create_app
     cfg = make_cfg(tmp_path)
     with TestClient(create_app(cfg)) as c:
+        c.post(f"/api/companies/{c.get('/api/companies').json()['companies'][0]['id']}/pause", json={})   # the CEO would send its plan
         ceo = next(a for a in c.get("/api/state").json()["agents"] if a["title"] == "CEO")
         d = c.post("/api/directives", json={"text": "Short one.", "to_id": ceo["id"], "plan": True}).json()
         assert d["plan_first"] is True and d["plan_state"] == "needed"
@@ -363,4 +365,28 @@ def test_submit_plan_is_offered_only_when_a_plan_can_be_needed(tmp_path):
         org.cfg["limits"]["plan_approval"] = "big"
         assert plans.offered(org, ceo)
         await org.stop()
+    run(go())
+
+
+def test_an_answer_that_arrives_as_the_business_stops_isnt_lost(tmp_path):
+    async def go():
+        org, ceo, cos, worker = await _org(tmp_path)
+        rt = org.runtimes[ceo.id]
+        rt.resume()
+        await asyncio.sleep(0)
+        ceo.inbox.clear()
+        real = rt.run_turn
+
+        async def never(events):                 # the turn is made, and the business stops before its first step
+            await asyncio.sleep(60)
+        rt.run_turn = never
+        org.notify(ceo.id, {"kind": "answer", "text": "Go"})
+        for _ in range(20):
+            if rt.job:
+                break
+            await asyncio.sleep(0)
+        assert [e["text"] for e in rt.unfinished_events()] == ["Go"]
+        rt.run_turn = real
+        await org.stop()
+        assert [e["text"][:3] for e in ceo.inbox] == ["Go "]        # plus a note that they were interrupted
     run(go())

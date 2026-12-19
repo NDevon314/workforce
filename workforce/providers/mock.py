@@ -18,6 +18,11 @@ LEAD_TITLES = ["Team Lead", "Project Manager", "Studio Lead", "Squad Lead"]
 WORKER_TITLES = ["Analyst", "Writer", "Designer", "Engineer", "Researcher", "Illustrator", "QA Specialist"]
 
 
+KICKOFF = [{"topic": t, "question": q, "options": o} for t, q, o in (
+    ("first_result", "What should we finish first?", ["A small first version", "The whole thing"]),
+    ("money", "How much may we spend?", ["Nothing for now", "Ask each time"]),
+    ("customers", "Who is it for?", ["Everyone", "A niche"]),
+    ("look", "How should it feel?", ["Plain and friendly", "Bold and playful"]))]
 EXPLANATION = ("In plain words: this decides how the work carries on, and it waits until you choose. The recommended option is "
                "the simplest one, and it's easy to change later.")
 
@@ -38,6 +43,8 @@ class MockProvider(Provider):
 
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         await asyncio.sleep(random.uniform(float(self.m["think_min_s"]), float(self.m["think_max_s"])))
+        if getattr(self.rt, "chat", False):        # an answer in Messages (chat.py)
+            return self._chat(messages)
         if getattr(self.rt, "one_shot", False):    # an eval run (evals.py): one reply, no tools
             text = self.one_shot_answer(system, messages)
             return Reply(text=text, tokens_in=(len(system) + len(str(messages))) // 4, tokens_out=len(text) // 4 + 1)
@@ -48,6 +55,14 @@ class MockProvider(Provider):
         tin = (len(system) + sum(len(str(m)) for m in messages)) // 4
         return Reply(text=text, tool_calls=[ToolCall(f"mock_{uuid.uuid4().hex[:8]}", n, a) for n, a in calls],
                      tokens_in=tin, tokens_out=40 + random.randint(0, 200))
+
+    def _chat(self, messages: list[dict]) -> Reply:
+        """Demo answers in Messages: a sentence that starts like an order is handed over as work."""
+        ask = str(messages[-1].get("content") or "").strip().splitlines()[-1]
+        work = re.match(r"(?:please\s+|can you\s+)?(make|build|write|create|change|fix|redo|draw|stop|use)\b", ask, re.I)
+        calls = [ToolCall(f"mock_{uuid.uuid4().hex[:8]}", "hand_over_work", {"title": ask[:60], "details": ask})] if work else []
+        text = "Got it, I'll take that on." if work else "Demo answer: things are moving, and nothing is stuck."
+        return Reply(text=text, tool_calls=calls, tokens_in=len(str(messages)) // 4, tokens_out=len(text) // 4)
 
     def one_shot_answer(self, system: str, messages: list[dict]) -> str:
         """Demo answers for eval runs (tests replace this to script answers). A judge always says pass."""
@@ -68,10 +83,13 @@ class MockProvider(Provider):
         org, a = self.rt.org, self.rt.agent
         if any(m["role"] == "tool" for m in messages):
             return "", [("end_turn", {"summary": "Briefs and reports handled."})]
+        from .. import kickoff
         calls = []
         for ev in self.rt.current_events:
             k, ref = ev.get("kind"), ev.get("ref")
-            if k == "directive" and ref in org.directives:
+            if k == "directive" and kickoff.waiting(org, org.directives.get(ref)):
+                calls.append(("ask_kickoff", {"questions": KICKOFF}))
+            elif k in ("directive", "kickoff") and ref in org.directives:
                 raw = org.directives[ref].text.strip()
                 calls.append(("forward_directive", {"origin_directive_id": ref, "brief":
                     f"Objective: {raw[0].upper() + raw[1:]}.\nDeliverables: a short plan plus the first version of the work, "
@@ -103,11 +121,13 @@ class MockProvider(Provider):
 
         if st["phase"] == "plan":
             calls = []
-            from .. import plans
+            from .. import kickoff, plans
             for ev in self.rt.current_events:
                 k = ev.get("kind")
-                d = org.directives.get(ev.get("ref") or "") if k in ("directive", "plan") else None
-                if d is not None and plans.state(org, d) in ("needed", "changes") and d.status == "open":
+                d = org.directives.get(ev.get("ref") or "") if k in ("directive", "kickoff", "plan") else None
+                if kickoff.waiting(org, d):
+                    calls.append(("ask_kickoff", {"questions": KICKOFF}))
+                elif d is not None and plans.state(org, d) in ("needed", "changes") and d.status == "open":
                     calls.append(("submit_plan", {"directive_id": d.id, "steps": [
                         f"{a.title}: split \"{d.text[:50]}\" into parallel tracks, one per department",
                         "Each track lead: brief a worker with exact output files",
@@ -115,7 +135,7 @@ class MockProvider(Provider):
                         "risks": "Scope may be bigger than it looks.", "cost_estimate": "A few local-model hours"}))
                 elif k == "plan" and d is not None and plans.state(org, d) == "approved" and d.status == "open":
                     st["work"].append({"kind": "directive", "ref": d.id, "text": d.text})
-                elif k in ("directive", "assignment"):
+                elif k in ("directive", "kickoff", "assignment"):
                     st["work"].append(ev)
                 elif k == "alert" and ev.get("ref"):
                     tgt = org.agents.get(ev["ref"])
