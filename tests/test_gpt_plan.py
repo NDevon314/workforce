@@ -643,7 +643,7 @@ def _gpt(five=None, week=None, extra="0", **plan):
 def test_at_the_limit_the_meter_says_so_and_when_gpt_is_back_until_the_limit_ends():
     m = _gpt(seen_at=None, status="rejected", limited_until=NOON + 900, extra=f"hhmm({NOON + 900})")
     assert not m["hidden"] and "alert" in m["className"]
-    assert "limit reached" in m["innerHTML"] and f"GPT is back {m['extra']}" in m["innerHTML"], "words, not only a colour"
+    assert "limit reached" in m["innerHTML"] and f"GPT is back around {m['extra']}" in m["innerHTML"], "words, not only a colour"
     over = _gpt(five=(40, 3600), status="rejected", limited_until=NOON - 1)      # no news came, but the clock says it's over
     assert "alert" not in over["className"] and "limit reached" not in over["innerHTML"] and "<b>40%</b>" in over["innerHTML"]
     assert _gpt(seen_at=None, status="rejected", limited_until=NOON - 1)["hidden"]

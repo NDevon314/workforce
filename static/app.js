@@ -229,7 +229,8 @@ function renderPlan(st, now = Date.now() / 1000) {
   const reading = five.pct != null || week.pct != null;
   el.hidden = !reading && !wf7 && st.claude_via !== "login";
   if (el.hidden) return;
-  const hot = (five.pct != null && five.pct >= (thr || 90)) || p.status === "rejected";
+  const hot = (five.pct != null && five.pct >= (thr || 90)) ||
+    (p.status === "rejected" && Object.values(w).some((win) => win?.resets_at > now));
   el.className = "stat meter plan" + (hot ? " alert" : "");
   el.innerHTML = (five.pct != null ? `Plan 5h <b>${Math.round(five.pct)}%</b> <span class="pm-x">(resets ${hhmm(five.resets_at)})</span>`
     : `Plan 5h <b>?</b>`) +
@@ -257,7 +258,7 @@ function renderGptPlan(st, now = Date.now() / 1000) {
   el.hidden = !p.on || (!reading && !p.seen_at && !back && !(st.gpt_usage || {}).tokens);
   if (el.hidden) return;
   el.className = "stat meter plan" + (back || p5 >= 90 || p7 >= 90 ? " alert" : "");
-  el.innerHTML = (back ? `ChatGPT <b>limit reached</b> <span class="pm-x">(GPT is back ${whenText(back, now)})</span>`
+  el.innerHTML = (back ? `ChatGPT <b>limit reached</b> <span class="pm-x">(GPT is back around ${whenText(back, now)})</span>`
     : !reading ? `ChatGPT plan <span class="pm-x">${p.seen_at ? "no current reading" : "no reading yet"}</span>`
     : (p5 != null ? `ChatGPT 5h <b>${p5}%</b> <span class="pm-x">(resets ${hhmm(five.resets_at)})</span>` : `ChatGPT 5h <b>?</b>`) +
       (p7 != null ? ` <span class="pm-x">· week ${p7}%</span>` : "")) +
@@ -397,7 +398,10 @@ function linkPaths(text, biz = UI.company, fmt = esc) {
   const links = [];
   const marked = findPaths(String(text ?? "").replace(/[\uE000\uE001]/g, ""), (shown, path) => "\uE000" + (links.push(
     `<a href="#" class="fp" role="button" data-fp="${esc(path)}" data-fpco="${esc(biz)}" title="Open it, show it in its folder or copy its path">${esc(shown)}</a>`) - 1) + "\uE001");
-  return fmt(marked).replace(/\uE000(\d+)\uE001/g, (m, n) => links[n]);
+  // Keep single-line fenced code literal even in messages that also use emphasis.
+  const rendered = marked.split(/(?<!`)```([^`\n]+)```(?!`)/g)
+    .map((part, i) => i % 2 ? `<code>${esc(part)}</code>` : fmt(part)).join("");
+  return rendered.replace(/\uE000(\d+)\uE001/g, (m, n) => links[n]);
 }
 // A small, safe markdown renderer: the text is escaped first, then **bold**, *italic*, `code`, headings and lists.
 function mdInline(t, biz) {
@@ -644,7 +648,8 @@ async function askBack(id, business, text, done) {
   } catch { /* api() said why */ }
 }
 // Typed text that reads like a question ("wdym check topaz seats") isn't sent as an answer until you say it is one.
-const looksAsked = (s) => /^\s*(?:what|why|how|when|where|who|which)(?:['\u2019]?s)?\b|\?["')\]\s]*$|^\W*(?:wdym|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|any of (?:this|these|it)|this|that|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|^\W*(?:i['’]?m |i am )?not following(?=\W*$)|(?:i['’]?m|i am) lost|no clue|need more (?:info|context|detail)|^\W*(?:(?:it|this|that)(?:['’]?s| is) )?(?:very |really |still )?unclear(?=\W*$)|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(s);
+const questionText = (s) => s.replace(/^\s*B[):]\s*Change it:\s*/i, "");
+const looksAsked = (s) => /^\s*(?:what|why|how|when|where|who|which)(?:['\u2019]?s)?\b|\?["')\]\s]*$|^\W*(?:wdym|huh|explain)\b|\b(?:(?:do ?n['’]?o?t|can['’]?t|cannot|did ?n['’]?o?t) (?:really |quite |even )?(?:understand|get (?:it|any of (?:this|these|it)|this|that|what|why|how)|follow(?! up)|know what)|not sure (?:what|why|how|which)|no idea|confus(?:ed|ing)|(?:can|could) you (?:please )?explain|makes? no sense|^\W*(?:i['’]?m |i am )?not following(?=\W*$)|(?:i['’]?m|i am) lost|no clue|need more (?:info|context|detail)|^\W*(?:(?:it|this|that)(?:['’]?s| is) )?(?:very |really |still )?unclear(?=\W*$)|(?:do|does)(?:n['’]?t| not) (?:even )?make (?:any )?sense|mean by)\b/i.test(questionText(s));
 function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
   if (!unsure) { send(); return; }
   const m = $("#modal");
@@ -661,7 +666,7 @@ function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
 const answerRow = (q, hint) => `<div class="row"><textarea rows="1" placeholder="${esc(hint)}" data-qin="${esc(q.id)}"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button><button class="btn" data-qask="${esc(q.id)}" title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-qexplain="${esc(q.id)}" title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>`;
 // "Ask" and "Explain this" on those cards. The box is emptied only if it still holds what was asked.
 function askCard(id, text) {
-  askBack(id, UI.company, text, () => document.querySelectorAll(`[data-qin="${CSS.escape(id)}"]`).forEach((i) => { if (text && i.value.trim() === text) { i.value = ""; i.style.height = ""; } }));
+  askBack(id, UI.company, questionText(text), () => document.querySelectorAll(`[data-qin="${CSS.escape(id)}"]`).forEach((i) => { if (text && i.value.trim() === text) { i.value = ""; i.style.height = ""; } }));
 }
 // Redraw question cards and keep what you've typed, where the cursor is, and which ones you opened with "Show more".
 function drawCards(el, html) {
@@ -777,7 +782,35 @@ function feedTime(ts) {
   const day = date.toDateString() === new Date().toDateString() ? "" : date.toLocaleDateString(undefined, {month: "short", day: "numeric"}) + " ";
   return esc(day + date.toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"}));
 }
+function workFinished(state, paused) {
+  const requests = Object.values(state.directives);
+  return !paused && requests.length > 0 && requests.every((d) => d.status === "closed") &&
+    !Object.values(state.questions).some((q) => q.status === "open") &&
+    Object.values(state.tasks).every((t) => ["done", "failed", "cancelled"].includes(t.status)) &&
+    Object.values(state.agents).every((a) => a.status === "fired" || (!a.stuck && ["idle", "paused"].includes(a.status)));
+}
+function resolvedStall(f, agents) {
+  if (f.kind !== "alert") return false;
+  const id = /^ALERT: .*?\(([^,]+), .*?, tier [^)]+\) looks stuck:/.exec(f.text)?.[1];
+  const agent = id && agents[id];
+  return !!agent && (!agent.stuck || agent.status === "fired");
+}
+function renderFinishedWork() {
+  const box = $("#finishedWork");
+  if (!box) return;
+  box.hidden = !workFinished(S, !$("#pausedBar").hidden);
+  if (box.hidden) return;
+  const report = S.feed.findLast((f) => f.kind === "report" && f.text?.trim());
+  const details = box.querySelector("details");
+  details.hidden = !report;
+  if (!report || details.dataset.report === report.id) return;
+  details.dataset.report = report.id;
+  details.open = false;
+  details.querySelector("summary").textContent = "Last report: " + firstLine(report.text);
+  details.querySelector("div").textContent = report.text;
+}
 function renderFeed() {
+  renderFinishedWork();
   const el = $("#feed");
   const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert", "briefing", "system"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
   const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
@@ -788,12 +821,13 @@ function renderFeed() {
     items.unshift(latest);
   }
   const gone = (f) => f.kind === "question" && f.question_id && (S.questions[f.question_id] || {}).status === "cancelled";
+  const resolved = new Set(items.filter((f) => resolvedStall(f, S.agents)));
   const plansKey = Object.values(S.directives).map((x) => x.plan_state || "").join("");
-  const key = UI.feedFilter + items.length + ":" + latest?.id + ":" + items[latest ? 1 : 0]?.id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey;
+  const key = UI.feedFilter + items.length + ":" + latest?.id + ":" + items[latest ? 1 : 0]?.id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey + ":" + [...resolved].map((f) => f.id).join(",");
   if (el.dataset.k === key) return;
   const back = (el.dataset.k || "").startsWith(UI.feedFilter) ? holdPlace(el, ".fi", "fi") : () => {};
   el.dataset.k = key;
-  const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson", briefing: "Briefing" };
+  const label = { resolved: "Resolved", directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson", briefing: "Briefing" };
   const open = UI.feedOpen || (UI.feedOpen = new Set());
   const nb = items.find((f) => f.kind === "briefing");      // the newest briefing is shown whole
   if (nb && UI.lastBrief !== nb.id) { open.delete(UI.lastBrief); open.add(UI.lastBrief = nb.id); }
@@ -802,8 +836,9 @@ function renderFeed() {
     const d = f.directive_id && S.directives[f.directive_id];
     const pics = (f.images || []).length;
     const more = f === latest || pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
-    return `<div class="fi ${f.kind}${f === latest ? " latest" : ""}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[f.kind] || f.kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[f.kind] || f.kind}">${KIND_ICON[f.kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button></div>
+    const kind = resolved.has(f) ? "resolved" : f.kind;
+    return `<div class="fi ${kind}${f === latest ? " latest" : ""}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[kind] || kind}${more ? " · click to expand" : ""}">
+      <div class="fl"><span class="ic k" aria-label="${label[kind] || kind}">${kind === "resolved" ? "&#10003;" : KIND_ICON[kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(f.text).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button></div>
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
       ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}${f === latest ? `<div class="briefLinks"><button class="btn small" data-mview="gallery">View outputs</button><button class="btn small" data-mview="tasks">Check tasks</button></div>` : ""}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">${UI.feedFilter === "hr" ? "No staff changes or alerts yet." : Object.keys(S.directives).length ? "Your team's updates will appear here." : "Start with one goal in the box above. Select the approval option to review a plan before work starts."}</div>`;
@@ -1676,7 +1711,7 @@ document.addEventListener("click", (e) => {
   if (qa) {
     if (qa.dataset.qexplain) { askCard(qa.dataset.qexplain, ""); return; }
     const inp = qa.closest(".q").querySelector("[data-qin]"), v = inp.value.trim();
-    if (S.questions[qa.dataset.qask]?.plan_for && emptyChange(v)) return;
+    if ((S.questions[qa.dataset.qask]?.plan_for || S.questions[qa.dataset.qask]?.roadmap_for) && emptyChange(v)) return;
     if (v && !looksAsked(v)) askOrAnswer(v, () => askCard(qa.dataset.qask, v), () => answerQuestion(qa.dataset.qask, v), true);
     else if (v) askCard(qa.dataset.qask, v); else { toast("Type your question first, or tap Explain this.", "error"); inp.focus(); }
     return;
@@ -1724,7 +1759,7 @@ document.addEventListener("click", (e) => {
   }
   if (t.dataset.answer) {
     const id = t.dataset.answer, v = t.closest(".q").querySelector("[data-qin]").value.trim();
-    if (S.questions[id]?.plan_for && emptyChange(v)) return;
+    if ((S.questions[id]?.plan_for || S.questions[id]?.roadmap_for) && emptyChange(v)) return;
     if (v) askOrAnswer(v, () => askCard(id, v), () => answerQuestion(id, v));
     return;
   }
@@ -1910,6 +1945,7 @@ function renderPaused(cur) {
   btn.setAttribute("aria-label", cur.paused ? "Unpause" : "Pause");
   btn.title = cur.paused ? `Start "${cur.name}" working again` : `Stop everyone in "${cur.name}" until you unpause it`;
   bar.hidden = !cur.paused;
+  renderFinishedWork();
   document.body.classList.toggle("co-paused", !!cur.paused);
   const html = cur.paused ? `<b>⏸ ${esc(cur.name)} is paused.</b> <span>Nobody is working. You can still answer questions and send messages: they wait until you unpause.</span> <button class="btn primary" data-copause="${esc(cur.id)}"${busy ? " disabled" : ""}>▶ Unpause</button>` : "";
   if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }   // redrawn only when it changes, so a click always lands
@@ -2827,7 +2863,7 @@ const ibxOddText = (items) => items.map((x) => `${x.title}: ${x.text}`).join("\n
 // typed: what to clear from the card's boxes once it's sent.
 const ibxKept = {};   // question id -> the text a prompt left in its answer box (a newer one replaces it)
 function ibxAsk(e, text, typed = [text]) {
-  return askBack(e.id, e.business_id, text, () => {
+  return askBack(e.id, e.business_id, questionText(text), () => {
     const card = ibxCardEl(e);
     if (card) card.querySelectorAll("[data-ibtext],[data-ibfill]").forEach((i) => { if (i.value.trim() && typed.includes(i.value.trim())) i.value = ""; });
     renderInbox();
@@ -2955,6 +2991,7 @@ document.addEventListener("click", (ev) => {
   const box = card.querySelector("[data-ibtext]"), own = box.value.trim();
   if (t.dataset.ibexplain !== undefined) { ibxAsk(e, ""); return; }
   if (t.dataset.ibask !== undefined) {
+    if (e.kind === "plan" && emptyChange(own)) return;
     if (!own) { toast("Type your question first, or tap Explain this.", "error"); box.focus(); return; }
     if (looksAsked(own)) { ibxAsk(e, own); return; }
     askOrAnswer(own, () => ibxAsk(e, own), () => {

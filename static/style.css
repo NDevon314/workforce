@@ -1112,6 +1112,11 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .cmd .cbx { color: var(--text); white-space: normal; gap: 8px; }
 .cmd .cbx input { width: 16px; height: 16px; accent-color: var(--blue); }
 .cmd #dirSend { min-width: 76px; }
+#finishedWork { min-width: 0; padding: 9px 12px; border-left: 3px solid var(--teal); background: var(--panel2); border-radius: 6px; }
+#finishedWork strong { color: var(--teal); }
+#finishedWork summary { cursor: pointer; margin-top: 4px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#finishedWork details { min-width: 0; }
+#finishedWork details div { max-height: 16vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cmd #dirSend:disabled { cursor: progress; }
 .ffilter #briefNow { margin-left: auto; color: #bcd6ff; }
 @media (max-width: 760px) {
