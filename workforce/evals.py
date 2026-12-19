@@ -40,7 +40,7 @@ from .secrets import redact
 GRADERS = ["contains", "not_contains", "regex", "max_words", "json_keys", "judge"]
 GRADER_LABEL = {"contains": "contains", "not_contains": "doesn't contain", "regex": "matches regex",
                 "max_words": "at most N words", "json_keys": "JSON with keys", "judge": "judged by a model"}
-CHAT_PROVIDERS = {"anthropic", "ollama"}   # whole agents (Claude Code, OpenClaw, Hermes) write files: not evaluated here
+CHAT_PROVIDERS = {"anthropic", "ollama", "codex"}   # whole agents (Claude Code, OpenClaw, Hermes) write files: not evaluated here
 JUDGE_TIER = "junior"
 MAX_SETS = 30
 MAX_CASES = 25
@@ -487,8 +487,9 @@ def case_from_task(org, set_id: str, task_id: str, by: str = "human") -> dict:
 
 # ------------------------------------------------------------------ which brain a run uses
 def chat_tiers(cfg: dict) -> list[str]:
-    from .config import real_provider
-    return [t for t, tc in cfg["tiers"].items() if real_provider(tc) in CHAT_PROVIDERS]
+    from .config import GPT, real_provider, tier_available
+    return [t for t, tc in cfg["tiers"].items() if real_provider(tc) in CHAT_PROVIDERS
+            and (real_provider(tc) not in GPT or tier_available(cfg, t))]
 
 
 def find_agent(org, who: str):
@@ -500,8 +501,13 @@ def find_agent(org, who: str):
 
 
 def _is_paid(cfg: dict, tier: str) -> bool:
-    from .config import PAID, real_provider
-    return real_provider(cfg["tiers"][tier]) in PAID
+    from .config import METERED, real_provider
+    return real_provider(cfg["tiers"][tier]) in METERED
+
+
+def _is_gpt(cfg: dict, tier: str) -> bool:
+    from .config import GPT, real_provider
+    return real_provider(cfg["tiers"][tier]) in GPT
 
 
 def pick_tier(org, s: dict, tier: str | None = None) -> tuple[str, object]:
@@ -529,14 +535,16 @@ def pick_tier(org, s: dict, tier: str | None = None) -> tuple[str, object]:
     if _is_paid(cfg, tier):
         why = claude_blocked(org)
         if why:
-            raise _err(f"{tier} runs on Claude, and {why}. Pick a local tier.")
+            raise _err(f"{tier} runs on {'GPT' if _is_gpt(cfg, tier) else 'Claude'}, and {why}. Pick a local tier.")
         if not cloud_ready(cfg, tier):
+            if _is_gpt(cfg, tier):
+                raise _err(f"{tier} runs on GPT, and the ChatGPT plan's limit is reached. Try again later.")
             raise _err(f"{tier} runs on Claude, which isn't connected (no API key and no Claude Code sign-in).")
     return tier, agent
 
 
 def claude_blocked(org) -> str:
-    """Why paid (Claude) eval calls can't run right now: the business is in local mode (the daily Claude budget can
+    """Why paid (Claude or GPT) eval calls can't run right now: the business is in local mode (the daily Claude budget can
     put it there) or the company budget is used up. '' when they can."""
     from . import budgets
     if org.brain_mode == "local":
@@ -589,7 +597,8 @@ def _charge(org, reply, tier: str) -> None:
     """Count an eval call like any other model call: Claude's daily use, the subscription log and the company budget
     (no agent is charged: evals belong to nobody)."""
     paid = _is_paid(org.cfg, tier)
-    org.add_claude_usage(reply.tokens_in, reply.tokens_out, reply.cost_usd, paid=paid, subscription=reply.subscription)
+    org.add_claude_usage(reply.tokens_in, reply.tokens_out, reply.cost_usd, paid=paid, subscription=reply.subscription,
+                         gpt=_is_gpt(org.cfg, tier))
     if getattr(reply, "plan", None):
         org.note_plan(reply.plan)
 
@@ -770,7 +779,7 @@ async def _judge(org, case: dict, output: str) -> tuple[str, str, int]:
     return ("pass" if ok else "fail"), "Judge: " + reason, tokens
 
 
-_OUTAGE = re.compile(r"connect|reachable|refused|timed? ?out|timeout|overloaded|rate.?limit|\b50[234]\b|not installed|"
+_OUTAGE = re.compile(r"connect|reachable|refused|timed? ?out|timeout|overloaded|rate.?limit|plan's limit|\b50[234]\b|not installed|"
                      r"isn't connected|ollama error", re.I)
 
 

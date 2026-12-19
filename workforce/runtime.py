@@ -12,8 +12,8 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import gpt_backup, prompts
-from .config import PAID, real_provider, resolve_cloud, resolve_local
+from . import codex_agent, gpt_backup, prompts
+from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
 from .secrets import redact, scrubbed_env
@@ -61,6 +61,7 @@ class BaseRuntime:
         self._providers: dict = {}
         self._pinned_tier: str | None = None   # brain is fixed for a whole turn/task
         self._whole_tier: str | None = None    # the Claude Code (or covering GPT) run going on right now
+        self._cover_err: ProviderError | None = None   # ...and the Claude limit error GPT is covering for in it
         self._proc: asyncio.subprocess.Process | None = None
         self.tools = {t.name: t for t in tools_for(agent.kind, self.cfg, agent.role_tag)}
 
@@ -182,7 +183,7 @@ class BaseRuntime:
         return self.provider_for(self._pinned_tier or self.effective_tier())
 
     def is_paid(self, tier: str | None = None) -> bool:
-        return real_provider(self.cfg["tiers"][tier or self.effective_tier()]) in PAID
+        return real_provider(self.cfg["tiers"][tier or self.effective_tier()]) in METERED
 
     # ---- helpers used by tools ----
     def set_status(self, status: str, activity: str | None = None) -> None:
@@ -208,8 +209,8 @@ class BaseRuntime:
 
     def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None,
                   subscription: bool = False) -> None:
-        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier),
-                           subscription=subscription and self.is_paid(tier))
+        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier), subscription=subscription,
+                           gpt=real_provider(self.cfg["tiers"].get(tier or "", {})) in GPT)
 
     def attach_process(self, proc) -> None:
         self._proc = proc
@@ -265,16 +266,17 @@ class BaseRuntime:
                 self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use,
                                subscription=reply.subscription)
                 self.org.note_model_call(self.agent, reply.tokens_in, use)
-                if reply.plan and self.is_paid(use):
+                if reply.plan:
                     self.org.note_plan(reply.plan)
                 return reply
             except ProviderError as e:
-                last_err = e if use == tier else gpt_backup.claude_error(self.org) or e   # GPT's trouble isn't the agent's
+                last_err = self._cover_err or (gpt_backup.claude_error(self.org) if use != tier else None) or e
                 self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
                 if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier):
                     continue                  # the Claude plan's limit: the same step again, on GPT
-                if use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier):
-                    break                     # both are at their limits
+                if e.limit == "gpt" and use == tier or (
+                        use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier)):
+                    break                     # GPT is at its limit too: trying again won't help
                 attempt += 1
                 if attempt < 3:
                     await asyncio.sleep(3 * attempt ** 2)
@@ -568,7 +570,7 @@ class WorkerRuntime(BaseRuntime):
             self.job.cancel()
 
     def hold_subprocess(self, why: str) -> bool:
-        """Stop a Claude Code / CLI agent run now (pausing alone can't stop a subprocess on Windows, and it keeps
+        """Stop a Claude Code / Codex / CLI agent run now (pausing alone can't stop a subprocess on Windows, and it keeps
         spending) and put its task back at the front of the queue, where it waits for the resume instead of failing.
         True when a run was stopped."""
         t, p = self.current_task, self._proc
@@ -585,6 +587,7 @@ class WorkerRuntime(BaseRuntime):
         self.set_status(BLOCKED, f"Waiting for answer: {question[:100]}")
         try:
             ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
+            self.task_notes.append(f"You asked: {question[:300]}\n{self.org.name_of(q.answered_by)} answered: {ans}")
             return f"Answer from {self.org.name_of(q.answered_by)}: {ans}"
         except asyncio.TimeoutError:
             self.org.expire_question(q.id)
@@ -635,7 +638,9 @@ class WorkerRuntime(BaseRuntime):
             tier = self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
             if real_provider(self.cfg["tiers"][tier]) == "claude_code":    # one run does the whole task: pick its brain now
-                tier = self._whole_tier = gpt_backup.cover(self.org, tier) or tier
+                gpt = gpt_backup.cover(self.org, tier)
+                self._cover_err = gpt_backup.claude_error(self.org) if gpt else None
+                tier = self._whole_tier = gpt or tier
                 self.effective_tier()
             backend = self.cfg["tiers"][tier]["provider"]
             if backend == "claude_code":
@@ -643,11 +648,13 @@ class WorkerRuntime(BaseRuntime):
                 if t.infra_service == "claude" and t.status in ("blocked", "failed"):
                     gpt_backup.run_failed(self.org, tier, t.result)
                 return None
+            if backend == "codex_agent":
+                return await codex_agent.run(self, t, tier)
             if backend == "cli_agent":
                 return await self._run_cli_agent(t, tier)
             return await self._run_tool_loop(t)
         finally:
-            self._pinned_tier = self._whole_tier = None
+            self._pinned_tier = self._whole_tier = self._cover_err = None
 
     async def _run_tool_loop(self, t: "Task") -> None:
         a = self.agent

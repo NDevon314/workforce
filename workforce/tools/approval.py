@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..config import PAID, real_provider
+from ..config import METERED, real_provider
 from ..secrets import redact
 
 # Category -> the tools it covers. Some categories have no tool yet; they still mean something for Claude Code
@@ -18,9 +18,9 @@ CATEGORIES: dict[str, set[str]] = {
     "web_post": set(),                              # no tool sends data to websites today (shell `curl` is under shell)
     "hire": {"hire", "insert_layer", "research_many"},   # adding people (research_many may hire temporary staff)
     "fire": {"fire"},
-    "spend": set(),                                 # moving someone onto a paid Claude tier: see SPEND_TIER_ARG
+    "spend": set(),                                 # moving someone onto a paid tier (Claude or GPT): see SPEND_TIER_ARG
 }
-# spend: these tools put someone on the tier named by this argument; gated when that tier is billed (Claude).
+# spend: these tools put someone on the tier named by this argument; gated when that tier is paid (Claude or GPT).
 SPEND_TIER_ARG = {"set_tier": "tier", "hire": "tier", "insert_layer": "tier", "promote": "tier", "fire": "new_tier"}
 CATEGORY_LABELS = {
     "shell": "Run shell commands",
@@ -28,7 +28,7 @@ CATEGORY_LABELS = {
     "web_post": "Send data to websites",
     "hire": "Hire people",
     "fire": "Fire people",
-    "spend": "Put someone on a paid Claude tier",
+    "spend": "Put someone on a paid tier (Claude or GPT)",
 }
 # Arguments that identify "the same action" for "approve always". Other tools: every argument except free text.
 KEY_ARGS = {
@@ -68,7 +68,7 @@ def shell_gated(cfg: dict) -> bool:
 
 def _paid(cfg: dict, tier) -> bool:
     tc = (cfg.get("tiers") or {}).get(str(tier or ""))
-    return bool(tc) and real_provider(tc) in PAID
+    return bool(tc) and real_provider(tc) in METERED
 
 
 def _tier_used(cfg: dict, name: str, args: dict):

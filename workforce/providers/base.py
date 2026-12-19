@@ -11,7 +11,10 @@ from dataclasses import dataclass, field
 
 
 class ProviderError(Exception):
-    pass
+    """`limit`: whose plan limit stopped the call ("claude" or "gpt"), if that's why; `resets_at`: when it's back
+    (unix seconds), 0 if unknown."""
+    limit = ""
+    resets_at = 0.0
 
 
 @dataclass

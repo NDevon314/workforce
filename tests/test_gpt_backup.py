@@ -53,6 +53,8 @@ class World:
                 world.calls.append(who)
                 err = getattr(world, who)
                 if err:
+                    if err.limit == "gpt":
+                        codex_login.note_limit()                        # as the real one does
                     raise err
                 return world.script(who)
         return P()
@@ -134,6 +136,13 @@ def test_gpt_limited_failing_or_not_ready_gives_the_claude_error(tmp_path, world
         codex_login._limited_until, world.gpt = 0.0, ProviderError("codex broke")
         with pytest.raises(ProviderError, match="5-hour limit"):        # not "codex broke": that's not the agent's fault
             await _step(org, ceo)
+        codex_login._limited_until, world.claude = 0.0, None
+        ceo.tier = "gpt_lead"                                           # someone hired on GPT: one try, its own error
+        world.gpt = codex_login.GPTLimit("GPT's limit")
+        world.calls.clear()
+        with pytest.raises(ProviderError, match="GPT's limit"):
+            await _step(org, ceo)
+        assert world.calls == ["gpt"]
         await org.stop()
     run(go())
 
@@ -253,6 +262,20 @@ def test_a_claude_code_task_picks_its_brain_when_it_starts(tmp_path, world, monk
         org.retry_blocked()
         assert await wait_for(lambda: t.status == "done")
         assert runs == [("coder", None), ("gpt_coder", "gpt_coder")]
+        await org.stop()
+    run(go())
+
+
+def test_a_codex_run_that_cannot_cover_leaves_the_task_waiting_for_claude(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+        org.cfg["tiers"]["gpt_coder"]["provider"] = "codex_agent"
+        org.cfg["codex"]["extra_args"] = ["--yolo"]                     # refused before anything starts
+        gpt_backup.note_limit(org, LIMIT, world.now + 3600)
+        t = org.assign(by="human", assignee_id=w.id, title="Build", instructions="Build it")
+        assert await wait_for(lambda: t.status == "blocked")
+        assert t.infra_service == "claude" and "5-hour limit" in t.result and not w.times_stuck and not w.stuck
         await org.stop()
     run(go())
 

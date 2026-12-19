@@ -1,10 +1,11 @@
 # Brains and tokens
 
-Which model each agent thinks with, how Workforce reaches Claude (API key or your Claude subscription), and how to
-keep Claude usage down.
+Which model each agent thinks with, how Workforce reaches Claude (API key or your Claude subscription) and GPT (your
+ChatGPT plan), and how to keep Claude usage down.
 
 - [Brain modes: local, cloud, or let the company decide](#brain-modes-local-cloud-or-let-the-company-decide)
 - [Claude without an API key](#claude-without-an-api-key)
+- [GPT through your ChatGPT account](#gpt-through-your-chatgpt-account)
 - [Brain advisor](#brain-advisor)
 - [Saving Claude tokens](#saving-claude-tokens)
 
@@ -33,6 +34,44 @@ If Local mode was switched on only because Claude was unreachable, it switches b
 | `brain_max_concurrent` | `3` | How many `claude -p` brain calls run at once |
 | `brain_timeout_s` | `600` | Longest one step may take before it's stopped |
 | `brain_fallback_model` | `sonnet` | Model Claude Code switches to when the tier's model is busy or not on your plan |
+
+## GPT through your ChatGPT account
+
+Optional. GPT staff run through OpenAI's own `codex` program on your ChatGPT sign-in, never on an API key.
+
+1. On the Setup page, under **Agents and models**, click **Install** on the Codex card.
+2. Click **Sign in with ChatGPT** and sign in yourself in the page that opens. Workforce never sees your password and never
+   reads Codex's sign-in file; it only asks Codex whether you're signed in.
+3. Leave **Let GPT cover when Claude hits its limit** on, or turn it off to use GPT only for staff you hire on a GPT tier.
+
+| Tier | Model (default) | Covers for |
+|---|---|---|
+| `gpt_lead` | `gpt-6.1-terra` | `executive`, `manager` |
+| `gpt_senior` | `gpt-6-luna` | `senior`, `junior` |
+| `gpt_coder` | `gpt-6.3-astra` (OpenAI is rolling it out in stages, so your account may not have it yet) | `coder` |
+
+**It's a helper or a short backup, not a full replacement for Claude.** ChatGPT Plus allows a limited number of messages
+every 5 hours, plus a weekly limit, shared with your own ChatGPT use, and each Workforce step counts as a message. Smaller
+models go much further: OpenAI's estimates for Plus in December 2026 were 350–3,000 messages per 5 hours on Luna, 35–285
+on Terra and 18–150 on Astra ([current numbers](https://learn.chatgpt.com/docs/pricing)). At the limit, GPT is left alone
+until it resets, and Setup shows until when.
+
+**Spending.** After the limit, Codex automatically spends ChatGPT credits you already bought. To never spend anything, hold
+no credits and leave automatic reload off in your ChatGPT settings.
+
+**On Windows**, Codex limits which files it can touch with a sandbox that may need a one-time setup. If `gpt_coder` fails
+with a sandbox error, set `codex.windows_sandbox`:
+
+| Value | What it means |
+|---|---|
+| `""` (default) | Codex decides |
+| `mxc` | No admin rights needed, but only on recent Windows 11 updates |
+| `elevated` | One-time setup as administrator; OpenAI's preferred choice when `mxc` isn't available |
+| `unelevated` | No admin rights needed; weaker network isolation |
+
+**Terms.** As we read OpenAI's pages, this fits one person's own local use with their own sign-in, not selling, hosting or
+sharing the login, and OpenAI recommends an API key for most automation; this isn't legal advice, so check
+[OpenAI's terms](https://openai.com/policies/row-terms-of-use/) yourself.
 
 ## Brain advisor
 

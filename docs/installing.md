@@ -79,7 +79,11 @@ State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A r
 Click **⏻ Quit** in the dashboard header (on a phone: **More → Quit Workforce**). Everything is saved, every business stops,
 and the window closes; next time you start Workforce, agents pick up where they left off. Closing the window with its X
 does the same, and Workforce also saves every few seconds, so a crash or power cut loses at most a few seconds of work
-(a reply a model was halfway through writing is redone).
+(a reply a model was halfway through writing is redone). While Workforce runs, `workspaces/running.json` holds its process
+id, port and start time; closing it normally removes the file and a crash leaves it, so a script of yours can tell them apart.
+
+Starting Workforce again while it's open on the same workspaces folder opens the running one in your browser instead of
+a second copy.
 
 Quitting also closes Ollama and ComfyUI on this computer, whether or not Workforce started them, just as starting
 Workforce starts them. Programs on other machines are left alone, and so are these two while another Workforce is still
@@ -92,7 +96,7 @@ turn off. Set `keep_awake: false` in `config.yaml` to let the computer sleep as 
 
 Setup → **Agents and models** installs and manages everything without a terminal:
 
-- **Agent programs:** one-click **Install** for Ollama, Claude Code, OpenClaw and Hermes Agent, using each project's official
+- **Agent programs:** one-click **Install** for Ollama, Claude Code, Codex, OpenClaw and Hermes Agent, using each project's official
   installer. On a desktop the installer opens in its own window, so you can follow it and answer its questions; on a machine
   with no desktop it runs in the background with its output shown on the page. Workforce notices the program as soon as it's
   installed (no restart), makes its tier hireable, and tells the company in the feed. OpenClaw and Hermes are then set up
@@ -106,6 +110,10 @@ Setup → **Agents and models** installs and manages everything without a termin
 
 Installs only ever run the fixed official commands, or commands you typed for your own agents. Install requests from other
 websites open in your browser are refused.
+
+**Codex** (GPT on your ChatGPT plan) installs with OpenAI's official script, or run `npm install -g @openai/codex` yourself.
+If its installer asks **Start Codex now?**, answer no, then click **Sign in with ChatGPT** on its card. Limits, credits and
+the Windows sandbox are in [GPT through your ChatGPT account](brains-and-tokens.md#gpt-through-your-chatgpt-account).
 
 ## Finding what's already installed
 

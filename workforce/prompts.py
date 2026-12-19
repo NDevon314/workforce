@@ -47,12 +47,12 @@ def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
 
 
 def tier_table(org: "Org", names: list[str]) -> str:
-    from .config import PAID
+    from .config import GPT, PAID
     rows = []
     for n in names:
         t = org.cfg["tiers"][n]
         brain = t.get("real_provider", t["provider"])
-        cost = "PAID" if brain in PAID else "free/local"
+        cost = "PAID" if brain in PAID else "PAID, on the ChatGPT plan" if brain in GPT else "free/local"
         rows.append(f"- `{n}` ({cost}): {t.get('label', n)}, {brain}:{t.get('model', '')}. {t.get('use_for', '')}")
     return "\n".join(rows)
 
@@ -193,7 +193,7 @@ Worker tiers:
 {_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty, _events_text(events))}
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
-{tools_note}- `coder`-type tiers are Claude Code engineers, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
+{tools_note}- `coder`-type tiers are Claude Code engineers (`gpt_coder`: GPT, through Codex), and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
 - Paid Claude tokens are limited. Use local tiers wherever quality allows; save Claude tiers for judgment-heavy work.{local_note}
 """
 

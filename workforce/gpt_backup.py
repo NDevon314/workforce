@@ -54,15 +54,10 @@ def note_limit(org: "Org", text: str, resets: float = 0.0) -> None:
 
 
 def step_failed(org: "Org", tier: str, e: ProviderError) -> bool:
-    """A step on `tier` failed. Note a plan limit; True when it was the Claude plan's."""
-    limit, resets = getattr(e, "limit", ""), float(getattr(e, "resets_at", 0) or 0)
-    if real_provider(org.cfg["tiers"].get(tier, {})) in GPT:
-        if (limit == "gpt" or isinstance(e, codex_login.GPTLimit)) and not codex_login.limited_until():
-            codex_login.note_limit(resets)
+    """A step on `tier` failed. Note the Claude plan's limit, and say whether that was why."""
+    if e.limit != "claude" or not on_plan(org, tier):
         return False
-    if limit != "claude" or not on_plan(org, tier):
-        return False
-    note_limit(org, str(e), resets)
+    note_limit(org, str(e), e.resets_at)
     return True
 
 

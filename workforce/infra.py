@@ -1,7 +1,7 @@
 """Tell infrastructure failures apart from a worker's own.
 
-Ollama or ComfyUI being down, a ComfyUI that needs a restart, waiting for the shared GPU, or the Claude plan's rate
-limit are not the worker's fault. Workforce doesn't count them against the worker, won't let leaders fire or replace
+Ollama or ComfyUI being down, a ComfyUI that needs a restart, waiting for the shared GPU, or the Claude or ChatGPT
+plan's limit are not the worker's fault. Workforce doesn't count them against the worker, won't let leaders fire or replace
 someone for them, and retries the blocked task when the service is back."""
 from __future__ import annotations
 
@@ -24,6 +24,10 @@ _RULES: list[tuple[str, str, re.Pattern]] = [(s, say, re.compile(p, re.I | re.S)
      r"|fetch failed|timed? ?out)"
      r"|11434[^\n]{0,60}(?:refused|econnrefused|unreachable|fetch failed)"
      r"|(?:econnrefused|connection refused|connecterror|failed to connect|fetch failed)[^\n]{0,120}11434"),
+    ("gpt", "the ChatGPT plan's usage limit",
+     r"(?:chatgpt|codex|\bgpt\b)(?:(?!claude)[^\n]){0,200}(?:usage|plan.s) limit|you.{1,3}ve hit your usage limit[^\n]{0,200}chatgpt"),
+    ("gpt", "OpenAI being overloaded",
+     r"(?:chatgpt|codex|\bgpt\b)(?:(?!claude)[^\n]){0,300}(?:at capacity|overloaded|too many requests|rate[ _-]?limit|\b429\b)"),
     ("claude", "the Claude plan's rate limit",
      r"rate[ _-]?limit|usage limit|too many requests|\b429\b|overloaded_error|\b529\b|(?:5-hour|weekly) limit"
      r"|(?:usage|plan|session) limit reached|session limit|hit your [^\n]{0,40}limit"),
@@ -35,7 +39,7 @@ _RULES: list[tuple[str, str, re.Pattern]] = [(s, say, re.compile(p, re.I | re.S)
 
 def cause(text: str) -> tuple[str, str] | None:
     """(service, plain description) when the text describes an infrastructure failure, else None.
-    service: ollama | comfyui | gpu | claude | service."""
+    service: ollama | comfyui | gpu | gpt | claude | service."""
     if not text:
         return None
     for service, say, pat in _RULES:

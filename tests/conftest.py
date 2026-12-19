@@ -11,9 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from workforce.config import load_config  # noqa: E402
 from workforce.org import Org  # noqa: E402
-from workforce.providers import claude_login  # noqa: E402
+from workforce.providers import claude_login, codex_login  # noqa: E402
 
 REAL_CLAUDE_STATUS = claude_login.status_for
+REAL_CODEX_STATUS, REAL_WHICH = codex_login.status_for, codex_login.which
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,25 @@ def _no_claude_login(monkeypatch):
     Tests of the subscription brains use the `claude_login_on` fixture with a fake `claude` program."""
     claude_login._status_cache.clear()
     monkeypatch.setattr(claude_login, "status_for", lambda *a, **k: {})
+
+
+@pytest.fixture(autouse=True)
+def _no_codex_login(monkeypatch):
+    """Tests never find a real `codex`, its sign-in folder or an OpenAI key, and by default Codex counts as signed out.
+    Tests of the GPT brains use the `codex_login_on` fixture with a fake `codex` program."""
+    for k in ("CODEX_HOME", *codex_login.KEY_ENVS):
+        monkeypatch.delenv(k, raising=False)
+    codex_login._status_cache.clear()
+    codex_login._refused_models.clear()
+    monkeypatch.setattr(codex_login, "_limited_until", 0.0)
+    monkeypatch.setattr(codex_login, "which", lambda name: REAL_WHICH(name) if os.path.dirname(name) else None)
+    monkeypatch.setattr(codex_login, "status_for", lambda *a, **k: False)
+
+
+@pytest.fixture
+def codex_login_on(monkeypatch):
+    codex_login._status_cache.clear()
+    monkeypatch.setattr(codex_login, "status_for", REAL_CODEX_STATUS)
 
 
 @pytest.fixture

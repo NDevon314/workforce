@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -18,7 +19,7 @@ from pydantic import BaseModel
 
 from . import agent_setup, discover
 from . import installer as inst
-from .providers import claude_login
+from .providers import claude_login, codex_login
 from .config import DEFAULTS, ROOT, detect_agents, load_config, validate, write_approvals
 from .tools import approval as gates
 from .secrets import read_secrets, secrets_path, write_secret
@@ -41,6 +42,10 @@ class UrlIn(BaseModel):
 
 class ApprovalsIn(BaseModel):
     categories: list[str]
+
+
+class GPTIn(BaseModel):
+    backup: bool
 
 
 class InstallIn(BaseModel):
@@ -95,6 +100,21 @@ def _config_path(org) -> Path:
     return Path(p) if p else ROOT / "config.yaml"
 
 
+def _codex_file(cfg: dict) -> Path:
+    """The Setup page's GPT switch lives in codex.yaml next to the config, and wins over config.yaml."""
+    p = cfg.get("config_path")
+    return (Path(p).parent if p else ROOT) / "codex.yaml"
+
+
+def load_gpt_choice(cfg: dict) -> None:
+    try:
+        data = yaml.safe_load(_codex_file(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return
+    if isinstance(data, dict) and isinstance(data.get("backup"), bool):
+        cfg.setdefault("codex", {})["backup"] = data["backup"]
+
+
 def _key_env(org) -> str:
     return org.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
 
@@ -145,6 +165,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
     """get_org: the business the request is for. all_orgs: every running business (installs and keys affect them all)."""
     r = APIRouter()
     all_orgs = all_orgs or (lambda: [get_org()])
+    load_gpt_choice(get_org().cfg)
+    signing_in = {"until": 0.0}   # Sign in was just clicked for Codex: look again instead of using the cached answer
 
     @r.get("/setup")
     async def setup_page():
@@ -266,6 +288,31 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         write_approvals(org.cfg, items)
         return approvals_view(org)
 
+    def gpt_view(cfg: dict) -> dict:
+        """GPT on the ChatGPT plan: installed, signed in, at its limit? Asks Codex; never reads its sign-in file."""
+        c = cfg.get("codex", {})
+        out = {"installed": bool(inst.installed_path(cfg, "codex")), "enabled": bool(c.get("enabled", True)),
+               "backup": bool(c.get("backup", True)), "signed_in": False, "reason": "",
+               "limited_until": codex_login.limited_until()}
+        if cfg.get("mock_mode"):
+            out["reason"] = "(demo) Your ChatGPT sign-in isn't checked."
+        elif out["installed"] and out["enabled"]:
+            st = codex_login.login_status(cfg, fresh=time.time() < signing_in["until"])
+            out["signed_in"], out["reason"] = bool(st.get("loggedIn")), st.get("reason") or ""
+            if out["signed_in"]:
+                signing_in["until"] = 0.0
+        return out
+
+    @r.post("/api/setup/gpt", dependencies=[Depends(same_site)])
+    async def put_gpt(body: GPTIn):
+        """Whether GPT covers when Claude hits its limit. Applies right away to every business; saved in codex.yaml."""
+        cfg = get_org().cfg
+        for c in {id(o.cfg): o.cfg for o in [get_org(), *all_orgs()]}.values():
+            c.setdefault("codex", {})["backup"] = body.backup
+        _codex_file(cfg).write_text("# Saved from the Setup page: GPT covers when Claude hits its limit. Overrides config.yaml.\n"
+                                    + yaml.safe_dump({"backup": body.backup}), encoding="utf-8")
+        return {"ok": True, "backup": body.backup}
+
     @r.post("/api/setup/restart_hint")
     async def restart_hint():
         return {"message": "Close the Workforce window (or press Ctrl+C in its terminal) and start it again: "
@@ -328,6 +375,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                            "tier_models": tier_models,
                            "installed": [{"model": mname, "used_by": inst.tiers_using(org.cfg).get(mname, [])}
                                          for mname in sorted(have)]},
+                "gpt": await asyncio.to_thread(gpt_view, org.cfg),
                 "jobs": jobs.list()}
 
     @r.get("/api/install/jobs")
@@ -373,8 +421,11 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             return {"ok": True, "opened": False, "message": "(demo) The setup window would open here.", "command": item["setup"]}
         command = item["setup"]
         path = inst.installed_path(org.cfg, body.key)
-        if body.key == "claude_code" and path and not str(path).startswith("("):
-            command = f"& '{path}'" if inst.IS_WINDOWS else f"'{path}'"   # its folder is often missing from PATH
+        if body.key in ("claude_code", "codex") and path and not str(path).startswith("("):
+            args = command.partition(" ")[2]
+            command = (f"& '{path}' {args}" if inst.IS_WINDOWS else f"'{path}' {args}").strip()   # its folder is often missing from PATH
+        if body.key == "codex":
+            signing_in["until"] = time.time() + 600
         opened = inst.open_terminal(command, f"Setting up {item['name']}")
         return {"ok": True, "opened": opened, "command": command,
                 "message": (f"Setup opened in a new window. {item.get('setup_note', '')}" if opened else

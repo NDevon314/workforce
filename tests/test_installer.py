@@ -46,7 +46,7 @@ def test_catalog_lists_official_installers(tmp_path, monkeypatch):
     with _client(tmp_path, monkeypatch) as c:
         cat = c.get("/api/install/catalog").json()
         keys = {i["key"] for i in cat["items"]}
-        assert {"ollama", "claude_code", "openclaw", "hermes"} <= keys
+        assert {"ollama", "claude_code", "codex", "openclaw", "hermes"} <= keys
         for i in cat["items"]:
             assert i["command"] and ("https://" in i["command"])
         assert any(m["model"] == "qwen2.5-coder:7b" for m in cat["models"]["recommended"])
@@ -201,3 +201,45 @@ def test_custom_agents_load_with_the_config(tmp_path):
     assert cfg["tiers"]["helper"]["agent"] == "helper" and cfg["detected_agents"]["helper"]
     demo = load_config(str(tmp_path / "config.yaml"), mock=True)
     assert demo["tiers"]["helper"]["provider"] == "mock" and demo["tiers"]["helper"]["real_provider"] == "cli_agent"
+
+
+NO_GPU = {"ollama": {"enabled": False}, "comfyui": {"enabled": False}}
+
+
+def _codex(monkeypatch, status, limited=0.0):
+    """Pretend Codex is installed and answers `status`; returns the `fresh` flag of each sign-in check."""
+    from workforce.providers import codex_login
+    asked = []
+    monkeypatch.setattr(codex_login, "codex_path", lambda cfg: "/opt/my tools/codex")
+    monkeypatch.setattr(codex_login, "login_status", lambda cfg, fresh=False: asked.append(fresh) or dict(status))
+    monkeypatch.setattr(codex_login, "limited_until", lambda: limited)
+    return asked
+
+
+def test_codex_card_shows_sign_in_and_limit(tmp_path, monkeypatch):
+    status = {"loggedIn": False, "reason": "Codex is not signed in"}
+    asked = _codex(monkeypatch, status, limited=1234.0)
+    opened = []
+    monkeypatch.setattr(inst, "open_terminal", lambda command, title: opened.append(command) or True)
+    with _client(tmp_path, monkeypatch, mock=False, overrides=NO_GPU) as c:
+        cat = c.get("/api/install/catalog").json()
+        item = next(i for i in cat["items"] if i["key"] == "codex")
+        assert item["installed"] and item["setup"] == "codex login" and "https://chatgpt.com/codex/install" in item["command"]
+        assert cat["gpt"] == {"installed": True, "enabled": True, "backup": True, "signed_in": False,
+                              "reason": "Codex is not signed in", "limited_until": 1234.0}
+        # Sign in runs Codex's own login, and the page then looks again instead of using the cached answer.
+        assert c.post("/api/install/setup", json={"key": "codex"}).json()["opened"]
+        assert opened == [("& " if os.name == "nt" else "") + "'/opt/my tools/codex' login"]
+        status.update(loggedIn=True, reason="")
+        assert c.get("/api/install/catalog").json()["gpt"]["signed_in"]
+        c.get("/api/install/catalog")
+        assert asked[0] is False and asked[-2:] == [True, False]
+
+
+def test_codex_not_installed_is_never_asked(tmp_path, monkeypatch):
+    asked = _codex(monkeypatch, {"loggedIn": True})
+    from workforce.providers import codex_login
+    monkeypatch.setattr(codex_login, "codex_path", lambda cfg: None)
+    with _client(tmp_path, monkeypatch, mock=False, overrides=NO_GPU) as c:
+        gpt = c.get("/api/install/catalog").json()["gpt"]
+        assert not gpt["installed"] and not gpt["signed_in"] and not asked

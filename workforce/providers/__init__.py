@@ -8,7 +8,7 @@ def make_provider(tier_cfg: dict, cfg: dict, runtime=None) -> Provider:
     if kind == "anthropic":
         from .anthropic import AnthropicProvider
         return AnthropicProvider(tier_cfg, cfg, runtime)
-    if kind == "codex":
+    if kind in ("codex", "codex_agent"):   # codex_agent: the same brain in Workforce's own tool loop
         from .codex_login import CodexLoginProvider
         return CodexLoginProvider(tier_cfg, cfg, runtime)
     if kind == "ollama":

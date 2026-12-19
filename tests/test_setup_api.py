@@ -80,3 +80,17 @@ def test_secrets_load_without_overriding(tmp_path, monkeypatch):
     assert load_secrets_into_env() == ["WF_TEST_A"]
     assert os.environ["WF_TEST_A"] == "from-file" and os.environ["WF_TEST_B"] == "from-env"
     monkeypatch.delenv("WF_TEST_A")
+
+
+def test_gpt_backup_switch_applies_and_survives_a_restart(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        assert c.get("/api/install/catalog").json()["gpt"]["backup"] is True
+        assert c.post("/api/setup/gpt", json={"backup": False}, headers={"Origin": "https://evil.example"}).status_code == 403
+        assert c.post("/api/setup/gpt", json={"backup": False}).json() == {"ok": True, "backup": False}
+        assert c.app.state.org.cfg["codex"]["backup"] is False
+    with _client(tmp_path, monkeypatch) as c:
+        assert c.app.state.org.cfg["codex"]["backup"] is False
+        assert c.get("/api/install/catalog").json()["gpt"]["backup"] is False
+    (tmp_path / "codex.yaml").write_text("backup: [broken")
+    with _client(tmp_path, monkeypatch) as c:
+        assert c.app.state.org.cfg["codex"]["backup"] is True

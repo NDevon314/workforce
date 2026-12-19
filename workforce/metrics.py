@@ -8,7 +8,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
-from .config import PAID, real_provider
+from .config import METERED, real_provider
 
 if TYPE_CHECKING:
     from .org import Org
@@ -67,7 +67,7 @@ class Metrics:
 
     # ------------------------------------------------------------------ compute
     def _paid_tier(self, tier: str) -> bool:
-        return real_provider(self.org.cfg["tiers"].get(tier, {})) in PAID
+        return real_provider(self.org.cfg["tiers"].get(tier, {})) in METERED
 
     def agent_metrics(self, a) -> dict:
         org = self.org
@@ -183,7 +183,7 @@ class Metrics:
             done = sum(a.tasks_done for a in people)
             failed = sum(a.tasks_failed for a in people)
             tiers.append({
-                "tier": name, "label": tc.get("label", name), "paid": real_provider(tc) in PAID,
+                "tier": name, "label": tc.get("label", name), "paid": real_provider(tc) in METERED,
                 "provider": real_provider(tc), "headcount": sum(1 for a in people if a.alive),
                 "tokens": sum(a.tokens_in + a.tokens_out for a in people),
                 "done": done, "failed": failed, "success_pct": pct(done, done + failed),

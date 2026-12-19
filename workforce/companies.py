@@ -131,7 +131,11 @@ class Companies:
     async def stop(self) -> None:
         if self._compute_task:
             self._compute_task.cancel()
-        await asyncio.gather(*(self._stop_one(cid) for cid in list(self.orgs)))
+        ids = list(self.orgs)
+        done = await asyncio.gather(*(self._stop_one(cid) for cid in ids), return_exceptions=True)
+        for cid, e in zip(ids, done):         # one business that can't save never stops the others from saving
+            if isinstance(e, Exception):
+                print(f"Stopping {self.meta[cid]['name']}: {type(e).__name__}: {e}")
 
     def _compute_alert(self, text: str) -> None:
         for org in self.orgs.values():

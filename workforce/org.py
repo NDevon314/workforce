@@ -29,7 +29,7 @@ NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jad
          "Pax", "Rhea", "Soren", "Tara", "Vera", "Wade", "Yara", "Zane", "Alma", "Bruno", "Cora", "Dmitri", "Esme"]
 
 
-WORKER_ONLY = {"claude_code", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
+WORKER_ONLY = {"claude_code", "codex_agent", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
 
 
 from .models import OrgError  # noqa: E402,F401 - re-exported: org.OrgError is used everywhere
@@ -42,6 +42,7 @@ class ClaudeLedger:
 
     def __init__(self) -> None:
         self.usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
+        self.gpt_usage = {"day": self.usage["day"], "tokens": 0}   # GPT on the ChatGPT plan: kept apart from Claude's
         self.orgs: list["Org"] = []
         # The Claude subscription's own limits, as Claude Code last reported them (rate_limit_event). They cover
         # everything on the account (Claude Code, claude.ai, other apps), not just Workforce.
@@ -262,8 +263,6 @@ class Org:
         stop_now(self)                       # a memory clean-up started by hand
         await self._stop_staff()
         self._recover("The boss paused the business mid-task.", "The boss paused the business, and has unpaused it.")
-        from . import inbox
-        inbox.attach(self)                   # email drafts stay open for the boss
         for a in self.agents.values():
             if a.alive:
                 if a.status != PAUSED:
@@ -447,23 +446,34 @@ class Org:
         self.emit_agent(a)
 
     def add_usage(self, a: Agent, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
-                  subscription: bool = False) -> None:
+                  subscription: bool = False, gpt: bool = False) -> None:
         a.tokens_in += tin
         a.tokens_out += tout
         a.cost_usd += cost
         cur_task = self.tasks.get(a.current_task_id or "")
         if cur_task:
             cur_task.tokens += tin + tout
-        self._claude_usage(tin, tout, cost, paid, subscription)
+        self._plan_usage(tin, tout, cost, paid, subscription, gpt)
         # team and company budgets: warn at 80%, pause the team and ask the boss at 100%
         budgets.note_usage(self, a, tin + tout, cost, paid)
 
     def add_claude_usage(self, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
-                         subscription: bool = False) -> None:
+                         subscription: bool = False, gpt: bool = False) -> None:
         """A model call made for nobody in particular (an eval run): Claude's daily use, the subscription log and the
         company budget, but no agent's or team's counts."""
-        self._claude_usage(tin, tout, cost, paid, subscription)
+        self._plan_usage(tin, tout, cost, paid, subscription, gpt)
         budgets.note_company_usage(self, tin + tout, cost, paid)
+
+    def _plan_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool, gpt: bool) -> None:
+        """GPT's tokens never touch Claude's daily budget or plan meter; team and company budgets count both."""
+        if not gpt:
+            return self._claude_usage(tin, tout, cost, paid, subscription)
+        today = time.strftime("%Y-%m-%d")
+        if self.ledger.gpt_usage["day"] != today:
+            self.ledger.gpt_usage = {"day": today, "tokens": 0}
+        self.ledger.gpt_usage["tokens"] += tin + tout
+        for o in self.ledger.orgs:
+            o.bus.emit("settings", o.settings())
 
     def _claude_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool) -> None:
         if subscription:
@@ -625,9 +635,11 @@ class Org:
             raise OrgError(f"Unknown tier '{tier}'. Options: {', '.join(self.cfg['tiers'])}")
         tcfg = self.cfg["tiers"][tier]
         if kind == "leader" and tcfg.get("real_provider", tcfg["provider"]) in WORKER_ONLY:
-            raise OrgError(f"Tier '{tier}' (Claude Code) can only be used for workers.")
-        from .config import tier_available
+            raise OrgError(f"Tier '{tier}' (a whole agent) can only be used for workers.")
+        from .config import GPT, real_provider, tier_available
         if not tier_available(self.cfg, tier):
+            if real_provider(tcfg) in GPT:
+                raise OrgError(f"Tier '{tier}' needs OpenAI's Codex, installed and signed in with ChatGPT (Setup page).")
             raise OrgError(f"Tier '{tier}' needs the '{tcfg.get('agent')}' CLI, which isn't installed on this machine.")
         agent_initiated = by not in ("human", "system")
         parent = self.live(parent_id) if parent_id else None
@@ -959,6 +971,9 @@ class Org:
                 return False                      # still limited: wait for that window's reset, then the backoff below
             step = float(lim.get("infra_retry_claude_s", 600))
             return now - blocked_ts >= min(step * (retries + 1), 3 * step)   # every 10, 20, then 30 min at most
+        if service == "gpt":
+            from .providers.codex_login import limited_until
+            return not limited_until() and now - blocked_ts >= wait
         return now - blocked_ts >= wait
 
     def retry_blocked(self, now: float | None = None) -> list[Task]:
@@ -1299,7 +1314,7 @@ class Org:
         tier = tier or self.cfg["hiring"]["leader_tiers"][0]
         tc = self.cfg["tiers"].get(tier, {})
         if tc.get("real_provider", tc.get("provider")) in WORKER_ONLY:
-            raise OrgError("Leaders can't use a Claude Code tier.")
+            raise OrgError("Leaders can't use a whole-agent tier.")
         rt = self.runtimes.pop(a.id, None)
         if rt:
             rt.stop()
@@ -1389,6 +1404,7 @@ class Org:
 
     def settings(self) -> dict:
         return {"brain_mode": self.brain_mode, "local_only": self.local_only, "claude_usage": dict(self.claude_usage),
+                "gpt_usage": dict(self.ledger.gpt_usage),
                 "claude_key_missing": getattr(self, "claude_key_missing", False),
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
@@ -1982,13 +1998,13 @@ class Org:
         self._review_counts[leader_id] = n
 
     def review_text(self, leader_id: str) -> str:
-        from .config import PAID, real_provider
+        from .config import METERED, real_provider
         lines = ["PERFORMANCE REVIEW of your direct reports:"]
         tips = []
         for r in sorted(self.reports(leader_id), key=lambda x: x.hired_ts):
             n = r.tasks_done + r.tasks_failed
             rate = f"{round(100 * r.tasks_done / n)}%" if n else "n/a"
-            paid = real_provider(self.cfg["tiers"].get(r.tier, {})) in PAID
+            paid = real_provider(self.cfg["tiers"].get(r.tier, {})) in METERED
             tok = (r.tokens_in + r.tokens_out) // max(1, n)
             lines.append(f"- {r.name} ({r.id}) {r.title}, tier {r.tier} ({'paid' if paid else 'free'}): {r.tasks_done} done, "
                          f"{r.tasks_failed} failed, success {rate}, stuck {r.times_stuck}x, ~{tok:,} tokens/task"
@@ -1996,7 +2012,7 @@ class Org:
             if n >= 2 and r.tasks_failed / n >= 0.5:
                 tips.append(f"{r.name} fails often: coach them, upgrade their tier, or replace them.")
             elif paid and n >= 3 and r.tasks_failed == 0 and r.kind == "worker":
-                tips.append(f"{r.name} is reliable on a paid tier: try a cheaper/free tier (set_tier) to save Claude tokens.")
+                tips.append(f"{r.name} is reliable on a paid tier: try a cheaper/free tier (set_tier) to save plan usage.")
             if r.times_stuck >= 2:
                 tips.append(f"{r.name} gets stuck repeatedly: simplify their tasks or move them to a stronger tier.")
         if tips:
@@ -2256,8 +2272,8 @@ class Org:
         from .config import real_provider
         lim = self.cfg["limits"]
         n = int(lim.get("runaway_steps") or 0)
-        # Claude Code, OpenClaw and Hermes can't report progress, so only Workforce's own tool loop is held to it.
-        whole_agent = real_provider(self.cfg["tiers"].get(a.effective_tier or a.tier, {})) in ("claude_code", "cli_agent")
+        # Claude Code, Codex, OpenClaw and Hermes can't report progress, so only Workforce's own tool loop is held to it.
+        whole_agent = real_provider(self.cfg["tiers"].get(a.effective_tier or a.tier, {})) in WORKER_ONLY
         if n and not whole_agent and a.task_steps - a.progress_step >= n:
             return f"{a.task_steps - a.progress_step} model calls without reporting progress"
         f = float(lim.get("runaway_token_factor") or 0)
@@ -2445,6 +2461,9 @@ class Org:
                 limit = default if self.cfg.get("mock_mode") else float(tc.get("stuck_after_s", default))
                 if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
+            from .config import offer_gpt
+            if offer_gpt(self.cfg):        # signed in to or out of ChatGPT since the last look
+                self.agents_changed()
             self.check_idle_directives(now)
             self.check_idle_capacity(now)
             self.retry_blocked(now)
@@ -2617,8 +2636,8 @@ class Org:
         last = getattr(self, "_capacity_nudged", 0.0)
         if now - since < after or now - last < float(lim.get("self_direct_every_s", 7200) or 7200):
             return
-        from .recovery import claude_room
-        if self.runtimes.get(top.id) and self.runtimes[top.id].is_paid() and claude_room(self, top):
+        from .recovery import room
+        if self.runtimes.get(top.id) and self.runtimes[top.id].is_paid() and room(self, top, top.tier):
             return
         self._capacity_nudged = now
         names = ", ".join(f"{a.name}" for a in idle[:8]) + (f" and {len(idle) - 8} more" if len(idle) > 8 else "")
@@ -2752,8 +2771,9 @@ class Org:
                     t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
                         (f"You asked {self.name_of(q.to_id)} ({q.id}): {q.text[:300]}\nThe answer reaches you as a "
                          "message. Don't ask it again.")
-                q.future = None
-            elif q.gated_tool or (asker and asker.kind == "worker"):
+                if q.future:
+                    q.future, q.detached = None, True
+            elif q.gated_tool or (asker and asker.kind == "worker" and not q.detached):
                 q.status = "expired"   # nobody is waiting on it any more (a gated call asks again if still wanted)
         for a in self.agents.values():
             if not a.alive:

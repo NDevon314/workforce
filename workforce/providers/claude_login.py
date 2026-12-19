@@ -175,7 +175,6 @@ def kill_tree(proc) -> None:
 def _failed(text: str, plan: dict | None) -> ProviderError:
     """The error for a failed call, marked when the cause is the plan's limit (GPT can cover for that: gpt_backup.py)."""
     e = ProviderError(text)
-    e.limit, e.resets_at = "", 0.0
     rejected = (plan or {}).get("status") == "rejected"
     if rejected or infra.plan_limit(text):
         e.limit, e.resets_at = "claude", float((rejected and plan.get("resetsAt")) or infra.reset_time(text))

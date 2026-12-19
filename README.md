@@ -106,7 +106,7 @@ Or edit it in **⚙ Setup**, which checks it before saving. The settings people 
 | Topic | Page |
 |---|---|
 | Leaders, workers, supervision, stalls, firing, infrastructure failures, budgets, the Chief of Staff, several businesses, self-improvement | [How it works](docs/how-it-works.md) |
-| Auto, Local and Cloud brain modes; Claude through your subscription; the brain advisor; saving tokens; the plan meter | [Brains and tokens](docs/brains-and-tokens.md) |
+| Auto, Local and Cloud brain modes; Claude through your subscription; GPT through your ChatGPT account; the brain advisor; saving tokens; the plan meter | [Brains and tokens](docs/brains-and-tokens.md) |
 | A second GPU machine; Ollama and ComfyUI sharing one card; image models, LoRAs and samplers | [GPUs and images](docs/gpu-and-images.md) |
 | Installing; flags; installing agents and models from Setup; OpenClaw and Hermes Agent | [Installing and running](docs/installing.md) |
 | Claude Code sessions, Nimbalyst share links and claude.ai exports; starting a business from a session | [Importing earlier work](docs/importing.md) |
