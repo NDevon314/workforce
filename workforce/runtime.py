@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, prompts
+from . import codex_agent, gpt_backup, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
@@ -60,6 +60,8 @@ class BaseRuntime:
         self.shadow_status = agent.status if agent.status not in (PAUSED,) else IDLE
         self._providers: dict = {}
         self._pinned_tier: str | None = None   # brain is fixed for a whole turn/task
+        self._whole_tier: str | None = None    # the Claude Code (or covering GPT) run going on right now
+        self._cover_err: ProviderError | None = None   # ...and the Claude limit error GPT is covering for in it
         self._proc: asyncio.subprocess.Process | None = None
         self.tools = {t.name: t for t in tools_for(agent.kind, self.cfg, agent.role_tag)}
 
@@ -122,13 +124,17 @@ class BaseRuntime:
 
     # ---- brains ----
     def effective_tier(self) -> str:
-        """The tier actually used right now: the agent's own, or its local fallback in local-only mode."""
+        """The tier to work on: the agent's own, or its local fallback in local-only mode. The card shows the GPT tier
+        while GPT covers for Claude; llm() makes that choice again at each step."""
         tier = self.agent.tier
         eff = self.org.effective_for(tier)
-        new = None if eff == tier else eff
+        gpt = gpt_backup.cover(self.org, eff)
+        shown = self._whole_tier or gpt or eff
+        new = None if shown == tier else shown
         if self.agent.effective_tier != new:
             self.agent.effective_tier = new
-            self.org.log(self.agent, "system", f"Now running on {eff}" + (f" ({self.org.brain_mode} mode)" if new else ""))
+            why = "GPT is covering for Claude" if new and new == gpt else f"{self.org.brain_mode} mode"
+            self.org.log(self.agent, "system", f"Now running on {shown}" + (f" ({why})" if new else ""))
             self.org.emit_agent(self.agent)
         return eff
 
@@ -143,7 +149,7 @@ class BaseRuntime:
         if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
             return tier                      # an API key is billed per token: only spill when asked to
         up = resolve_cloud(self.cfg, tier)
-        if not up:
+        if not up or gpt_backup.cover(org, up):     # Claude is at its limit: GPT covers for Claude's work, not local work
             return tier
         hosts = [h for h in getattr(org.compute, "hosts", []) if h.kind == "ollama" and h.up is not False]
         if not hosts:
@@ -251,21 +257,29 @@ class BaseRuntime:
         last_err = None
         tier = self._pinned_tier or self.effective_tier()
         specs = self.tool_specs()
-        for attempt in range(3):
+        attempt = 0
+        while attempt < 3:
+            use = gpt_backup.cover(self.org, tier) or tier      # GPT while the Claude plan is at its limit
             try:
-                reply = await self.provider_for(tier).chat(system, messages, specs)
+                reply = await self.provider_for(use).chat(system, messages, specs)
                 self.agent.steps += 1
-                self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=tier,
+                self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use,
                                subscription=reply.subscription)
-                self.org.note_model_call(self.agent, reply.tokens_in, tier)
+                self.org.note_model_call(self.agent, reply.tokens_in, use)
                 if reply.plan:
                     self.org.note_plan(reply.plan)
                 return reply
             except ProviderError as e:
-                last_err = e
+                last_err = self._cover_err or (gpt_backup.claude_error(self.org) if use != tier else None) or e
                 self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
-                if attempt < 2:
-                    await asyncio.sleep(3 * (attempt + 1) ** 2)
+                if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier):
+                    continue                  # the Claude plan's limit: the same step again, on GPT
+                if e.limit == "gpt" and use == tier or (
+                        use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier)):
+                    break                     # GPT is at its limit too: trying again won't help
+                attempt += 1
+                if attempt < 3:
+                    await asyncio.sleep(3 * attempt ** 2)
         fb = resolve_local(self.cfg, tier) if self.cfg["limits"].get("fallback_on_error") else None
         if fb and real_provider(self.cfg["tiers"][fb]) not in ("cli_agent",):
             self.org.log(self.agent, "system", f"{tier} is unavailable; running this step on local fallback {fb}.")
@@ -526,7 +540,7 @@ class WorkerRuntime(BaseRuntime):
         tier = self._pinned_tier or self.effective_tier()
         local = "local" if ("local" in self.cfg["tiers"] and self.cfg["ollama"].get("enabled")
                             and real_provider(self.cfg["tiers"]["local"]) == "ollama") else None
-        use = local if (self.is_paid(tier) and local) else tier
+        use = local if (self.is_paid(tier) and local) else gpt_backup.cover(self.org, tier) or tier
         lines = []
         for m in messages:
             if m["role"] == "user":
@@ -623,16 +637,24 @@ class WorkerRuntime(BaseRuntime):
         else:
             tier = self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
+            if real_provider(self.cfg["tiers"][tier]) == "claude_code":    # one run does the whole task: pick its brain now
+                gpt = gpt_backup.cover(self.org, tier)
+                self._cover_err = gpt_backup.claude_error(self.org) if gpt else None
+                tier = self._whole_tier = gpt or tier
+                self.effective_tier()
             backend = self.cfg["tiers"][tier]["provider"]
             if backend == "claude_code":
-                return await self._run_claude_code(t, tier)
+                await self._run_claude_code(t, tier)
+                if t.infra_service == "claude" and t.status in ("blocked", "failed"):
+                    gpt_backup.run_failed(self.org, tier, t.result)
+                return None
             if backend == "codex_agent":
                 return await codex_agent.run(self, t, tier)
             if backend == "cli_agent":
                 return await self._run_cli_agent(t, tier)
             return await self._run_tool_loop(t)
         finally:
-            self._pinned_tier = None
+            self._pinned_tier = self._whole_tier = self._cover_err = None
 
     async def _run_tool_loop(self, t: "Task") -> None:
         a = self.agent

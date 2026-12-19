@@ -24,6 +24,7 @@ import tempfile
 import time
 import uuid
 
+from .. import infra
 from .base import Provider, ProviderError, Reply, ToolCall
 
 IS_WINDOWS = os.name == "nt"
@@ -171,6 +172,15 @@ def kill_tree(proc) -> None:
         pass
 
 
+def _failed(text: str, plan: dict | None) -> ProviderError:
+    """The error for a failed call, marked when the cause is the plan's limit (GPT can cover for that: gpt_backup.py)."""
+    e = ProviderError(text)
+    rejected = (plan or {}).get("status") == "rejected"
+    if rejected or infra.plan_limit(text):
+        e.limit, e.resets_at = "claude", float((rejected and plan.get("resetsAt")) or infra.reset_time(text))
+    return e
+
+
 class ClaudeLoginProvider(Provider):
     name = "claude_login"
 
@@ -275,7 +285,7 @@ class ClaudeLoginProvider(Provider):
         if result is None:
             if plan and self.rt:   # e.g. the plan's limit is reached: still worth showing
                 self.rt.org.note_plan(plan)
-            raise ProviderError(f"Claude Code exited with code {rc} without a result. {err.strip()[-600:]}")
+            raise _failed(f"Claude Code exited with code {rc} without a result. {err.strip()[-600:]}", plan)
         reply = Reply(subscription=True, plan=plan)
         u = result.get("usage") or {}
         reply.tokens_in = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + \
@@ -286,7 +296,7 @@ class ClaudeLoginProvider(Provider):
             if plan and self.rt:
                 self.rt.org.note_plan(plan)
             why = result.get("result") or result.get("subtype") or "error"
-            raise ProviderError(f"Claude Code (subscription) failed: {str(why)[:600]}")
+            raise _failed(f"Claude Code (subscription) failed: {str(why)[:600]}", plan)
         data = result.get("structured_output")
         if data is None and tools:
             try:

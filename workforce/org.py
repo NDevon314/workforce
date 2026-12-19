@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, donechecks, guardrails, infra, lesson_history, pip, plans, recovery
+from . import budgets, donechecks, gpt_backup, guardrails, infra, lesson_history, pip, plans, recovery
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -47,6 +47,7 @@ class ClaudeLedger:
         # The Claude subscription's own limits, as Claude Code last reported them (rate_limit_event). They cover
         # everything on the account (Claude Code, claude.ai, other apps), not just Workforce.
         self.plan: dict = {}
+        self.claude_limit: dict = {}    # the plan's limit was hit: until when (gpt_backup.py)
         self.sub_log: list[list] = []   # [minute, tokens]: Workforce's own subscription use, last 7 days
 
     def log_sub(self, tokens: int, now: float | None = None) -> None:
@@ -144,6 +145,7 @@ class Org:
         self.halted = False                  # the boss paused the whole business: nobody runs, nothing is scheduled
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
         self.local_reason: str | None = "config" if self.brain_mode == "local" else ""   # why local mode is on
+        self.gpt_cover_said: dict = {}       # the feed said GPT covers for Claude, and hasn't said Claude is back yet
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
         # GPU machines and the Claude budget are shared when several companies run side by side.
         self.owns_compute = compute is None
@@ -979,14 +981,21 @@ class Org:
         now = now or time.time()
         done = []
         for t in list(self.tasks.values()):
-            if t.status != "blocked" or not self._service_back(t, now):
+            if t.status != "blocked":
                 continue
-            t.retries += 1
-            t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
-                f"Retry {t.retries}: the last attempt was stopped by {t.infra}, which is back now. Check the workspace for partial work."
             a = self.agents.get(t.assignee_id or "")
+            gpt = t.infra_service == "claude" and gpt_backup.picks_up(
+                self, a, t.run_tier or a.tier if a else "", t.id, t.result, t.blocked_ts, now)
+            if not gpt and not self._service_back(t, now):
+                continue
+            if not gpt:                           # GPT taking over isn't one of the retries Claude gets
+                t.retries += 1
+            t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
+                (f"The last attempt was stopped by {t.infra}, so GPT is covering." if gpt else
+                 f"Retry {t.retries}: the last attempt was stopped by {t.infra}, which is back now.") + \
+                " Check the workspace for partial work."
             if a and a.alive:
-                self.log(a, "system", f"Retrying {t.id}: {t.infra} is over.")
+                self.log(a, "system", f"Retrying {t.id}: " + ("GPT is covering for Claude." if gpt else f"{t.infra} is over."))
                 self._deliver(t, a)
             else:
                 t.status, t.assignee_id, t.updated_ts = "pending", None, now
@@ -2170,6 +2179,8 @@ class Org:
     def note_model_call(self, a: Agent, ctx_tokens: int, tier: str) -> None:
         """After each model call: how full the agent's context is, and whether its task looks like a runaway."""
         from .config import context_window
+        if ctx_tokens > 0:
+            gpt_backup.claude_worked(self, tier)
         if a.current_task_id:
             a.task_steps += 1
         if a.progress != a.progress_seen:
@@ -2409,7 +2420,14 @@ class Org:
                 held.pop(aid, None)
                 continue
             tries = self.__dict__.setdefault("_held_tries", {}).get(aid, 0)
-            if a.kind == "worker" or a.status != ERROR or not self._svc_back(service, ts, tries, now):
+            if a.kind == "worker" or a.status != ERROR:
+                continue
+            if service == "claude" and gpt_backup.picks_up(self, a, a.tier, a.id, a.stuck_reason, ts, now):
+                held.pop(aid, None)
+                self.resume(a.id, by="system", reason="GPT is covering for Claude")
+                done.append(a.id)
+                continue
+            if not self._svc_back(service, ts, tries, now):
                 continue
             if tries and now - ts < float(self.cfg["limits"].get("infra_retry_s", 60)) * (2 ** (tries - 1)):
                 continue                          # it failed again right after a retry: back off 1, 2, 4... minutes
@@ -2450,7 +2468,8 @@ class Org:
             self.check_idle_capacity(now)
             self.retry_blocked(now)
             self.resume_held(now)
-            for name, tick in (("budgets", lambda: budgets.tick(self, now)), ("wide research", self._research_tick),
+            for name, tick in (("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
+                               ("wide research", self._research_tick),
                                ("waiting questions", lambda: self.pass_overdue(now))):
                 try:   # one failing check never stops the watchdog
                     tick()
@@ -2667,6 +2686,7 @@ class Org:
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
+                         "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "always_allowed": sorted([t, k] for t, k in self.always_allowed)},
             "company_budget": self.company_budget,
@@ -2731,6 +2751,8 @@ class Org:
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
             self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
+            self.ledger.claude_limit = self.ledger.claude_limit or st.get("claude_limit") or {}
+            self.gpt_cover_said = st.get("gpt_cover_said") or {}
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
         self._recover("The system restarted mid-task.", "The system restarted.")

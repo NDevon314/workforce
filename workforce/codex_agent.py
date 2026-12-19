@@ -82,6 +82,9 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
 
 
 def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:
+    if rt._cover_err:       # it was only covering for Claude: the task waits as Claude's limit left it (gpt_backup.py)
+        rt.org.log(rt.agent, "error", f"GPT couldn't cover: {why}")
+        why, flag = str(rt._cover_err), ""
     if flag:
         rt.org.flag_stuck(rt.agent, flag)
     rt.org.complete(t.id, by=rt.agent.id, result=why, ok=False)
