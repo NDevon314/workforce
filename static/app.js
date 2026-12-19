@@ -700,6 +700,7 @@ function renderFeed() {
   const plansKey = Object.values(S.directives).map((x) => x.plan_state || "").join("");
   const key = UI.feedFilter + items.length + ":" + (items[0] || {}).id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey;
   if (el.dataset.k === key) return;
+  const back = (el.dataset.k || "").startsWith(UI.feedFilter) ? holdPlace(el, ".fi", "fi") : () => {};
   el.dataset.k = key;
   const label = { directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson" };
   const open = UI.feedOpen || (UI.feedOpen = new Set());
@@ -713,6 +714,22 @@ function renderFeed() {
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
       ${more ? `<div class="ft"><div class="md">${md(f.text)}</div>${gallery(f.images, f.pairs)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Nothing yet.<br>Send a directive above: upper management takes it from there.</div>`;
+  back();
+}
+// Before a list is redrawn: remember the row at the top of what you're reading. Call the result afterwards to put that
+// row back in the same spot, so new rows above it don't push it away. At the very top it stays at the top.
+function holdPlace(el, rows, id) {
+  let box = el;      // what scrolls: the list itself, or the panel around it (phone layout)
+  while (box && !(box.scrollTop > 0)) box = box.parentElement;
+  if (!box) return () => {};
+  const top = box.getBoundingClientRect().top;
+  const row = [...el.querySelectorAll(rows)].find((x) => x.getBoundingClientRect().bottom > top);
+  if (!row) return () => {};
+  const key = row.dataset[id], was = row.getBoundingClientRect().top;
+  return () => {
+    const now = [...el.querySelectorAll(rows)].find((x) => x.dataset[id] === key);
+    if (now) box.scrollTop += now.getBoundingClientRect().top - was;
+  };
 }
 
 // ---------------------------------------------------------------- improvement plans (pip.py)
@@ -1195,7 +1212,7 @@ $("#view-files").addEventListener("drop", async (e) => {
 function renderDrawer() {
   const dr = $("#drawer");
   const a = S.agents[UI.sel];
-  if (!a) { dr.classList.remove("open"); return; }
+  if (!a) { dr.classList.remove("open"); dr.dataset.who = ""; return; }
   dr.classList.add("open");
   const tier = S.config.tiers[a.tier] || {};
   const boss = a.parent_id ? S.agents[a.parent_id] : null;
@@ -1249,10 +1266,17 @@ function renderDrawer() {
     const logEl = $("#dlog");
     const keepScroll = logEl && UI.logRendered.id === a.id ? logEl.scrollTop : null;
     const stick = logEl ? logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 30 : true;
+    // The same person's window redraws every few seconds: keep your place in it, and in the boxes inside it.
+    const same = dr.dataset.who === a.id, inner = () => dr.querySelectorAll(".dbody .box, .dbody .le .tx");
+    const top = same && $(".dbody", dr) ? $(".dbody", dr).scrollTop : 0;
+    const boxes = new Map(same ? [...inner()].filter((x) => x.scrollTop > 0).map((x) => [x.textContent, x.scrollTop]) : []);
     dr.innerHTML = head + `<div class="dbody">${body}</div>`;
     dr.dataset.k = key;
+    dr.dataset.who = a.id;
     UI.logRendered = { id: null, n: 0 };
     renderLog(a.id, keepScroll, stick);
+    if (boxes.size) inner().forEach((x) => { if (boxes.has(x.textContent)) x.scrollTop = boxes.get(x.textContent); });
+    $(".dbody", dr).scrollTop = top;
   } else renderLog(a.id);
 }
 function logLine(e) {
