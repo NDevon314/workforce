@@ -234,6 +234,6 @@ updated it from 0.40.23 to 0.40.24):
 | Ollama on | VRAM / shared memory | llama-server private memory | Prompt tokens/s | Output tokens/s |
 |---|---|---|---|---|
 | Vulkan | 5.2 / 4.5 GB | 12.8 GB | 730 to 770 | 27 to 29 |
-| ROCm | 7.7 / 1.8 GB | 10.4 GB | 690 to 790 | 37 to 39 |
+| ROCm | 7.7 to 8.2 / 1.3 to 1.8 GB | 10.4 GB | 690 to 1,950 | 37 to 42 |
 
 Don't set `GGML_VK_PREFER_HOST_MEMORY`: it asks for host memory on purpose.

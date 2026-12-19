@@ -320,3 +320,14 @@ def test_ollama_starts_with_the_configs_environment(monkeypatch):
     discover.start_ollama({"app": "ollama app.exe", "bin": None}, env)
     discover.start_ollama({"app": "ollama app.exe", "bin": None})
     assert started == [(["ollama app.exe"], env), (["ollama app.exe"], None)]
+
+
+def test_a_list_for_ollama_env_is_refused(tmp_path):
+    from workforce.config import validate
+    cfg = make_cfg(tmp_path)
+    for ok in (None, {}, {"OLLAMA_VULKAN": "0"}):
+        cfg["ollama"]["env"] = ok
+        validate(cfg)
+    cfg["ollama"]["env"] = ["OLLAMA_VULKAN=0"]
+    with pytest.raises(ValueError, match="ollama.env"):
+        validate(cfg)

@@ -377,6 +377,8 @@ def validate(cfg: dict) -> None:
     from .plans import norm_mode
     if norm_mode(cfg.get("limits", {}).get("plan_approval", "big")) is None:
         raise ValueError("limits.plan_approval must be off, big or always")
+    if not isinstance((cfg.get("ollama") or {}).get("env") or {}, dict):
+        raise ValueError('ollama.env must be names and values, e.g. {OLLAMA_VULKAN: "0"}')
     tiers = cfg["tiers"]
     h = cfg["hiring"]
     for name in [h["top_tier"], *h["leader_tiers"], *h["worker_tiers"]]:
