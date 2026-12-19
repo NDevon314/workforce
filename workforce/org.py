@@ -969,6 +969,9 @@ class Org:
                 return False                      # still limited: wait for that window's reset, then the backoff below
             step = float(lim.get("infra_retry_claude_s", 600))
             return now - blocked_ts >= min(step * (retries + 1), 3 * step)   # every 10, 20, then 30 min at most
+        if service == "gpt":
+            from .providers.codex_login import limited_until
+            return not limited_until() and now - blocked_ts >= wait
         return now - blocked_ts >= wait
 
     def retry_blocked(self, now: float | None = None) -> list[Task]:

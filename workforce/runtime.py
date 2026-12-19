@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import prompts
+from . import codex_agent, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
@@ -556,7 +556,7 @@ class WorkerRuntime(BaseRuntime):
             self.job.cancel()
 
     def hold_subprocess(self, why: str) -> bool:
-        """Stop a Claude Code / CLI agent run now (pausing alone can't stop a subprocess on Windows, and it keeps
+        """Stop a Claude Code / Codex / CLI agent run now (pausing alone can't stop a subprocess on Windows, and it keeps
         spending) and put its task back at the front of the queue, where it waits for the resume instead of failing.
         True when a run was stopped."""
         t, p = self.current_task, self._proc
@@ -626,6 +626,8 @@ class WorkerRuntime(BaseRuntime):
             backend = self.cfg["tiers"][tier]["provider"]
             if backend == "claude_code":
                 return await self._run_claude_code(t, tier)
+            if backend == "codex_agent":
+                return await codex_agent.run(self, t, tier)
             if backend == "cli_agent":
                 return await self._run_cli_agent(t, tier)
             return await self._run_tool_loop(t)
