@@ -67,15 +67,17 @@ async def read_file(rt, args):
 
 
 @tool("search_files", "Search workspace files for a regex (like grep).",
-      {"pattern": S("Regular expression."), "path": S("Folder to search. Default '.'")}, ["pattern"])
+      {"pattern": S("Regular expression."), "path": S("Folder or file to search. Default '.'")}, ["pattern"])
 async def search_files(rt, args):
     base = safe_path(rt.org.root, args.get("path", "."))
     try:
         rx = re.compile(args["pattern"])
     except re.error as e:
         raise ToolError(f"Bad regex: {e}")
+    if not base.exists():
+        raise ToolError(f"{args['path']} doesn't exist.")       # "No matches" would read as "it isn't in there"
     hits: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in ([(str(base.parent), [], [base.name])] if base.is_file() else os.walk(base)):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for f in filenames:
             fp = os.path.join(dirpath, f)

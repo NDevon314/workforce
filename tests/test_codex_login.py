@@ -51,8 +51,14 @@ if fail:
     done(); emit(type="error", message=fail); emit(type="turn.failed", error={"message": fail}); sys.exit(1)
 if mode == "hang":
     done(); time.sleep(60)
+before = len(open(log, encoding="utf-8").readlines()) if os.path.exists(log) else 0
 if not schema:
     text = "Plain answer."
+elif mode == "thenboom" and before:
+    done(); emit(type="turn.failed", error={"message": "stream disconnected"}); sys.exit(1)
+elif mode == "thenboom" or mode.startswith("notools") and before < int(mode[7:]):
+    text = json.dumps({"text": "I can\u2019t run this: the tools are not available in this session.", "tool_calls": [
+        {"name": "finish", "args": json.dumps({"summary": "Nothing done.", "success": False})}]})
 elif "[Tool results]" in prompt:
     text = json.dumps({"text": "", "tool_calls": [{"name": "end_turn", "args": json.dumps({"summary": "GPT done."})}]})
 else:
@@ -130,6 +136,65 @@ def test_a_gpt_leader_takes_a_turn_and_claude_is_not_charged(tmp_path, monkeypat
         assert len(_calls(tmp_path)) == n
         await org.stop()
     run(go())
+
+
+def test_gpt_is_asked_again_when_it_says_it_has_no_tools(tmp_path, monkeypatch, codex_login_on):
+    async def go():
+        cfg = _cfg(tmp_path, monkeypatch)
+        tools = [*TOOLS, {"name": "update_notebook", "description": "", "input_schema": {"type": "object"}}]
+        monkeypatch.setenv("FAKE_CODEX_MODE", "notools2")
+        reply = await _chat(cfg, tools=tools)
+        calls = _calls(tmp_path)
+        assert len(calls) == 3 and [c.name for c in reply.tool_calls] == ["update_notebook"]
+        assert (reply.tokens_in, reply.tokens_out) == (100, 260), "every try counts, and the context isn't three times as full"
+        assert calls[0]["schema"]["properties"]["tool_calls"]["minItems"] == 1
+        assert calls[0]["prompt"].rstrip().endswith("for another program.")
+        monkeypatch.setenv("FAKE_CODEX_MODE", "notools99")       # it never comes round: its answer stands
+        reply = await _chat(cfg, tools=tools)
+        assert len(_calls(tmp_path)) == 6 and [c.name for c in reply.tool_calls] == ["finish"]
+        (tmp_path / "codex.jsonl").write_text("", encoding="utf-8")
+        monkeypatch.setenv("FAKE_CODEX_MODE", "thenboom")        # asking again fails: the first answer isn't lost
+        reply = await _chat(cfg, tools=tools)
+        assert len(_calls(tmp_path)) == 2 and [c.name for c in reply.tool_calls] == ["finish"]
+        (tmp_path / "codex.jsonl").write_text("{}\n" * 6, encoding="utf-8")
+        monkeypatch.setenv("FAKE_CODEX_MODE", "notools99")
+        # Right after a tool's own error, it may be true.
+        said = [{"role": "user", "content": "go"}, {"role": "assistant", "text": "The session tools are unavailable here.", "tool_calls": []},
+                {"role": "tool", "results": [{"name": "update_notebook", "content": "down", "is_error": True}]}]
+        await make_provider(cfg["tiers"]["gpt_senior"], cfg).chat("You are Sam.", said, tools)
+        assert len(_calls(tmp_path)) == 7 and "unavailable here" not in _calls(tmp_path)[-1]["prompt"]
+        await _chat(cfg, tools=[tools[1]])                       # a chat with nothing to finish may be words alone
+        assert "minItems" not in _calls(tmp_path)[-1]["schema"]["properties"]["tool_calls"]
+    run(go())
+
+
+def test_what_counts_as_saying_there_are_no_tools():
+    no = codex_login.says_no_tools
+    assert no("I can\u2019t perform this: this interface does not expose the Workforce tools.")
+    assert no("The available tools do not include file editing.") and no("Workforce tools aren\u2019t available in this session.")
+    assert no("This session exposes no workspace read/edit/finish tools.") and no("All Workforce tools are missing from this session.")
+    assert no("I\u2019m unable to access the workspace tools from this session, so I can\u2019t edit the guide.")
+    for real in ("Added the price calculator tool to the site. Customers who can't see a price now get a quote form.",
+                 "Rewrote the booking interface; the old page is not available any more.",
+                 "Compared 6 email tools. Two do not include a free plan. Report in docs/email-tools.md.",
+                 "Finished the guide. I was unable to check the live site because the browser tool needs the owner's sign-in."):
+        assert not no(real), real
+    assert not no("Wrote the guide with the free tools we agreed on.") and not no("") and not no("I can't find a better name.")
+
+
+def test_a_success_after_a_tool_worked_is_never_asked_again():
+    from workforce.providers.base import Reply, ToolCall
+    tools = [{"name": "finish"}, {"name": "read_file"}]
+    worked = [{"role": "tool", "results": [{"name": "read_file", "content": "ok"}]}]
+    said = "Listed the email tools; three tools are not available in Canada. The session tools are not available either."
+
+    def reply(**args):
+        return Reply(text="", tool_calls=[ToolCall("1", "finish", {"summary": said, **args})])
+    assert not codex_login.gave_up(reply(), worked, tools) and not codex_login.gave_up(reply(success=True), worked, tools)
+    note = ToolCall("2", "report_progress", {"note": said})
+    both = Reply(text="", tool_calls=[note, *reply(success=False).tool_calls])
+    assert codex_login.gave_up(both, worked, tools) and not codex_login.gave_up(Reply(text=said, tool_calls=[note]), worked, tools)
+    assert codex_login.gave_up(reply(success=False), worked, tools) and codex_login.gave_up(reply(), [], tools)
 
 
 def test_limit_is_noted_with_its_reset_and_stops_further_calls(tmp_path, monkeypatch, codex_login_on):
