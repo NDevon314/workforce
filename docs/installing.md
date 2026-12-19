@@ -79,7 +79,8 @@ State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A r
 Click **⏻ Quit** in the dashboard header (on a phone: **More → Quit Workforce**). Everything is saved, every business stops,
 and the window closes; next time you start Workforce, agents pick up where they left off. Closing the window with its X
 does the same, and Workforce also saves every few seconds, so a crash or power cut loses at most a few seconds of work
-(a reply a model was halfway through writing is redone).
+(a reply a model was halfway through writing is redone). While Workforce runs, `workspaces/running.json` holds its process
+id, port and start time; closing it normally removes the file and a crash leaves it, so a script of yours can tell them apart.
 
 Quitting also closes Ollama and ComfyUI on this computer, whether or not Workforce started them, just as starting
 Workforce starts them. Programs on other machines are left alone, and so are these two while another Workforce is still
