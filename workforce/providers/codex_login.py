@@ -1,17 +1,41 @@
 """GPT brains on your ChatGPT account, through OpenAI's Codex program (`codex`). No API key needed.
 
-The same idea as claude_login.py: each step is one `codex exec` call, and Workforce runs the tools itself."""
+The same idea as claude_login.py: each step is one `codex exec` call, and Workforce runs the tools itself.
+
+- The Workforce system prompt replaces Codex's own (`model_instructions_file`). Codex runs in an empty folder, in its
+  read-only sandbox, with its own tools, web search, project files (AGENTS.md), rules and your Codex settings off.
+  Codex has no single switch for "no tools", so the sandbox is the backstop, and only its final message is used. A
+  personal ~/.codex/AGENTS.md is still read: Codex has no option against that.
+- Tool use goes through a fixed answer format (`--output-schema`): {"text", "tool_calls": [{"name", "args"}]}, with
+  args as JSON text, because that format doesn't allow free-form objects.
+- Only a ChatGPT sign-in counts. API keys are hidden from Codex, and a Codex signed in with a key is refused, so a key
+  is never billed. Nothing here reads Codex's sign-in file."""
 from __future__ import annotations
 
+import asyncio
+import json
 import os
+import re
 import shutil
+import subprocess
+import tempfile
+import threading
 import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 
-from .base import Provider, ProviderError, Reply
+from .base import Provider, ProviderError, Reply, ToolCall
+from .claude_login import kill_tree, to_blocks
 
 IS_WINDOWS = os.name == "nt"
 _status_cache: dict[str, tuple[float, dict]] = {}
-KEY_ENVS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
+_refreshing = threading.Lock()
+_locks: dict[str, tuple[object, object]] = {}
+_refused_models: set[str] = set()      # models this ChatGPT account can't use: Codex's own default runs instead
+OK_TTL_S, BAD_TTL_S, START_HOLD_S = 600.0, 60.0, 20.0
+KEY_ENVS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_FEDERATION_RULE_ID",
+            "OPENAI_IDENTITY_TOKEN_FILE")
 _limited_until = 0.0        # the ChatGPT plan's limit was hit: no GPT before this time
 
 
@@ -20,7 +44,12 @@ class GPTLimit(ProviderError):
 
     def __init__(self, text: str, resets_at: float = 0.0):
         super().__init__(text)
-        self.resets_at = resets_at
+        self.limit, self.resets_at = "gpt", resets_at
+
+
+# --------------------------------------------------------------------------- is Codex signed in with ChatGPT?
+def which(name: str) -> str | None:   # tests replace this, so they never find a real Codex
+    return shutil.which(name)
 
 
 def codex_path(cfg: dict) -> str | None:
@@ -28,7 +57,7 @@ def codex_path(cfg: dict) -> str | None:
     found = cfg.get("detected_agents", {}).get("codex")
     if found and not str(found).startswith("("):
         return found
-    return shutil.which(cfg.get("codex", {}).get("bin", "codex"))
+    return which(cfg.get("codex", {}).get("bin", "codex"))
 
 
 def subscription_env(cfg: dict) -> dict:
@@ -39,13 +68,57 @@ def subscription_env(cfg: dict) -> dict:
     return env
 
 
+def status_for(path: str, env: dict | None = None) -> bool:
+    """`codex login status`: it exits with 0 and names the sign-in. True only for a ChatGPT sign-in, not an API key."""
+    try:
+        out = subprocess.run([path, "login", "status"], capture_output=True, text=True, timeout=20, env=env,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    said = f"{out.stdout}\n{out.stderr}".lower()
+    return out.returncode == 0 and "chatgpt" in said and "api key" not in said
+
+
+def _stale(hit: tuple[float, dict]) -> bool:
+    return time.monotonic() - hit[0] >= (OK_TTL_S if hit[1].get("loggedIn") or hit[1].get("refused") else BAD_TTL_S)
+
+
+def _usable(cfg: dict) -> bool:
+    return bool(cfg.get("codex", {}).get("enabled", True)) and not cfg.get("mock_mode")
+
+
 def login_status(cfg: dict, fresh: bool = False) -> dict:
-    """Is Codex installed and signed in with ChatGPT? {"loggedIn": bool, "path": ..., "reason": why not}. Cached."""
-    raise NotImplementedError
+    """Is Codex installed and signed in with ChatGPT? {"loggedIn": bool, "path": ..., "reason": why not}.
+    Cached: 10 minutes when signed in, 1 minute when not. May start a program: not for the event loop (login_ready is)."""
+    if not _usable(cfg):
+        return {"loggedIn": False, "reason": "demo mode" if cfg.get("mock_mode") else "GPT is switched off (codex.enabled)"}
+    path = codex_path(cfg)
+    if not path:
+        return {"loggedIn": False, "reason": "Codex is not installed"}
+    hit = _status_cache.get(path)
+    if hit and not fresh and not _stale(hit):
+        return hit[1]
+    st: dict = {"loggedIn": status_for(path, subscription_env(cfg)), "path": path}
+    if not st["loggedIn"]:
+        st["reason"] = "Codex is not signed in with ChatGPT (run `codex login`)"
+    _status_cache[path] = (time.monotonic(), st)
+    return st
 
 
 def login_ready(cfg: dict) -> bool:
-    return bool(login_status(cfg).get("loggedIn"))
+    """The last login_status as yes or no. Never waits: an old answer is used while a new one is fetched."""
+    path = codex_path(cfg) if _usable(cfg) else None
+    if not path:
+        return False
+    hit = _status_cache.get(path)
+    if (not hit or _stale(hit)) and _refreshing.acquire(blocking=False):
+        def refresh() -> None:
+            try:
+                login_status(cfg)
+            finally:
+                _refreshing.release()
+        threading.Thread(target=refresh, daemon=True).start()
+    return bool(hit and hit[1].get("loggedIn"))
 
 
 def note_limit(resets_at: float = 0.0) -> None:
@@ -61,7 +134,182 @@ def limited_until() -> float:
 
 def gpt_ready(cfg: dict) -> bool:
     """GPT can run right now: switched on, installed, signed in with ChatGPT, and not at its limit."""
-    return bool(cfg.get("codex", {}).get("enabled", True)) and not limited_until() and login_ready(cfg)
+    return not limited_until() and login_ready(cfg)
+
+
+# --------------------------------------------------------------------------- what Codex's errors mean
+_LIMIT = re.compile(r"hit your (?:\w+ )?usage limit|usage limit (?:has been )?reached|usage_?limit_?(?:reached|exceeded)", re.I)
+_AT = re.compile(r"try again (?:at|on) (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? )?(\d{1,2}:\d{2}) ?([AP]M)", re.I)
+_IN = re.compile(r"try again in ((?:\d+ ?(?:days?|hours?|minutes?|d|h|m)\b[ ,and]*)+)", re.I)
+_SIGNED_OUT = re.compile(r"not (?:logged|signed) in|unauthorized|\b401\b|refresh token|(?:log|sign) ?in again|codex login", re.I)
+_NO_MODEL = re.compile(r"model[^.\n]{0,80}(?:not supported|unsupported|isn't supported|not available|unavailable|not found"
+                       r"|does(?: not|n't) exist|not have access|requires a newer version)|model_not_found", re.I)
+
+
+def reset_time(text: str, now: float | None = None) -> float:
+    """When the limit resets, from "try again at 3:05 PM", "at Dec 20th, 2026 3:05 PM" or "in 2 hours 5 minutes";
+    0 when it doesn't say."""
+    now = now or time.time()
+    m = _IN.search(text)
+    if m:
+        unit = {"d": 86400, "h": 3600, "m": 60}
+        return now + sum(int(n) * unit[u.lower()] for n, u in re.findall(r"(\d+) ?([dhm])", m.group(1), re.I))
+    m = _AT.search(text)
+    if not m:
+        return 0.0
+    mon, day, year, clock, half = m.groups()
+    try:
+        t = datetime.strptime(f"{clock} {half.upper()}", "%I:%M %p")
+        if mon:
+            when = datetime.strptime(f"{mon} {day} {year}", "%b %d %Y").replace(hour=t.hour, minute=t.minute)
+        else:
+            when = datetime.fromtimestamp(now).replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+            if when.timestamp() <= now:
+                when += timedelta(days=1)
+    except ValueError:
+        return 0.0
+    return when.timestamp() if when.timestamp() > now else 0.0
+
+
+def raise_error(cfg: dict, text: str) -> None:
+    """Turn what Codex said went wrong into the right error. A reached limit or a lost sign-in is noted, so GPT is left
+    alone until it can work again."""
+    text = " ".join((text or "no reason given").split())[:600]
+    if _LIMIT.search(text):
+        at = reset_time(text)
+        note_limit(at)
+        raise GPTLimit(f"The ChatGPT plan's limit is reached, so GPT can't work now: {text}", at)
+    if _SIGNED_OUT.search(text):
+        path = codex_path(cfg) or ""
+        _status_cache[path] = (time.monotonic(), {"loggedIn": False, "path": path, "refused": True,
+                                                  "reason": "ChatGPT didn't accept Codex's sign-in (run `codex login`)"})
+        raise ProviderError(f"Codex is not signed in with ChatGPT (run `codex login`): {text}")
+    raise ProviderError(f"Codex (GPT on your ChatGPT plan) failed: {text}")
+
+
+# --------------------------------------------------------------------------- running it
+def _per_loop(key: str, make):
+    """One lock or semaphore per event loop (tests use several)."""
+    loop = asyncio.get_running_loop()
+    if key not in _locks or _locks[key][0] is not loop:
+        _locks[key] = (loop, make())
+    return _locks[key][1]
+
+
+@asynccontextmanager
+async def start_turn():
+    """Only one `codex` starts at a time, in the whole app: several refreshing the same sign-in at once can break it.
+    Wrap the whole run in it and call what it gives you at the first `thread.started` event, which lets the next one
+    start. It lets go by itself after 20 seconds, or at the end.
+
+        async with start_turn() as started:
+            ...  # start codex; at thread.started: started()
+    """
+    lock = _per_loop("start", asyncio.Lock)
+    await lock.acquire()
+    held = True
+
+    def started() -> None:
+        nonlocal held
+        if held:
+            held = False
+            timer.cancel()
+            lock.release()
+    timer = asyncio.get_running_loop().call_later(START_HOLD_S, started)
+    try:
+        yield started
+    finally:
+        started()
+
+
+def wants_model(tier_cfg: dict) -> str:
+    """The model to ask for; "" for Codex's own default (none set, or this account can't use it)."""
+    m = str(tier_cfg.get("model") or "")
+    return "" if m in _refused_models else m
+
+
+def model_refused(tier_cfg: dict, text: str) -> bool:
+    """Codex said this account can't use the tier's model: remember it, and say whether another try without it helps."""
+    m = wants_model(tier_cfg)
+    if not m or not _NO_MODEL.search(text or ""):
+        return False
+    _refused_models.add(m)
+    return True
+
+
+def base_args(cfg: dict, tier_cfg: dict, sandbox: str, cwd: str) -> list[str]:
+    """The part of `codex exec` every call shares: JSON events, nothing saved, none of your Codex settings or rules, no
+    questions asked, this sandbox and folder, the tier's model and effort. (No forced_login_method: on a mismatch
+    Codex signs you out.)"""
+    args = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+            "--sandbox", sandbox, "-C", cwd, "-c", "approval_policy=never"]
+    if IS_WINDOWS and cfg.get("codex", {}).get("windows_sandbox"):   # your own choice is in the settings left out above
+        args += ["-c", f"windows.sandbox={cfg['codex']['windows_sandbox']}", "-c", "features.prefer_mxc=true"]
+    if wants_model(tier_cfg):
+        args += ["-m", wants_model(tier_cfg)]
+    if tier_cfg.get("effort"):
+        args += ["-c", f"model_reasoning_effort={tier_cfg['effort']}"]
+    return args
+
+
+TOOLS_OFF = [x for s in (
+    "web_search=disabled", "project_doc_max_bytes=0", "features.shell_tool=false", "features.view_image=false",
+    "features.image_generation=false", "features.apps=false", "features.plugins=false", "features.hooks=false",
+    "agents.enabled=false", "skills.bundled.enabled=false", "skills.include_instructions=false") for x in ("-c", s)]
+
+
+# --------------------------------------------------------------------------- the provider
+PROTOCOL = """
+
+## How you act here (tool protocol)
+You are running inside Workforce, not in a code editor. You have no shell and no tools of your own. To act, answer with
+one JSON object:
+- "text": a short note on your thinking or your message (can be empty).
+- "tool_calls": the Workforce tools to run now, in order, each {"name": <tool name>, "args": <a string holding the
+  arguments as a JSON object, matching that tool's input schema below>}. Workforce runs them and shows you the results
+  on your next step.
+Leave "tool_calls" empty only when you have nothing left to do; when an end_turn or finish tool exists, call it instead.
+
+## Workforce tools (args follow each input_schema)
+"""
+
+
+def reply_schema(tool_names: list[str]) -> dict:
+    call = {"type": "object", "properties": {"name": {"type": "string", "enum": tool_names}, "args": {"type": "string"}},
+            "required": ["name", "args"], "additionalProperties": False}
+    return {"type": "object", "properties": {"text": {"type": "string"}, "tool_calls": {"type": "array", "items": call}},
+            "required": ["text", "tool_calls"], "additionalProperties": False}
+
+
+def _args(raw) -> dict:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}", strict=False)
+        except ValueError:
+            return {"invalid_json": raw[:500]}   # the tool refuses it, and the model sees why
+    return raw if isinstance(raw, dict) else {}
+
+
+def read_events(out: str) -> tuple[str, dict | None, str]:
+    """(the final message, token usage or None when the turn didn't complete, what went wrong) from `--json` output."""
+    final, usage, problem = "", None, ""
+    for line in out.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        kind, item = ev.get("type"), ev.get("item") or {}
+        if kind == "item.completed" and item.get("type") == "agent_message":
+            final = str(item.get("text") or "")
+        elif kind == "turn.completed":
+            usage = ev.get("usage") or {}
+        elif kind == "turn.failed":
+            problem = str((ev.get("error") or {}).get("message") or problem or "the turn failed")
+        elif kind == "error":                        # may be a passing one (reconnecting): turn.completed decides
+            problem = str(ev.get("message") or problem)
+    return final, usage, problem
 
 
 class CodexLoginProvider(Provider):
@@ -70,6 +318,123 @@ class CodexLoginProvider(Provider):
     def __init__(self, tier_cfg: dict, cfg: dict, runtime=None):
         super().__init__(tier_cfg)
         self.cfg, self.rt = cfg, runtime
+        self.cx = cfg.get("codex", {})
+
+    def _beat(self, text: str) -> None:
+        if self.rt:
+            self.rt.agent.activity = text
+            self.rt.touch()
 
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
-        raise NotImplementedError
+        if getattr(getattr(self.rt, "org", None), "local_only", False):
+            raise ProviderError("Local mode is on, so GPT isn't used.")
+        st = await asyncio.to_thread(login_status, self.cfg)   # may start a program: off the event loop
+        if not st.get("loggedIn"):
+            raise ProviderError(f"GPT can't be used: {st.get('reason')}.")
+        turns = _per_loop("brains", lambda: asyncio.Semaphore(max(1, int(self.cx.get("brain_max_concurrent", 1)))))
+        while True:
+            try:
+                await asyncio.wait_for(turns.acquire(), 15)
+                break
+            except asyncio.TimeoutError:
+                self._beat("Waiting for a turn on GPT (one at a time)")   # still alive: not stuck
+        try:
+            until = limited_until()
+            if until:
+                raise GPTLimit("The ChatGPT plan's limit is reached until about "
+                               f"{time.strftime('%H:%M', time.localtime(until))}, so GPT can't work now.", until)
+            for _ in range(2):
+                out, err, rc = await self._once(st["path"], system, messages, tools)
+                final, usage, problem = read_events(out)
+                if usage is not None and final.strip():
+                    return self._reply(final, usage, tools)
+                why = problem or err.strip()[-600:] or f"it stopped with code {rc} without an answer"
+                if not model_refused(self.tier_cfg, why):
+                    break
+        finally:
+            turns.release()
+        raise_error(self.cfg, why)
+        raise AssertionError("unreachable")
+
+    async def _once(self, path: str, system: str, messages: list[dict], tools: list[dict]) -> tuple[str, str, int]:
+        with tempfile.TemporaryDirectory(prefix="workforce-gpt-", ignore_cleanup_errors=True) as tmp:
+            cwd = os.path.join(tmp, "empty")          # Codex's folder: nothing of the business is in it
+            os.mkdir(cwd)
+            cmd = [path, *base_args(self.cfg, self.tier_cfg, "read-only", cwd), *TOOLS_OFF]
+            if tools:
+                system += PROTOCOL + json.dumps(tools, ensure_ascii=False)
+                schema = os.path.join(tmp, "reply.json")
+                with open(schema, "w", encoding="utf-8") as f:
+                    json.dump(reply_schema([t["name"] for t in tools]), f)
+                cmd += ["--output-schema", schema]
+            prompt_file = os.path.join(tmp, "system.md")
+            with open(prompt_file, "w", encoding="utf-8") as f:
+                f.write(system)
+            cmd += ["-c", f"model_instructions_file={prompt_file}", *map(str, self.cx.get("extra_args") or []), "-"]
+            return await self._run(cmd, "\n\n".join(b["text"] for b in to_blocks(messages)), cwd)
+
+    async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:
+        timeout = float(self.cx.get("brain_timeout_s", 600))
+        async with start_turn() as started:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE, env=subscription_env(self.cfg), limit=2 ** 24,
+                    start_new_session=not IS_WINDOWS)
+            except OSError as e:
+                raise ProviderError(f"Could not start Codex ({cmd[0]}): {e}") from e
+            if self.rt:
+                self.rt.attach_process(proc)
+            lines: list[str] = []
+
+            async def feed() -> None:
+                try:
+                    proc.stdin.write(stdin.encode("utf-8"))
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+                except (BrokenPipeError, ConnectionResetError):   # it stopped before reading: its error says why
+                    pass
+
+            async def read() -> None:
+                async for raw in proc.stdout:
+                    lines.append(raw.decode("utf-8", errors="replace"))
+                    if '"thread.started"' in lines[-1]:
+                        started()
+            job = asyncio.ensure_future(asyncio.gather(feed(), read(), proc.stderr.read(), proc.wait()))
+            t0 = time.monotonic()
+            try:
+                while True:
+                    done, _ = await asyncio.wait({job}, timeout=min(15.0, timeout))
+                    if done:
+                        _, _, err, rc = job.result()
+                        return "".join(lines), err.decode("utf-8", errors="replace"), rc or 0
+                    waited = int(time.monotonic() - t0)
+                    if waited >= timeout:
+                        raise ProviderError(f"Codex took over {int(timeout)} s on one step; stopped it.")
+                    self._beat(f"Thinking on GPT (ChatGPT plan, {waited} s so far)")
+            finally:
+                if proc.returncode is None:   # cancelled (a stopped task, a cancelled eval) or timed out: don't orphan it
+                    kill_tree(proc)
+                if not job.done():
+                    job.cancel()
+                if self.rt and self.rt._proc is proc:
+                    self.rt.attach_process(None)
+
+    def _reply(self, final: str, usage: dict, tools: list[dict]) -> Reply:
+        reply = Reply(tokens_in=int(usage.get("input_tokens") or 0), tokens_out=int(usage.get("output_tokens") or 0))
+        names = {t["name"] for t in tools}
+        try:
+            data = json.loads(final, strict=False) if tools else None
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and ("tool_calls" in data or "text" in data):
+            reply.text = str(data.get("text") or "").strip()
+            for c in data.get("tool_calls") or []:
+                if isinstance(c, dict) and c.get("name") in names:
+                    reply.tool_calls.append(ToolCall(f"cx_{uuid.uuid4().hex[:10]}", c["name"], _args(c.get("args"))))
+            return reply
+        reply.text = final.strip()
+        if tools:
+            from .ollama import parse_text_tool_calls
+            reply.tool_calls = parse_text_tool_calls(reply.text, names)
+        return reply

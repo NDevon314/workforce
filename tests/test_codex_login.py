@@ -1,0 +1,289 @@
+"""GPT brains on the ChatGPT plan: the gpt_* tiers run through a signed-in Codex (`codex exec`). Exercised with a fake
+`codex` program; no real Codex, no real sign-in."""
+import asyncio
+import json
+import time
+from datetime import datetime
+
+import pytest
+
+from conftest import fake_program, make_cfg, run, wait_for
+
+from workforce import config, evals, recommend, recovery, research
+from workforce.config import load_config
+from workforce.org import Org, OrgError
+from workforce.prompts import tier_table
+from workforce.providers import ProviderError, codex_login, make_provider
+from workforce.providers.codex_login import GPTLimit, reset_time, start_turn
+
+FAKE_CODEX = r'''#!/usr/bin/env python3
+import json, os, sys, time
+args = sys.argv[1:]
+log = os.environ["FAKE_CODEX_LOG"]
+keys = [k for k in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN") if k in os.environ]
+if args == ["login", "status"]:
+    who = os.environ.get("FAKE_CODEX_LOGIN", "ChatGPT")
+    print("Logged in using " + who if who else "Not logged in", file=sys.stderr)
+    sys.exit(0 if who else 1)
+def val(flag): return args[args.index(flag) + 1] if flag in args else None
+conf = dict(a.split("=", 1) for f, a in zip(args, args[1:]) if f == "-c")
+prompt = sys.stdin.buffer.read().decode("utf-8")
+system = open(conf["model_instructions_file"], encoding="utf-8").read()
+schema = json.load(open(val("--output-schema"), encoding="utf-8")) if "--output-schema" in args else None
+row = {"argv": args, "conf": conf, "prompt": prompt, "system": system, "schema": schema, "keys": keys,
+       "cwd": sorted(os.listdir(".")), "t0": time.time(), "model": val("-m"), "pid": os.getpid()}
+def emit(**e): print(json.dumps(e), flush=True)
+mode = os.environ.get("FAKE_CODEX_MODE", "")
+def done():
+    row["t1"] = time.time()
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+if mode.startswith("slow"):
+    time.sleep(0.4)
+emit(type="thread.started", thread_id="t1")
+emit(type="turn.started")
+row["started"] = time.time()
+fail = {"limit": "You\u2019ve hit your usage limit. Upgrade to Pro, or try again in 2 hours 5 minutes.",
+        "out": "401 Unauthorized: please log in again", "boom": "stream disconnected"}.get(mode)
+if mode == "nomodel" and row["model"]:
+    fail = f"The '{row['model']}' model is not supported when using Codex with a ChatGPT account."
+if fail:
+    done(); emit(type="error", message=fail); emit(type="turn.failed", error={"message": fail}); sys.exit(1)
+if mode == "hang":
+    done(); time.sleep(60)
+if not schema:
+    text = "Plain answer."
+elif "[Tool results]" in prompt:
+    text = json.dumps({"text": "", "tool_calls": [{"name": "end_turn", "args": json.dumps({"summary": "GPT done."})}]})
+else:
+    text = json.dumps({"text": "Thinking (fake GPT).", "tool_calls": [
+        {"name": "update_notebook", "args": json.dumps({"content": "Notes from GPT \u2713"})}, {"name": "no_such_tool", "args": "{}"}]})
+emit(type="error", message="Reconnecting... 1/5")
+emit(type="item.completed", item={"id": "i0", "type": "command_execution", "command": "dir", "status": "completed"})
+emit(type="item.completed", item={"id": "i1", "type": "agent_message", "text": "Working on it."})
+emit(type="item.completed", item={"id": "i2", "type": "agent_message", "text": text})
+done()
+emit(type="turn.completed", usage={"input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 20, "reasoning_output_tokens": 5})
+'''
+TOOLS = [{"name": "finish", "description": "", "input_schema": {"type": "object"}}]
+
+
+def _cfg(tmp_path, monkeypatch, sign_in="ChatGPT"):
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(tmp_path / "codex.jsonl"))
+    monkeypatch.setenv("FAKE_CODEX_LOGIN", sign_in)
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["codex"]["bin"] = fake_program(tmp_path / "codex", FAKE_CODEX)
+    codex_login._status_cache.clear()
+    config.detect_agents(cfg)
+    return cfg
+
+
+def _calls(tmp_path):
+    p = tmp_path / "codex.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def _chat(cfg, tier="gpt_senior", tools=TOOLS):
+    return make_provider(cfg["tiers"][tier], cfg).chat("You are Sam.", [{"role": "user", "content": "go"}], tools)
+
+
+# ------------------------------------------------------------------ the brain
+def test_a_gpt_leader_takes_a_turn_and_claude_is_not_charged(tmp_path, monkeypatch, codex_login_on):
+    async def go():
+        cfg = _cfg(tmp_path, monkeypatch)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-" + "x" * 40)      # fake; must never reach Codex
+        monkeypatch.setenv("CODEX_API_KEY", "sk-" + "y" * 40)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "z" * 30)   # fake: keeps the org out of forced local mode
+        cfg["comms"]["enabled"] = False
+        cfg["hiring"]["top_tier"] = "gpt_lead"
+        org = Org(cfg)
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        org.set_budget(ceo.id, 1_000_000)
+        org.notify(ceo.id, {"kind": "system", "text": "Say hello to the team."})
+        assert await wait_for(lambda: ceo.last_turn_summary == "GPT done."), [e.text for e in ceo.log]
+        assert "Notes from GPT \u2713" in (ceo.notebook or "")
+        first = _calls(tmp_path)[0]
+        argv, conf = first["argv"], first["conf"]
+        assert argv[0] == "exec" and argv[-1] == "-" and argv[argv.index("--sandbox") + 1] == "read-only"
+        assert {"--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"} <= set(argv)
+        assert conf["features.shell_tool"] == "false" and conf["web_search"] == "disabled" and conf["agents.enabled"] == "false"
+        assert conf["approval_policy"] == "never" and "forced_login_method" not in conf
+        assert first["cwd"] == [] and first["keys"] == [] and first["model"] == "gpt-6.1-terra"
+        assert "end_turn" in first["system"] and "Say hello to the team." in first["prompt"]
+        call = first["schema"]["properties"]["tool_calls"]["items"]
+        assert call["properties"]["args"] == {"type": "string"} and "end_turn" in call["properties"]["name"]["enum"]
+        n = len(_calls(tmp_path))
+        assert ceo.tokens_in + ceo.tokens_out == 120 * n == org.settings()["gpt_usage"]["tokens"]
+        assert org.claude_usage["tokens"] == 0 and org.ledger.sub_log == []    # not Claude's budget, not its plan meter
+        from workforce import budgets
+        assert budgets.Budget(org, ceo).state["tokens"] == 120 * n              # but the team's budget counts it
+        # local mode: the same person runs on a local brain, and the provider itself refuses
+        org.set_brain_mode("local")
+        assert org.effective_for("gpt_lead") == "local_lead"
+        with pytest.raises(ProviderError, match="Local mode"):
+            await org.runtimes[ceo.id].provider_for("gpt_lead").chat("s", [{"role": "user", "content": "x"}], [])
+        assert len(_calls(tmp_path)) == n
+        await org.stop()
+    run(go())
+
+
+def test_limit_is_noted_with_its_reset_and_stops_further_calls(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODEX_MODE", "limit")
+    assert codex_login.gpt_ready(cfg)
+    with pytest.raises(GPTLimit) as e:
+        asyncio.run(_chat(cfg))
+    assert e.value.limit == "gpt" and 7400 < e.value.resets_at - time.time() < 7600
+    assert codex_login.limited_until() == e.value.resets_at and not codex_login.gpt_ready(cfg)
+    assert config.tier_available(cfg, "gpt_senior") and not config.cloud_ready(cfg, "gpt_senior")
+    with pytest.raises(GPTLimit):
+        asyncio.run(_chat(cfg))
+    assert len(_calls(tmp_path)) == 1, "no call is spent while the limit lasts"
+    monkeypatch.setattr(codex_login, "_limited_until", time.time() - 1)
+    assert codex_login.gpt_ready(cfg)
+
+
+def test_a_model_the_account_lacks_is_tried_once_then_left_out(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODEX_MODE", "nomodel")
+    assert asyncio.run(_chat(cfg, tools=[])).text == "Plain answer."
+    assert asyncio.run(_chat(cfg, tools=[])).text == "Plain answer."
+    assert [c["model"] for c in _calls(tmp_path)] == ["gpt-6-luna", None, None]
+
+
+def test_lost_sign_in_and_other_errors(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODEX_MODE", "boom")
+    with pytest.raises(ProviderError, match="failed: stream disconnected") as e:
+        asyncio.run(_chat(cfg))
+    assert not e.value.limit and codex_login.gpt_ready(cfg)
+    monkeypatch.setenv("FAKE_CODEX_MODE", "out")
+    with pytest.raises(ProviderError, match="codex login"):
+        asyncio.run(_chat(cfg))
+    assert not codex_login.login_ready(cfg), "GPT isn't offered until the sign-in works again"
+
+
+def test_cancelling_a_step_ends_the_program(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODEX_MODE", "hang")
+    killed = []
+    real = codex_login.kill_tree
+    monkeypatch.setattr(codex_login, "kill_tree", lambda p: (killed.append(p), real(p)))
+
+    async def go():
+        t = asyncio.create_task(_chat(cfg))
+        assert await wait_for(lambda: _calls(tmp_path))
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        assert len(killed) == 1 and await asyncio.wait_for(killed[0].wait(), 10) is not None
+    run(go())
+
+
+def test_only_one_codex_starts_at_a_time(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    cfg["codex"]["brain_max_concurrent"] = 3
+    monkeypatch.setenv("FAKE_CODEX_MODE", "slow")
+
+    async def go():
+        await asyncio.gather(*(_chat(cfg) for _ in range(3)))
+        rows = sorted(_calls(tmp_path), key=lambda r: r["t0"])
+        assert all(b["t0"] >= a["started"] - 0.05 for a, b in zip(rows, rows[1:]))
+        monkeypatch.setattr(codex_login, "START_HOLD_S", 0.05)
+        async with start_turn():                      # never says it started: lets go by itself
+            async with asyncio.timeout(5):
+                async with start_turn() as started:
+                    started()
+                    started()
+    run(go())
+
+
+def test_reset_times():
+    now = datetime(2026, 12, 18, 14, 0).timestamp()
+    assert reset_time("or try again at 3:05 PM.", now) == datetime(2026, 12, 18, 15, 5).timestamp()
+    assert reset_time("try again at 1:00 AM", now) == datetime(2026, 12, 19, 1, 0).timestamp()
+    assert reset_time("try again at Dec 20th, 2026 3:05 PM.", now) == datetime(2026, 12, 20, 15, 5).timestamp()
+    assert reset_time("Try again in 2 days 1 hour 3 minutes.", now) == now + 2 * 86400 + 3600 + 180
+    assert reset_time("Try again later.", now) == 0
+
+
+# ------------------------------------------------------------------ when GPT is offered
+@pytest.mark.parametrize("sign_in", ["", "an API key - sk-***"])
+def test_not_offered_without_a_chatgpt_sign_in(tmp_path, monkeypatch, codex_login_on, sign_in):
+    cfg = _cfg(tmp_path, monkeypatch, sign_in)
+    h = cfg["hiring"]
+    assert not codex_login.login_ready(cfg) and "codex login" in codex_login.login_status(cfg)["reason"]
+    assert not [t for t in h["leader_tiers"] + h["worker_tiers"] if t.startswith("gpt_")]
+    assert not config.tier_available(cfg, "gpt_lead") and "gpt_senior" not in evals.chat_tiers(cfg)
+    with pytest.raises(ProviderError, match="codex login"):
+        asyncio.run(_chat(cfg))
+    assert _calls(tmp_path) == []
+
+
+def test_offered_while_signed_in_and_taken_off_after(tmp_path, monkeypatch, codex_login_on):
+    async def go():
+        cfg = _cfg(tmp_path, monkeypatch)
+        h = cfg["hiring"]
+        assert h["leader_tiers"][-1] == "gpt_lead" and h["worker_tiers"][-2:] == ["gpt_senior", "gpt_coder"]
+        assert h["leader_tiers"][0] == "manager" and h["worker_tiers"][0] == "senior", "the defaults stay Claude"
+        org = Org(cfg)
+        ceo = org.hire(kind="leader", tier="executive", title="CEO", specialty="", parent_id=None, by="system")
+        org.hire(kind="worker", tier="gpt_coder", title="Engineer", specialty="", parent_id=ceo.id, by=ceo.id)
+        with pytest.raises(OrgError, match="only be used for workers"):
+            org.hire(kind="leader", tier="gpt_coder", title="Lead", specialty="", parent_id=ceo.id, by=ceo.id)
+        monkeypatch.setenv("FAKE_CODEX_LOGIN", "")
+        await asyncio.to_thread(codex_login.login_status, cfg, True)
+        assert config.offer_gpt(cfg) and "gpt_lead" not in h["leader_tiers"] and "gpt_coder" not in h["worker_tiers"]
+        assert not config.offer_gpt(cfg)
+        with pytest.raises(OrgError, match="signed in with ChatGPT"):
+            org.hire(kind="worker", tier="gpt_senior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        await org.stop()
+    run(go())
+
+
+def test_login_ready_never_waits_for_the_program(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["codex"]["bin"] = fake_program(tmp_path / "codex", "")
+    monkeypatch.setattr(codex_login, "status_for", lambda *a: time.sleep(0.5) or True)
+    t0 = time.monotonic()
+    assert codex_login.login_ready(cfg) is False and time.monotonic() - t0 < 0.4
+    assert run(wait_for(lambda: codex_login.login_ready(cfg), timeout=5))
+    cfg["codex"]["enabled"] = False
+    assert not codex_login.login_ready(cfg) and not codex_login.gpt_ready(cfg)
+
+
+def test_own_tiers_in_config_yaml_still_get_gpt(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text("tiers:\n  boss: {provider: anthropic, model: claude-opus-5-5}\n"
+                 "  local: {provider: ollama, model: m}\n"
+                 "hiring: {top_tier: boss, leader_tiers: [boss], worker_tiers: [local]}\ncomms: {enabled: false}\n")
+    cfg = load_config(str(p))
+    assert {"gpt_lead", "gpt_senior", "gpt_coder"} <= set(cfg["tiers"])
+    assert cfg["tiers"]["gpt_lead"]["local_fallback"] == [] and cfg["tiers"]["gpt_senior"]["local_fallback"] == ["local"]
+    assert cfg["hiring"]["worker_tiers"] == ["local"]
+
+
+# ------------------------------------------------------------------ GPT is neither local nor Claude
+def test_gpt_is_paid_but_not_claude_everywhere(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    org = Org(cfg)
+    assert config.resolve_local(cfg, "gpt_lead") == "local_lead" and config.resolve_cloud(cfg, "gpt_lead") is None
+    assert config.context_window(cfg, "gpt_lead") == 272_000
+    assert not research.is_local(org, "gpt_senior")
+    assert "PAID, on the ChatGPT plan" in tier_table(org, ["gpt_lead"])
+    st = recommend.tier_status(org, "gpt_lead")
+    assert st["paid"] and st["ready"] and "ChatGPT plan" in st["why"]
+    from workforce.tools import approval
+    cfg["tools"]["require_approval"] = ["spend"]
+    assert approval.needs_approval(cfg, "set_tier", {"agent_id": "a1", "tier": "gpt_senior"}) == "spend"
+    # recovery: Claude staff step up within Claude, GPT staff within GPT; GPT's room is about the ChatGPT plan
+    assert recovery.strength(cfg, "gpt_coder") > recovery.strength(cfg, "gpt_senior") > recovery.strength(cfg, "local")
+    assert recovery.stronger_tier(cfg, "gpt_senior") == "gpt_coder"
+    monkeypatch.setattr(config, "cloud_ready", lambda *a: True)
+    monkeypatch.setattr(recovery, "cloud_ready", lambda *a: True)
+    assert not str(recovery.stronger_tier(cfg, "senior")).startswith("gpt_")
+    assert recovery.room(org, None, "gpt_lead") == "" and recovery.room(org, None, "manager")
+    codex_login.note_limit(time.time() + 60)
+    assert "limit" in recovery.room(org, None, "gpt_lead")
+    assert "gpt_senior" in evals.chat_tiers(cfg) and "gpt_coder" not in evals.chat_tiers(cfg)

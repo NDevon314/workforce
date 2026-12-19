@@ -39,8 +39,8 @@ DEFAULTS: dict = {
                     "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
     # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
     # its limit, that work runs on GPT until Claude is back.
-    "codex": {"enabled": True, "bin": "codex", "backup": True, "brain_max_concurrent": 2, "brain_timeout_s": 600,
-              "agent_timeout_s": 3600, "extra_args": []},
+    "codex": {"enabled": True, "bin": "codex", "backup": True, "brain_max_concurrent": 1, "brain_timeout_s": 600,
+              "agent_timeout_s": 3600, "windows_sandbox": "unelevated", "extra_args": []},
     # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.
     "cli_agents": {
         "openclaw": {"bin": "openclaw", "args": ["agent", "exec", "--message-file", "-", "--cwd", "{workspace}", "--json"],
@@ -83,14 +83,15 @@ DEFAULTS: dict = {
         "hermes": {"provider": "cli_agent", "agent": "hermes", "model": "", "label": "Hermes agent (local)", "stuck_after_s": 900,
                    "cloud_upgrade": ["senior"],
                    "use_for": "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."},
-        # GPT on your ChatGPT plan (model "" = Codex's own default). gpt_backup_for: the Claude tiers it stands in for.
-        "gpt_lead": {"provider": "codex", "model": "", "effort": "medium", "label": "GPT lead (ChatGPT plan)",
+        # GPT on your ChatGPT plan (model "" = Codex's own default, which also runs when
+        # your account can't use the one named). Every step is one message of the plan's allowance. gpt_backup_for: the Claude tiers it stands in for.
+        "gpt_lead": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "label": "GPT lead (ChatGPT plan)",
                      "use_for": "Leading a team or a hard judgment call, on GPT.",
                      "gpt_backup_for": ["executive", "manager"], "local_fallback": ["local_lead"]},
-        "gpt_senior": {"provider": "codex", "model": "", "effort": "low", "label": "GPT senior (ChatGPT plan)",
+        "gpt_senior": {"provider": "codex", "model": "gpt-6-luna", "effort": "low", "label": "GPT senior (ChatGPT plan)",
                        "use_for": "Writing, research, reasoning and a second opinion, on GPT.",
                        "gpt_backup_for": ["senior", "junior"], "local_fallback": ["hermes", "local"]},
-        "gpt_coder": {"provider": "codex_agent", "model": "", "effort": "medium", "label": "GPT engineer (Codex)",
+        "gpt_coder": {"provider": "codex_agent", "model": "gpt-6.3-astra", "effort": "medium", "label": "GPT engineer (Codex)",
                       "use_for": "Multi-file software work in the workspace, on GPT.",
                       "gpt_backup_for": ["coder"], "local_fallback": ["openclaw", "hermes", "local"]},
     },
@@ -184,6 +185,7 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
             cfg = _merge(cfg, yaml.safe_load(f) or {})
     if overrides:
         cfg = _merge(cfg, overrides)
+    add_gpt_tiers(cfg)
     # Agents added from the Setup page live in custom_agents.yaml next to the config.
     from .installer import merge_custom_agents, read_custom_agents
     merge_custom_agents(cfg, read_custom_agents(candidate.parent / "custom_agents.yaml"))
@@ -250,11 +252,41 @@ def detect_agents(cfg: dict) -> dict:
                     cfg["hiring"]["worker_tiers"].append(t)
     detected["claude_code"] = shutil.which(cfg["claude_code"].get("bin", "claude")) if not mock else "(demo) claude"
     cfg["detected_agents"] = detected
+    from .providers import codex_login
+    detected["codex"] = codex_login.codex_path(cfg) if not mock else "(demo) codex"
+    codex_login.login_status(cfg)          # asks Codex once, so login_ready has an answer
+    offer_gpt(cfg)
     return detected
+
+
+def add_gpt_tiers(cfg: dict) -> None:
+    """A config.yaml with its own `tiers:` replaces the default list, and one from before GPT has no GPT tiers: add them."""
+    for name, tc in DEFAULTS["tiers"].items():
+        if tc["provider"] in GPT and name not in cfg["tiers"]:
+            cfg["tiers"][name] = {**copy.deepcopy(tc),
+                                  "local_fallback": [x for x in tc["local_fallback"] if x in cfg["tiers"]]}
+
+
+def offer_gpt(cfg: dict) -> bool:
+    """Put the GPT tiers on the hiring lists while Codex is signed in with ChatGPT, and take them off when it isn't.
+    True when the lists changed."""
+    h = cfg["hiring"]
+    before = (list(h["leader_tiers"]), list(h["worker_tiers"]))
+    for name, tc in cfg["tiers"].items():
+        if real_provider(tc) not in GPT or name not in DEFAULTS["tiers"]:   # your own GPT tiers go where you list them
+            continue
+        lst = h["leader_tiers" if name == "gpt_lead" else "worker_tiers"]
+        if tier_available(cfg, name):
+            if name not in lst:
+                lst.append(name)
+        elif name in lst and len(lst) > 1:
+            lst.remove(name)
+    return before != (h["leader_tiers"], h["worker_tiers"])
 
 
 PAID = {"anthropic", "claude_code"}         # Claude: what the Claude plan meter and budget count
 GPT = {"codex", "codex_agent"}             # GPT on the ChatGPT plan: not local, and not Claude's either
+METERED = PAID | GPT                        # not local: team and company budgets count these, and local mode avoids them
 
 
 def real_provider(tcfg: dict) -> str:
@@ -269,12 +301,15 @@ def tier_available(cfg: dict, tier: str) -> bool:
         return bool(cfg.get("detected_agents", {}).get(tc.get("agent", "")))
     if real_provider(tc) == "claude_code" and "claude_code" in cfg.get("detected_agents", {}):
         return bool(cfg["detected_agents"]["claude_code"])
+    if real_provider(tc) in GPT:
+        from .providers.codex_login import login_ready
+        return login_ready(cfg)
     return True
 
 
 def context_window(cfg: dict, tier: str) -> int:
     """How many tokens a tier's brain can hold: `context_window` on the tier, else the Ollama num_ctx for local models,
-    else 200K for Claude. 0 when unknown (OpenClaw and Hermes manage their own)."""
+    else 200K for Claude and 272K for GPT. 0 when unknown (OpenClaw and Hermes manage their own)."""
     tc = cfg["tiers"].get(tier, {})
     if tc.get("context_window"):
         return int(tc["context_window"])
@@ -283,23 +318,24 @@ def context_window(cfg: dict, tier: str) -> int:
         return int(tc.get("num_ctx") or cfg.get("ollama", {}).get("num_ctx", 16384))
     if prov == "cli_agent":
         return int(tc.get("num_ctx") or 0)
-    return 200_000
+    return 272_000 if prov in GPT else 200_000
 
 
 def resolve_local(cfg: dict, tier: str) -> str | None:
     """The first usable local fallback for a paid tier (None if the tier is already local or has none)."""
     tc = cfg["tiers"].get(tier, {})
-    if real_provider(tc) not in PAID:
+    if real_provider(tc) not in METERED:
         return None
     fb = tc.get("local_fallback") or []
     for cand in [fb] if isinstance(fb, str) else fb:
-        if tier_available(cfg, cand) and real_provider(cfg["tiers"][cand]) not in PAID:
+        if tier_available(cfg, cand) and real_provider(cfg["tiers"][cand]) not in METERED:
             return cand
     return None
 
 
 def cloud_ready(cfg: dict, tier: str) -> bool:
-    """A paid tier that can actually run now (API key present / Claude Code installed)."""
+    """A paid tier that can actually run now (API key present / Claude Code installed / Codex signed in and not at
+    its limit)."""
     import os
     tc = cfg["tiers"].get(tier, {})
     rp = real_provider(tc)
@@ -310,17 +346,20 @@ def cloud_ready(cfg: dict, tier: str) -> bool:
         return login_ready(cfg)
     if rp == "claude_code":
         return tier_available(cfg, tier)
+    if rp in GPT:
+        from .providers.codex_login import gpt_ready
+        return gpt_ready(cfg)
     return False
 
 
 def resolve_cloud(cfg: dict, tier: str) -> str | None:
     """The first usable Claude upgrade for a local tier (None if already paid or none ready)."""
     tc = cfg["tiers"].get(tier, {})
-    if real_provider(tc) in PAID:
+    if real_provider(tc) in METERED:
         return None
     ups = tc.get("cloud_upgrade") or []
     for cand in [ups] if isinstance(ups, str) else ups:
-        if cand in cfg["tiers"] and real_provider(cfg["tiers"][cand]) in PAID and cloud_ready(cfg, cand):
+        if cand in cfg["tiers"] and real_provider(cfg["tiers"][cand]) in METERED and cloud_ready(cfg, cand):
             return cand
     return None
 
@@ -343,8 +382,9 @@ def validate(cfg: dict) -> None:
         if name not in tiers:
             raise ValueError(f"hiring references unknown tier '{name}'")
     for name in [h["top_tier"], *h["leader_tiers"]]:
-        if tiers[name].get("real_provider", tiers[name]["provider"]) in ("claude_code", "cli_agent"):
-            raise ValueError(f"tier '{name}' is a leader tier but is a whole-agent backend; leaders need anthropic, ollama or mock")
+        if tiers[name].get("real_provider", tiers[name]["provider"]) in ("claude_code", "codex_agent", "cli_agent"):
+            raise ValueError(f"tier '{name}' is a leader tier but is a whole-agent backend; leaders need anthropic, codex, "
+                             "ollama or mock")
     for name, tc in tiers.items():
         for fb in ([tc["local_fallback"]] if isinstance(tc.get("local_fallback"), str) else tc.get("local_fallback") or []):
             if fb not in tiers:

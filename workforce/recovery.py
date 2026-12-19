@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .config import PAID, cloud_ready, real_provider, resolve_cloud, tier_available
+from .config import GPT, METERED, cloud_ready, real_provider, resolve_cloud, tier_available
 from .models import quoted
 
 if TYPE_CHECKING:
@@ -114,17 +114,20 @@ def classify(org: "Org", t: "Task", a: "Agent", result: str) -> Diagnosis | None
 
 # ---------------------------------------------------------------------------------------------- tiers
 def strength(cfg: dict, tier: str) -> int:
-    """Rough brain strength: local 0, Haiku 1, Sonnet 2, Opus 3."""
+    """Rough brain strength: local 0, Haiku 1, Sonnet 2, Opus 3 (GPT: Luna 1, Astra 3, the others 2)."""
     tc = cfg["tiers"].get(tier, {})
-    if real_provider(tc) not in PAID:
+    if real_provider(tc) not in METERED:
         return 0
     m = str(tc.get("model", "")).lower()
+    if real_provider(tc) in GPT:
+        return 3 if "astra" in m else 1 if "luna" in m else 2
     return 3 if "opus" in m else 2 if "sonnet" in m else 1
 
 
 def stronger_tier(cfg: dict, tier: str, kind: str = "worker") -> str | None:
     """The tier's stronger step up: its Claude upgrade (cloud_upgrade) for a local tier, else the next stronger paid
-    tier allowed for that kind of agent, preferring the same kind of brain (a tool-loop Claude over Claude Code)."""
+    tier allowed for that kind of agent, preferring the same kind of brain (a tool-loop Claude over Claude Code).
+    Claude staff stay on Claude and GPT staff on GPT."""
     up = resolve_cloud(cfg, tier)
     if up:
         return up
@@ -132,9 +135,29 @@ def stronger_tier(cfg: dict, tier: str, kind: str = "worker") -> str | None:
     allowed = h["worker_tiers"] if kind == "worker" else list(h["leader_tiers"]) + [h["top_tier"]]
     base, prov = strength(cfg, tier), real_provider(cfg["tiers"].get(tier, {}))
     cands = [x for x in allowed if x != tier and x in cfg["tiers"] and strength(cfg, x) > base
-             and tier_available(cfg, x) and cloud_ready(cfg, x)]
+             and tier_available(cfg, x) and cloud_ready(cfg, x)
+             and (real_provider(cfg["tiers"][x]) in GPT) == (prov in GPT)]
     cands.sort(key=lambda x: (real_provider(cfg["tiers"][x]) != prov, strength(cfg, x)))
     return cands[0] if cands else None
+
+
+def room(org: "Org", a: "Agent | None", tier: str) -> str:
+    """'' when the plan behind this paid tier (Claude's, or ChatGPT's for GPT) can take extra work now, else why not."""
+    if real_provider(org.cfg["tiers"].get(tier, {})) not in GPT:
+        return claude_room(org, a)
+    from .providers.codex_login import gpt_ready
+    if org.brain_mode == "local":
+        return "the company is in local mode"
+    return budget_room(org, a) or ("" if gpt_ready(org.cfg) else "GPT isn't ready, or its plan limit is reached")
+
+
+def budget_room(org: "Org", a: "Agent | None") -> str:
+    from . import budgets
+    for b in (budgets.covering(org, a) if a else [budgets.Budget(org, None)]):
+        budgets.reset_if_due(b)
+        if b.active and b.pct() >= budgets.WARN_AT:
+            return f"{b.who() if b.owner else 'the company'} budget is at {100 * b.pct():.0f}%"
+    return ""
 
 
 def claude_room(org: "Org", a: "Agent | None" = None) -> str:
@@ -142,14 +165,12 @@ def claude_room(org: "Org", a: "Agent | None" = None) -> str:
     subscription only (or an API key when spill_with_api_key is on), below spill_max_plan_pct of the plan's 5-hour
     and weekly use, and under 80% of the daily token budget. Also no while the agent's team budget (or the company's)
     is at 80% or more: extra Claude work there would only run into the stop."""
-    from . import budgets
     lim = org.cfg["limits"]
     if org.brain_mode == "local":
         return "the company is in local mode"
-    for b in (budgets.covering(org, a) if a else [budgets.Budget(org, None)]):
-        budgets.reset_if_due(b)
-        if b.active and b.pct() >= budgets.WARN_AT:
-            return f"{b.who() if b.owner else 'the company'} budget is at {100 * b.pct():.0f}%"
+    full = budget_room(org, a)
+    if full:
+        return full
     via = getattr(org, "claude_via", None)
     if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
         return "Claude is billed per token here" if via == "api" else "Claude isn't connected"
@@ -210,7 +231,7 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
     action, tier, why_not = d.action, "", ""
     if action == "upgrade":
         up = stronger_tier(org.cfg, t.run_tier or a.tier, a.kind)
-        why_not = "no stronger tier is set up" if not up else claude_room(org, a)
+        why_not = "no stronger tier is set up" if not up else room(org, a, up)
         if up and not why_not:
             tier = up
         elif d.kind == "too_hard" and (_FORMAT.search(result or "") or _STEPS.search(result or "")):

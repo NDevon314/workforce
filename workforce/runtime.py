@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import prompts
-from .config import PAID, real_provider, resolve_cloud, resolve_local
+from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
 from .secrets import redact, scrubbed_env
@@ -177,7 +177,7 @@ class BaseRuntime:
         return self.provider_for(self._pinned_tier or self.effective_tier())
 
     def is_paid(self, tier: str | None = None) -> bool:
-        return real_provider(self.cfg["tiers"][tier or self.effective_tier()]) in PAID
+        return real_provider(self.cfg["tiers"][tier or self.effective_tier()]) in METERED
 
     # ---- helpers used by tools ----
     def set_status(self, status: str, activity: str | None = None) -> None:
@@ -203,7 +203,8 @@ class BaseRuntime:
 
     def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None,
                   subscription: bool = False) -> None:
-        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier), subscription=subscription)
+        self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier), subscription=subscription,
+                           gpt=real_provider(self.cfg["tiers"].get(tier or "", {})) in GPT)
 
     def attach_process(self, proc) -> None:
         self._proc = proc

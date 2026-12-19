@@ -34,7 +34,7 @@ import re
 import time
 from typing import TYPE_CHECKING
 
-from .config import PAID, cloud_ready, real_provider, resolve_local, tier_available
+from .config import METERED, PAID, cloud_ready, real_provider, resolve_local, tier_available
 from .models import IDLE, OrgError, Task, new_id
 
 if TYPE_CHECKING:
@@ -100,7 +100,7 @@ def _unique_slug(org: "Org", question: str) -> str:
 # ---------------------------------------------------------------------------------------------- queries
 def is_local(org: "Org", tier: str) -> bool:
     eff = org.effective_for(tier)
-    return real_provider(org.cfg["tiers"].get(eff, {})) not in PAID
+    return real_provider(org.cfg["tiers"].get(eff, {})) not in METERED
 
 
 def children(org: "Org", parent: Task) -> list[Task]:
@@ -141,7 +141,7 @@ def choose_tier(org: "Org", leader: "Agent", requested: str | None = None) -> tu
         why_not = "no Claude junior tier is ready"
     local = (resolve_local(cfg, junior) if junior else None) or next(
         (t for t in cfg["hiring"]["worker_tiers"] if t in cfg["tiers"] and tier_available(cfg, t)
-         and real_provider(cfg["tiers"][t]) not in PAID), None)
+         and real_provider(cfg["tiers"][t]) not in METERED), None)
     if local:
         return local, f"local, because {why_not}"
     if junior:

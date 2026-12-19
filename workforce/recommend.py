@@ -5,7 +5,9 @@ import os
 import re
 from typing import TYPE_CHECKING
 
-from .config import PAID, cloud_ready, real_provider, tier_available
+from .config import GPT, METERED, cloud_ready, real_provider, tier_available
+
+from .providers.codex_login import gpt_ready
 
 if TYPE_CHECKING:
     from .org import Org
@@ -13,23 +15,23 @@ if TYPE_CHECKING:
 # category -> (keywords, local preference order, cloud preference order)
 CATEGORIES = {
     "code": (r"code|app|bug|api|script|website|landing|frontend|backend|test|deploy|python|javascript|database|feature|refactor",
-             ["openclaw", "hermes", "local"], ["coder", "senior"]),
+             ["openclaw", "hermes", "local"], ["coder", "senior", "gpt_coder", "gpt_senior"]),
     "images": (r"image|logo|art|picture|illustration|render|photo|visual|banner|icon|hero|thumbnail|mockup",
-               ["local"], ["senior"]),
+               ["local"], ["senior", "gpt_senior"]),
     "research": (r"research|market|competitor|analy|sources|trend|survey|study|compare|pricing|customers",
-                 ["hermes", "local"], ["senior"]),
+                 ["hermes", "local"], ["senior", "gpt_senior"]),
     "writing": (r"write|copy|blog|email|docs|article|post|script|newsletter|pitch|description|content",
-                ["local", "hermes"], ["senior", "junior"]),
+                ["local", "hermes"], ["senior", "junior", "gpt_senior"]),
     "bulk": (r"variation|list|many|bulk|data|csv|summar|clean|format|translate|tag|classif",
-             ["local"], ["junior"]),
+             ["local"], ["junior", "gpt_senior"]),
     "leadership": (r"plan|strategy|organi|manage|process|roadmap|department|team|launch|business",
-                   ["local_lead"], ["manager", "executive"]),
+                   ["local_lead"], ["manager", "executive", "gpt_lead"]),
 }
 
 
 def capacity(org: "Org") -> dict:
     hosts = org.compute.status()
-    agents = {k: bool(v) for k, v in org.cfg.get("detected_agents", {}).items() if k != "claude_code"}
+    agents = {k: bool(v) for k, v in org.cfg.get("detected_agents", {}).items() if k not in ("claude_code", "codex")}
     return {
         "ollama": [{"name": h["name"], "up": h["up"], "models": h["models"]} for h in hosts if h["kind"] == "ollama"],
         "comfyui": [{"name": h["name"], "up": h["up"], "gpu": h["gpu"]} for h in hosts if h["kind"] == "comfyui"],
@@ -37,15 +39,20 @@ def capacity(org: "Org") -> dict:
         "claude_api": bool(org.cfg.get("mock_mode")) or bool(os.environ.get(org.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))),
         "claude_login": getattr(org, "claude_via", None) == "login",   # Claude tiers on the subscription, no key
         "claude_code": bool(org.cfg.get("detected_agents", {}).get("claude_code")),
+        "gpt": gpt_ready(org.cfg),   # Codex, signed in with ChatGPT and not at its limit
     }
 
 
 def tier_status(org: "Org", tier: str) -> dict:
     tc = org.cfg["tiers"][tier]
     rp = real_provider(tc)
-    paid = rp in PAID
+    paid = rp in METERED
     ready, why = True, ""
-    if org.cfg.get("mock_mode"):
+    if rp in GPT:
+        ready = gpt_ready(org.cfg)
+        why = ("ChatGPT plan, through Codex" if ready else "the ChatGPT plan's limit is reached" if tier_available(org.cfg, tier)
+               else "Codex isn't installed and signed in with ChatGPT")
+    elif org.cfg.get("mock_mode"):
         ready, why = True, "demo mode"
     elif rp == "anthropic":
         ready = cloud_ready(org.cfg, tier)
@@ -94,7 +101,7 @@ def recommend(org: "Org", task: str = "") -> dict:
         else:
             img = ""
         if mode == "cloud":
-            advice = f"Cloud mode: use {cloud or 'a Claude tier'} for speed." if cloud else "Cloud mode, but no Claude tier is ready."
+            advice = f"Cloud mode: use {cloud} for speed." if cloud else "Cloud mode, but no Claude or GPT tier is ready."
         elif mode == "local":
             advice = f"Local mode: use {local}." if local else f"Local mode, but no local {cat} option is ready."
         elif local and cat in ("bulk", "writing", "images"):
@@ -102,7 +109,7 @@ def recommend(org: "Org", task: str = "") -> dict:
         elif local and cloud:
             advice = f"Use {cloud} if quality or speed matters; {local} is a free option for drafts and low-stakes work."
         elif local:
-            advice = f"Use {local} (free); no Claude option is ready."
+            advice = f"Use {local} (free); no Claude or GPT option is ready."
         elif cloud:
             advice = f"Use {cloud}; no local option is ready."
         else:
@@ -110,7 +117,8 @@ def recommend(org: "Org", task: str = "") -> dict:
         recs.append({"category": cat, "local": local, "cloud": cloud, "advice": (advice + " " + img).strip()})
     ready_local = [t for t, s in tiers.items() if s["ready"] and not s["paid"]]
     summary = (f"Mode: {mode}. Local brains ready: {', '.join(ready_local) or 'none'}. "
-               f"Claude API: {'ready' if cap['claude_api'] else 'via your subscription (Claude Code)' if cap['claude_login'] else 'no key'}; Claude Code: {'installed' if cap['claude_code'] else 'not installed'}.")
+               f"Claude API: {'ready' if cap['claude_api'] else 'via your subscription (Claude Code)' if cap['claude_login'] else 'no key'}; Claude Code: {'installed' if cap['claude_code'] else 'not installed'}; "
+               f"GPT: {'ready on the ChatGPT plan (Codex)' if cap['gpt'] else 'not ready'}.")
     return {"mode": mode, "summary": summary, "capacity": cap, "tiers": list(tiers.values()), "recommendations": recs}
 
 
