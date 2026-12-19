@@ -205,6 +205,7 @@ def test_reset_times():
     assert reset_time("try again at 1:00 AM", now) == datetime(2026, 12, 19, 1, 0).timestamp()
     assert reset_time("try again at Dec 20th, 2026 3:05 PM.", now) == datetime(2026, 12, 20, 15, 5).timestamp()
     assert reset_time("Try again in 2 days 1 hour 3 minutes.", now) == now + 2 * 86400 + 3600 + 180
+    assert reset_time("try again at 1:59 PM.", now) == now + 60, "only just passed: not tomorrow"
     assert reset_time("Try again later.", now) == 0
 
 

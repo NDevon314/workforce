@@ -83,8 +83,8 @@ DEFAULTS: dict = {
         "hermes": {"provider": "cli_agent", "agent": "hermes", "model": "", "label": "Hermes agent (local)", "stuck_after_s": 900,
                    "cloud_upgrade": ["senior"],
                    "use_for": "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."},
-        # GPT on your ChatGPT plan (model "" = Codex's own default, which also runs when
-        # your account can't use the one named). Every step is one message of the plan's allowance. gpt_backup_for: the Claude tiers it stands in for.
+        # GPT on your ChatGPT plan. Every step is one message of the plan's allowance. model "" = Codex's own default,
+        # which also runs when your account can't use the model named. gpt_backup_for: the Claude tiers it stands in for.
         "gpt_lead": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "label": "GPT lead (ChatGPT plan)",
                      "use_for": "Leading a team or a hard judgment call, on GPT.",
                      "gpt_backup_for": ["executive", "manager"], "local_fallback": ["local_lead"]},

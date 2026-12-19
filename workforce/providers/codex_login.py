@@ -164,11 +164,11 @@ def reset_time(text: str, now: float | None = None) -> float:
             when = datetime.strptime(f"{mon} {day} {year}", "%b %d %Y").replace(hour=t.hour, minute=t.minute)
         else:
             when = datetime.fromtimestamp(now).replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
-            if when.timestamp() <= now:
+            if when.timestamp() < now - 900:      # a time that has only just passed is today's, not tomorrow's
                 when += timedelta(days=1)
     except ValueError:
         return 0.0
-    return when.timestamp() if when.timestamp() > now else 0.0
+    return max(when.timestamp(), now + 60)
 
 
 def raise_error(cfg: dict, text: str) -> None:
