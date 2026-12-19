@@ -9,6 +9,10 @@ if TYPE_CHECKING:
     from .org import Org
 
 
+def _today() -> str:
+    return time.strftime("%A, %Y-%m-%d")
+
+
 def _clip(s: str, n: int) -> str:
     s = s or ""
     return s if len(s) <= n else s[:n] + f" …[+{len(s) - n} chars]"
@@ -440,7 +444,8 @@ def stale_task_note(org: "Org", t) -> str:
 
 
 def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
-    parts = [f"# Task {t.id}: {t.title}", f"Assigned by {org.name_of(t.assigned_by)}.", t.instructions]
+    parts = [f"# Task {t.id}: {t.title}", f"Assigned by {org.name_of(t.assigned_by)}. Today is {_today()}.",
+             t.instructions]
     if t.handoff_notes:
         parts.append("## Handoff from whoever had this before you\n" + _clip(t.handoff_notes, 4000)
                      + "\nCheck the workspace for their partial work before redoing anything.")
@@ -461,7 +466,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
-        f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace.",
+        f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace. Today is {_today()}.",
         *([_brain_block(org).strip()] if _brain_block(org) else []),
         f"# Task {t.id}: {t.title}", t.instructions,
     ]
