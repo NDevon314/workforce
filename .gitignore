@@ -22,4 +22,5 @@ credentials*.json
 .workforce/
 custom_agents.yaml
 approvals.yaml
+codex.yaml
 .claude/worktrees/

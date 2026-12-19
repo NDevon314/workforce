@@ -81,26 +81,54 @@ function jobLine(j) {
     ${pct != null && jobBusy(j) ? `<div class="bar big"><i style="width:${pct}%"></i></div>` : ""}
     ${last ? `<span class="last" title="${esc((j.log || []).join("\n"))}">${esc(last)}</span>` : ""}</div>`;
 }
+// GPT on the ChatGPT plan: one badge for the Codex card and the GPT box.
+function gptBadge(g) {
+  if (!g.installed) return ["not installed", ""];
+  if (!g.enabled) return ["installed · off in the config", ""];
+  if (g.limited_until) {
+    const t = new Date(g.limited_until * 1000), far = t - Date.now() > 20 * 3600e3;
+    return ["limit reached until " + t.toLocaleString([], far ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" }), "warn"];
+  }
+  return g.signed_in ? ["installed · signed in", "ok"] : ["installed · not signed in", "warn"];
+}
+function renderGpt(g) {
+  if (!$("#gptBox") || !g) return;   // an old cached setup.html has no such box
+  const [text, cls] = gptBadge(g);
+  $("#gptBadge").textContent = text; $("#gptBadge").className = "badge " + cls;
+  if (!$("#gptBackup").disabled) $("#gptBackup").checked = g.backup;
+}
+if ($("#gptBackup")) $("#gptBackup").onchange = async (e) => {
+  const box = e.target, want = box.checked;
+  box.disabled = true;
+  try {
+    await call("POST", "/api/setup/gpt", { backup: want });
+    msg($("#gptMsg"), want ? "Saved. GPT takes over Claude's work at the limit, and hands it back when Claude returns." : "Saved. GPT won't cover for Claude.", true);
+  } catch (err) { box.checked = !want; msg($("#gptMsg"), err.message, false); }
+  box.disabled = false;
+};
 function agentCard(a) {
+  const gpt = a.key === "codex" ? CAT.gpt : null;
   const busy = jobBusy(a.job);
   const settingUp = a.job && a.job.kind === "setup" && jobBusy(a.job);
   const rd = a.ready;   // OpenClaw and Hermes: are they set up to use a model?
   const badge = busy ? `<span class="badge warn">${settingUp ? "setting up" : "installing"}</span>`
     : !a.installed ? `<span class="badge">not installed</span>`
+    : gpt ? `<span class="badge ${gptBadge(gpt)[1]}">${esc(gptBadge(gpt)[0])}</span>`
     : rd && !rd.ready ? `<span class="badge warn">installed · not set up</span>`
     : rd ? `<span class="badge ok">installed · set up</span>` : `<span class="badge ok">installed</span>`;
   const acts = [];
   if (!a.installed && a.command) acts.push(`<button class="btn small primary" data-install="${a.key}" ${busy ? "disabled" : ""}>Install</button>`);
   if (a.installed && rd && !rd.ready) acts.push(`<button class="btn small primary" data-autosetup="${a.key}" ${busy ? "disabled" : ""}>Set up automatically</button>`);
   if (a.installed && rd && rd.ready) acts.push(`<button class="btn small" data-autosetup="${a.key}" data-force="1" ${busy ? "disabled" : ""} title="Point it at your local Ollama again">Set up again</button>`);
-  if (a.installed && a.setup) acts.push(`<button class="btn small" data-setup="${a.key}">${rd ? "Open its setup wizard" : "Run first-time setup"}</button>`);
+  if (a.installed && gpt) acts.push(`<button class="btn small${gpt.signed_in ? "" : " primary"}" data-setup="codex">${gpt.signed_in ? "Sign in again" : "Sign in with ChatGPT"}</button>`);
+  else if (a.installed && a.setup) acts.push(`<button class="btn small" data-setup="${a.key}">${rd ? "Open its setup wizard" : "Run first-time setup"}</button>`);
   if (a.installed && a.command) acts.push(`<button class="btn small" data-install="${a.key}" ${busy ? "disabled" : ""}>Update</button>`);
   if (!a.command && !a.installed) acts.push(`<span class="hint">No one-click installer here${a.docs ? `: see <code>${esc(a.docs)}</code>` : "."}</span>`);
   if (a.custom) acts.push(`<button class="btn small danger" data-remove="${a.key}" style="margin-left:auto">Remove</button>`);
   return `<div class="agent"><div class="row"><b>${esc(a.name)}</b><span style="margin-left:auto">${badge}</span></div>
     <span class="hint">${esc(a.what)}${a.tier ? ` Tier: <code>${esc(a.tier)}</code>` : ""}</span>
     ${a.installed && rd ? `<span class="hint">${esc(rd.detail)}${rd.ready ? "" : " Workforce sets it up on your local Ollama when it starts, or click Set up automatically."}</span>`
-      : a.installed && a.setup_note ? `<span class="hint">${esc(a.setup_note)}</span>` : ""}
+      : gpt && gpt.reason ? `<span class="hint">${esc(gpt.reason)}</span>` : a.installed && a.setup_note && !(gpt && gpt.signed_in) ? `<span class="hint">${esc(a.setup_note)}</span>` : ""}
     <div class="acts">${acts.join("")}</div>
     ${a.command ? `<details><summary>Show the install command</summary><pre class="cmd">${esc(a.command)}</pre></details>` : ""}
     ${jobLine(a.job)}</div>`;
@@ -144,6 +172,7 @@ function modelRows(m) {
 async function loadCatalog() {
   try { CAT = await call("GET", "/api/install/catalog"); } catch { return; }
   $("#agents").innerHTML = CAT.items.map(agentCard).join("");
+  renderGpt(CAT.gpt);
   const m = CAT.models, hosts = m.hosts || [];
   const sel = $("#modelHost"), keep = sel.value;
   sel.innerHTML = hosts.map((h) => `<option value="${esc(h.name)}">${esc(h.name === "main" || /localhost|127\.0\.0\.1/.test(h.url) ? "This computer" : h.name)}</option>`).join("");

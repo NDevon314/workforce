@@ -972,8 +972,12 @@ Open **⚙ Setup** in the header.
    - **Test as Ollama** and **Test as ComfyUI** check that another machine's address answers. To use it, add it under
      `ollama.hosts` or `comfyui.hosts` in section 6 (see [GPUs and images](gpu-and-images.md)).
 3. **Agents and models.**
-   - **Install** or **Update** Ollama, Claude Code, OpenClaw and Hermes Agent with their official installers.
+   - **Install** or **Update** Ollama, Claude Code, Codex, OpenClaw and Hermes Agent with their official installers.
    - **Run first-time setup** opens an agent's own setup.
+   - **Sign in with ChatGPT** (on the Codex card) lets GPT staff run on your ChatGPT plan. The card shows whether you're
+     signed in, or until when the plan's limit is reached. **Let GPT cover when Claude hits its limit** applies right
+     away and is saved in `codex.yaml`. See
+     [GPT through your ChatGPT account](brains-and-tokens.md#gpt-through-your-chatgpt-account).
    - **Set up automatically**, **Set up now** or **Set up again** puts OpenClaw or Hermes on your local Ollama.
    - **Download** Ollama models.
    - **Add another agent program** turns any command-line agent into a worker tier; **Remove** deletes one you added.
@@ -1067,6 +1071,9 @@ A tier is a job grade: it decides which brain an agent uses. You pick it when hi
 | `coder` | Claude Code (Sonnet) | paid | `openclaw`, then `hermes`, then `local` | — |
 | `openclaw` | OpenClaw on Ollama | free | — | `coder`, then `senior` |
 | `hermes` | Hermes Agent on Ollama | free | — | `senior` |
+| `gpt_lead` | GPT Terra | ChatGPT plan | `local_lead` | — |
+| `gpt_senior` | GPT Luna | ChatGPT plan | `hermes`, then `local` | — |
+| `gpt_coder` | Codex (GPT Astra) | ChatGPT plan | `openclaw`, then `hermes`, then `local` | — |
 
 In Local mode a paid tier uses the first fallback that's installed. Leader tiers are `executive` (top level only),
 `manager` and `local_lead`; the rest are worker tiers. You can change all of this in `config.yaml`. See

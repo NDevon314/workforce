@@ -104,6 +104,18 @@ claude_code:
   extra_args: []
   use_subscription: true               # hide ANTHROPIC_API_KEY from Claude Code so it bills your Pro/Max login, not the API
 
+# ---------------------------------------------------------------- GPT on your ChatGPT plan (tier providers: codex, codex_agent)
+# Runs OpenAI's Codex program on your own ChatGPT sign-in, never an API key. Install it and sign in on the Setup page.
+codex:
+  enabled: true                        # false = never use GPT
+  bin: codex
+  backup: true                         # GPT covers when Claude hits its limit; the Setup page's switch (codex.yaml) wins over this
+  brain_max_concurrent: 2              # GPT steps at once
+  brain_timeout_s: 600
+  agent_timeout_s: 3600                # longest one gpt_coder task may take
+  extra_args: []
+  windows_sandbox: ""                  # Codex's file sandbox on Windows: "" (Codex decides) | mxc | elevated | unelevated
+
 # ---------------------------------------------------------------- whole local agents (tier provider: cli_agent)
 # {prompt} {workspace} {model} are filled in per task. With auto_enable, a tier using the agent is
 # added to hiring.worker_tiers automatically when its binary is found on PATH.
@@ -126,10 +138,11 @@ cli_agents:
     auto_enable: true
 
 # ---------------------------------------------------------------- tiers (job grades)
-# provider: anthropic | ollama | claude_code | cli_agent | mock
+# provider: anthropic | ollama | claude_code | codex | codex_agent | cli_agent | mock
 # use_for:         shown to leaders so they hire the right brain for the job
 # local_fallback:  used in local mode (or when Claude errors); first one that's installed wins
 # cloud_upgrade:   used in cloud mode for local tiers; first Claude tier that's ready wins
+# gpt_backup_for:  (GPT tiers) the Claude tiers it covers when Claude hits its limit
 # host:            (ollama tiers) optional pin to one machine from ollama.hosts
 # stuck_after_s:   per-tier override of the stuck threshold (long-running agents need more)
 tiers:
@@ -166,6 +179,18 @@ tiers:
   hermes:
     {provider: cli_agent, agent: hermes, model: "", label: "Hermes agent (local)", stuck_after_s: 900, cloud_upgrade: [senior],
      use_for: "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."}
+  # GPT on your ChatGPT plan. Smaller models get far more messages out of a plan's limit: luna, then terra, then astra.
+  gpt_lead:
+    {provider: codex, model: gpt-6.1-terra, effort: medium, label: "GPT lead (ChatGPT plan)",
+     use_for: "Leading a team or a hard judgment call, on GPT.", gpt_backup_for: [executive, manager], local_fallback: [local_lead]}
+  gpt_senior:
+    {provider: codex, model: gpt-6-luna, effort: low, label: "GPT senior (ChatGPT plan)",
+     use_for: "Writing, research, reasoning and a second opinion, on GPT.", gpt_backup_for: [senior, junior],
+     local_fallback: [hermes, local]}
+  gpt_coder:
+    {provider: codex_agent, model: gpt-6.3-astra, effort: medium, label: "GPT engineer (Codex)",
+     use_for: "Multi-file software work in the workspace, on GPT.", gpt_backup_for: [coder],
+     local_fallback: [openclaw, hermes, local]}
 
 auto_setup_agents: true                    # set up OpenClaw/Hermes on local Ollama when installed but not set up
 

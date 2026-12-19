@@ -58,6 +58,7 @@
     .form label.wide { grid-column: 1 / -1; }
     .checks { display: grid; gap: 6px; }
     .checks label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+    .checks input { width: auto; flex: none; }
     .checks .hint { font-size: 12px; }
     .row.wrap { flex-wrap: wrap; }
     .row.wrap input { min-width: 180px; }
@@ -142,6 +143,19 @@ comfyui:
       their own window, so you can follow along and answer anything they ask. A new agent can be hired as soon as it's installed.</p>
     <div class="section-h">Agent programs</div>
     <div class="agents" id="agents"></div>
+    <div id="gptBox" class="checks">
+      <div class="section-h">GPT through your ChatGPT account <span id="gptBadge" class="badge">checking…</span></div>
+      <p>Optional. GPT staff run on your ChatGPT plan through OpenAI's Codex program, not on an API key. Install Codex above,
+        click <b>Sign in with ChatGPT</b>, and sign in yourself in the page that opens. Workforce never sees your password.</p>
+      <ul>
+        <li><b>It's a helper, not a full replacement for Claude.</b> ChatGPT Plus allows a limited number of messages every
+          5 hours and every week, shared with your own ChatGPT use. Each step an agent takes counts as a message.</li>
+        <li><b>Credits:</b> past the limit, Codex spends any ChatGPT credits you already bought. To never spend anything, hold
+          no credits and leave automatic reload off.</li>
+      </ul>
+      <label><input type="checkbox" id="gptBackup"><span>Let GPT cover when Claude hits its limit</span></label>
+      <div class="msg" id="gptMsg"></div>
+    </div>
     <div class="section-h">Models for Ollama</div>
     <div class="msg" id="ollamaWarn"></div>
     <div class="models" id="models"></div>

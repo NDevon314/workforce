@@ -92,7 +92,7 @@ turn off. Set `keep_awake: false` in `config.yaml` to let the computer sleep as 
 
 Setup → **Agents and models** installs and manages everything without a terminal:
 
-- **Agent programs:** one-click **Install** for Ollama, Claude Code, OpenClaw and Hermes Agent, using each project's official
+- **Agent programs:** one-click **Install** for Ollama, Claude Code, Codex, OpenClaw and Hermes Agent, using each project's official
   installer. On a desktop the installer opens in its own window, so you can follow it and answer its questions; on a machine
   with no desktop it runs in the background with its output shown on the page. Workforce notices the program as soon as it's
   installed (no restart), makes its tier hireable, and tells the company in the feed. OpenClaw and Hermes are then set up
@@ -106,6 +106,10 @@ Setup → **Agents and models** installs and manages everything without a termin
 
 Installs only ever run the fixed official commands, or commands you typed for your own agents. Install requests from other
 websites open in your browser are refused.
+
+**Codex** (GPT on your ChatGPT plan) installs with OpenAI's official script, or run `npm install -g @openai/codex` yourself.
+If its installer asks **Start Codex now?**, answer no, then click **Sign in with ChatGPT** on its card. Limits, credits and
+the Windows sandbox are in [GPT through your ChatGPT account](brains-and-tokens.md#gpt-through-your-chatgpt-account).
 
 ## Finding what's already installed
 
