@@ -120,7 +120,8 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 | **+ New division** | Hire a new top-level leader: a new division, or a new layer above your CEO (hire here, then **⇄ Move** the CEO under it). Fields: Title, Tier, Mandate / charter, First directive (optional). |
 | **🔔 Notify me** | A notification on this computer or phone when an agent asks you something, and for alerts such as the budget. Answer buttons in the notification answer A)/B) questions without opening Workforce. See [Notifications](phone.md#notifications). On a phone it's under **More**. |
 | **⚙ Setup** | Opens [Setup](#setup). |
-| **⏻ Quit** | Saves everything, stops every business and closes Workforce. Agents carry on where they left off next time. |
+| **⏸ Pause** | Stops everyone in the business on screen until you press **▶ Unpause** (see [Running several businesses](how-it-works.md#running-several-businesses)). |
+| **⏻ Quit** | Saves everything, stops every business and closes Workforce, along with Ollama and ComfyUI on this computer. Agents carry on where they left off next time. |
 | **● live** | The connection to Workforce. "reconnecting…" means it's trying again every 1.5 seconds. |
 
 **Compute strip** (under the tabs, when GPU machines are configured): one chip per Ollama or ComfyUI machine. It shows
@@ -1016,6 +1017,8 @@ Click the business name at the top left.
   hold tasks, history, token counts or keys: anything that looks like a key is replaced with `[REDACTED]`. Tick
   **Include workspace files** to add the business's files too. Files over 20 MB and secret-looking files (like
   `.env` or `secrets.env`) are left out.
+- **⏸ Pause** / **▶ Unpause**, next to each business: stops or restarts everyone in it. A paused business is marked
+  "paused" and stays that way after a restart.
 - **Archive** stops its staff and keeps its files; **Restore** brings it back from the *Archived* list.
 
 All businesses keep running while you look at another, and share your GPUs, the Claude daily budget, installed agents

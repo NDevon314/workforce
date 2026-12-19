@@ -81,6 +81,10 @@ and the window closes; next time you start Workforce, agents pick up where they 
 does the same, and Workforce also saves every few seconds, so a crash or power cut loses at most a few seconds of work
 (a reply a model was halfway through writing is redone).
 
+Quitting also closes Ollama and ComfyUI on this computer, whether or not Workforce started them, just as starting
+Workforce starts them. Programs on other machines are left alone, and so are these two while another Workforce is still
+open. To keep one running, set `stop_on_quit: false` under `ollama:` or `comfyui:` in `config.yaml`.
+
 While Workforce runs it keeps the computer from going to sleep, so agents keep working overnight; the screen can still
 turn off. Set `keep_awake: false` in `config.yaml` to let the computer sleep as usual.
 

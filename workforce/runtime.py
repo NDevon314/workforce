@@ -75,6 +75,10 @@ class BaseRuntime:
             if t and not t.done():
                 t.cancel()
 
+    def unfinished_events(self) -> list[dict]:
+        """What this agent took from its inbox and hasn't finished dealing with (leaders)."""
+        return []
+
     def wake(self) -> None:
         self.wake_evt.set()
 
@@ -366,6 +370,9 @@ class LeaderRuntime(BaseRuntime):
 
     def end_turn(self, summary: str) -> None:
         self._end_turn = summary
+
+    def unfinished_events(self) -> list[dict]:
+        return list(self.current_events) if self.job and not self.job.done() else []
 
     async def _main(self) -> None:
         while not self.stopped:

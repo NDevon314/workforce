@@ -122,6 +122,7 @@ function apply(ev) {
     case "settings": S.settings = d; break;
     case "config": S.config = d; break;
     case "companies": UI.companies = d.list || []; renderCompanies(); renderQPanel(); break;
+    case "reload": connect(); break;   // paused or unpaused: much changed at once, so fetch everything afresh
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
     case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
@@ -1401,7 +1402,8 @@ function switchCompany(id) {
 }
 function coBadges(c) {
   if (c.archived) return `<span class="hint">archived</span>`;
-  return [c.working ? `<span class="cob work" title="working now">${c.working} working</span>` : "",
+  return [c.paused ? `<span class="cob paused" title="Nobody is working until you unpause it">paused</span>` : "",
+          c.working ? `<span class="cob work" title="working now">${c.working} working</span>` : "",
           c.stuck ? `<span class="cob stuck" title="stuck">${c.stuck} stuck</span>` : "",
           c.questions ? `<span class="cob q" title="questions for you">${c.questions} ?</span>` : ""].join("");
 }
@@ -1410,12 +1412,14 @@ function renderCompanies() {
   const others = list.filter((c) => c.id !== cur.id && !c.archived);
   const alert = others.some((c) => c.stuck || c.questions);
   $("#coSwitch").innerHTML = `<span class="codot" style="background:${esc(cur.color || "#4f8cff")}"></span><span class="coname">${esc(cur.name || "…")}</span>${alert ? `<span class="coalert" title="Another business needs attention"></span>` : ""}<span class="caret">▾</span>`;
+  renderPaused(cur);
   const menu = $("#coMenu");
   if (menu.hidden) return;
   const active = list.filter((c) => !c.archived), archived = list.filter((c) => c.archived);
   menu.innerHTML = `<div class="cohead">Your businesses</div>
-    ${active.map((c) => `<button class="coitem ${c.id === cur.id ? "on" : ""}" data-co="${esc(c.id)}"><span class="codot" style="background:${esc(c.color)}"></span>
-      <span class="coname">${esc(c.name)}</span><span class="cobs">${coBadges(c)}</span><span class="hint">${c.staff ?? 0} staff</span></button>`).join("")}
+    ${active.map((c) => `<div class="corow"><button class="coitem ${c.id === cur.id ? "on" : ""}" data-co="${esc(c.id)}"><span class="codot" style="background:${esc(c.color)}"></span>
+      <span class="coname">${esc(c.name)}</span><span class="cobs">${coBadges(c)}</span><span class="hint">${c.staff ?? 0} staff</span></button>
+      <button class="btn small" data-copause="${esc(c.id)}" aria-label="${c.paused ? "Unpause" : "Pause"} ${esc(c.name)}">${c.paused ? "▶ Unpause" : "⏸ Pause"}</button></div>`).join("")}
     <div class="cosep"></div>
     <button class="coitem" data-coact="new">+ New business</button>
     <button class="coitem" data-coact="template">New business from template…</button>
@@ -1425,6 +1429,33 @@ function renderCompanies() {
     ${archived.length ? `<div class="cosep"></div><div class="cohead">Archived</div>${archived.map((c) => `<div class="coitem dim"><span class="codot" style="background:${esc(c.color)}"></span>
       <span class="coname">${esc(c.name)}</span><button class="btn small" data-corestore="${esc(c.id)}">Restore</button></div>`).join("")}` : ""}`;
 }
+// The header button and the bar under the header for the business on screen.
+function renderPaused(cur) {
+  const btn = $("#coPause"), bar = $("#pausedBar"), busy = UI.pausing === cur.id;
+  if (!btn || !bar || !cur.id) return;
+  btn.hidden = false; btn.disabled = busy;
+  btn.textContent = busy ? "…" : cur.paused ? "▶ Unpause" : "⏸ Pause";
+  btn.title = cur.paused ? `Start "${cur.name}" working again` : `Stop everyone in "${cur.name}" until you unpause it`;
+  bar.hidden = !cur.paused;
+  document.body.classList.toggle("co-paused", !!cur.paused);
+  const html = cur.paused ? `<b>⏸ ${esc(cur.name)} is paused.</b> <span>Nobody is working. You can still answer questions and send messages: they wait until you unpause.</span> <button class="btn primary" data-copause="${esc(cur.id)}"${busy ? " disabled" : ""}>▶ Unpause</button>` : "";
+  if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }   // redrawn only when it changes, so a click always lands
+}
+async function togglePause(id) {
+  const c = (UI.companies || []).find((x) => x.id === id);
+  if (!c || UI.pausing) return;
+  UI.pausing = id; renderCompanies();
+  try {
+    const r = await post(`/api/companies/${encodeURIComponent(id)}/${c.paused ? "unpause" : "pause"}`);
+    c.paused = r.paused;
+    toast(r.paused ? `${c.name} is paused. It stays paused, even if you restart Workforce, until you unpause it.`
+                   : `${c.name} is working again.`, "report");
+  } catch (e) { /* api() already showed why */ }
+  UI.pausing = null;
+  await refreshCompanies();
+}
+$("#coPause").onclick = () => togglePause(UI.company);
+$("#pausedBar").addEventListener("click", (e) => { const b = e.target.closest("[data-copause]"); if (b) togglePause(b.dataset.copause); });
 function closeCoMenu() { $("#coMenu").hidden = true; }
 async function refreshCompanies() {
   try {
@@ -1435,8 +1466,9 @@ async function refreshCompanies() {
 $("#coSwitch").onclick = (e) => { e.stopPropagation(); const m = $("#coMenu"); m.hidden = !m.hidden; if (!m.hidden) { renderCompanies(); refreshCompanies(); } };
 document.addEventListener("click", (e) => { if (!e.target.closest("#coMenu,#coSwitch")) closeCoMenu(); });
 $("#coMenu").addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-co],[data-coact],[data-corestore]"); if (!t) return;
+  const t = e.target.closest("[data-co],[data-coact],[data-corestore],[data-copause]"); if (!t) return;
   e.stopPropagation();
+  if (t.dataset.copause) return togglePause(t.dataset.copause);
   if (t.dataset.co) return switchCompany(t.dataset.co);
   if (t.dataset.corestore) { await post(`/api/companies/${encodeURIComponent(t.dataset.corestore)}/restore`); await refreshCompanies(); return switchCompany(t.dataset.corestore); }
   const cur = (UI.companies || []).find((c) => c.id === UI.company) || {};
@@ -2779,7 +2811,7 @@ function tableAuditDetail(e) {
 
 // ------------------------------------------------------------------ Quit: save everything and close Workforce
 async function quitWorkforce() {
-  if (!confirm("Quit Workforce?\n\nEverything is saved. Agents stop, and pick up where they left off next time you start Workforce.")) return;
+  if (!confirm("Quit Workforce?\n\nEverything is saved. Agents stop, and pick up where they left off next time you start Workforce.\n\nOllama and ComfyUI on this computer close too.")) return;
   try {
     const r = await fetch("/api/quit", { method: "POST" });
     const d = await r.json().catch(() => ({}));
@@ -2791,7 +2823,7 @@ async function quitWorkforce() {
   cover.style.cssText = "position:fixed;inset:0;z-index:99999;display:grid;place-items:center;text-align:center;" +
     "font:16px system-ui;color:#cbd5e1;background:#0b1020";
   cover.innerHTML = `<div><div style="font-size:22px;font-weight:700;margin-bottom:8px">Workforce is closed</div>
-    Everything was saved. Start it again with the Workforce shortcut.<br>You can close this tab.</div>`;
+    Everything was saved. Ollama and ComfyUI are closing too. Start it again with the Workforce shortcut.<br>You can close this tab.</div>`;
   document.body.appendChild(cover);
 }
 for (const id of ["quitBtn", "mQuit"]) { const b = document.getElementById(id); if (b) b.addEventListener("click", quitWorkforce); }

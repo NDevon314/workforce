@@ -15,6 +15,7 @@
   <header>
     <div class="brand"><span class="logo"></span>Workforce <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
+    <button class="btn" id="coPause" hidden></button>
     <div class="srch" id="srch" role="search">
       <input id="searchBox" type="search" placeholder="Search everything  /" autocomplete="off" spellcheck="false"
              aria-label="Search this business" title="Search tasks, files, outputs, directives, questions, the feed, the Brain, lessons and staff (/ or Ctrl+K)">
@@ -36,6 +37,7 @@
     <button class="btn sbtn" id="searchBtn" aria-label="Search" title="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg></button>
     <span class="conn" id="conn">● offline</span>
   </header>
+  <div id="pausedBar" role="status" hidden></div>
   <main>
     <section id="left">
       <nav class="tabs">

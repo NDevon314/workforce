@@ -360,6 +360,10 @@ The business menu at the top left (next to the Workforce logo) switches between 
   jobs and local models take turns on a shared card), the
   Claude daily budget (when it's reached, every business switches to Local), installed agents and settings. Each has its
   own brain mode switch.
+- **⏸ Pause** stops one business: in the header for the one on screen, or next to any business in the menu. Nobody in it
+  works, its routines, inbox checks and memory clean-ups wait, and it uses no Claude and no graphics card. Work that was
+  halfway goes back in the queue. You can still read everything, answer questions and send messages; they wait until
+  **▶ Unpause**. It stays paused when you restart Workforce. The other businesses carry on.
 - **Rename** and **Archive** are in the same menu. Archiving stops a business's staff and keeps its files and memory;
   restore it from the menu's *Archived* list any time.
 - Businesses are listed in `workspaces/companies.json`. Your original workspace is the first business.

@@ -52,6 +52,7 @@ anthropic:
 ollama:
   enabled: true
   autostart: true                      # start Ollama when it's installed but not running
+  stop_on_quit: true                   # quitting Workforce closes Ollama on this computer too
   url: http://localhost:11434          # used when `hosts` is empty
   default_model: qwen2.5-coder:14b     # model for the ask_local_model tool
   num_ctx: 16384
@@ -67,6 +68,7 @@ ollama:
 comfyui:
   enabled: true
   autostart: true                      # start ComfyUI when it isn't running (the way it last ran, else one found on disk)
+  stop_on_quit: true                   # quitting Workforce closes ComfyUI on this computer too
   url: http://127.0.0.1:8188           # used when `hosts` is empty
   workflows_dir: ./workforce/workflows # API-format workflow JSON with {{prompt}} {{negative}} {{seed}} {{width}} {{height}} {{steps}} {{checkpoint}}
   default_workflow: txt2img.json

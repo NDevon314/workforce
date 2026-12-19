@@ -47,6 +47,7 @@ class Companies:
         self._tasks: dict[str, asyncio.Task] = {}
         self._compute_task: asyncio.Task | None = None
         self.on_make: list = []          # called with each business's Org as it starts (e.g. phone notifications)
+        self._pausing = asyncio.Lock()   # one pause, unpause, archive or restore at a time
         self._load_registry()
         for cid, m in self.meta.items():
             if not m.get("archived"):
@@ -115,7 +116,7 @@ class Companies:
 
     async def _start_one(self, cid: str, load: bool = True) -> None:
         org = self.orgs[cid]
-        await org.start(load=load)
+        await org.start(load=load, halted=bool(self.meta[cid].get("paused")))
         self._tasks[cid] = asyncio.get_running_loop().create_task(self.metrics[cid].run_forever())
 
     async def _stop_one(self, cid: str) -> None:
@@ -171,6 +172,7 @@ class Companies:
                 "tokens": sum(a.tokens_in + a.tokens_out for a in org.agents.values()),
                 "brain_mode": org.brain_mode,
             })
+        m["paused"] = bool(m.get("paused")) and not m.get("archived")
         m["workspace_path"] = str(self._abs(m["workspace"]))
         return m
 
@@ -244,13 +246,38 @@ class Companies:
             other.bus.emit("companies", {"list": self.list()})
         return self.summary(cid)
 
+    async def set_paused(self, cid: str, paused: bool) -> dict:
+        """Pause or unpause one business. Remembered: a paused business is still paused after a restart."""
+        async with self._pausing:
+            if cid not in self.meta:
+                raise CompanyError(f"No business with id '{cid}'.")
+            org = self.orgs.get(cid)
+            if not org:
+                raise CompanyError("That business is archived. Restore it first.")
+            if org.halted != paused:
+                self.meta[cid]["paused"] = paused
+                self._save_registry()         # first, so a crash partway still comes back the way the boss asked
+                if paused:
+                    await org.halt()
+                else:
+                    org.unhalt()
+                org.bus.emit("reload", {"paused": paused})   # open pages fetch everything afresh
+                for other in self.active_orgs():
+                    other.bus.emit("companies", {"list": self.list()})
+            return self.summary(cid)
+
     async def archive(self, cid: str) -> dict:
+        async with self._pausing:
+            return await self._archive(cid)
+
+    async def _archive(self, cid: str) -> dict:
         if cid not in self.orgs:
             raise CompanyError("That business isn't running.")
         if len(self.orgs) == 1:
             raise CompanyError("You can't archive your only running business.")
         await self._stop_one(cid)
         self.meta[cid]["archived"] = True
+        self.meta[cid].pop("paused", None)    # Restore starts it working again
         self.meta[cid]["archived_at"] = time.time()
         self._save_registry()
         for other in self.active_orgs():
@@ -258,6 +285,10 @@ class Companies:
         return self.summary(cid)
 
     async def restore(self, cid: str) -> dict:
+        async with self._pausing:
+            return await self._restore(cid)
+
+    async def _restore(self, cid: str) -> dict:
         m = self.meta.get(cid)
         if not m or not m.get("archived"):
             raise CompanyError("That business isn't archived.")

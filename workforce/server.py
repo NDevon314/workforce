@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import discover
 from .companies import Companies, CompanyError
 from .config import ROOT
 from .org import OrgError
@@ -118,6 +119,10 @@ class CompanyIn(BaseModel):
     brief: str = ""
 
 
+class QuitIn(BaseModel):
+    keep_helpers: bool = False
+
+
 class NameIn(BaseModel):
     name: str
 
@@ -173,10 +178,16 @@ def create_app(cfg: dict) -> FastAPI:
         await companies.start(load=not cfg.get("fresh"))
         app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
         yield
+        _setup.closing = True
         await companies.stop()
+        if app.state.close_helpers:
+            closed = await asyncio.to_thread(discover.stop_helpers, cfg, companies.compute.hosts)
+            if closed:
+                print("Closed " + " and ".join(closed) + ".")
 
     app = FastAPI(title="Workforce", lifespan=lifespan)
     app.state.companies = companies
+    app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too
     app.state.org = companies.orgs[companies.default_id]
     app.state.metrics = companies.metrics[companies.default_id]
 
@@ -249,11 +260,14 @@ def create_app(cfg: dict) -> FastAPI:
 
     # ------------------------------------------------------------------ businesses
     @app.post("/api/quit", dependencies=[Depends(same_site)])
-    async def quit_workforce():
-        """The dashboard's Quit button: save everything, stop every business, close the app."""
+    async def quit_workforce(body: QuitIn | None = None):
+        """The dashboard's Quit button: save everything, stop every business, close Ollama and ComfyUI, close the app.
+        keep_helpers (for a quick restart) leaves Ollama and ComfyUI running."""
         stop = getattr(app.state, "request_exit", None)
         if stop is None:
             return {"ok": False, "error": "Workforce was started in a way it can't stop itself: press Ctrl+C in its window."}
+        if body and body.keep_helpers:
+            app.state.close_helpers = False
         for o in companies.active_orgs():
             o.save_state()
         asyncio.get_running_loop().call_later(0.5, stop)   # let this reply reach the page first
@@ -273,6 +287,20 @@ def create_app(cfg: dict) -> FastAPI:
     @app.post("/api/companies/{cid}/rename", dependencies=[Depends(same_site)])
     async def rename_company(cid: str, body: NameIn):
         return guard(lambda: companies.rename(cid, body.name))
+
+    @app.post("/api/companies/{cid}/pause", dependencies=[Depends(same_site)])
+    async def pause_company(cid: str):
+        try:
+            return await companies.set_paused(cid, True)
+        except CompanyError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/companies/{cid}/unpause", dependencies=[Depends(same_site)])
+    async def unpause_company(cid: str):
+        try:
+            return await companies.set_paused(cid, False)
+        except CompanyError as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/api/companies/{cid}/archive", dependencies=[Depends(same_site)])
     async def archive_company(cid: str):

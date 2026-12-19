@@ -93,4 +93,4 @@ def _quit(server: uvicorn.Server) -> None:
 
 def _shutdown(server: uvicorn.Server, thread: threading.Thread) -> None:
     server.should_exit = True
-    thread.join(timeout=15)
+    thread.join(timeout=45)   # saves, stops everyone, then closes Ollama and ComfyUI

@@ -1004,6 +1004,8 @@ async def run_set(org, set_id: str, tier: str | None = None, by: str = "human") 
 
 def start_run(org, set_id: str, tier: str | None = None, by: str = "human") -> dict:
     """Check and start a run in the background (for the API). Returns what's running; errors are raised at once."""
+    if org.halted:
+        raise _err("This business is paused. Unpause it to run its evals.")
     s, run, agent = _begin(org, set_id, tier, by)
     job = asyncio.get_running_loop().create_task(_execute(org, s, run, agent))
     org.eval_job = job

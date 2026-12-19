@@ -635,9 +635,18 @@ async def run_forever(org) -> None:
                 org._feed("alert", f"Memory clean-up failed: {e}", from_id="system")
 
 
+def stop_now(org) -> None:
+    """The business was paused: stop a clean-up that's running."""
+    t = _state(org).task
+    if t and not t.done():
+        t.cancel()
+
+
 def start_now(org) -> asyncio.Task:
     """The button: start a clean-up in the background (it can take a few minutes on a local model)."""
     st = _state(org)
+    if org.halted:
+        raise CleanupError("This business is paused. Unpause it to clean up its memory.")
     if st.lock.locked():
         raise CleanupError("A memory clean-up is already running.")
     if local_brain(org) is None:

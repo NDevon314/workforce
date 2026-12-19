@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -382,18 +383,25 @@ def _split_cmdline(line: str) -> list[str]:
     return shlex.split(line)
 
 
-def _python_cmdlines() -> list[str]:
-    """Command lines of the Python processes running now."""
+def _python_procs() -> list[tuple[int, str]]:
+    """(process id, command line) of the Python processes running now."""
     try:
         if IS_WINDOWS:
-            ps = "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { $_.CommandLine }"
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                  "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }")
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                                  timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         else:
-            out = subprocess.run(["ps", "-ax", "-o", "command="], capture_output=True, text=True, timeout=30).stdout
+            out = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, timeout=30).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    return [ln.strip() for ln in out.splitlines() if "python" in ln.lower() and ln.strip()]
+    rows = [ln.strip().split(None, 1) for ln in out.splitlines() if "python" in ln.lower()]
+    return [(int(r[0]), r[1]) for r in rows if len(r) == 2 and r[0].isdigit()]
+
+
+def _python_cmdlines() -> list[str]:
+    """Command lines of the Python processes running now."""
+    return [line for _, line in _python_procs()]
 
 
 def comfy_command_from(cmdlines: list[str], port: int) -> dict | None:
@@ -466,3 +474,63 @@ def start_comfy(install: dict, hidden: bool = False) -> str:
         subprocess.Popen(argv, cwd=install.get("cwd"), stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                          start_new_session=True)
     return install["label"]
+
+
+# --------------------------------------------------------------------------- stopping things (quitting Workforce)
+_WORKFORCE_CMD = re.compile(r"(?:-m\s+workforce|[\\/]workforce(?:\.exe|-script\.py)?[\"']?)(?=\s|$)", re.I)
+
+
+def _other_workforce(procs: list[tuple[int, str]]) -> bool:
+    """Another Workforce (not a demo) is open on this computer and still needs Ollama and ComfyUI. This one shows up
+    twice on Windows: the venv's launcher and the Python it starts."""
+    mine = {os.getpid(), os.getppid()}
+    return any(pid not in mine and _WORKFORCE_CMD.search(line) and "--mock" not in line for pid, line in procs)
+
+
+def _end(pid: int) -> bool:
+    """End a process and the ones it started."""
+    if IS_WINDOWS:
+        return _run_ok(["taskkill", "/F", "/T", "/PID", str(pid)])
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def _run_ok(argv: list[str]) -> bool:
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=10,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _end_ollama() -> bool:
+    """The tray app first (it would start the server again), then the server; the loaded models go with it."""
+    if IS_WINDOWS:
+        return any([_run_ok(["taskkill", "/F", "/T", "/IM", exe]) for exe in ("ollama app.exe", "ollama.exe")])
+    quit_app = sys.platform == "darwin" and _run_ok(["osascript", "-e", 'quit app "Ollama"'])
+    return _run_ok(["pkill", "-x", "ollama"]) or quit_app
+
+
+def stop_helpers(cfg: dict, hosts) -> list[str]:
+    """Quitting Workforce: close this computer's Ollama and ComfyUI, whoever started them. Other machines are left
+    alone. Returns what was closed."""
+    def wanted(kind: str) -> list:
+        c = cfg.get(kind) or {}
+        on = c.get("enabled", True) and c.get("stop_on_quit", True)
+        return [h for h in hosts if h.kind == kind and is_local_url(h.url)] if on else []
+    ollama, comfy = wanted("ollama"), wanted("comfyui")
+    if cfg.get("mock_mode") or not (ollama or comfy):
+        return []
+    procs = _python_procs()
+    if _other_workforce(procs):
+        return []
+    closed = []
+    if ollama and _end_ollama():
+        closed.append("Ollama")
+    for port in sorted({urlparse(h.url).port or 8188 for h in comfy}):
+        if any([_end(pid) for pid, line in procs if comfy_command_from([line], port)]):
+            closed.append("ComfyUI")
+    return closed

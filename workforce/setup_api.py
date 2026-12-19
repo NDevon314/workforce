@@ -530,7 +530,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         org = get_org()
         cfg = org.cfg
         local = [h for h in org.compute.hosts if h.kind == kind and discover.is_local_url(h.url)]
-        if cfg.get("mock_mode") or not local or any(h.up for h in local):
+        if r.closing or cfg.get("mock_mode") or not local or any(h.up for h in local):
             return ""
         u = urlparse(local[0].url)
         if await asyncio.to_thread(_listening, u.hostname or "127.0.0.1", u.port or (11434 if kind == "ollama" else 8188)):
@@ -539,13 +539,15 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             found = await asyncio.to_thread(discover.find_ollama)
             if not cfg["ollama"].get("autostart", True) or not (found["bin"] or found["app"]):
                 return ""
+            if r.closing:
+                return ""
             discover.start_ollama(found)
             return "Ollama had stopped: started it again."
         cc = cfg.get("comfyui", {})
         if not cc.get("enabled", True) or not cc.get("autostart", True):
             return ""
         plan = await asyncio.to_thread(discover.comfy_autostart_plan, urlparse(local[0].url).port or 8188)
-        if not plan:
+        if not plan or r.closing:
             return ""
         return f"ComfyUI had stopped: started {discover.start_comfy(plan, hidden=True)} again."
 
@@ -561,7 +563,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             local = [h for h in org.compute.hosts if h.kind == "ollama" and discover.is_local_url(h.url)]
             found = discover.find_ollama()
             if (local and not any(h.up for h in local) and cfg["ollama"].get("autostart", True)
-                    and (found["bin"] or found["app"])):
+                    and (found["bin"] or found["app"]) and not r.closing):
                 discover.start_ollama(found)
                 org.compute.notes.append("Started Ollama (it was installed but not running).")
                 for _ in range(15):
@@ -569,6 +571,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                     await org.compute.refresh()
                     if any(h.up for h in local):
                         break
+                else:
+                    org.compute.on_alert("Workforce started Ollama, but it isn't answering after 30 seconds. Open Setup "
+                                         "to check it.")
             jobs.spawn(comfy_on_start())
             if cfg.get("auto_setup_agents", True):
                 await agent_setup.ensure(cfg, org.compute, jobs, notify_all)
@@ -596,6 +601,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 org.compute.notes.append("ComfyUI isn't running and Workforce didn't find one it can start: start it "
                                          "yourself once, and Workforce will start it the same way next time.")
                 return
+            if r.closing:
+                return
             started = discover.start_comfy(plan, hidden=True)
             org.compute.notes.append(f"Started {started} (it wasn't running).")
             for _ in range(45):
@@ -603,9 +610,13 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 await org.compute.refresh()
                 if any(h.up for h in local):
                     break
+            else:
+                org.compute.on_alert("Workforce started ComfyUI, but it isn't answering after 3 minutes. Its log is "
+                                     "~/.workforce/logs/comfyui.log.")
         except Exception as e:  # noqa: BLE001
             org.compute.notes.append(f"Starting ComfyUI: {type(e).__name__}: {e}")
 
+    r.closing = False        # Workforce is quitting: start nothing more
     r.on_start = lambda: jobs.spawn(on_start())
 
     return r

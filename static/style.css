@@ -450,6 +450,20 @@ header > .spacer { flex: 1 1 0; min-width: 0; }
 header .stat, header .badge, header .btn, .seg button { white-space: nowrap; }
 #app { grid-template-columns: minmax(0, 1fr); }
 .comenu[hidden] { display: none; }
+.corow { display: flex; align-items: center; gap: 6px; }
+.corow .coitem { flex: 1; min-width: 0; }
+.corow > .btn { flex: none; white-space: nowrap; }
+.cob.paused { color: var(--amber); border-color: #5b4521; font-weight: 600; }
+/* the bar under the header while the business on screen is paused */
+#pausedBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 16px; background: #2b2110; border-bottom: 1px solid #5b4521; color: var(--text); }
+#pausedBar[hidden] { display: none; }
+#pausedBar b { color: var(--amber); }
+#pausedBar span { flex: 1 1 260px; }
+body.co-paused #app { grid-template-rows: auto auto minmax(0, 1fr); }
+@media (max-width: 760px) {
+  body.co-paused #app { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  #coPause { display: none; }   /* the business menu and the bar have the same button */
+}
 header > .stats .stat.alert { order: -1; }
 header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); padding-right: 16px; }
 /* ---------------------------------------------------------------- phone layout (bottom bar; see mobile.js) */

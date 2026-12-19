@@ -140,6 +140,7 @@ class Org:
         self._dirty = False
         self._bg: list[asyncio.Task] = []
         self.started = False
+        self.halted = False                  # the boss paused the whole business: nobody runs, nothing is scheduled
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
         self.local_reason: str | None = "config" if self.brain_mode == "local" else ""   # why local mode is on
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
@@ -178,7 +179,9 @@ class Org:
         self.ledger.usage = value
 
     # ------------------------------------------------------------------ lifecycle
-    async def start(self, load: bool = True) -> None:
+    async def start(self, load: bool = True, halted: bool = False) -> None:
+        """halted=True opens a paused business: everything can be read, answered and edited, but nothing runs."""
+        self.halted = halted
         if load:
             self.load_state()
             if not self.cfg["hiring"].get("personal_names", False):
@@ -199,35 +202,101 @@ class Org:
                       specialty="The boss's communications office: turn loose requests into clear briefs, route them, "
                                 "and translate results back into plain, decision-ready summaries.",
                       parent_id=None, by="system", role_tag="comms")
+        from . import inbox
+        inbox.attach(self)                   # email drafts waiting on the boss; the watched inbox, when set up
+        self._start_loops()
+        self.started = True
+
+    def _start_loops(self) -> None:
         loop = asyncio.get_running_loop()
-        self._bg = [loop.create_task(self._watchdog()), loop.create_task(self._saver())]
+        self._bg = [loop.create_task(self._saver())]   # always: answers and messages to a paused business are kept
         if not self.cfg.get("mock_mode") and self.owns_compute:
             self._bg.append(loop.create_task(self.compute.run_forever()))
+        if self.halted:
+            return
+        self._bg.append(loop.create_task(self._watchdog()))
         from .routines import run_forever as run_routines
         self._bg.append(loop.create_task(run_routines(self)))
         from .memory import run_forever as run_memory_cleanup
         self._bg.append(loop.create_task(run_memory_cleanup(self)))
         from . import inbox
-        inbox.attach(self)                   # email drafts waiting on the boss; the watched inbox, when set up
         self._bg.append(loop.create_task(inbox.run_forever(self)))
-        self.started = True
 
     async def stop(self) -> None:
         for t in self._bg:
             t.cancel()
-        for rt in list(self.runtimes.values()):
-            rt.stop()
-        await asyncio.sleep(0)
+        await self._stop_staff()
         self.save_state()
         if self in self.ledger.orgs:
             self.ledger.orgs.remove(self)
         self.started = False
 
+    async def _stop_staff(self) -> None:
+        """Stop everyone now, programs they started included, and wait for their last step to unwind. What a leader
+        was dealing with goes back in their inbox: it was taken out when the turn began, and would be lost."""
+        rts = list(self.runtimes.values())
+        busy = []
+        for rt in rts:
+            events = rt.unfinished_events()
+            if events and rt.agent.alive:
+                rt.agent.inbox[0:0] = events
+            busy += [t for t in (rt.job, rt.main) if t and not t.done()]
+            rt.stop()
+        if busy:
+            await asyncio.wait(busy, timeout=5)
+
+    async def halt(self) -> None:
+        """Pause the whole business: the same as quitting Workforce, for this business only. Nobody runs and nothing
+        is scheduled, so it uses no Claude and no graphics card. Interrupted tasks go back in their owner's queue."""
+        if self.halted:
+            return
+        self.halted = True
+        for t in self._bg:
+            t.cancel()
+        notes = {aid: list(rt.pending_notes) for aid, rt in self.runtimes.items() if rt.pending_notes}
+        from .memory import stop_now
+        stop_now(self)                       # a memory clean-up started by hand
+        await self._stop_staff()
+        self._recover("The boss paused the business mid-task.", "The boss paused the business, and has unpaused it.")
+        for a in self.agents.values():
+            if a.alive:
+                if a.status != PAUSED:
+                    a.activity = "Business paused"
+                self._spawn(a)               # not started: whatever arrives now waits for the unpause
+                self.runtimes[a.id].pending_notes += notes.get(a.id, [])
+        self._feed("system", "Business paused. Nobody is working and nothing is scheduled until you unpause it.",
+                   from_id="system")
+        self.audit("human", "pause_business", "company")
+        self._start_loops()
+        self.save_state()
+
+    def unhalt(self) -> None:
+        """Carry on from where halt() stopped."""
+        if not self.halted:
+            return
+        self.halted = False
+        for t in self._bg:
+            t.cancel()
+        now = time.time()
+        for a in self.agents.values():
+            if a.alive:
+                a.last_activity_ts = now     # the pause isn't time they spent stuck
+                if a.activity == "Business paused":
+                    a.activity = ""
+        for rt in list(self.runtimes.values()):
+            if rt.agent.alive:
+                rt.start()
+        self._start_loops()
+        self._feed("system", "Business unpaused. Everyone is carrying on where they left off.", from_id="system")
+        self.audit("human", "unpause_business", "company")
+        self._dirty = True
+
     def _spawn(self, a: Agent) -> None:
         from .runtime import make_runtime
         rt = make_runtime(self, a)
         self.runtimes[a.id] = rt
-        rt.start()
+        if not self.halted:
+            rt.start()
         if a.status == PAUSED:
             rt.pause()
 
@@ -2637,7 +2706,12 @@ class Org:
             self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
-        # Recover from the restart.
+        self._recover("The system restarted mid-task.", "The system restarted.")
+        self.feed.append(FeedItem(new_id("fd"), "system", "Company restored from saved state.", "system"))
+        return True
+
+    def _recover(self, task_note: str, leader_note: str) -> None:
+        """Nobody is running any more (a restart, or the business was paused): put interrupted work back in line."""
         for q in self.questions.values():
             if q.status == "open" and (q.gated_tool or (q.from_id in self.agents and self.agents[q.from_id].kind == "worker")):
                 q.status = "expired"   # nobody is waiting on it any more (a gated call asks again if still wanted)
@@ -2653,7 +2727,7 @@ class Org:
                     if t.open:
                         t.status = "queued"
                         t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
-                            "The system restarted mid-task. Check the workspace for your partial work and continue."
+                            f"{task_note} Check the workspace for your partial work and continue."
                         a.queue.insert(0, t.id)
                 a.current_task_id = None
                 a.queue = [i for i in dict.fromkeys(a.queue) if i in self.tasks and self.tasks[i].open]
@@ -2663,11 +2737,10 @@ class Org:
                                                           for d in self.directives.values()):
                 # Open tasks, unread messages, or a directive it was working on (a CEO writing the business plan):
                 # wake it so the work carries on.
-                a.inbox.append({"ts": time.time(), "kind": "system",
-                                "text": "The system restarted. Review your briefing and make sure work is moving "
-                                        "(including any open directive you were working on)."})
-        self.feed.append(FeedItem(new_id("fd"), "system", "Company restored from saved state.", "system"))
-        return True
+                tail = (" Review your briefing and make sure work is moving (including any open directive you were "
+                        "working on).")
+                if not any(str(e.get("text", "")).endswith(tail) for e in a.inbox):   # one is enough, however often
+                    a.inbox.append({"ts": time.time(), "kind": "system", "text": leader_note + tail})
 
     # ------------------------------------------------------------------ snapshot
     def config_view(self) -> dict:

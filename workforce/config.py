@@ -13,7 +13,8 @@ DEFAULTS: dict = {
     "keep_awake": True,   # stop the computer sleeping while Workforce runs (the screen may still turn off)
     "workspace_root": "./workspaces/company",
     "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384,
-               "autostart": True},   # start Ollama when it's installed but not running
+               "autostart": True,    # start Ollama when it's installed but not running
+               "stop_on_quit": True},   # quitting Workforce closes this computer's Ollama too
     "auto_setup_agents": True,   # set up OpenClaw/Hermes on local Ollama when they're installed but not set up
     "comfyui": {
         "enabled": True,
@@ -23,6 +24,7 @@ DEFAULTS: dict = {
         "checkpoint": "sd_xl_base_1.0.safetensors",
         "timeout_s": 300,
         "autostart": True,   # start ComfyUI when it isn't running (the way it last ran, else an install found on disk)
+        "stop_on_quit": True,   # quitting Workforce closes this computer's ComfyUI too
     },
     # An Ollama and a ComfyUI on the same graphics card take turns (see compute.py). share: auto | off.
     # Hosts are on the same card when they're on the same machine, or when they have the same `gpu_group`.
