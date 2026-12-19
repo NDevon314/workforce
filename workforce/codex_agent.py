@@ -25,10 +25,10 @@ if TYPE_CHECKING:
     from .runtime import WorkerRuntime
 
 BRAIN_TIER = "gpt_senior"      # runs the task when Codex may not use a shell
+CLOSE_S = 5.0                  # how long Codex may take to close once its work is done
+LOCAL_MODE = "Local mode is on, so GPT isn't used."
 
 _SANDBOX = re.compile(r"windows[ -]sandbox|\bmxc\b", re.I)
-# Extra arguments that could loosen the sandbox or the approvals: refused, wherever they come from.
-_UNSAFE = re.compile(r"danger|yolo|sandbox_mode|approv|trust|permission|^-s|^--sandbox", re.I)
 
 _turn: tuple[object, asyncio.Lock] | None = None
 
@@ -46,15 +46,17 @@ def may_use_shell(cfg: dict) -> bool:
     return bool(cfg.get("tools", {}).get("allow_shell", True)) and not gates.shell_gated(cfg)
 
 
-def command(cfg: dict, tier: dict, path: str, root: str) -> list[str]:
+def command(cfg: dict, tier: dict, path: str, root: str, extra: list[str]) -> list[str]:
     sub, *shared = codex_login.base_args(cfg, tier, "workspace-write", root)
-    cmd = [path, sub, *map(str, cfg.get("codex", {}).get("extra_args") or []), *shared]   # ours last: they win
+    cmd = [path, sub, *extra, *shared]   # ours last: they win
     for s in ("project_doc_max_bytes=0", "features.hooks=false", "features.apps=false", "features.plugins=false"):
         cmd += ["-c", s]
     return [*cmd, "-"]       # "-": the prompt comes on stdin
 
 
 async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
+    if rt.org.local_only:
+        return _fail(rt, t, LOCAL_MODE)
     if not may_use_shell(rt.cfg):
         if BRAIN_TIER not in rt.cfg["tiers"]:
             return _fail(rt, t, f"Codex needs a shell, which is off or needs your approval, and there is no {BRAIN_TIER} "
@@ -93,9 +95,12 @@ def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:
 async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     cfg, tier = rt.cfg, rt.cfg["tiers"][tier_name]
     cx = cfg.get("codex", {})
-    if any(_UNSAFE.search(str(x)) for x in cx.get("extra_args") or []):
-        return _fail(rt, t, "codex.extra_args in the config changes Codex's sandbox or approvals. Workforce only runs "
-                            "Codex sandboxed: remove that argument.", "codex.extra_args isn't allowed")
+    if rt.org.local_only:        # switched on while this one waited its turn
+        return _fail(rt, t, LOCAL_MODE)
+    try:
+        extra = codex_login.extra_args(cfg)
+    except ProviderError as e:
+        return _fail(rt, t, str(e), "codex.extra_args isn't allowed")
     status = await asyncio.to_thread(codex_login.login_status, cfg)
     if not status.get("loggedIn"):
         why = status.get("reason") or "Codex is not signed in with ChatGPT"
@@ -114,7 +119,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     while True:
         turn = _Turn(rt, tier_name)
         try:
-            await turn.go(command(cfg, tier, status["path"], str(rt.org.root)), prompt, deadline)
+            await turn.go(command(cfg, tier, status["path"], str(rt.org.root), extra), prompt, deadline)
         except FileNotFoundError:
             return _fail(rt, t, f"Codex ('{status['path']}') is not installed. Install it from Setup.", "Codex is not installed")
         except asyncio.TimeoutError:
@@ -150,6 +155,10 @@ def _no_sandbox(rt: "WorkerRuntime", t: "Task", said: str) -> None:
                  f"sandbox for GPT in Setup.\n{said[:1500]}", "Codex's sandbox can't start")
 
 
+def _left(until: float | None) -> float | None:
+    return None if until is None else max(0.01, until - time.monotonic())
+
+
 class _Turn:
     """One `codex exec` run: its events go to the agent's log, its outcome stays here."""
 
@@ -158,6 +167,7 @@ class _Turn:
         self.done = self.worked = False     # worked: it used a tool or answered
         self.reply = self.error = self.sandbox_error = ""
         self.rc: int | None = None
+        self.close_by: float | None = None  # set when the work is done
 
     async def go(self, cmd: list[str], prompt: str, deadline: float | None) -> None:
         # Codex must only ever bill the ChatGPT plan, and its commands get none of the other keys on this computer.
@@ -176,19 +186,24 @@ class _Turn:
                 except (BrokenPipeError, ConnectionResetError):
                     pass                                          # it already quit; its output says why
                 proc.stdin.close()
-                while await self._line(proc, deadline):
-                    pass
-                self.rc = await proc.wait()
+                try:
+                    while await self._line(proc, self.close_by or deadline):
+                        pass
+                    self.rc = await asyncio.wait_for(proc.wait(), _left(self.close_by or deadline))
+                except asyncio.TimeoutError:
+                    if not self.done:
+                        raise
+                    self.rt.org.log(self.rt.agent, "note", "Codex finished but stayed open; closed it.")
+                    self.rt.kill_process()
                 if not self.done and not self.error:
-                    self.error = (await stderr).decode(errors="replace").strip()[-600:]
+                    self.error = (await asyncio.wait_for(stderr, _left(deadline))).decode(errors="replace").strip()[-600:]
             finally:
                 stderr.cancel()
         self.rt.attach_process(None)
 
     async def _line(self, proc, until: float | None) -> bool:
         """Handle the next line of output. False when there are no more."""
-        left = None if until is None else max(0.01, until - time.monotonic())
-        raw = await asyncio.wait_for(proc.stdout.readline(), left)
+        raw = await asyncio.wait_for(proc.stdout.readline(), _left(until))
         line = raw.decode(errors="replace").strip()
         if line:
             try:
@@ -211,6 +226,7 @@ class _Turn:
                           f"{codex_login.wants_model(rt.cfg['tiers'][self.tier]) or 'default'})")
         elif kind == "turn.completed":
             self.done = rt._finished = True   # the work is done: a budget stop now must not throw it away and redo it
+            self.close_by = time.monotonic() + CLOSE_S
             u = ev.get("usage") or {}         # the whole turn's total (cached input included), not one call's context
             rt.add_usage(int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0), tier=self.tier)
             rt.org.note_model_call(a, 0, self.tier)

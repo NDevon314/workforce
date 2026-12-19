@@ -63,6 +63,9 @@ item("completed", type="agent_message", text="FAILED: no luck" if plan == "faile
 say(type="turn.completed", usage={"input_tokens": 900, "cached_input_tokens": 800, "output_tokens": 50})
 with open(os.path.join(d, "ends"), "a") as f:
     f.write(str(time.time()) + "\n")
+if plan == "lingers":
+    time.sleep(8)
+    open(os.path.join(d, "late"), "w").write("x")
 sys.exit(1 if plan == "failed" else 0)
 '''
 
@@ -84,6 +87,7 @@ async def _org(tmp_path, program, n=1, **codex_cfg):
     cfg["codex"].update(bin=program, **codex_cfg)
     cfg["mock_mode"] = False         # everyone else keeps the scripted brain; a demo never counts as signed in
     detect_agents(cfg)
+    codex_login.login_status(cfg, fresh=True)      # done in the background in the app
     org = Org(cfg)
     await org.start(load=False)
     ceo = org.top_leaders()[0]
@@ -222,8 +226,12 @@ def test_not_ready_fails_clearly_and_keeps_the_notes(tmp_path, codex, monkeypatc
             await _finish(org, t)
             assert t.status == "failed"
             return t.result
-        org.cfg["codex"]["extra_args"] = ["--sandbox", "danger-full-access"]
-        assert "only runs Codex sandboxed" in await fails()
+        for bad in (["--sandbox", "danger-full-access"], ["--add-dir", "C:/"], ["--profile", "x"],
+                    ["-c", "sandbox_workspace_write.writable_roots=['C:/']"],
+                    ["-c", "sandbox_workspace_write.network_access=true"]):
+            org.cfg["codex"]["extra_args"] = bad
+            assert bad[-1].split("=")[0] in await fails()
+            assert calls() == []
         org.cfg["codex"]["extra_args"] = []
         monkeypatch.setattr(codex_login, "status_for", lambda *a, **k: False)
         codex_login._status_cache.clear()
@@ -262,6 +270,39 @@ def test_stopping_kills_the_run(tmp_path, codex, how):
         assert not codex_agent._lock().locked()
         if how != "stop":
             await org.stop()
+    run(go())
+
+
+def test_a_finished_run_that_stays_open_is_closed_and_kept(tmp_path, codex, monkeypatch):
+    program, plan, calls = codex
+    plan("lingers,ok")
+    monkeypatch.setattr(codex_agent, "CLOSE_S", 0.5)
+
+    async def go():
+        org, staff = await _org(tmp_path, program, n=2)
+        tasks = [_assign(org, w) for w in staff]
+        for t in tasks:
+            await _finish(org, t)
+            assert t.status == "done" and t.result == "Built app.py, tests pass.", t.result
+        assert calls()[1]["start"] - calls()[0]["start"] < 7, "the next engineer didn't wait for it"
+        await asyncio.sleep(max(0.0, calls()[0]["start"] + 9 - time.time()))
+        assert not (tmp_path / "late").exists(), "it was closed"
+        await org.stop()
+    run(go())
+
+
+def test_local_mode_never_runs_codex(tmp_path, codex):
+    program, _, calls = codex
+
+    async def go():
+        org, [w] = await _org(tmp_path, program)
+        org.cfg["limits"]["auto_recover"] = False
+        org.cfg["tiers"]["gpt_coder"]["local_fallback"] = []
+        org.set_brain_mode("local")
+        t = _assign(org, w)
+        await _finish(org, t)
+        assert t.status == "failed" and "Local mode is on" in t.result and calls() == []
+        await org.stop()
     run(go())
 
 
