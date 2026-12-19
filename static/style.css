@@ -488,8 +488,8 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
   .stat { flex: none; }
   #claudeMeter, #brainMode, #newDivision, header a.btn[href="/setup"] { display: none; }
   /* the plan meter stays visible on phones, as one line of text */
-  #planMeter:not([hidden]) { order: 4; display: block; flex: 1 1 100%; font-size: 12px; text-align: left; border-radius: 10px; }
-  #planMeter .mbar { display: none; }
+  #planMeter:not([hidden]), #gptPlanMeter:not([hidden]) { order: 4; display: block; flex: 1 1 100%; font-size: 12px; text-align: left; border-radius: 10px; }
+  #planMeter .mbar, #gptPlanMeter .mbar { display: none; }
   body[data-mpane="more"] #claudeMeter, body[data-mpane="more"] #brainMode,
   body[data-mpane="more"] #newDivision, body[data-mpane="more"] header a.btn[href="/setup"] { display: inline-flex; order: 6; }
 

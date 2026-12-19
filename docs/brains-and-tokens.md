@@ -66,6 +66,15 @@ models go much further: OpenAI's estimates for Plus in December 2026 were 350–
 on Terra and 18–150 on Astra ([current numbers](https://learn.chatgpt.com/docs/pricing)). At the limit, GPT is left alone
 until it resets, and Setup shows until when.
 
+**ChatGPT plan meter.** The header shows the plan's own limits next to Claude's, e.g.
+`ChatGPT 5h 37% (resets 14:20) · week 12%`, once there is a reading or GPT has run today. Workforce asks Codex for
+them (its app server, `account/rateLimits/read`): no model is called, so asking uses none of the plan. It is updated
+every 10 minutes, and right after a GPT step or a hit limit, so what you use in Codex outside Workforce shows too, at
+most about 10 minutes late. A window whose reset time has passed shows no percentage until the next reading, and with
+no reading at all, or none for an hour, the meter says so instead of showing a number. It turns red from 90% of either window. At the limit
+it is red and says `limit reached` and when GPT is back. There is no meter while GPT is switched off or Codex is signed
+out.
+
 **Spending.** After the limit, Codex automatically spends ChatGPT credits you already bought. To never spend anything, hold
 no credits and leave automatic reload off in your ChatGPT settings.
 

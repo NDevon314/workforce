@@ -25,7 +25,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/budget` | `{tokens, cost_usd?, period?: day/week/month/total}` team budget (them and everyone below); blank tokens and cost removes it |
 | POST | `/api/budget` | same body: the company budget |
 | GET | `/api/agents/{id}/log` | full activity log |
-| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?}` |
+| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?}`. Answers with the settings, as `settings` in `/api/state` has them: among them `claude_plan` and `gpt_plan`, the two plan meters (`{seen_at, status, windows: {five_hour, seven_day: {pct, resets_at}}}`; `pct` is null when there is no current reading. `gpt_plan` also has `limited_until`, when the plan's limit stops stopping GPT or 0, and `on`, false while GPT is switched off or Codex is signed out) |
 | GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |
 | GET | `/api/metrics` | agent, department, directive, tier and company metrics |
 | GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text}` adds a lesson |

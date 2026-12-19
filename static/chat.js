@@ -55,7 +55,7 @@
     if (at) { const b = list.querySelector(`[data-mp="${CSS.escape(at)}"]`); if (b) b.focus({ preventScroll: true }); }
   }
   const bubble = (m) => `<div class="mt">${m.by === "agent" ? linkPaths(m.text) : esc(m.text)}</div>
-    <div class="mm">${when(m.ts)}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list word for word">Give as work</button>` : ""}</div>`;
+    <div class="mm">${when(m.ts)}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
   // Add or update messages in place. Nothing already on the page is redrawn unless it changed.
   // all: msgs is the whole conversation, so what's on the page but not in it came in after it was fetched.
   function put(msgs, jump, all) {

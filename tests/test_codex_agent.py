@@ -9,7 +9,7 @@ import pytest
 
 from conftest import fake_program, make_cfg, run, wait_for
 
-from workforce import codex_agent, infra
+from workforce import codex_agent, gpt_plan, infra
 from workforce.config import detect_agents
 from workforce.org import Org
 from workforce.providers import codex_login
@@ -113,6 +113,9 @@ def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkey
     program, _, calls = codex
     monkeypatch.setenv("OPENAI_API_KEY", "sk-" + "a1B2" * 10)
 
+    readings = []
+    monkeypatch.setattr(gpt_plan, "after_step", lambda org, limit=False: readings.append((org, limit)))
+
     async def go():
         org, [w] = await _org(tmp_path, program, windows_sandbox="unelevated")
         org.runtimes[w.id].pending_notes = ["Use tabs."]
@@ -120,6 +123,7 @@ def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkey
         t = _assign(org, w)
         await _finish(org, t)
         assert t.status == "done" and t.result == "Built app.py, tests pass.", t.result
+        assert readings == [(org, False)], "a finished run is when the ChatGPT plan meter is due a new reading"
         assert (w.tokens_in, w.tokens_out, t.tokens) == (900, 50, 950)
         assert org.claude_usage["tokens"] == used, "GPT tokens aren't Claude's plan use"
         assert org.settings()["gpt_usage"]["tokens"] == 950
@@ -184,12 +188,16 @@ def test_the_plan_limit_parks_the_task_until_it_resets(tmp_path, codex, monkeypa
     back = (datetime.now() + timedelta(days=1)).replace(second=0, microsecond=0)
     monkeypatch.setenv("FAKE_RESET", back.strftime("%b ") + f"{back.day}th" + back.strftime(", %Y %I:%M %p").replace(" 0", " "))
 
+    readings = []
+    monkeypatch.setattr(gpt_plan, "after_step", lambda org, limit=False: readings.append((org, limit)))
+
     async def go():
         org, [w] = await _org(tmp_path, program)
         org.runtimes[w.id].pending_notes = ["Use tabs."]
         t = _assign(org, w)
         await _finish(org, t)
         assert t.status == "blocked" and t.infra_service == "gpt", t.result
+        assert readings == [(org, True)], "the plan meter is read at once when the limit is hit"
         assert w.tasks_failed == 0 and not w.stuck
         assert codex_login.limited_until() == back.timestamp()
         assert org.runtimes[w.id].pending_notes == ["Use tabs."], "the retry gets the message again"
@@ -197,6 +205,7 @@ def test_the_plan_limit_parks_the_task_until_it_resets(tmp_path, codex, monkeypa
         t2 = _assign(org, w)
         await _finish(org, t2)
         assert t2.status == "blocked" and len(calls()) == 1, "no Codex run while the plan is at its limit"
+        assert len(readings) == 1, "...and no reading for a run that never happened"
         monkeypatch.setattr(codex_login, "_limited_until", 0.0)
         assert t in org.retry_blocked(time.time() + 7200)
         assert await wait_for(lambda: t.status == "done", timeout=15), t.status

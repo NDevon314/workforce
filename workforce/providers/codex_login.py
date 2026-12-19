@@ -473,6 +473,7 @@ class CodexLoginProvider(Provider):
                 final, usage, problem = read_events(out)
                 if usage is not None and final.strip():
                     reply = self._reply(final, usage, tools)
+                    self._plan_soon()
                     tokens = reply.tokens_in + reply.tokens_out
                     reply.tokens_out += spent     # tokens_in is also how full its context is: earlier tries go in the other
                     spent += tokens
@@ -487,11 +488,20 @@ class CodexLoginProvider(Provider):
             turns.release()
         try:
             raise_error(self.cfg, why)
-        except ProviderError:                     # it has noted a limit by now
+        except ProviderError as e:                # it has noted a limit by now
+            if isinstance(e, GPTLimit):
+                self._plan_soon(limit=True)
             if not reply:
                 raise
             return reply
         raise AssertionError("unreachable")
+
+    def _plan_soon(self, limit: bool = False) -> None:
+        """A GPT step ran: the plan meter is due a new reading (gpt_plan.py)."""
+        org = getattr(self.rt, "org", None)
+        if org is not None:
+            from .. import gpt_plan       # here, not at the top: it imports this module
+            gpt_plan.after_step(org, limit)
 
     async def _once(self, path: str, system: str, messages: list[dict], tools: list[dict]) -> tuple[str, str, int]:
         with tempfile.TemporaryDirectory(prefix="workforce-gpt-", ignore_cleanup_errors=True) as tmp:

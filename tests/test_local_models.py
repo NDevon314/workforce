@@ -380,3 +380,32 @@ def test_the_demo_never_touches_a_real_ollama(tmp_path, monkeypatch):
         assert "llama3.1:8b" not in [m["model"] for m in c.get("/api/agents/models").json()["hermes"]["models"]]
         assert _switch(c, "qwen2.5-coder:14b", False).status_code == 200
         assert not (tmp_path / lm.CHOICES_FILE).exists()
+
+
+def test_a_model_that_was_never_downloaded_is_swapped_for_an_installed_one_on_its_first_use(client, ollama, tmp_path, monkeypatch):
+    """Right after a start nobody has looked yet at what Ollama has, and a stand-in step failed with a bare 404."""
+    import httpx
+
+    from workforce.compute import ComputePool
+    from workforce.providers.base import ProviderError
+    from workforce.providers.ollama import OllamaProvider
+    cfg = load_config(str(tmp_path / "config.yaml"))
+    tier = cfg["tiers"]["local"]
+    tier["model"] = "never-downloaded:32b"
+    pool, asked = ComputePool(cfg), []
+    pool.hosts[0].url = ollama.url
+
+    async def post(self, payload):
+        asked.append(payload["model"])
+        if payload["model"] == "never-downloaded:32b":
+            req = httpx.Request("POST", "http://x/api/chat")
+            raise httpx.HTTPStatusError("404 Not Found", request=req, response=httpx.Response(404, request=req))
+        return {"message": {"content": "hi"}}
+    monkeypatch.setattr(OllamaProvider, "_post", post)
+    rt = SimpleNamespace(org=SimpleNamespace(compute=pool), agent=SimpleNamespace(activity=""), touch=lambda: None)
+    assert asyncio.run(OllamaProvider(tier, cfg["ollama"], rt).chat("", [], [])).text == "hi"
+    assert asked[0] == "never-downloaded:32b" and len(asked) == 2 and asked[1] == tier["model"] != asked[0]
+    asked.clear()
+    with pytest.raises(ProviderError, match="never-downloaded"):      # no machine pool to ask: says so, and tries once
+        asyncio.run(OllamaProvider({"model": "never-downloaded:32b"}, cfg["ollama"]).chat("", [], []))
+    assert len(asked) == 1

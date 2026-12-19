@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from . import prompts
+from . import gpt_plan, prompts
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import scrubbed_env
@@ -129,6 +129,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                                        "default model.")
 
     if turn.done:
+        gpt_plan.after_step(rt.org)
         ok = bool(turn.reply) and not turn.reply.upper().startswith("FAILED")
         result = turn.reply or "Codex finished without a reply."
         if not ok and turn.sandbox_error:
@@ -140,6 +141,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         try:
             codex_login.raise_error(cfg, turn.error or f"it stopped without a result (exit code {turn.rc})")
         except codex_login.GPTLimit as e:
+            gpt_plan.after_step(rt.org, limit=True)
             rt.pending_notes[0:0] = notes        # the retry is a new run: it needs these messages again
             _fail(rt, t, str(e))
         except ProviderError as e:

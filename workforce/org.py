@@ -10,7 +10,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import budgets, donechecks, gpt_backup, guardrails, infra, kickoff, lesson_history, pip, plans, recovery, roadmaps
+from . import (budgets, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, pip, plans, recovery,
+               roadmaps)
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -47,6 +48,7 @@ class ClaudeLedger:
         # The Claude subscription's own limits, as Claude Code last reported them (rate_limit_event). They cover
         # everything on the account (Claude Code, claude.ai, other apps), not just Workforce.
         self.plan: dict = {}
+        self.gpt_plan: dict = {}        # the ChatGPT plan's limits, as Codex last reported them (gpt_plan.py)
         self.claude_limit: dict = {}    # the plan's limit was hit: until when (gpt_backup.py)
         self.sub_log: list[list] = []   # [minute, tokens]: Workforce's own subscription use, last 7 days
 
@@ -81,6 +83,33 @@ class ClaudeLedger:
         self.plan = {"seen_at": now or time.time(), "status": info.get("status") or "", "windows": windows}
         return bool(got)
 
+    def note_gpt_plan(self, snap: dict) -> bool:
+        """Take a reading of the ChatGPT plan's limits from gpt_plan.parse. True when it held a usable one."""
+        snap = gpt_plan.clean(snap)
+        if not snap:
+            return False
+        self.gpt_plan = {"seen_at": snap["seen_at"] or time.time(), "windows": snap["windows"]}
+        return True
+
+    def gpt_plan_view(self, now: float | None = None) -> dict:
+        """The ChatGPT plan's 5-hour and weekly use for the dashboard, in the Claude plan's shape. A window whose reset
+        time has passed has no percentage: the old one is wrong and nobody knows the new one until Codex is asked again.
+        Nor has any window once the reading is an hour old: they come every 10 minutes, so something is stopping them.
+        `limited_until`: when the plan's limit stops stopping GPT (known even when no percentage ever was), or 0.
+        Every dashboard load comes through here, so it reads the reading through gpt_plan.clean and can't raise."""
+        from .providers.codex_login import limited_until
+        now = now or time.time()
+        until = limited_until()
+        plan = gpt_plan.clean(self.gpt_plan)
+        out: dict = {"seen_at": plan.get("seen_at"), "status": "rejected" if until else "", "limited_until": until,
+                     "windows": {}}
+        fresh = now - (plan.get("seen_at") or 0) < gpt_plan.STALE_S
+        for name in self.WINDOWS:
+            w = (plan.get("windows") or {}).get(name) or {}
+            live = fresh and w.get("resets_at") and now < w["resets_at"]
+            out["windows"][name] = {"pct": w["pct"], "resets_at": w["resets_at"]} if live else {"pct": None, "resets_at": None}
+        return out
+
     def workforce_tokens(self, since: float) -> int:
         return sum(t for m, t in self.sub_log if m >= since - 60)
 
@@ -107,6 +136,13 @@ class ClaudeLedger:
         if sub_log and not self.sub_log:   # every company saves the same shared log: take the first one
             cutoff = time.time() - self.WINDOWS["seven_day"]
             self.sub_log = [[int(m), int(t)] for m, t in sub_log if m >= cutoff]
+
+    def merge_saved_gpt_plan(self, plan: dict | None) -> None:
+        """Every company saves the same shared reading: take the newest. Whatever a damaged state.json holds instead
+        of one is left out (gpt_plan.clean), and one without a time is never newer."""
+        plan = gpt_plan.clean(plan)
+        if plan and (plan["seen_at"] or 0) > (self.gpt_plan.get("seen_at") or 0):
+            self.gpt_plan = plan
 
     def merge_saved(self, saved: dict | None) -> None:
         """Take usage saved by a company before a restart, if it's from today and higher than what's known."""
@@ -1517,6 +1553,7 @@ class Org:
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
                 "claude_plan": self.ledger.plan_view(),
+                "gpt_plan": {**self.ledger.gpt_plan_view(), "on": self.gpt_plan_on()},
                 "claude_plan_local_pct": float(self.cfg["limits"].get("claude_plan_local_pct") or 0),
                 "company_budget": budgets.Budget(self, None).view() if budgets.Budget(self, None).active else None,
                 "budget_counts_local": bool(self.cfg["limits"].get("budget_counts_local", False)),
@@ -1540,6 +1577,20 @@ class Org:
                                               f"(switch-to-local set at {thr:.0f}%)")
             o.bus.emit("settings", o.settings())
             o._dirty = True
+
+    def note_gpt_plan(self, snap: dict) -> None:
+        """Codex was asked for the ChatGPT plan's limits: keep what it reported and show the meter as it is now. With
+        nothing reported (it couldn't say, or is signed out) the dashboards still hear, so a meter that should go, goes."""
+        taken = self.ledger.note_gpt_plan(snap)
+        for o in self.ledger.orgs:   # one ChatGPT account covers every company
+            o.bus.emit("settings", o.settings())
+            o._dirty = o._dirty or taken
+
+    def gpt_plan_on(self) -> bool:
+        """Is there a ChatGPT plan to show a meter for? Not with GPT switched off, in demo mode, or once Codex is known
+        to be missing or signed out: a reading saved before that says nothing about now. Never waits."""
+        from .providers import codex_login
+        return codex_login.login_ready(self.cfg) or codex_login.still_asking(self.cfg)
 
     def set_plan_local_pct(self, pct: float) -> None:
         self.cfg["limits"]["claude_plan_local_pct"] = max(0.0, min(100.0, float(pct or 0)))
@@ -2925,6 +2976,7 @@ class Org:
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
+                         "gpt_plan": self.ledger.gpt_plan,
                          "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "kickoff_next": self.kickoff_next,
@@ -2996,6 +3048,7 @@ class Org:
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
             self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
+            self.ledger.merge_saved_gpt_plan(st.get("gpt_plan"))
             self.ledger.claude_limit = self.ledger.claude_limit or st.get("claude_limit") or {}
             self.gpt_cover_said = st.get("gpt_cover_said") or {}
             self.kickoff_next = bool(st.get("kickoff_next"))

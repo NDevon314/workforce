@@ -217,9 +217,14 @@ function effNote(a) {
 // The Claude subscription's own 5-hour and weekly limits, as Claude Code last reported them, and Workforce's share.
 const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const dayHhmm = (t) => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
-function renderPlan(st) {
+// A time with its day when that isn't today: "Last reading 12:17 AM" doesn't say which night.
+const whenText = (t, now) => (new Date(t * 1000).toDateString() === new Date(now * 1000).toDateString() ? hhmm : dayHhmm)(t);
+// A plan window as it stands at `now`: once its reset time has passed its percentage is wrong, whether or not the server
+// has said so yet (the meters are drawn again every minute, renderMeters).
+const liveWin = (w, now) => (w && w.pct != null && w.resets_at && now < w.resets_at ? w : { ...w, pct: null });
+function renderPlan(st, now = Date.now() / 1000) {
   const el = $("#planMeter"), p = st.claude_plan || {}, w = p.windows || {};
-  const five = w.five_hour || {}, week = w.seven_day || {}, thr = st.claude_plan_local_pct || 0;
+  const five = liveWin(w.five_hour, now), week = liveWin(w.seven_day, now), thr = st.claude_plan_local_pct || 0;
   const wf5 = five.workforce_tokens || 0, wf7 = week.workforce_tokens || 0;
   const reading = five.pct != null || week.pct != null;
   el.hidden = !reading && !wf7 && st.claude_via !== "login";
@@ -237,10 +242,38 @@ function renderPlan(st) {
     `Workforce's own staff used ${fmtTok(wf5)} tokens in this 5-hour window and ${fmtTok(wf7)} in the past week.`,
     five.pct != null ? `5-hour window: ${five.pct}% used, resets ${dayHhmm(five.resets_at)}.` : "5-hour window: no current reading (it updates whenever Workforce calls Claude Code).",
     week.pct != null ? `Weekly: ${week.pct}% used, resets ${dayHhmm(week.resets_at)}.` : "",
-    p.seen_at ? `Last reading ${hhmm(p.seen_at)}.` : "",
+    p.seen_at ? `Last reading ${whenText(p.seen_at, now)}.` : "",
     thr ? `Workforce switches to Local at ${thr}% of the 5-hour limit.` : "Click to make Workforce switch to Local near the 5-hour limit.",
   ].filter(Boolean).join("\n");
 }
+// The ChatGPT plan's own 5-hour and weekly limits, as Codex last reported them (settings.gpt_plan). Shown while GPT can
+// be used (gpt_plan.on) once there is a reading, or GPT ran today. Without a reading it says so in words: never a number.
+// At the limit the words say so and when GPT is back: a phone has no tooltip. Red goes by the number that is shown.
+function renderGptPlan(st, now = Date.now() / 1000) {
+  const el = $("#gptPlanMeter"), p = st.gpt_plan || {}, w = p.windows || {};
+  const five = liveWin(w.five_hour, now), week = liveWin(w.seven_day, now);
+  const p5 = five.pct == null ? null : Math.round(five.pct), p7 = week.pct == null ? null : Math.round(week.pct);
+  const reading = p5 != null || p7 != null, back = p.limited_until > now ? p.limited_until : 0;
+  el.hidden = !p.on || (!reading && !p.seen_at && !back && !(st.gpt_usage || {}).tokens);
+  if (el.hidden) return;
+  el.className = "stat meter plan" + (back || p5 >= 90 || p7 >= 90 ? " alert" : "");
+  el.innerHTML = (back ? `ChatGPT <b>limit reached</b> <span class="pm-x">(GPT is back ${whenText(back, now)})</span>`
+    : !reading ? `ChatGPT plan <span class="pm-x">${p.seen_at ? "no current reading" : "no reading yet"}</span>`
+    : (p5 != null ? `ChatGPT 5h <b>${p5}%</b> <span class="pm-x">(resets ${hhmm(five.resets_at)})</span>` : `ChatGPT 5h <b>?</b>`) +
+      (p7 != null ? ` <span class="pm-x">· week ${p7}%</span>` : "")) +
+    (p5 != null ? `<span class="mbar"><i style="width:${p5}%"></i></span>` : "");
+  el.title = [
+    "Your ChatGPT plan's usage limits, as Codex last reported them.",
+    "The % is your account's Codex use: Workforce's GPT staff and anything else you run in Codex.",
+    five.pct != null ? `5-hour window: ${five.pct}% used, resets ${dayHhmm(five.resets_at)}.` : "5-hour window: no current reading.",
+    week.pct != null ? `Weekly: ${week.pct}% used, resets ${dayHhmm(week.resets_at)}.` : "Weekly: no current reading.",
+    back ? `The plan's limit is reached: GPT is back around ${dayHhmm(back)}.` : "",
+    p.seen_at ? `Last reading ${whenText(p.seen_at, now)}.` : "",
+    "Updated every 10 minutes, and right after a GPT step or a hit limit.",
+  ].filter(Boolean).join("\n");
+}
+// Both plan meters again, with no news from the server: a window's reset time or the limit's end may have passed.
+function renderMeters() { if (S.settings) { renderPlan(S.settings); renderGptPlan(S.settings); } }
 function renderSettings() {
   const st = S.settings, u = st.claude_usage || {}, budget = st.claude_daily_token_budget || 0;
   const tok = u.tokens || 0, pct = budget ? Math.min(100, (tok / budget) * 100) : 0;
@@ -251,6 +284,7 @@ function renderSettings() {
   $("#claudeMeter").innerHTML = `Claude today <b>${fmtTok(tok)}</b>${budget ? " / " + fmtTok(budget) : ""}${u.cost_usd ? ` · $${u.cost_usd.toFixed(2)}` : ""}` +
     (budget ? `<span class="mbar"><i style="width:${pct}%"></i></span>` : "");
   renderPlan(st);
+  renderGptPlan(st);
   // compute hosts
   const mock = S.config.mock;
   const chips = (S.compute || []).map((h) => {
@@ -1961,6 +1995,7 @@ setInterval(refreshCompanies, 5000);
 
 setInterval(() => { document.querySelectorAll("[data-ago]").forEach((el) => (el.textContent = ago(+el.dataset.ago))); }, 1000);
 setInterval(() => { if (UI.view === "files" && !UI.filePreview && !UI.fileMode && !UI.dragging) renderFiles(); }, 5000);
+setInterval(renderMeters, 60000);
 setInterval(() => { if (UI.view === "playbook") renderPlaybook(); }, 10000);
 setInterval(() => { if (UI.view === "audit") renderAudit(); }, 10000);
 setInterval(() => {   // not while a picture or preview is open

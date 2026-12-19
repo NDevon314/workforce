@@ -139,6 +139,16 @@ class OllamaProvider(Provider):
                                     "on the Setup page.")
             self.model = self.tier_cfg.get("model") or self.model
 
+    async def _not_installed(self) -> bool:
+        """Ollama doesn't have the model (a 404). Just after a start the tier may still name one that was never downloaded:
+        look at what is installed, as at any check, and say whether the tier now uses something else."""
+        pool, before = getattr(getattr(self.rt, "org", None), "compute", None), self.model
+        if pool is None:
+            return False
+        await pool.refresh()
+        self.model = self.tier_cfg.get("model") or self.model
+        return self.model != before
+
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         # Follow the tier's model when Workforce switches it to one that is actually installed (discover.adapt).
         self.model = self.tier_cfg.get("model") or self.model
@@ -158,7 +168,13 @@ class OllamaProvider(Provider):
                 for t in tools
             ]
         try:
-            data = await self._post(payload)
+            try:
+                data = await self._post(payload)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 404 or not await self._not_installed():
+                    raise
+                payload["model"] = self.model
+                data = await self._post(payload)
         except httpx.HTTPError as e:
             raise ProviderError(f"Ollama error ({self.url}, model {self.model}): {e}") from e
         msg = data.get("message") or {}

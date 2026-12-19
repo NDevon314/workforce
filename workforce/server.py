@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import discover, running
+from . import discover, gpt_plan, running
 from .companies import Companies, CompanyError
 from .config import ROOT
 from .org import OrgError
@@ -189,6 +189,7 @@ def create_app(cfg: dict) -> FastAPI:
             marking.cancel()
             running.remove(marker)   # first, so a slow or stuck shutdown isn't taken for a crash
         _setup.closing = True
+        gpt_plan.stop()          # a reading of the ChatGPT plan's limits is never waited for
         await companies.stop()
         if app.state.close_helpers and app.state.serving():
             closed = await asyncio.to_thread(discover.stop_helpers, cfg, companies.compute.hosts)

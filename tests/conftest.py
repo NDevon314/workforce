@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from workforce import gpt_plan  # noqa: E402
 from workforce.config import load_config  # noqa: E402
 from workforce.org import Org  # noqa: E402
 from workforce.providers import claude_login, codex_login  # noqa: E402
@@ -47,6 +48,15 @@ def _no_codex_login(monkeypatch):
     monkeypatch.setattr(codex_login, "_limited_until", 0.0)
     monkeypatch.setattr(codex_login, "which", lambda name: REAL_WHICH(name) if os.path.dirname(name) else None)
     monkeypatch.setattr(codex_login, "status_for", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_gpt_plan_reading(monkeypatch):
+    """Tests never ask a `codex`, real or fake, for the ChatGPT plan's limits after a GPT step.
+    Tests of the plan meter (test_gpt_plan.py) put `gpt_plan.start` back, with a fake `codex` program."""
+    monkeypatch.setattr(gpt_plan, "_last", 0.0)
+    monkeypatch.setattr(gpt_plan, "_ticker", None)
+    monkeypatch.setattr(gpt_plan, "start", lambda org: None)
 
 
 @pytest.fixture

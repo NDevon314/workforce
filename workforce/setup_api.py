@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_setup, discover, local_models
+from . import agent_setup, discover, gpt_plan, local_models
 from . import installer as inst
 from .compute import Host
 from .providers import claude_login, codex_login
@@ -702,6 +702,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         cfg = org.cfg
         if cfg.get("mock_mode"):
             return
+        gpt_plan.after_step(org)     # the ChatGPT plan's meter has a reading before the first GPT step, not after it
+        gpt_plan.keep_reading(get_org)      # ...and a new one every 10 minutes after that
         org.compute.autostart = start_again
         tried = org.compute._autostart_ts     # this start-up is starting them: staff waiting for one don't start it again
         tried.update(ollama=time.time(), comfyui=time.time())
