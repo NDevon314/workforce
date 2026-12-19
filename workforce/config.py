@@ -92,6 +92,7 @@ DEFAULTS: dict = {
                        "use_for": "Writing, research, reasoning and a second opinion, on GPT.",
                        "gpt_backup_for": ["senior", "junior"], "local_fallback": ["hermes", "local"]},
         "gpt_coder": {"provider": "codex_agent", "model": "gpt-6.3-astra", "effort": "medium", "label": "GPT engineer (Codex)",
+                      "stuck_after_s": 900,     # Codex says nothing while a long command runs
                       "use_for": "Multi-file software work in the workspace, on GPT.",
                       "gpt_backup_for": ["coder"], "local_fallback": ["openclaw", "hermes", "local"]},
     },
@@ -254,7 +255,8 @@ def detect_agents(cfg: dict) -> dict:
     cfg["detected_agents"] = detected
     from .providers import codex_login
     detected["codex"] = codex_login.codex_path(cfg) if not mock else "(demo) codex"
-    codex_login.login_status(cfg)          # asks Codex once, so login_ready has an answer
+    if detected["codex"]:
+        codex_login.login_status(cfg)      # asks Codex once, so login_ready has an answer
     offer_gpt(cfg)
     return detected
 

@@ -1,7 +1,7 @@
 """The whole-agent GPT worker (provider "codex_agent"), driven by a fake `codex` program."""
 import asyncio
-import contextlib
 import json
+import os
 import time
 from datetime import datetime, timedelta
 
@@ -10,12 +10,16 @@ import pytest
 from conftest import fake_program, make_cfg, run, wait_for
 
 from workforce import codex_agent, infra
+from workforce.config import detect_agents
 from workforce.org import Org
 from workforce.providers import codex_login
 
 # Each run appends what it was given to <FAKE_DIR>/calls.jsonl, then plays the next line of FAKE_PLAN.
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, sys, time
+if sys.argv[1:] == ["login", "status"]:
+    print("Logged in using ChatGPT")
+    sys.exit(0)
 d = os.environ["FAKE_DIR"]
 prompt = sys.stdin.buffer.read().decode("utf-8")
 calls = os.path.join(d, "calls.jsonl")
@@ -64,14 +68,9 @@ sys.exit(1 if plan == "failed" else 0)
 
 
 @pytest.fixture
-def codex(tmp_path, monkeypatch):
+def codex(tmp_path, monkeypatch, codex_login_on):
     """Signed in, no limit, and a fake program. Returns (program, set the plan, read the calls)."""
-    @contextlib.asynccontextmanager
-    async def start_turn():
-        yield lambda: None
-    monkeypatch.setattr(codex_login, "start_turn", start_turn, raising=False)
-    monkeypatch.setattr(codex_login, "login_status", lambda cfg, fresh=False: {"loggedIn": True})
-    monkeypatch.setattr(codex_login, "_limited_until", 0.0)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "a1B2" * 10)     # fake: keeps the org out of forced local mode
     monkeypatch.setenv("FAKE_DIR", str(tmp_path))
     monkeypatch.setenv("FAKE_PLAN", "ok")
     calls = tmp_path / "calls.jsonl"
@@ -83,6 +82,8 @@ async def _org(tmp_path, program, n=1, **codex_cfg):
     cfg = make_cfg(tmp_path)
     cfg["tiers"]["gpt_coder"].update(provider="codex_agent", model="gpt-x")
     cfg["codex"].update(bin=program, **codex_cfg)
+    cfg["mock_mode"] = False         # everyone else keeps the scripted brain; a demo never counts as signed in
+    detect_agents(cfg)
     org = Org(cfg)
     await org.start(load=False)
     ceo = org.top_leaders()[0]
@@ -106,7 +107,6 @@ async def _finish(org, t):
 def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkeypatch):
     program, _, calls = codex
     monkeypatch.setenv("OPENAI_API_KEY", "sk-" + "a1B2" * 10)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "a1B2" * 10)
 
     async def go():
         org, [w] = await _org(tmp_path, program, windows_sandbox="unelevated")
@@ -117,13 +117,14 @@ def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkey
         assert t.status == "done" and t.result == "Built app.py, tests pass.", t.result
         assert (w.tokens_in, w.tokens_out, t.tokens) == (900, 50, 950)
         assert org.claude_usage["tokens"] == used, "GPT tokens aren't Claude's plan use"
+        assert org.settings()["gpt_usage"]["tokens"] == 950
         tools = " ".join(_logs(org, w, "tool"))
         assert "pytest -q" in tools and "add app.py" in tools and "2 passed" in " ".join(_logs(org, w, "result"))
         [c] = calls()
         args = " ".join(c["args"])
         assert c["args"][0] == "exec" and c["args"][-1] == "-" and "--json" in args and "--skip-git-repo-check" in args
         assert "--sandbox workspace-write" in args and "danger" not in args and "approval_policy=never" in args
-        assert "--model gpt-x" in args and "windows.sandbox=unelevated" in args and "network_access" not in args
+        assert "-m gpt-x" in args and ("windows.sandbox=unelevated" in args) == (os.name == "nt") and "network_access" not in args
         assert "Build it ✓." in c["prompt"] and "Use tabs." in c["prompt"] and not org.runtimes[w.id].pending_notes
         assert c["cwd"].lower() == str(org.root).lower() and not {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"} & set(c["keys"])
         await org.stop()
@@ -139,7 +140,7 @@ def test_an_unavailable_model_is_retried_once_on_codexs_default(tmp_path, codex)
         t = _assign(org, w)
         await _finish(org, t)
         assert t.status == "done"
-        assert ["--model" in c["args"] for c in calls()] == [True, False]
+        assert ["-m" in c["args"] for c in calls()] == [True, False]
         await org.stop()
     run(go())
 
@@ -157,7 +158,7 @@ def test_the_plan_limit_parks_the_task_until_it_resets(tmp_path, codex, monkeypa
         await _finish(org, t)
         assert t.status == "blocked" and t.infra_service == "gpt", t.result
         assert w.tasks_failed == 0 and not w.stuck
-        assert codex_login.limited_until() == back.timestamp() + 60
+        assert codex_login.limited_until() == back.timestamp()
         assert org.runtimes[w.id].pending_notes == ["Use tabs."], "the retry gets the message again"
         assert org.retry_blocked(time.time() + 7200) == [], "still limited"
         t2 = _assign(org, w)
@@ -191,7 +192,7 @@ def test_gated_or_switched_off_shell_uses_workforces_own_tools(tmp_path, codex):
     run(go())
 
 
-@pytest.mark.parametrize("plan,said", [("sandbox", "Choose another sandbox for GPT in Setup"), ("signedout", "Sign in again"),
+@pytest.mark.parametrize("plan,said", [("sandbox", "Choose another sandbox for GPT in Setup"), ("signedout", "not signed in"),
                                        ("crash", "panicked"), ("failed", "FAILED: no luck")])
 def test_failures_say_what_to_do(tmp_path, codex, plan, said):
     program, set_plan, calls = codex
@@ -224,9 +225,10 @@ def test_not_ready_fails_clearly_and_keeps_the_notes(tmp_path, codex, monkeypatc
         org.cfg["codex"]["extra_args"] = ["--sandbox", "danger-full-access"]
         assert "only runs Codex sandboxed" in await fails()
         org.cfg["codex"]["extra_args"] = []
-        monkeypatch.setattr(codex_login, "login_status", lambda cfg, fresh=False: {"loggedIn": False})
+        monkeypatch.setattr(codex_login, "status_for", lambda *a, **k: False)
+        codex_login._status_cache.clear()
         assert "not signed in" in await fails()
-        org.cfg["codex"]["bin"] = "no-such-codex"
+        org.cfg["detected_agents"]["codex"], org.cfg["codex"]["bin"] = None, "no-such-codex"
         assert "not installed" in await fails()
         assert calls() == [] and "Use tabs." in org.runtimes[w.id].pending_notes
         await org.stop()
@@ -277,11 +279,7 @@ def test_one_gpt_engineer_runs_at_a_time(tmp_path, codex):
     run(go())
 
 
-def test_reset_time_and_infra_patterns():
-    now = datetime.now()
-    at = codex_agent.resets_at("or try again at 11:59 PM.")
-    assert datetime.fromtimestamp(at - 60).strftime("%H:%M") == "23:59" or now.strftime("%H:%M") == "23:59"
-    assert codex_agent.resets_at("or try again later.") == 0
+def test_infra_patterns():
     assert infra.service_of("You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage") == "gpt"
     assert infra.service_of("The ChatGPT plan's usage limit was reached.") == "gpt"
     assert infra.service_of("The ChatGPT plan's limit is reached, so GPT can't work now") == "gpt"

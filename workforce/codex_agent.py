@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from . import prompts
 from .models import ACTING
-from .providers import codex_login
+from .providers import ProviderError, codex_login
 from .secrets import scrubbed_env
 from .tools import approval as gates
 
@@ -26,11 +26,6 @@ if TYPE_CHECKING:
 
 BRAIN_TIER = "gpt_senior"      # runs the task when Codex may not use a shell
 
-_LIMIT = re.compile(r"you.{1,3}ve hit your usage limit", re.I)     # its apostrophe is a curly one
-_RESET = re.compile(r"try again at (?:([A-Z][a-z]{2}) (\d{1,2})[a-z]{2}, (\d{4}) )?(\d{1,2}:\d{2} [AP]M)")
-_NO_MODEL = re.compile(r"\bmodel\b[^\n]{0,160}(?:not supported|unsupported|does(?:n.t| not) exist|not found"
-                       r"|not (?:currently )?available|not have access|requires a newer version)", re.I)
-_SIGNED_OUT = re.compile(r"refresh token|\b401\b|unauthorized|not (?:signed|logged) in|(?:sign|log) ?in again", re.I)
 _SANDBOX = re.compile(r"windows[ -]sandbox|\bmxc\b", re.I)
 # Extra arguments that could loosen the sandbox or the approvals: refused, wherever they come from.
 _UNSAFE = re.compile(r"danger|yolo|sandbox_mode|approv|trust|permission|^-s|^--sandbox", re.I)
@@ -51,34 +46,10 @@ def may_use_shell(cfg: dict) -> bool:
     return bool(cfg.get("tools", {}).get("allow_shell", True)) and not gates.shell_gated(cfg)
 
 
-def resets_at(text: str) -> float:
-    """When the limit message says to try again (unix seconds), or 0 when it doesn't say."""
-    m = _RESET.search(text)
-    if not m:
-        return 0.0
-    month, day, year, clock = m.groups()
-    date = f"{month} {day} {year}" if month else datetime.now().strftime("%b %d %Y")
-    try:     # it's rounded down to the minute, so wait one more
-        return max(datetime.strptime(f"{date} {clock}", "%b %d %Y %I:%M %p").timestamp(), time.time()) + 60
-    except (ValueError, OSError, OverflowError):
-        return 0.0
-
-
-def command(cfg: dict, tier: dict, path: str, root: str, model: str) -> list[str]:
-    cx = cfg.get("codex", {})
-    cmd = [path, "exec", *[str(x) for x in cx.get("extra_args") or []],
-           "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
-           "--sandbox", "workspace-write", "-C", root]
-    if model:
-        cmd += ["--model", model]
-    # No quotes in the values: they don't survive a .cmd launcher on Windows, and Codex takes a bare word as text.
-    settings = ["approval_policy=never", "project_doc_max_bytes=0",
-                "features.hooks=false", "features.apps=false", "features.plugins=false"]
-    if tier.get("effort"):
-        settings.append(f"model_reasoning_effort={tier['effort']}")
-    if cx.get("windows_sandbox"):
-        settings += [f"windows.sandbox={cx['windows_sandbox']}", "features.prefer_mxc=true"]
-    for s in settings:
+def command(cfg: dict, tier: dict, path: str, root: str) -> list[str]:
+    sub, *shared = codex_login.base_args(cfg, tier, "workspace-write", root)
+    cmd = [path, sub, *map(str, cfg.get("codex", {}).get("extra_args") or []), *shared]   # ours last: they win
+    for s in ("project_doc_max_bytes=0", "features.hooks=false", "features.apps=false", "features.plugins=false"):
         cmd += ["-c", s]
     return [*cmd, "-"]       # "-": the prompt comes on stdin
 
@@ -116,51 +87,42 @@ def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:
     rt.org.complete(t.id, by=rt.agent.id, result=why, ok=False)
 
 
-def _limited(rt: "WorkerRuntime", t: "Task", said: str = "") -> None:
-    back = codex_login.limited_until()
-    when = f" It's back around {datetime.fromtimestamp(back).strftime('%b %d, %H:%M')}." if back else ""
-    _fail(rt, t, f"The ChatGPT plan's usage limit was reached.{when}" + (f"\n{said}" if said else ""))
-
-
 async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     cfg, tier = rt.cfg, rt.cfg["tiers"][tier_name]
     cx = cfg.get("codex", {})
-    if not cx.get("enabled", True):
-        return _fail(rt, t, "GPT is switched off in Setup, so this GPT worker can't run.", "GPT is switched off")
-    path = codex_login.codex_path(cfg)
-    if not path:
-        return _fail(rt, t, "Codex (the program GPT runs through) is not installed. Install it from Setup.",
-                     "Codex is not installed")
     if any(_UNSAFE.search(str(x)) for x in cx.get("extra_args") or []):
         return _fail(rt, t, "codex.extra_args in the config changes Codex's sandbox or approvals. Workforce only runs "
                             "Codex sandboxed: remove that argument.", "codex.extra_args isn't allowed")
-    if codex_login.limited_until():
-        return _limited(rt, t)
-    if not (await asyncio.to_thread(codex_login.login_status, cfg)).get("loggedIn"):
-        return _fail(rt, t, "Codex is not signed in with ChatGPT. Sign in from Setup.", "Codex is not signed in")
+    status = await asyncio.to_thread(codex_login.login_status, cfg)
+    if not status.get("loggedIn"):
+        why = status.get("reason") or "Codex is not signed in with ChatGPT"
+        return _fail(rt, t, f"{why}. This GPT worker needs it: see Setup.", why)
+    back = codex_login.limited_until()
+    if back:
+        return _fail(rt, t, "The ChatGPT plan's usage limit was reached. It's back around "
+                            f"{datetime.fromtimestamp(back).strftime('%b %d, %H:%M')}.")
 
     notes = rt.take_notes()
     prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes)
-    model = str(tier.get("model") or "")
     limit_s = float(cx.get("agent_timeout_s") or 0)
     deadline = time.monotonic() + limit_s if limit_s else None
     rt.set_status(ACTING, f"Codex: {t.title}")
     rt.agent.progress = None
     while True:
-        turn = _Turn(rt, tier_name, model)
+        turn = _Turn(rt, tier_name)
         try:
-            await turn.go(command(cfg, tier, path, str(rt.org.root), model), prompt, deadline)
+            await turn.go(command(cfg, tier, status["path"], str(rt.org.root)), prompt, deadline)
         except FileNotFoundError:
-            return _fail(rt, t, f"Codex ('{path}') is not installed. Install it from Setup.", "Codex is not installed")
+            return _fail(rt, t, f"Codex ('{status['path']}') is not installed. Install it from Setup.", "Codex is not installed")
         except asyncio.TimeoutError:
             rt.kill_process()
             return _fail(rt, t, f"Codex was still working after {limit_s / 60:.0f} minutes, so Workforce stopped it.")
         if rt._hold:         # stopped on purpose (a budget ran out): it goes back in the queue, not failed
             return
-        if not (model and not turn.done and not turn.worked and _NO_MODEL.search(turn.error)):
+        if turn.done or turn.worked or not codex_login.model_refused(tier, turn.error):
             break
-        rt.org.log(rt.agent, "system", f"Your ChatGPT account can't use {model} in Codex; trying Codex's own default model.")
-        model = ""
+        rt.org.log(rt.agent, "system", f"Your ChatGPT account can't use {tier['model']} in Codex; trying Codex's own "
+                                       "default model.")
 
     if turn.done:
         ok = bool(turn.reply) and not turn.reply.upper().startswith("FAILED")
@@ -168,17 +130,16 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         if not ok and turn.sandbox_error:
             return _no_sandbox(rt, t, f"{result}\n{turn.sandbox_error}")
         rt.org.complete(t.id, by=rt.agent.id, result=result, ok=ok)
-    elif _LIMIT.search(turn.error):
-        codex_login.note_limit(resets_at(turn.error))
-        rt.pending_notes[0:0] = notes        # the retry is a new run: it needs these messages again
-        _limited(rt, t, turn.error)
     elif _SANDBOX.search(turn.error):
         _no_sandbox(rt, t, turn.error)
-    elif _SIGNED_OUT.search(turn.error):
-        _fail(rt, t, f"Codex is not signed in with ChatGPT any more. Sign in again from Setup.\n{turn.error}",
-              "Codex is not signed in")
     else:
-        _fail(rt, t, f"Codex stopped without a result (exit code {turn.rc}): {turn.error or 'no error message'}")
+        try:
+            codex_login.raise_error(cfg, turn.error or f"it stopped without a result (exit code {turn.rc})")
+        except codex_login.GPTLimit as e:
+            rt.pending_notes[0:0] = notes        # the retry is a new run: it needs these messages again
+            _fail(rt, t, str(e))
+        except ProviderError as e:
+            _fail(rt, t, str(e), "" if codex_login.login_ready(cfg) else "Codex is not signed in")
 
 
 def _no_sandbox(rt: "WorkerRuntime", t: "Task", said: str) -> None:
@@ -189,8 +150,8 @@ def _no_sandbox(rt: "WorkerRuntime", t: "Task", said: str) -> None:
 class _Turn:
     """One `codex exec` run: its events go to the agent's log, its outcome stays here."""
 
-    def __init__(self, rt: "WorkerRuntime", tier_name: str, model: str):
-        self.rt, self.tier, self.model = rt, tier_name, model
+    def __init__(self, rt: "WorkerRuntime", tier_name: str):
+        self.rt, self.tier = rt, tier_name
         self.done = self.worked = False     # worked: it used a tool or answered
         self.reply = self.error = self.sandbox_error = ""
         self.rc: int | None = None
@@ -216,7 +177,7 @@ class _Turn:
                     pass
                 self.rc = await proc.wait()
                 if not self.done and not self.error:
-                    self.error = (await stderr).decode(errors="replace").strip()[-2000:]
+                    self.error = (await stderr).decode(errors="replace").strip()[-600:]
             finally:
                 stderr.cancel()
         self.rt.attach_process(None)
@@ -243,7 +204,8 @@ class _Turn:
         rt, a, kind = self.rt, self.rt.agent, ev.get("type")
         if kind == "thread.started":
             self.starting()       # it has its sign-in: the next Codex may start
-            rt.org.log(a, "system", f"Codex session started (model {self.model or 'default'})")
+            rt.org.log(a, "system", "Codex session started (model "
+                          f"{codex_login.wants_model(rt.cfg['tiers'][self.tier]) or 'default'})")
         elif kind == "turn.completed":
             self.done = rt._finished = True   # the work is done: a budget stop now must not throw it away and redo it
             u = ev.get("usage") or {}         # the whole turn's total (cached input included), not one call's context
