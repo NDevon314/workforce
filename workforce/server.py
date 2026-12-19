@@ -180,7 +180,7 @@ def create_app(cfg: dict) -> FastAPI:
         yield
         _setup.closing = True
         await companies.stop()
-        if app.state.close_helpers:
+        if app.state.close_helpers and app.state.serving():
             closed = await asyncio.to_thread(discover.stop_helpers, cfg, companies.compute.hosts)
             if closed:
                 print("Closed " + " and ".join(closed) + ".")
@@ -188,6 +188,7 @@ def create_app(cfg: dict) -> FastAPI:
     app = FastAPI(title="Workforce", lifespan=lifespan)
     app.state.companies = companies
     app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too
+    app.state.serving = lambda: True  # ...but not one that never got its port: another program may be using them
     app.state.org = companies.orgs[companies.default_id]
     app.state.metrics = companies.metrics[companies.default_id]
 

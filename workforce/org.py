@@ -234,12 +234,15 @@ class Org:
     async def _stop_staff(self) -> None:
         """Stop everyone now, programs they started included, and wait for their last step to unwind. What a leader
         was dealing with goes back in their inbox: it was taken out when the turn began, and would be lost."""
-        rts = list(self.runtimes.values())
+        again = (" (You were interrupted while dealing with this, so part of it may be done already: check your open "
+                 "tasks before you repeat anything.)")
         busy = []
-        for rt in rts:
-            events = rt.unfinished_events()
-            if events and rt.agent.alive:
-                rt.agent.inbox[0:0] = events
+        for rt in list(self.runtimes.values()):
+            if rt.agent.alive:
+                rt.agent.inbox[0:0] = [e if str(e.get("text", "")).endswith(again) else
+                                       {**e, "text": str(e.get("text", "")) + again} for e in rt.unfinished_events()]
+                if rt.job and not rt.job.done():      # what a worker was told during the task it has to start over
+                    rt.pending_notes[0:0] = rt.task_notes
             busy += [t for t in (rt.job, rt.main) if t and not t.done()]
             rt.stop()
         if busy:
@@ -253,17 +256,17 @@ class Org:
         self.halted = True
         for t in self._bg:
             t.cancel()
-        notes = {aid: list(rt.pending_notes) for aid, rt in self.runtimes.items() if rt.pending_notes}
         from .memory import stop_now
         stop_now(self)                       # a memory clean-up started by hand
         await self._stop_staff()
         self._recover("The boss paused the business mid-task.", "The boss paused the business, and has unpaused it.")
+        from . import inbox
+        inbox.attach(self)                   # email drafts stay open for the boss
         for a in self.agents.values():
             if a.alive:
                 if a.status != PAUSED:
                     a.activity = "Business paused"
                 self._spawn(a)               # not started: whatever arrives now waits for the unpause
-                self.runtimes[a.id].pending_notes += notes.get(a.id, [])
         self._feed("system", "Business paused. Nobody is working and nothing is scheduled until you unpause it.",
                    from_id="system")
         self.audit("human", "pause_business", "company")
@@ -278,6 +281,8 @@ class Org:
         for t in self._bg:
             t.cancel()
         now = time.time()
+        self.__dict__.pop("_question_waits", None)                # nor does it count as time the Chief of Staff
+        self._idle_since = self._capacity_idle_since = None       # left a question waiting, or the team sat idle
         for a in self.agents.values():
             if a.alive:
                 a.last_activity_ts = now     # the pause isn't time they spent stuck
@@ -554,6 +559,7 @@ class Org:
         if a.kind == "worker":
             if rt:
                 rt.pending_notes.append(ev["text"])
+                self._dirty = True
             self.log(a, "note", ev["text"])
             return
         a.inbox.append(ev)
@@ -755,6 +761,8 @@ class Org:
         after = float(self.cfg["limits"].get("stale_task_s", 3600) or 0)
         t.stale_check = bool(first and after > 0 and t.updated_ts - t.created_ts >= after)
         a.current_task_id = t.id
+        if self.runtimes.get(a.id):
+            self.runtimes[a.id].task_notes = []
         a.progress = 0
         self._restarting.discard(a.id)
         a.task_steps = a.progress_step = 0
@@ -2713,7 +2721,17 @@ class Org:
     def _recover(self, task_note: str, leader_note: str) -> None:
         """Nobody is running any more (a restart, or the business was paused): put interrupted work back in line."""
         for q in self.questions.values():
-            if q.status == "open" and (q.gated_tool or (q.from_id in self.agents and self.agents[q.from_id].kind == "worker")):
+            if q.status != "open":
+                continue
+            asker = self.agents.get(q.from_id)
+            if self.halted and not q.gated_tool:      # paused: it can still be answered, and the answer waits for them
+                t = self.tasks.get((asker and asker.kind == "worker" and asker.current_task_id) or "")
+                if q.future and t:
+                    t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
+                        (f"You asked {self.name_of(q.to_id)} ({q.id}): {q.text[:300]}\nThe answer reaches you as a "
+                         "message. Don't ask it again.")
+                q.future = None
+            elif q.gated_tool or (asker and asker.kind == "worker"):
                 q.status = "expired"   # nobody is waiting on it any more (a gated call asks again if still wanted)
         for a in self.agents.values():
             if not a.alive:
@@ -2739,7 +2757,7 @@ class Org:
                 # wake it so the work carries on.
                 tail = (" Review your briefing and make sure work is moving (including any open directive you were "
                         "working on).")
-                if not any(str(e.get("text", "")).endswith(tail) for e in a.inbox):   # one is enough, however often
+                if not any(tail in str(e.get("text", "")) for e in a.inbox):   # one is enough, however often
                     a.inbox.append({"ts": time.time(), "kind": "system", "text": leader_note + tail})
 
     # ------------------------------------------------------------------ snapshot

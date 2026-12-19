@@ -54,7 +54,7 @@ class BaseRuntime:
         self.stopped = False
         self.main: asyncio.Task | None = None
         self.job: asyncio.Task | None = None
-        self.pending_notes: list[str] = []
+        self.task_notes: list[str] = []    # notes read during the current task: gone with it if it's interrupted
         self.result_for_log: str | None = None   # set by a tool whose result the activity log keeps masked (tables)
         self.recent_sigs: deque = deque(maxlen=12)
         self.shadow_status = agent.status if agent.status not in (PAUSED,) else IDLE
@@ -78,6 +78,19 @@ class BaseRuntime:
     def unfinished_events(self) -> list[dict]:
         """What this agent took from its inbox and hasn't finished dealing with (leaders)."""
         return []
+
+    @property
+    def pending_notes(self) -> list[str]:
+        return self.agent.notes
+
+    @pending_notes.setter
+    def pending_notes(self, value: list[str]) -> None:
+        self.agent.notes = value
+
+    def take_notes(self) -> list[str]:
+        notes, self.pending_notes = self.pending_notes, []
+        self.task_notes += notes
+        return notes
 
     def wake(self) -> None:
         self.wake_evt.set()
@@ -218,7 +231,7 @@ class BaseRuntime:
         if self.paused:
             await self.resume_evt.wait()
         if self.pending_notes and messages is not None:
-            notes, self.pending_notes = self.pending_notes, []
+            notes = self.take_notes()
             text = "\n".join(notes)
             messages.append({"role": "user", "content": f"[New message(s) arrived]\n{text}"})
             self.org.log(self.agent, "note", f"Received: {text}")
@@ -675,7 +688,7 @@ class WorkerRuntime(BaseRuntime):
         a = self.agent
         cc = self.cfg["claude_code"]
         tier = self.cfg["tiers"][tier_name]
-        notes, self.pending_notes = self.pending_notes, []
+        notes = self.take_notes()
         prompt = prompts.claude_code_prompt(self.org, a, t, notes)
         # On Windows, long multi-line prompts don't survive cmd.exe quoting, so pipe the prompt in instead.
         prompt_arg = [] if IS_WINDOWS else [prompt]
@@ -806,7 +819,7 @@ class WorkerRuntime(BaseRuntime):
         a = self.agent
         tier = self.cfg["tiers"][tier_name]
         spec = self.cfg["cli_agents"][tier["agent"]]
-        notes, self.pending_notes = self.pending_notes, []
+        notes = self.take_notes()
         prompt = prompts.claude_code_prompt(self.org, a, t, notes)
         fill = {"{prompt}": prompt, "{workspace}": str(self.org.root), "{model}": str(tier.get("model") or "")}
 

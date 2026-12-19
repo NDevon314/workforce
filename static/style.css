@@ -427,7 +427,7 @@ a.btn { text-decoration: none; color: var(--text); }
 .codot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .coalert { width: 7px; height: 7px; border-radius: 50%; background: var(--red); flex: none; }
 .comenu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 60; min-width: 340px; max-width: 92vw; background: var(--panel);
-          border: 1px solid var(--line2); border-radius: 10px; padding: 6px; box-shadow: 0 12px 32px #0008; display: grid; gap: 2px; }
+          border: 1px solid var(--line2); border-radius: 10px; padding: 6px; box-shadow: 0 12px 32px #0008; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .cohead { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); padding: 6px 8px 4px; }
 .coitem { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 7px;
           padding: 8px; color: var(--text); }

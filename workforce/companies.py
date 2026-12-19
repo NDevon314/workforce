@@ -131,8 +131,7 @@ class Companies:
     async def stop(self) -> None:
         if self._compute_task:
             self._compute_task.cancel()
-        for cid in list(self.orgs):
-            await self._stop_one(cid)
+        await asyncio.gather(*(self._stop_one(cid) for cid in list(self.orgs)))
 
     def _compute_alert(self, text: str) -> None:
         for org in self.orgs.values():

@@ -72,6 +72,7 @@ def main() -> None:
     app = create_app(cfg)
     app.state.close_helpers = not args.mock
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    app.state.serving = lambda: server.started
     app.state.request_exit = lambda: setattr(server, "should_exit", True)   # the dashboard's Quit button
     print("To stop Workforce: click Quit in the dashboard, or press Ctrl+C here.")
     server.run()

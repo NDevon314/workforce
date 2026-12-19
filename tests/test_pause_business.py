@@ -72,6 +72,8 @@ def test_pause_keeps_what_a_leader_was_dealing_with(tmp_path):
         saved = json.loads((org.meta / "state.json").read_text(encoding="utf-8"))
         box = next(a for a in saved["agents"] if a["id"] == ceo.id)["inbox"]
         assert len(box) == n and any("Bucketbop" in str(e.get("text")) for e in box)
+        told = next(str(e["text"]) for e in box if "Bucketbop" in str(e.get("text")))
+        assert told.count("check your open tasks before you repeat") == 1
     run(go())
 
 
@@ -115,8 +117,60 @@ def test_pause_is_per_business_and_remembered(tmp_path):
         assert c.post("/api/companies/bike-shop/restore").json()["paused"] is False
 
 
+def test_messages_and_questions_survive_a_pause(tmp_path):
+    async def go():
+        cfg = make_cfg(tmp_path, think_min_s=30, think_max_s=30)
+        org = Org(cfg)
+        await org.start(load=False)
+        ceo = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="local", title="Painter", specialty="paint", parent_id=ceo.id, by="human")
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Paint", instructions="Paint it")
+        assert await wait_for(lambda: w.status == "thinking")
+        org.notify(w.id, {"kind": "message", "text": "Use blue"})
+        rt = org.runtimes[w.id]
+        assert rt.take_notes() == ["Use blue"]              # read, then the task is cut short
+        q = org.ask(w.id, "Matt or gloss?", to_id="human", blocking=True)
+        gate = org.ask(w.id, "Run this?", to_id="human", blocking=True, approval=True, gated_tool="run_command")
+        org._question_waits = {"q_x": [0.0, 1.0]}
+        org._idle_since = org._capacity_idle_since = 1.0
+        stopping = asyncio.ensure_future(org.halt())
+        await asyncio.sleep(0)
+        org.notify(w.id, {"kind": "message", "text": "Second coat too"})      # sent while everyone is being stopped
+        await stopping
+        assert w.notes == ["Use blue", "Second coat too"]
+        assert q.status == "open" and gate.status == "expired"
+        assert q.id in org.tasks[t.id].handoff_notes and t.status == "queued"
+        org.answer(q.id, by="human", answer="Gloss")
+        await org.stop()
+        org = Org(cfg)                                      # Workforce closed and opened again, still paused
+        await org.start(halted=True)
+        notes = org.runtimes[w.id].pending_notes
+        assert notes[:2] == ["Use blue", "Second coat too"] and "Gloss" in notes[2]
+        org.unhalt()
+        assert org._idle_since is None and org._capacity_idle_since is None and not org.__dict__.get("_question_waits")
+        await org.stop()
+    run(go())
+
+
+def test_an_email_draft_stays_open_while_paused(tmp_path):
+    from workforce import inbox
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        w = org.hire(kind="worker", tier="local", title="Writer", specialty="w", parent_id=org.top_leaders()[0].id, by="human")
+        q = org.ask(w.id, "Send this email reply?", to_id="human", approval=True, gated_tool="send_email")
+        data = inbox.load(org)
+        data["drafts"][q.id] = {"status": "waiting"}
+        inbox.save(org, data)
+        await org.halt()
+        assert q.status == "open"
+        await org.stop()
+    run(go())
+
+
 # ------------------------------------------------------------------ quitting closes Ollama and ComfyUI
-COMFY = (r"C:\comfy\python.exe C:\comfy\main.py" if os.name == "nt" else "/opt/comfy/python /opt/comfy/main.py") + " --port 8188"
+OTHER = (r"C:\bots\python.exe C:\bots\main.py" if os.name == "nt" else "/opt/bots/python /opt/bots/main.py")
 
 
 def _host(kind, url):
@@ -127,13 +181,24 @@ LOCAL = [_host("ollama", "http://localhost:11434"), _host("comfyui", "http://127
 
 
 @pytest.fixture
-def ended(monkeypatch):
+def comfy(tmp_path):
+    """The command line of a ComfyUI install on port 8188."""
+    d = tmp_path / "ComfyUI"
+    (d / "comfy").mkdir(parents=True)
+    (d / "main.py").write_text("")
+    return f"python \"{(d / 'main.py').as_posix()}\" --port 8188"
+
+
+@pytest.fixture
+def ended(monkeypatch, comfy):
     """What would have been ended. No test touches a real process."""
     out = []
     monkeypatch.setattr(discover, "_end_ollama", lambda: out.append("ollama") or True)
     monkeypatch.setattr(discover, "_end", lambda pid: out.append(pid) or True)
-    monkeypatch.setattr(discover, "_python_procs", lambda: [(11, COMFY), (12, COMFY), (13, "python train.py"),
-                                                            (14, COMFY.replace("8188", "9000"))])
+    monkeypatch.setattr(discover, "_python_procs", lambda: [
+        (11, comfy), (12, comfy), (13, "python train.py"), (14, comfy.replace("8188", "9000")),
+        (15, OTHER), (16, OTHER + " --port 8188"),                          # someone else's main.py
+        (17, r".\python_embeded\python.exe -s ComfyUI\main.py --windows-standalone-build")])
     return out
 
 
@@ -143,7 +208,7 @@ def _cfg(**over):
 
 def test_quit_closes_this_computers_helpers(ended):
     assert discover.stop_helpers(_cfg(), LOCAL) == ["Ollama", "ComfyUI"]
-    assert ended == ["ollama", 11, 12], "only the ComfyUI on Workforce's port, not other Python programs"
+    assert ended == ["ollama", 11, 12, 17], "only the ComfyUI on Workforce's port, not other Python programs"
 
 
 def test_quit_leaves_other_machines_and_opted_out_programs(ended):
@@ -160,8 +225,8 @@ def test_quit_leaves_other_machines_and_opted_out_programs(ended):
     (r'python.exe "C:\wf\.venv\Scripts\workforce.exe" --app', True),
     ("python -m workforce --mock", False),
     (r'C:\Users\me\workforce\.venv\Scripts\python.exe -m pytest', False)])
-def test_another_open_workforce_keeps_them(ended, monkeypatch, line, other):
-    monkeypatch.setattr(discover, "_python_procs", lambda: [(11, COMFY), (21, line)])
+def test_another_open_workforce_keeps_them(ended, comfy, monkeypatch, line, other):
+    monkeypatch.setattr(discover, "_python_procs", lambda: [(11, comfy), (21, line)])
     assert bool(discover.stop_helpers(_cfg(), LOCAL)) is not other
 
 
@@ -169,8 +234,9 @@ def test_only_the_real_app_closes_them_and_a_quick_restart_doesnt(tmp_path, monk
     calls = []
     monkeypatch.setattr(discover, "stop_helpers", lambda cfg, hosts: calls.append(len(hosts)) or [])
 
-    def session(real, body=None):
+    def session(real, body=None, serving=True):
         app = create_app(make_cfg(tmp_path))
+        app.state.serving = lambda: serving
         with TestClient(app) as c:
             app.state.close_helpers = real
             app.state.request_exit = lambda: None
@@ -178,6 +244,7 @@ def test_only_the_real_app_closes_them_and_a_quick_restart_doesnt(tmp_path, monk
                 assert c.post("/api/quit", json=body).json()["ok"]
     session(False, {})
     session(True, {"keep_helpers": True})
+    session(True, serving=False)                # its port was taken: it never really ran
     assert calls == []
     session(True, {})
     session(True)                               # the window's X, or Ctrl+C

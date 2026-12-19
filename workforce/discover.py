@@ -487,6 +487,19 @@ def _other_workforce(procs: list[tuple[int, str]]) -> bool:
     return any(pid not in mine and _WORKFORCE_CMD.search(line) and "--mock" not in line for pid, line in procs)
 
 
+def _is_comfy(line: str, port: int) -> bool:
+    """Is this command line the ComfyUI on that port? Many programs have a main.py, so it must be ComfyUI's own: next
+    to its `comfy` folder, or started by the portable version's .bat (a relative ComfyUI\\main.py)."""
+    hit = comfy_command_from([line], port)
+    if hit:
+        return (Path(hit["cwd"]) / "comfy").is_dir()
+    argv = _split_cmdline(line)
+    if not any(re.fullmatch(r"(?:\.[\\/])?ComfyUI[\\/]main\.py", a, re.I) for a in argv):
+        return False
+    given = argv[argv.index("--port") + 1:][:1] if "--port" in argv else ["8188"]
+    return given == [str(port)]
+
+
 def _end(pid: int) -> bool:
     """End a process and the ones it started."""
     if IS_WINDOWS:
@@ -531,6 +544,6 @@ def stop_helpers(cfg: dict, hosts) -> list[str]:
     if ollama and _end_ollama():
         closed.append("Ollama")
     for port in sorted({urlparse(h.url).port or 8188 for h in comfy}):
-        if any([_end(pid) for pid, line in procs if comfy_command_from([line], port)]):
+        if any([_end(pid) for pid, line in procs if _is_comfy(line, port)]):
             closed.append("ComfyUI")
     return closed

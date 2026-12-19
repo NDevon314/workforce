@@ -100,6 +100,7 @@ class Agent:
     progress_seen: int | None = None
     restarts: int = 0         # restarted with a fresh context
     boss_wrote_ts: float = 0.0           # when the human boss last wrote to them or answered them (Org.report_line)
+    notes: list[str] = field(default_factory=list)   # workers: messages they read at their next step (saved, so none is lost)
     stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
     token_budget: int | None = None      # cap on tokens their whole team (them and everyone below) uses per period
     budget_cost_usd: float | None = None # optional dollar cap (only an API key costs dollars)
