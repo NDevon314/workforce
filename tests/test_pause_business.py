@@ -152,6 +152,38 @@ def test_messages_and_questions_survive_a_pause(tmp_path):
     run(go())
 
 
+def test_a_question_kept_by_a_pause_survives_later_restarts(tmp_path):
+    async def go():
+        cfg = make_cfg(tmp_path, think_min_s=30, think_max_s=30)
+        org = Org(cfg)
+        await org.start(load=False)
+        w = org.hire(kind="worker", tier="local", title="Painter", specialty="paint", parent_id=org.top_leaders()[0].id,
+                     by="human")
+        q = org.ask(w.id, "Matt or gloss?", to_id="human", blocking=True)
+        other = org.ask(w.id, "Which brush?", to_id="human", blocking=True)
+        org.answer(other.id, by="human", answer="The wide one")
+        await org.halt()
+        org.unhalt()
+        await org.stop()
+        org = Org(cfg)
+        await org.start()
+        assert org.questions[q.id].status == "open", "the worker was told not to ask it again"
+        org.answer(q.id, by="human", answer="Gloss")
+        assert "Gloss" in org.runtimes[w.id].pending_notes[-1]
+        await org.stop()
+    run(go())
+
+
+def test_one_business_that_cant_save_doesnt_stop_the_others(tmp_path):
+    app = create_app(make_cfg(tmp_path))
+    with TestClient(app) as c:
+        c.post("/api/companies", json={"name": "Bike Shop"})
+        orgs = dict(app.state.companies.orgs)
+        first = next(o for k, o in orgs.items() if k != "bike-shop")
+        first.save_state = lambda: (_ for _ in ()).throw(OSError("disk full"))
+    assert orgs["bike-shop"].started is False
+
+
 def test_an_email_draft_stays_open_while_paused(tmp_path):
     from workforce import inbox
 
@@ -159,12 +191,14 @@ def test_an_email_draft_stays_open_while_paused(tmp_path):
         org = Org(make_cfg(tmp_path))
         await org.start(load=False)
         w = org.hire(kind="worker", tier="local", title="Writer", specialty="w", parent_id=org.top_leaders()[0].id, by="human")
-        q = org.ask(w.id, "Send this email reply?", to_id="human", approval=True, gated_tool="send_email")
+        q, sending = inbox._ask_boss(org, w.id, "Send this email reply?"), inbox._ask_boss(org, w.id, "And this one?")
+        sending.status = "answered"          # approved just now: it's on its way out in its own thread
         data = inbox.load(org)
-        data["drafts"][q.id] = {"status": "waiting"}
+        data["drafts"].update({q.id: {"status": "waiting"}, sending.id: {"status": "sending"}})
         inbox.save(org, data)
         await org.halt()
         assert q.status == "open"
+        assert sending.status == "answered", "asking again would send it twice"
         await org.stop()
     run(go())
 
@@ -197,7 +231,7 @@ def ended(monkeypatch, comfy):
     monkeypatch.setattr(discover, "_end", lambda pid: out.append(pid) or True)
     monkeypatch.setattr(discover, "_python_procs", lambda: [
         (11, comfy), (12, comfy), (13, "python train.py"), (14, comfy.replace("8188", "9000")),
-        (15, OTHER), (16, OTHER + " --port 8188"),                          # someone else's main.py
+        (18, comfy.replace("--port 8188", "--port=9000")), (15, OTHER), (16, OTHER + " --port 8188"),                          # someone else's main.py
         (17, r".\python_embeded\python.exe -s ComfyUI\main.py --windows-standalone-build")])
     return out
 

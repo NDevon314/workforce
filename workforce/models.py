@@ -183,6 +183,7 @@ class Question:
     status: str = "open"      # open | answered | cancelled (withdrawn by the asker) | expired
     ts: float = field(default_factory=time.time)
     withdraw_reason: str = ""
+    detached: bool = False    # a pause cut off whoever waited on it: the answer reaches them as a message, even after a restart
     images: list = field(default_factory=list)     # workspace paths of pictures to look at before answering
     pairs: list = field(default_factory=list)      # [[before, after], ...] shown side by side
     approval: bool = False                         # asks the boss to approve image work, or a gated action
