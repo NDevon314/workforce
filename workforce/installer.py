@@ -1,6 +1,6 @@
 """Install agents and download models from inside Workforce.
 
-- Agent programs (Ollama, Claude Code, OpenClaw, Hermes Agent, plus agents you add) install with their
+- Agent programs (Ollama, Claude Code, Codex, OpenClaw, Hermes Agent, plus agents you add) install with their
   official one-line installers. On a desktop the installer opens in its own terminal window, so you can
   see it and answer any questions it asks; elsewhere it runs in the background with its output logged.
 - Ollama models download through Ollama's own API, with progress.
@@ -46,6 +46,14 @@ CATALOG: dict[str, dict] = {
         "unix": "curl -fsSL https://claude.ai/install.sh | bash",
         "setup": "claude", "setup_note": "Sign in with your Claude account, then type /exit.",
         "docs": "https://code.claude.com/docs/en/setup",
+    },
+    "codex": {
+        "name": "Codex", "bin": "codex", "tier": "gpt_coder",
+        "what": "OpenAI's coding agent. GPT staff use it, on your ChatGPT plan (not an API key).",
+        "windows": "irm https://chatgpt.com/codex/install.ps1 | iex",
+        "unix": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        "setup": "codex login", "setup_note": "Sign in to ChatGPT yourself in the browser page it opens.",
+        "docs": "https://learn.chatgpt.com/docs/codex/cli",
     },
     "openclaw": {
         "name": "OpenClaw", "bin": "openclaw", "tier": "openclaw",
@@ -160,7 +168,7 @@ def refresh_path() -> None:
             pass
         la, ad = os.environ.get("LOCALAPPDATA", ""), os.environ.get("APPDATA", "")
         extra += [str(home / ".local" / "bin"), os.path.join(ad, "npm"), os.path.join(la, "Programs", "Ollama"),
-                  os.path.join(la, "hermes", "bin")]
+                  os.path.join(la, "hermes", "bin"), os.path.join(la, "Programs", "OpenAI", "Codex", "bin")]
     else:
         extra += [str(home / ".local" / "bin"), str(home / ".npm-global" / "bin"), str(home / ".hermes" / "bin"),
                   "/usr/local/bin", "/opt/homebrew/bin"]
@@ -186,6 +194,9 @@ def installed_path(cfg: dict, key: str) -> str | None:
         return f"(demo) {catalog(cfg).get(key, {}).get('bin', key)}"
     if key == "claude_code":
         return cfg.get("detected_agents", {}).get("claude_code") or shutil.which(cfg["claude_code"].get("bin", "claude"))
+    if key == "codex":
+        from .providers.codex_login import codex_path
+        return codex_path(cfg)
     item = catalog(cfg).get(key)
     return shutil.which(item["bin"]) if item else None
 
