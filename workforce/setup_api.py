@@ -341,8 +341,10 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         for k in new:
             item = cat.get(k, {})
             tier = item.get("tier") or k
+            then = ("Sign in to ChatGPT on the Setup page, and managers can hire GPT staff." if k == "codex"
+                    else f"Managers can now hire it (tier {tier}).")
             for o in all_orgs():
-                o.agents_changed(f"{item.get('name', k)} is installed. Managers can now hire it (tier {tier}).")
+                o.agents_changed(f"{item.get('name', k)} is installed. {then}")
         auto = [k for k in new if k in agent_setup.AGENTS]
         if auto and org.cfg.get("auto_setup_agents", True) and not org.cfg.get("mock_mode"):
             jobs.spawn(agent_setup.ensure(org.cfg, org.compute, jobs, notify_all, only=auto))

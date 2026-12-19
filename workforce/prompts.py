@@ -129,6 +129,7 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
                 "images, routine code via OpenClaw/Hermes); use Claude tiers for judgment, quality-critical or tricky work. "
                 "Call recommend_brains to see what's ready before hiring.",
     }.get(org.brain_mode, "")
+    gpt_note = " (`gpt_coder`: GPT, through Codex)" if "gpt_coder" in h["worker_tiers"] else ""
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}
 {_brain_block(org)}
@@ -193,7 +194,7 @@ Worker tiers:
 {_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty, _events_text(events))}
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
-{tools_note}- `coder`-type tiers are Claude Code engineers (`gpt_coder`: GPT, through Codex), and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
+{tools_note}- `coder`-type tiers are Claude Code engineers{gpt_note}, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
 - Paid Claude tokens are limited. Use local tiers wherever quality allows; save Claude tiers for judgment-heavy work.{local_note}
 """
 

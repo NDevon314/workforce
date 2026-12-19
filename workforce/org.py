@@ -638,9 +638,11 @@ class Org:
             raise OrgError(f"Tier '{tier}' (a whole agent) can only be used for workers.")
         from .config import GPT, real_provider, tier_available
         if not tier_available(self.cfg, tier):
-            if real_provider(tcfg) in GPT:
+            from .providers.codex_login import still_asking
+            if real_provider(tcfg) not in GPT:
+                raise OrgError(f"Tier '{tier}' needs the '{tcfg.get('agent')}' CLI, which isn't installed on this machine.")
+            if by != "system" and not still_asking(self.cfg):   # system: a business set up on GPT starts signed out too
                 raise OrgError(f"Tier '{tier}' needs OpenAI's Codex, installed and signed in with ChatGPT (Setup page).")
-            raise OrgError(f"Tier '{tier}' needs the '{tcfg.get('agent')}' CLI, which isn't installed on this machine.")
         agent_initiated = by not in ("human", "system")
         parent = self.live(parent_id) if parent_id else None
         if parent and parent.kind != "leader":
@@ -2463,7 +2465,8 @@ class Org:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
             from .config import offer_gpt
             if offer_gpt(self.cfg):        # signed in to or out of ChatGPT since the last look
-                self.agents_changed()
+                for o in self.ledger.orgs:
+                    o.agents_changed()
             self.check_idle_directives(now)
             self.check_idle_capacity(now)
             self.retry_blocked(now)

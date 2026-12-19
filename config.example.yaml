@@ -110,11 +110,13 @@ codex:
   enabled: true                        # false = never use GPT
   bin: codex
   backup: true                         # GPT covers when Claude hits its limit; the Setup page's switch (codex.yaml) wins over this
-  brain_max_concurrent: 2              # GPT steps at once
+  brain_max_concurrent: 1              # GPT steps at once (several share one sign-in: keep it low)
   brain_timeout_s: 600
   agent_timeout_s: 3600                # longest one gpt_coder task may take
-  extra_args: []
-  windows_sandbox: ""                  # Codex's file sandbox on Windows: "" (Codex decides) | mxc | elevated | unelevated
+  extra_args: []                       # only -c with model_verbosity, model_reasoning_summary, service_tier or
+                                       # cli_auth_credentials_store, e.g. [-c, cli_auth_credentials_store=keyring]
+  windows_sandbox: unelevated          # Codex's file sandbox on Windows: unelevated | elevated | mxc | "" (Codex decides).
+                                       # mxc is used by itself where Windows has it
 
 # ---------------------------------------------------------------- whole local agents (tier provider: cli_agent)
 # {prompt} {workspace} {model} are filled in per task. With auto_enable, a tier using the agent is

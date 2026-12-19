@@ -75,6 +75,8 @@ def _cfg(tmp_path, monkeypatch, sign_in="ChatGPT"):
     cfg["codex"]["bin"] = fake_program(tmp_path / "codex", FAKE_CODEX)
     codex_login._status_cache.clear()
     config.detect_agents(cfg)
+    codex_login.login_status(cfg, fresh=True)      # done in the background in the app
+    config.offer_gpt(cfg)
     return cfg
 
 
@@ -252,6 +254,47 @@ def test_login_ready_never_waits_for_the_program(tmp_path, monkeypatch):
     assert run(wait_for(lambda: codex_login.login_ready(cfg), timeout=5))
     cfg["codex"]["enabled"] = False
     assert not codex_login.login_ready(cfg) and not codex_login.gpt_ready(cfg)
+
+
+def test_nothing_asked_all_the_time_searches_the_disk_or_waits(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path, mock=False)
+    org = Org(cfg)
+    fake = fake_program(tmp_path / "codex", "")
+    searches, asked, where = [], [], [None]
+    monkeypatch.setattr(codex_login, "which", lambda name: searches.append(name) or where[0])
+    monkeypatch.setattr(codex_login, "status_for", lambda *a: asked.append(a) or time.sleep(0.3) or True)
+    config.detect_agents(cfg)
+    assert len(searches) == 1 and cfg["detected_agents"]["codex"] is None
+
+    def poll() -> bool:
+        config.offer_gpt(cfg), org.config_view(), codex_login.gpt_ready(cfg), config.cloud_ready(cfg, "gpt_lead")
+        return config.tier_available(cfg, "gpt_coder")
+    assert not any(poll() for _ in range(50)) and len(searches) == 1 and not asked
+    # installed later, in a terminal: noticed by the next look, a minute on, in the background
+    where[0] = fake
+    codex_login._searches["codex"] = (time.monotonic() - 61, None)
+    t0 = time.monotonic()
+    assert not poll() and time.monotonic() - t0 < 0.25
+    assert run(wait_for(poll, timeout=5)) and len(searches) == 2 and len(asked) == 1
+    assert "gpt_coder" in cfg["hiring"]["worker_tiers"]
+    # signed in or not, starting up doesn't wait for Codex's answer either
+    codex_login._status_cache.clear()
+    t0 = time.monotonic()
+    config.detect_agents(cfg)
+    assert time.monotonic() - t0 < 0.25
+
+
+def test_extra_args_cannot_touch_the_sandbox(tmp_path, monkeypatch, codex_login_on):
+    cfg = _cfg(tmp_path, monkeypatch)
+    for bad in (["--sandbox", "danger-full-access"], ["--yolo"], ["-c", "sandbox_mode=danger-full-access"], ["-c"],
+                ["-csandbox_mode=x", "-c"], ["-c", "features.shell_tool=true"], ["-c", "service_tier=fast", "--add-dir", "/"]):
+        cfg["codex"]["extra_args"] = bad
+        with pytest.raises(ProviderError, match="isn't allowed"):
+            asyncio.run(_chat(cfg))
+    assert _calls(tmp_path) == []
+    cfg["codex"]["extra_args"] = ["-c", "service_tier=fast"]
+    asyncio.run(_chat(cfg))
+    assert _calls(tmp_path)[0]["conf"]["service_tier"] == "fast"
 
 
 def test_own_tiers_in_config_yaml_still_get_gpt(tmp_path):

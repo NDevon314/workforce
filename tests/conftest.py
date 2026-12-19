@@ -41,6 +41,7 @@ def _no_codex_login(monkeypatch):
     for k in ("CODEX_HOME", *codex_login.KEY_ENVS):
         monkeypatch.delenv(k, raising=False)
     codex_login._status_cache.clear()
+    codex_login._searches.clear()
     codex_login._refused_models.clear()
     monkeypatch.setattr(codex_login, "_limited_until", 0.0)
     monkeypatch.setattr(codex_login, "which", lambda name: REAL_WHICH(name) if os.path.dirname(name) else None)

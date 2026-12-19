@@ -195,8 +195,8 @@ def installed_path(cfg: dict, key: str) -> str | None:
     if key == "claude_code":
         return cfg.get("detected_agents", {}).get("claude_code") or shutil.which(cfg["claude_code"].get("bin", "claude"))
     if key == "codex":
-        from .providers.codex_login import codex_path
-        return codex_path(cfg)
+        from .providers.codex_login import codex_path, find_codex
+        return codex_path(cfg) or find_codex(cfg)
     item = catalog(cfg).get(key)
     return shutil.which(item["bin"]) if item else None
 

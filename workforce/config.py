@@ -254,10 +254,8 @@ def detect_agents(cfg: dict) -> dict:
     detected["claude_code"] = shutil.which(cfg["claude_code"].get("bin", "claude")) if not mock else "(demo) claude"
     cfg["detected_agents"] = detected
     from .providers import codex_login
-    detected["codex"] = codex_login.codex_path(cfg) if not mock else "(demo) codex"
-    if detected["codex"]:
-        codex_login.login_status(cfg)      # asks Codex once, so login_ready has an answer
-    offer_gpt(cfg)
+    detected["codex"] = codex_login.find_codex(cfg) if not mock else "(demo) codex"
+    offer_gpt(cfg)      # the first look at its sign-in runs in the background: Org's watchdog offers GPT a moment later
     return detected
 
 

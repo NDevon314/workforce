@@ -30,6 +30,7 @@ from .claude_login import kill_tree, to_blocks
 
 IS_WINDOWS = os.name == "nt"
 _status_cache: dict[str, tuple[float, dict]] = {}
+_searches: dict[str, tuple[float, str | None]] = {}   # program name -> (when it was last looked for, where it is)
 _refreshing = threading.Lock()
 _locks: dict[str, tuple[object, object]] = {}
 _refused_models: set[str] = set()      # models this ChatGPT account can't use: Codex's own default runs instead
@@ -52,12 +53,27 @@ def which(name: str) -> str | None:   # tests replace this, so they never find a
     return shutil.which(name)
 
 
+def find_codex(cfg: dict) -> str | None:
+    """Look for `codex` on the disk now (slow: it goes through every folder on PATH)."""
+    name = cfg.get("codex", {}).get("bin", "codex")
+    path = which(name)
+    _searches[name] = (time.monotonic(), path)
+    return path
+
+
+def _search_due(cfg: dict) -> bool:
+    hit = _searches.get(cfg.get("codex", {}).get("bin", "codex"))
+    return not hit or time.monotonic() - hit[0] >= BAD_TTL_S
+
+
 def codex_path(cfg: dict) -> str | None:
-    """Where the `codex` program is."""
-    found = cfg.get("detected_agents", {}).get("codex")
-    if found and not str(found).startswith("("):
-        return found
-    return which(cfg.get("codex", {}).get("bin", "codex"))
+    """Where the `codex` program is, as last looked for. Asked all the time, so it doesn't search again: detect_agents
+    does, and login_ready once a minute in the background while there is none."""
+    detected = cfg.get("detected_agents", {})
+    if "codex" in detected:
+        found = detected["codex"]
+        return found if found and not str(found).startswith("(") else None
+    return find_codex(cfg) if _search_due(cfg) else _searches[cfg.get("codex", {}).get("bin", "codex")][1]
 
 
 def subscription_env(cfg: dict) -> dict:
@@ -106,19 +122,30 @@ def login_status(cfg: dict, fresh: bool = False) -> dict:
 
 
 def login_ready(cfg: dict) -> bool:
-    """The last login_status as yes or no. Never waits: an old answer is used while a new one is fetched."""
-    path = codex_path(cfg) if _usable(cfg) else None
-    if not path:
+    """The last login_status as yes or no. Never waits: an old answer is used while a new one is fetched, or while
+    Codex is looked for again (someone may have installed it since)."""
+    if not _usable(cfg):
         return False
-    hit = _status_cache.get(path)
-    if (not hit or _stale(hit)) and _refreshing.acquire(blocking=False):
+    path = codex_path(cfg)
+    hit = _status_cache.get(path) if path else None
+    if (_search_due(cfg) if not path else not hit or _stale(hit)) and _refreshing.acquire(blocking=False):
         def refresh() -> None:
             try:
+                if not path:
+                    from ..installer import refresh_path
+                    refresh_path()
+                    cfg.setdefault("detected_agents", {})["codex"] = find_codex(cfg)
                 login_status(cfg)
             finally:
                 _refreshing.release()
         threading.Thread(target=refresh, daemon=True).start()
     return bool(hit and hit[1].get("loggedIn"))
+
+
+def still_asking(cfg: dict) -> bool:
+    """Codex is installed, but hasn't said yet whether it's signed in (the first moments after a start or install)."""
+    path = codex_path(cfg) if _usable(cfg) else None
+    return bool(path) and path not in _status_cache
 
 
 def note_limit(resets_at: float = 0.0) -> None:
@@ -252,6 +279,22 @@ def base_args(cfg: dict, tier_cfg: dict, sandbox: str, cwd: str) -> list[str]:
     return args
 
 
+# The only Codex settings codex.extra_args may change: nothing about the sandbox, approvals, tools or where requests go.
+EXTRA_SETTINGS = {"model_verbosity", "model_reasoning_summary", "service_tier", "cli_auth_credentials_store"}
+
+
+def extra_args(cfg: dict) -> list[str]:
+    """codex.extra_args, checked: only `-c <setting>=<value>` with a setting from EXTRA_SETTINGS."""
+    raw = [str(x) for x in cfg.get("codex", {}).get("extra_args") or []]
+    for i in range(0, len(raw), 2):
+        pair = raw[i:i + 2]
+        if len(pair) < 2 or pair[0] not in ("-c", "--config") or "=" not in pair[1] \
+                or pair[1].split("=", 1)[0].strip() not in EXTRA_SETTINGS:
+            raise ProviderError(f"codex.extra_args: {' '.join(pair)!r} isn't allowed. Use only -c with "
+                                f"{', '.join(sorted(EXTRA_SETTINGS))}.")
+    return raw
+
+
 TOOLS_OFF = [x for s in (
     "web_search=disabled", "project_doc_max_bytes=0", "features.shell_tool=false", "features.view_image=false",
     "features.image_generation=false", "features.apps=false", "features.plugins=false", "features.hooks=false",
@@ -370,7 +413,7 @@ class CodexLoginProvider(Provider):
             prompt_file = os.path.join(tmp, "system.md")
             with open(prompt_file, "w", encoding="utf-8") as f:
                 f.write(system)
-            cmd += ["-c", f"model_instructions_file={prompt_file}", *map(str, self.cx.get("extra_args") or []), "-"]
+            cmd += ["-c", f"model_instructions_file={prompt_file}", *extra_args(self.cfg), "-"]
             return await self._run(cmd, "\n\n".join(b["text"] for b in to_blocks(messages)), cwd)
 
     async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:

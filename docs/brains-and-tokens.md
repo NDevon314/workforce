@@ -59,15 +59,15 @@ until it resets, and Setup shows until when.
 **Spending.** After the limit, Codex automatically spends ChatGPT credits you already bought. To never spend anything, hold
 no credits and leave automatic reload off in your ChatGPT settings.
 
-**On Windows**, Codex limits which files it can touch with a sandbox that may need a one-time setup. If `gpt_coder` fails
-with a sandbox error, set `codex.windows_sandbox`:
+**On Windows**, Codex limits which files it can touch with a sandbox. It uses `mxc` by itself where Windows has it,
+and otherwise the kind set in `codex.windows_sandbox`. If `gpt_coder` fails with a sandbox error, try another:
 
 | Value | What it means |
 |---|---|
-| `""` (default) | Codex decides |
-| `mxc` | No admin rights needed, but only on recent Windows 11 updates |
+| `unelevated` (default) | No admin rights needed; weaker network isolation |
+| `mxc` | Only this one; no admin rights needed, but only on recent Windows 11 updates |
 | `elevated` | One-time setup as administrator; OpenAI's preferred choice when `mxc` isn't available |
-| `unelevated` | No admin rights needed; weaker network isolation |
+| `""` | Codex decides |
 
 **Terms.** As we read OpenAI's pages, this fits one person's own local use with their own sign-in, not selling, hosting or
 sharing the login, and OpenAI recommends an API key for most automation; this isn't legal advice, so check
