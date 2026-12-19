@@ -1578,7 +1578,8 @@ function renderPaused(cur) {
   const btn = $("#coPause"), bar = $("#pausedBar"), busy = UI.pausing === cur.id;
   if (!btn || !bar || !cur.id) return;
   btn.hidden = false; btn.disabled = busy;
-  btn.textContent = busy ? "…" : cur.paused ? "▶ Unpause" : "⏸ Pause";
+  btn.innerHTML = busy ? "…" : cur.paused ? `▶<span class="lbl"> Unpause</span>` : `⏸<span class="lbl"> Pause</span>`;
+  btn.setAttribute("aria-label", cur.paused ? "Unpause" : "Pause");
   btn.title = cur.paused ? `Start "${cur.name}" working again` : `Stop everyone in "${cur.name}" until you unpause it`;
   bar.hidden = !cur.paused;
   document.body.classList.toggle("co-paused", !!cur.paused);

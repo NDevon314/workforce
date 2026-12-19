@@ -460,6 +460,7 @@ header .stat, header .badge, header .btn, .seg button { white-space: nowrap; }
 #pausedBar b { color: var(--amber); }
 #pausedBar span { flex: 1 1 260px; }
 body.co-paused #app { grid-template-rows: auto auto minmax(0, 1fr); }
+@media (max-width: 1650px) { #coPause .lbl { display: none; } header #searchBox { width: 180px; } }   /* keep Quit on screen */
 @media (max-width: 760px) {
   body.co-paused #app { grid-template-rows: auto auto minmax(0, 1fr) auto; }
   #coPause { display: none; }   /* the business menu and the bar have the same button */
