@@ -404,6 +404,16 @@ def _python_cmdlines() -> list[str]:
     return [line for _, line in _python_procs()]
 
 
+def _port_in(argv: list[str]) -> str:
+    """The --port a ComfyUI command line gives (`--port 9000` or `--port=9000`), else its usual one."""
+    for k, a in enumerate(argv):
+        if a == "--port":
+            return (argv[k + 1:] or [""])[0]
+        if a.startswith("--port="):
+            return a[7:]
+    return "8188"
+
+
 def comfy_command_from(cmdlines: list[str], port: int) -> dict | None:
     """The ComfyUI command line (python main.py ...) that serves this port, with the folder to run it in."""
     for line in cmdlines:
@@ -411,11 +421,7 @@ def comfy_command_from(cmdlines: list[str], port: int) -> dict | None:
         i = next((k for k, a in enumerate(argv) if a.replace("\\", "/").split("/")[-1] == "main.py"), None)
         if i is None or i == 0:
             continue
-        if "--port" in argv:
-            k = argv.index("--port")
-            if k + 1 >= len(argv) or argv[k + 1] != str(port):
-                continue
-        elif port != 8188:
+        if _port_in(argv) != str(port):
             continue
         main = Path(argv[i])
         if main.is_absolute():
@@ -494,10 +500,7 @@ def _is_comfy(line: str, port: int) -> bool:
     if hit:
         return (Path(hit["cwd"]) / "comfy").is_dir()
     argv = _split_cmdline(line)
-    if not any(re.fullmatch(r"(?:\.[\\/])?ComfyUI[\\/]main\.py", a, re.I) for a in argv):
-        return False
-    given = argv[argv.index("--port") + 1:][:1] if "--port" in argv else ["8188"]
-    return given == [str(port)]
+    return _port_in(argv) == str(port) and any(re.fullmatch(r"(?:\.[\\/])?ComfyUI[\\/]main\.py", a, re.I) for a in argv)
 
 
 def _end(pid: int) -> bool:

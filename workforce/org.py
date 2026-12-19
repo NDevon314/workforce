@@ -261,8 +261,6 @@ class Org:
         stop_now(self)                       # a memory clean-up started by hand
         await self._stop_staff()
         self._recover("The boss paused the business mid-task.", "The boss paused the business, and has unpaused it.")
-        from . import inbox
-        inbox.attach(self)                   # email drafts stay open for the boss
         for a in self.agents.values():
             if a.alive:
                 if a.status != PAUSED:
@@ -2748,8 +2746,9 @@ class Org:
                     t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
                         (f"You asked {self.name_of(q.to_id)} ({q.id}): {q.text[:300]}\nThe answer reaches you as a "
                          "message. Don't ask it again.")
-                q.future = None
-            elif q.gated_tool or (asker and asker.kind == "worker"):
+                if q.future:
+                    q.future, q.detached = None, True
+            elif q.gated_tool or (asker and asker.kind == "worker" and not q.detached):
                 q.status = "expired"   # nobody is waiting on it any more (a gated call asks again if still wanted)
         for a in self.agents.values():
             if not a.alive:

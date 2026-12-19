@@ -573,6 +573,7 @@ class WorkerRuntime(BaseRuntime):
         self.set_status(BLOCKED, f"Waiting for answer: {question[:100]}")
         try:
             ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
+            self.task_notes.append(f"You asked: {question[:300]}\n{self.org.name_of(q.answered_by)} answered: {ans}")
             return f"Answer from {self.org.name_of(q.answered_by)}: {ans}"
         except asyncio.TimeoutError:
             self.org.expire_question(q.id)

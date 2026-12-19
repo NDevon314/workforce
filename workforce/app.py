@@ -43,6 +43,7 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}"
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
     app.state.serving = lambda: server.started
+    app.state.server = server
     app.state.request_exit = lambda: _quit(server)   # the dashboard's Quit button
     thread = threading.Thread(target=server.run, name="workforce-server", daemon=True)
     thread.start()
