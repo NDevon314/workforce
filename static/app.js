@@ -149,20 +149,24 @@ function render() {
   if (UI.view === "goals") renderGoals();
   renderDrawer();
 }
-const PAID = new Set(["anthropic", "claude_code"]);
+const PAID = new Set(["anthropic", "claude_code", "codex", "codex_agent"]);   // not free: Claude, and GPT on the ChatGPT plan
 const isFree = (n) => !PAID.has((S.config.tiers[n] || {}).provider);
 // Claude API tiers run on the API key, or with no key on the Claude subscription through Claude Code (settings.claude_via).
 const viaLogin = (p) => p === "anthropic" && (S.settings || {}).claude_via === "login";
-const provName = (p) => viaLogin(p) ? "claude-login" : p;
+const provName = (p) => viaLogin(p) ? "claude-login" : isGpt(p) ? "gpt" : p;
+const isGpt = (p) => p === "codex" || p === "codex_agent";
+// What stands in for the hired tier right now, in words: a Claude upgrade, a local fallback, or GPT at Claude's limit.
+const standIn = (n) => isGpt((S.config.tiers[n] || {}).provider) ? { cls: "upgrade", what: "GPT, covering for Claude until its limit resets:", mode: "" }
+  : isPaidTier(n) ? { cls: "upgrade", what: "cloud upgrade", mode: " (cloud mode)" } : { cls: "fallback", what: "local fallback", mode: " (local mode)" };
 const viaNote = (p) => viaLogin(p) ? " · runs on your Claude subscription through Claude Code (no API key)" : "";
 function tierChip(a) {
   const tier = S.config.tiers[a.tier] || {};
   if (!a.effective_tier) return `<span class="prov ${provOf(a)}" title="${esc(tier.label || a.tier)}: ${esc(a.model)}${viaNote(provOf(a))}">${esc(a.tier)}</span>`;
   const eff = S.config.tiers[a.effective_tier] || {};
-  const up = isPaidTier(a.effective_tier);
-  return `<span class="prov ${up ? "upgrade" : "fallback"}" title="${esc(tier.label || a.tier)} is running on ${up ? "cloud upgrade" : "local fallback"} ${esc(eff.label || a.effective_tier)} (${up ? "cloud" : "local"} mode)"><s>${esc(a.tier)}</s> → ${esc(a.effective_tier)}</span>`;
+  const by = standIn(a.effective_tier);
+  return `<span class="prov ${by.cls}" title="${esc(tier.label || a.tier)} is running on ${by.what} ${esc(eff.label || a.effective_tier)}${by.mode}"><s>${esc(a.tier)}</s> → ${esc(a.effective_tier)}</span>`;
 }
-function isPaidTier(n) { const p = (S.config.tiers[n] || {}).provider; return p === "anthropic" || p === "claude_code"; }
+function isPaidTier(n) { return PAID.has((S.config.tiers[n] || {}).provider); }
 function brainMode() { const st = S.settings || {}; return st.brain_mode || (st.local_only ? "local" : "auto"); }
 // What the agent actually runs on: the fallback/upgrade tier's model when one is in effect, not the hired tier's.
 function brainLine(a, tier) {
@@ -173,8 +177,8 @@ function brainLine(a, tier) {
 function viaLine(p) { return viaLogin(p) ? `<br><span class="muted">Claude subscription via Claude Code (no API key)</span>` : ""; }
 function effNote(a) {
   if (!a.effective_tier) return "";
-  const up = isPaidTier(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
-  return `<br><span class="fbnote ${up ? "up" : ""}">Running on ${up ? "cloud upgrade" : "local fallback"} ${lbl} (${up ? "cloud" : "local-only"} mode)</span>`;
+  const by = standIn(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
+  return `<br><span class="fbnote ${by.cls === "upgrade" ? "up" : ""}">Running on ${by.what} ${lbl}${by.mode}</span>`;
 }
 // The Claude subscription's own 5-hour and weekly limits, as Claude Code last reported them, and Workforce's share.
 const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
