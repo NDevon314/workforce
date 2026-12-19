@@ -81,7 +81,7 @@ def only_copy(file: Path, wait_s: float = 60, silent_s: float = 20) -> int:
     Returns what to release() once everything is saved. If another Workforce has this folder, opens that one and exits;
     one that is still saving as it closes is waited for, then this one starts."""
     lockfile = file.with_name("running.lock")
-    end, silent_since = time.monotonic() + wait_s, None
+    end, silent_since, told = time.monotonic() + wait_s, None, False
     while (fd := _lock(lockfile)) is None:
         d, now = _read(file), time.monotonic()
         if d.get("pid") and d["pid"] == _read(lockfile).get("pid"):   # not one left by an earlier crash
@@ -99,6 +99,9 @@ def only_copy(file: Path, wait_s: float = 60, silent_s: float = 20) -> int:
         if now >= end or (silent_since and now - silent_since >= silent_s):
             raise SystemExit("Workforce is still running but not responding, so a second copy wasn't started. "
                              "Wait a minute and try again, or close it first.")
+        if not told:
+            told = True
+            print("Workforce is still closing or starting up. Waiting for it, up to a minute...")
         time.sleep(0.5)
     return fd
 
