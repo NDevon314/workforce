@@ -29,7 +29,7 @@ NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jad
          "Pax", "Rhea", "Soren", "Tara", "Vera", "Wade", "Yara", "Zane", "Alma", "Bruno", "Cora", "Dmitri", "Esme"]
 
 
-WORKER_ONLY = {"claude_code", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
+WORKER_ONLY = {"claude_code", "codex_agent", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
 
 
 from .models import OrgError  # noqa: E402,F401 - re-exported: org.OrgError is used everywhere
@@ -957,6 +957,9 @@ class Org:
                 return False                      # still limited: wait for that window's reset, then the backoff below
             step = float(lim.get("infra_retry_claude_s", 600))
             return now - blocked_ts >= min(step * (retries + 1), 3 * step)   # every 10, 20, then 30 min at most
+        if service == "gpt":
+            from .providers.codex_login import limited_until
+            return not limited_until() and now - blocked_ts >= wait
         return now - blocked_ts >= wait
 
     def retry_blocked(self, now: float | None = None) -> list[Task]:
@@ -2245,8 +2248,8 @@ class Org:
         from .config import real_provider
         lim = self.cfg["limits"]
         n = int(lim.get("runaway_steps") or 0)
-        # Claude Code, OpenClaw and Hermes can't report progress, so only Workforce's own tool loop is held to it.
-        whole_agent = real_provider(self.cfg["tiers"].get(a.effective_tier or a.tier, {})) in ("claude_code", "cli_agent")
+        # Claude Code, Codex, OpenClaw and Hermes can't report progress, so only Workforce's own tool loop is held to it.
+        whole_agent = real_provider(self.cfg["tiers"].get(a.effective_tier or a.tier, {})) in WORKER_ONLY
         if n and not whole_agent and a.task_steps - a.progress_step >= n:
             return f"{a.task_steps - a.progress_step} model calls without reporting progress"
         f = float(lim.get("runaway_token_factor") or 0)
