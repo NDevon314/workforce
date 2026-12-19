@@ -114,14 +114,14 @@ def classify(org: "Org", t: "Task", a: "Agent", result: str) -> Diagnosis | None
 
 # ---------------------------------------------------------------------------------------------- tiers
 def strength(cfg: dict, tier: str) -> int:
-    """Rough brain strength: local 0, Haiku 1, Sonnet 2, Opus 3 (GPT: Luna 1, Astra 3, the others 2)."""
+    """Rough brain strength: local 0, Haiku 1, Sonnet 2, Opus 3, Fable 4 (GPT: Luna 1, Astra 3, the others 2)."""
     tc = cfg["tiers"].get(tier, {})
     if real_provider(tc) not in METERED:
         return 0
     m = str(tc.get("model", "")).lower()
     if real_provider(tc) in GPT:
         return 3 if "astra" in m else 1 if "luna" in m else 2
-    return 3 if "opus" in m else 2 if "sonnet" in m else 1
+    return 4 if "fable" in m else 3 if "opus" in m else 2 if "sonnet" in m else 1
 
 
 def stronger_tier(cfg: dict, tier: str, kind: str = "worker") -> str | None:

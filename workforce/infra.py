@@ -12,11 +12,11 @@ from datetime import datetime, timedelta
 # The Claude plan's own limit, in Claude Code's words ("You've hit your 5-hour limit", "Weekly limit reached ∙ resets 3pm").
 # Only at the start of the text, after what Workforce puts before an error: a worker's report about some other limit
 # ("FAILED: the form hit your character limit") isn't Claude being out. What Claude Code printed before it quit is its own.
-_WORDS = r"(?:(?:usage|session|5-hour|weekly|plan|opus|sonnet|haiku) )"
+_WORDS = r"(?:(?:usage|session|5-hour|weekly|plan|(?:fable|opus|sonnet|haiku)(?: \d+(?:\.\d+)?)?) )"
 _PLAN_LIMIT = re.compile(
     r"\s*(?:(?:provider error|could not run): )*"
     r"(?:claude code \(subscription\) failed: |claude code exited with code -?\d+ without a result\..*?)?\s*(?P<what>"
-    rf"you(?:.{{1,3}}ve| have) (?:hit|reached) your {_WORDS}{{0,2}}limit(?=\s*(?:$|[^\w\s]|resets\b))"
+    rf"you(?:.{{1,3}}ve| have) (?:hit|reached) your {_WORDS}{{0,2}}limit(?=\s*(?:$|[^\w\s]|resets\b|for this week\b))"
     rf"|(?:claude (?:ai )?)?{_WORDS}{{1,2}}limit reached(?=\s*(?:$|[·∙•|(]|resets\b))"
     r"|you.{1,3}re out of (?:extra )?usage\b)", re.I | re.S)
 
@@ -80,7 +80,7 @@ def plan_limit(text: str) -> bool:
 def limit_model(text: str) -> str:
     """The one model a plan limit is about ("You've hit your Opus limit": opus), or "" when it's for all of Claude."""
     m = _PLAN_LIMIT.match(text or "")
-    named = re.search(r"opus|sonnet|haiku", m.group("what"), re.I) if m else None
+    named = re.search(r"fable|opus|sonnet|haiku", m.group("what"), re.I) if m else None
     return named.group().lower() if named else ""
 
 

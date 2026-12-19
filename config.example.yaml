@@ -157,6 +157,8 @@ cli_agents:
 # host:            (ollama tiers) optional pin to one machine from ollama.hosts
 # stuck_after_s:   per-tier override of the stuck threshold (long-running agents need more)
 tiers:
+  # For Claude's strongest model at the top, set the model to claude-fable-5-2 (twice the list price of Opus 5.5;
+  # on some Claude plans it uses paid usage credits, without asking).
   executive:
     {provider: anthropic, model: claude-opus-5-5, max_tokens: 8000, label: "Executive (Opus)",
      use_for: "Top-level leadership: strategy, org design, final review.", local_fallback: [local_lead]}

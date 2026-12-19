@@ -33,7 +33,7 @@ If Local mode was switched on only because Claude was unreachable, it switches b
 |---|---|---|
 | `brain_max_concurrent` | `3` | How many `claude -p` brain calls run at once |
 | `brain_timeout_s` | `600` | Longest one step may take before it's stopped |
-| `brain_fallback_model` | `sonnet` | Model Claude Code switches to when the tier's model is busy or not on your plan |
+| `brain_fallback_model` | `sonnet` | Model Claude Code switches to when the tier's model is busy or not on your plan (a Fable tier tries Opus first) |
 
 ## GPT through your ChatGPT account
 

@@ -2,12 +2,14 @@
 (`claude -p`). Exercised with a fake `claude` program; no real Claude calls."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import fake_program, make_cfg, run, wait_for
 
+from workforce import gpt_backup, recovery
 from workforce.org import Org
 from workforce.providers import ProviderError
 from workforce.providers import anthropic as anth
@@ -227,3 +229,27 @@ def test_plan_ledger_windows():
     other = ClaudeLedger()
     other.merge_saved_plan(led.plan, [[t0 - 60, 10]])
     assert other.plan == led.plan and other.sub_log  # old entries are dropped on load
+
+
+def test_a_fable_tier_steps_down_to_opus_first(tmp_path):
+    def argv(model, fb="sonnet"):
+        cfg = make_cfg(tmp_path)
+        cfg["claude_code"]["brain_fallback_model"] = fb
+        return ClaudeLoginProvider({"model": model}, cfg)._cmd("claude", "p.md", [])
+    a = argv("claude-fable-5-2")
+    assert a[a.index("--model") + 1] == "claude-fable-5-2" and a[a.index("--fallback-model") + 1] == "opus,sonnet"
+    a = argv("claude-opus-5-5")
+    assert a[a.index("--fallback-model") + 1] == "sonnet"
+    a = argv("claude-fable-5-2", "opus")
+    assert a[a.index("--fallback-model") + 1] == "opus"
+    assert "--fallback-model" not in argv("claude-fable-5-2", "")
+
+
+def test_fable_is_the_strongest_claude_and_has_a_limit_of_its_own(tmp_path):
+    cfg = make_cfg(tmp_path)
+    opus = recovery.strength(cfg, "executive")
+    cfg["tiers"]["executive"]["model"] = "claude-fable-5-2"
+    assert recovery.strength(cfg, "executive") > opus > recovery.strength(cfg, "manager")
+    e = claude_login._failed("Out for now", {"status": "rejected", "resetsAt": 5, "rateLimitType": "seven_day_overage_included"})
+    assert e.limit == "claude" and e.limit_model == "fable"
+    assert gpt_backup.model_of(SimpleNamespace(cfg=cfg), "executive") == "fable"

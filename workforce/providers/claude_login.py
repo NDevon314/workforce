@@ -179,7 +179,9 @@ def _failed(text: str, plan: dict | None) -> ProviderError:
     if rejected or infra.plan_limit(text):
         e.limit, e.resets_at = "claude", float((rejected and plan.get("resetsAt")) or infra.reset_time(text))
         window = str(plan.get("rateLimitType") or "") if rejected else ""     # "seven_day_opus": that model's own limit
-        e.limit_model = infra.limit_model(text) or next((m for m in ("opus", "sonnet", "haiku") if m in window), "")
+        if "overage_included" in window:      # Claude Code's name for Fable's own weekly allowance
+            window = "fable"
+        e.limit_model = infra.limit_model(text) or next((m for m in ("fable", "opus", "sonnet", "haiku") if m in window), "")
     return e
 
 
@@ -202,6 +204,8 @@ class ClaudeLoginProvider(Provider):
         if self.model:
             cmd += ["--model", str(self.model)]
             fb = str(self.cc.get("brain_fallback_model") or "")
+            if fb and "fable" in str(self.model) and "opus" not in fb:
+                fb = "opus," + fb           # one step down, not two
             if fb and fb not in str(self.model):
                 cmd += ["--fallback-model", fb]
         return cmd

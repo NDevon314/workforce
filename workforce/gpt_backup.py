@@ -19,14 +19,14 @@ if TYPE_CHECKING:
     from .models import Agent
     from .org import Org
 
-MODELS = ("opus", "sonnet", "haiku")      # each can have a limit of its own
+MODELS = ("fable", "opus", "sonnet", "haiku")      # each can have a limit of its own
 UNKNOWN_S = 1800      # the limit's reset time isn't known: try Claude again after this long
 clock = time.time
 
 
 # ---------------------------------------------------------------------------------------------- the limit
 def model_of(org: "Org", tier: str) -> str:
-    """opus, sonnet or haiku: whose own limit this tier is under, besides the plan's general one."""
+    """fable, opus, sonnet or haiku: whose own limit this tier is under, besides the plan's general one."""
     model = str(org.cfg["tiers"].get(tier, {}).get("model") or "").lower()
     return next((m for m in MODELS if m in model), "")
 

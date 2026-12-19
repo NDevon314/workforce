@@ -346,6 +346,9 @@ def test_reading_the_limit(tmp_path):
                  f"Provider error: {LIMIT}", "Claude Code exited with code 1 without a result.\nnoise\nWeekly limit reached"):
         assert infra.service_of(text) == "claude" and infra.plan_limit(text) and not infra.limit_model(text), text
     assert infra.limit_model("You've hit your Opus limit · resets Dec 22, 3pm") == "opus"
+    for said in ("You've hit your Fable limit · resets Dec 22, 3pm", "You've hit your Fable 5.2 limit · resets 3pm",
+                 "You've reached your Fable limit for this week", "Fable 5 limit reached ∙ resets 3pm"):
+        assert infra.plan_limit(said) and infra.limit_model(said) == "fable", said
     assert infra.limit_model("Sonnet weekly limit reached") == "sonnet"
     assert not infra.plan_limit("rate_limit_error 429") and not infra.plan_limit("overloaded_error")
     p = ClaudeLoginProvider({}, make_cfg(tmp_path))
