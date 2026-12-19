@@ -37,6 +37,10 @@ DEFAULTS: dict = {
     "claude_code": {"bin": "claude", "permission_mode": "acceptEdits", "max_turns": 80, "extra_args": [],
                     "use_subscription": True, "brains_use_login": True, "brain_max_concurrent": 3,
                     "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
+    # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
+    # its limit, that work runs on GPT until Claude is back.
+    "codex": {"enabled": True, "bin": "codex", "backup": True, "brain_max_concurrent": 2, "brain_timeout_s": 600,
+              "agent_timeout_s": 3600, "extra_args": []},
     # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.
     "cli_agents": {
         "openclaw": {"bin": "openclaw", "args": ["agent", "exec", "--message-file", "-", "--cwd", "{workspace}", "--json"],
@@ -79,6 +83,16 @@ DEFAULTS: dict = {
         "hermes": {"provider": "cli_agent", "agent": "hermes", "model": "", "label": "Hermes agent (local)", "stuck_after_s": 900,
                    "cloud_upgrade": ["senior"],
                    "use_for": "Free autonomous local agent (Nous Hermes Agent) for research, writing and multi-step tasks."},
+        # GPT on your ChatGPT plan (model "" = Codex's own default). gpt_backup_for: the Claude tiers it stands in for.
+        "gpt_lead": {"provider": "codex", "model": "", "effort": "medium", "label": "GPT lead (ChatGPT plan)",
+                     "use_for": "Leading a team or a hard judgment call, on GPT.",
+                     "gpt_backup_for": ["executive", "manager"], "local_fallback": ["local_lead"]},
+        "gpt_senior": {"provider": "codex", "model": "", "effort": "low", "label": "GPT senior (ChatGPT plan)",
+                       "use_for": "Writing, research, reasoning and a second opinion, on GPT.",
+                       "gpt_backup_for": ["senior", "junior"], "local_fallback": ["hermes", "local"]},
+        "gpt_coder": {"provider": "codex_agent", "model": "", "effort": "medium", "label": "GPT engineer (Codex)",
+                      "use_for": "Multi-file software work in the workspace, on GPT.",
+                      "gpt_backup_for": ["coder"], "local_fallback": ["openclaw", "hermes", "local"]},
     },
     "hiring": {
         "top_tier": "executive",
@@ -239,7 +253,8 @@ def detect_agents(cfg: dict) -> dict:
     return detected
 
 
-PAID = {"anthropic", "claude_code"}
+PAID = {"anthropic", "claude_code"}         # Claude: what the Claude plan meter and budget count
+GPT = {"codex", "codex_agent"}             # GPT on the ChatGPT plan: not local, and not Claude's either
 
 
 def real_provider(tcfg: dict) -> str:

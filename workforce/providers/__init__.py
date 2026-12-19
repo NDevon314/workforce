@@ -8,6 +8,9 @@ def make_provider(tier_cfg: dict, cfg: dict, runtime=None) -> Provider:
     if kind == "anthropic":
         from .anthropic import AnthropicProvider
         return AnthropicProvider(tier_cfg, cfg, runtime)
+    if kind == "codex":
+        from .codex_login import CodexLoginProvider
+        return CodexLoginProvider(tier_cfg, cfg, runtime)
     if kind == "ollama":
         from .ollama import OllamaProvider
         return OllamaProvider(tier_cfg, cfg["ollama"], runtime)
