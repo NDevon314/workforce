@@ -266,12 +266,23 @@ Opens on the right when you click a card. Close it with **×** or Esc.
 - who asked, how long ago, and the question id
 - the question in bold, then the details, folded to 3 lines (**Show more**)
 - pictures, when it's about images: thumbnails, and before/after pairs side by side. Approvals add "Look at these before
-  you answer". Click a picture for full size; page with ←/→ or a swipe; close with ×, Esc, a click outside, or Back.
+  you answer". Click one to open the [picture viewer](#picture-viewer).
+- **file paths** in the text (`docs/PRICES.md`, `art/cover/`) are links. A click shows the full path with **Open** (inside
+  the app; nothing is ever started), **Show in folder** (only on the PC running Workforce) and **Copy path**, or says the
+  file isn't there. They work the same in the Inbox, in explanations and in the feed, each in its own business's files.
 - **one-tap buttons** when the question lists options (A) … B) … or 1. … 2. …) or says Reply "approve all". The option
   marked as recommended is highlighted.
 - an answer box. Enter sends, Shift+Enter adds a line.
 
 An answered or withdrawn question leaves the list.
+
+### Picture viewer
+
+A very tall picture, like a screenshot of a whole page, opens at a readable width: scroll down to read it. Any other
+picture fits the screen. Click or tap to zoom in, and again to zoom back out; Ctrl+wheel or **+** / **−** zooms further
+(**0** resets), and you move around by dragging or scrolling. Page with ←/→ or a swipe (when zoomed in, a swipe moves the
+picture); close with ×, Esc, a click outside, or Back. Below it: the file's path, **Show in folder** (on the PC), **Copy
+path** and **Open full size** in a new tab.
 
 Your answers don't get forgotten. Every leader and the Chief of Staff see your last 15 answers in every turn, under
 "What the boss has already decided", read from the company's record rather than their memory. That list survives

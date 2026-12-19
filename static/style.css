@@ -650,18 +650,32 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .gal.big .strip .thumb { width: 190px; }
 .qappr { font-size: 13px; font-weight: 700; color: var(--amber); }
 .fi .ft .gal { margin-top: 6px; }
-#lightbox { position: fixed; inset: 0; z-index: 80; background: #000e; display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; }
+#lightbox { position: fixed; inset: 0; z-index: 80; background: #000e; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; grid-template-rows: minmax(0, 1fr); align-items: center; }
 #lightbox[hidden] { display: none; }
-#lightbox figure { margin: 0; display: grid; justify-items: center; gap: 8px; min-width: 0; width: 100%; align-content: center; }
-#lightbox img { width: 100%; height: calc(100vh - 110px); object-fit: contain; }   /* fills the screen; small art is scaled up */
-#lightbox figcaption { color: #ddd; font-size: 14px; }
+#lightbox figure { margin: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; min-width: 0; height: 100%; padding: 14px 0 max(12px, env(safe-area-inset-bottom)); }
+#lbStage { display: flex; overflow: auto; overscroll-behavior: contain; touch-action: manipulation; outline: none; }   /* app.js sizes the picture; bigger than this scrolls */
+#lbStage img { flex: none; margin: auto; cursor: zoom-in; user-select: none; }
+#lbStage img.out { cursor: zoom-out; }
+#lightbox figcaption { display: grid; gap: 5px; justify-items: center; text-align: center; color: #ddd; font-size: 14px; min-width: 0; }
+#lbFile { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 10px; font-size: 13px; min-width: 0; }
+#lbFile code { color: #aab4c5; overflow-wrap: anywhere; user-select: all; }
+.fpacts { display: inline-flex; flex-wrap: wrap; justify-content: inherit; gap: 6px; }
+/* file paths in agents' text, and the menu a click opens */
+a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-wrap: anywhere; }
+#fpMenu { position: fixed; z-index: 85; width: min(440px, calc(100vw - 16px)); display: grid; gap: 8px; padding: 12px; background: var(--panel2);
+          border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 18px 50px #000c; font-size: 13px; line-height: 1.45; }
+#fpMenu code { overflow-wrap: anywhere; color: var(--muted); font-size: 12px; user-select: all; }
+#fpMenu .fpgone { color: var(--amber); }
+#modal:has(.galbox) { z-index: 65; }   /* a file opened from the questions panel shows above it */
 .lb-nav, .lb-x { background: #ffffff14; border: 0; color: #fff; font-size: 34px; line-height: 1; border-radius: 99px; cursor: pointer; }
 .lb-nav { width: 44px; height: 44px; justify-self: center; }
 .lb-x { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; width: 44px; height: 44px; font-size: 28px; z-index: 1; }
 #lightbox.single .lb-nav { visibility: hidden; }
 @media (max-width: 760px) {
-  #lightbox { grid-template-columns: 1fr; }   /* the arrows float at the bottom */
-  #lightbox img { height: calc(100vh - 150px); }
+  #lightbox { grid-template-columns: minmax(0, 1fr); }   /* the arrows float at the bottom, beside the caption */
+  #lightbox figure { padding-top: max(8px, env(safe-area-inset-top)); }
+  #lightbox:not(.single, .acting) figcaption { padding: 0 76px; }
+  .lb-nav, .lb-x { background: #000b; }
   .lb-nav { position: absolute; bottom: 20px; }
   .lb-nav.prev { left: 24px; } .lb-nav.next { right: 24px; }
   .gal .thumb img { height: 88px; }
@@ -763,8 +777,6 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .ibdlg li { line-height: 1.4; word-break: break-word; border-top: 1px solid #ffffff0d; padding-top: 6px; }
 .ibdlg li .ibt { color: var(--muted); }
 .ibdlg h4 { margin: 0; }
-.ibpics { display: flex; gap: 8px; overflow-x: auto; }
-.ibpics img { height: 130px; border-radius: 6px; display: block; }
 .ibform { display: grid; gap: 6px; }
 .ibrow { display: grid; grid-template-columns: 26px minmax(120px, 200px) 1fr; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid #ffffff0d; }
 .ibrow .ibn { font-weight: 700; color: var(--muted); text-align: right; }
@@ -896,7 +908,6 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .lb-acts .aacts .btn { min-width: 110px; min-height: 48px; font-size: 16px; background: #000a; }
 .lb-acts .lb-who { font-size: 13px; color: #bbb; flex-basis: 100%; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #lightbox.acting figure { padding-bottom: 96px; }
-#lightbox.acting img { height: calc(100vh - 210px); }
 @media (max-width: 760px) {
   #view-gallery { padding: 10px; }
   .galbar select { flex: 1 1 40%; max-width: none; }
@@ -906,7 +917,6 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
   .lb-acts { max-width: calc(100vw - 130px); bottom: max(16px, env(safe-area-inset-bottom)); }
   .lb-acts .aacts .btn { min-width: 0; padding: 6px 10px; }
   #lightbox.acting figure { padding-bottom: 110px; }
-  #lightbox.acting img { height: calc(100vh - 260px); }
 }
 
 /* search: the header box (/ or Ctrl+K) and its results, grouped by kind; on a phone, the magnifier in the top bar */
