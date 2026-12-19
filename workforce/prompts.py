@@ -133,6 +133,12 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
                 "images, routine code via OpenClaw/Hermes); use Claude tiers for judgment, quality-critical or tricky work. "
                 "Call recommend_brains to see what's ready before hiring.",
     }.get(org.brain_mode, "")
+    gpt_rule = ("- GPT (the `gpt_` tiers) runs on the boss's ChatGPT plan, so it spares Claude's limit. When a writing or "
+                "research job is too hard for local, make about one hire in three `gpt_senior` instead of `senior`, and use "
+                "it for a second opinion on important work by a Claude colleague. Keep it light, 2 GPT people at most: the "
+                "ChatGPT plan is small too, and only one GPT step runs at a time. Don't move people who are doing well onto "
+                "GPT. What the boss says about using GPT comes first.\n"
+                if "gpt_senior" in h["worker_tiers"] and org.brain_mode != "local" else "")
     gpt_note = " (`gpt_coder`: GPT, through Codex)" if "gpt_coder" in h["worker_tiers"] else ""
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}
@@ -199,7 +205,8 @@ Worker tiers:
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
 {tools_note}- `coder`-type tiers are Claude Code engineers{gpt_note}, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
-- Paid Claude tokens are limited. Use local tiers wherever quality allows; save Claude tiers for judgment-heavy work.{local_note}
+- Paid Claude tokens are limited. Use local tiers wherever quality allows; save Claude tiers for judgment-heavy work.
+{gpt_rule}{local_note}
 """
 
 

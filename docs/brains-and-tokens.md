@@ -50,6 +50,9 @@ Optional. GPT staff run through OpenAI's own `codex` program on your ChatGPT sig
 | `gpt_senior` | `gpt-6-luna` | `senior`, `junior` |
 | `gpt_coder` | `gpt-6.3-astra` (OpenAI is rolling it out in stages, so your account may not have it yet) | `coder` |
 
+While you're signed in, leaders are told to put about one in three of their harder writing or research hires on
+`gpt_senior`, two GPT people at most, so Claude's limit lasts longer. Tell your Chief of Staff if you want more or fewer.
+
 **It's a helper or a short backup, not a full replacement for Claude.** ChatGPT Plus allows a limited number of messages
 every 5 hours, plus a weekly limit, shared with your own ChatGPT use, and each Workforce step counts as a message. Smaller
 models go much further: OpenAI's estimates for Plus in December 2026 were 350–3,000 messages per 5 hours on Luna, 35–285

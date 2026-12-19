@@ -9,7 +9,7 @@ import pytest
 
 from conftest import fake_program, make_cfg, run, wait_for
 
-from workforce import config, evals, recommend, recovery, research
+from workforce import config, evals, prompts, recommend, recovery, research
 from workforce.config import load_config
 from workforce.org import Org, OrgError
 from workforce.prompts import tier_table
@@ -234,12 +234,14 @@ def test_offered_while_signed_in_and_taken_off_after(tmp_path, monkeypatch, code
         assert h["leader_tiers"][0] == "manager" and h["worker_tiers"][0] == "senior", "the defaults stay Claude"
         org = Org(cfg)
         ceo = org.hire(kind="leader", tier="executive", title="CEO", specialty="", parent_id=None, by="system")
+        assert "spares Claude's limit" in prompts.leader_system(org, ceo)      # when to hire GPT
         org.hire(kind="worker", tier="gpt_coder", title="Engineer", specialty="", parent_id=ceo.id, by=ceo.id)
         with pytest.raises(OrgError, match="only be used for workers"):
             org.hire(kind="leader", tier="gpt_coder", title="Lead", specialty="", parent_id=ceo.id, by=ceo.id)
         monkeypatch.setenv("FAKE_CODEX_LOGIN", "")
         await asyncio.to_thread(codex_login.login_status, cfg, True)
         assert config.offer_gpt(cfg) and "gpt_lead" not in h["leader_tiers"] and "gpt_coder" not in h["worker_tiers"]
+        assert "spares Claude's limit" not in prompts.leader_system(org, ceo)
         assert not config.offer_gpt(cfg)
         with pytest.raises(OrgError, match="signed in with ChatGPT"):
             org.hire(kind="worker", tier="gpt_senior", title="Writer", specialty="", parent_id=ceo.id, by="human")
