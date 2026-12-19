@@ -295,17 +295,21 @@ def extra_args(cfg: dict) -> list[str]:
     return raw
 
 
+# The last two leave out Codex's own note that its folder is read-only: GPT took it to mean Workforce's tools couldn't
+# write either, and gave up.
 TOOLS_OFF = [x for s in (
     "web_search=disabled", "project_doc_max_bytes=0", "features.shell_tool=false", "features.view_image=false",
     "features.image_generation=false", "features.apps=false", "features.plugins=false", "features.hooks=false",
-    "agents.enabled=false", "skills.bundled.enabled=false", "skills.include_instructions=false") for x in ("-c", s)]
+    "agents.enabled=false", "skills.bundled.enabled=false", "skills.include_instructions=false",
+    "include_permissions_instructions=false", "include_environment_context=false") for x in ("-c", s)]
 
 
 # --------------------------------------------------------------------------- the provider
 PROTOCOL = """
 
 ## How you act here (tool protocol)
-You are running inside Workforce, not in a code editor. You have no shell and no tools of your own. To act, answer with
+You are running inside Workforce, not in a code editor. You have no shell and no tools of your own, but the Workforce
+tools below are real: they read and write the company's files, whatever you are told about your own folder. To act, answer with
 one JSON object:
 - "text": a short note on your thinking or your message (can be empty).
 - "tool_calls": the Workforce tools to run now, in order, each {"name": <tool name>, "args": <a string holding the

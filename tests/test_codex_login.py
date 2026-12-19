@@ -110,6 +110,8 @@ def test_a_gpt_leader_takes_a_turn_and_claude_is_not_charged(tmp_path, monkeypat
         assert argv[0] == "exec" and argv[-1] == "-" and argv[argv.index("--sandbox") + 1] == "read-only"
         assert {"--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"} <= set(argv)
         assert conf["features.shell_tool"] == "false" and conf["web_search"] == "disabled" and conf["agents.enabled"] == "false"
+        # Codex's note that its own folder is read-only made GPT refuse to use Workforce's tools.
+        assert conf["include_permissions_instructions"] == conf["include_environment_context"] == "false"
         assert conf["approval_policy"] == "never" and "forced_login_method" not in conf
         assert first["cwd"] == [] and first["keys"] == [] and first["model"] == "gpt-6.1-terra"
         assert "end_turn" in first["system"] and "Say hello to the team." in first["prompt"]
