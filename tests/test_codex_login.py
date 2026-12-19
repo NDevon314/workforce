@@ -236,6 +236,9 @@ def test_offered_while_signed_in_and_taken_off_after(tmp_path, monkeypatch, code
         ceo = org.hire(kind="leader", tier="executive", title="CEO", specialty="", parent_id=None, by="system")
         assert "spares Claude's limit" in prompts.leader_system(org, ceo)      # when to hire GPT
         org.hire(kind="worker", tier="gpt_coder", title="Engineer", specialty="", parent_id=ceo.id, by=ceo.id)
+        assert "it has 1 now)" in prompts.leader_system(org, ceo)
+        org.hire(kind="worker", tier="gpt_senior", title="Writer", specialty="", parent_id=ceo.id, by=ceo.id)
+        assert "it has 2 now, so hire no more)" in prompts.leader_system(org, ceo)
         with pytest.raises(OrgError, match="only be used for workers"):
             org.hire(kind="leader", tier="gpt_coder", title="Lead", specialty="", parent_id=ceo.id, by=ceo.id)
         monkeypatch.setenv("FAKE_CODEX_LOGIN", "")
