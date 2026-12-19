@@ -1,0 +1,282 @@
+"""The Claude plan is at its limit: GPT covers until it resets, and everything else works as it did."""
+import asyncio
+import json
+import time
+from datetime import datetime
+
+import pytest
+from conftest import make_cfg, run, wait_for
+
+from workforce import gpt_backup, infra
+from workforce import runtime as runtime_mod
+from workforce.config import real_provider
+from workforce.models import ERROR
+from workforce.org import ClaudeLedger, Org
+from workforce.providers import ProviderError, Reply, ToolCall, codex_login
+from workforce.providers.claude_login import ClaudeLoginProvider
+
+LIMIT = ("Claude Code (subscription) failed: You've hit your 5-hour limit · resets 3:40pm (America/Vancouver) · "
+         "out of usage credits")
+
+
+def limit_error(text=LIMIT, resets=0.0):
+    e = ProviderError(text)
+    e.limit, e.resets_at = "claude", resets
+    return e
+
+
+class World:
+    """Fake brains and a fake clock. `claude` and `gpt` are None (works) or the error each call raises."""
+
+    def __init__(self, monkeypatch):
+        self.claude = self.gpt = None
+        self.ready, self.calls, self.offset = True, [], 0.0
+        self.script = lambda who: Reply(text="ok", tokens_in=100, tokens_out=10, subscription=True)
+        real_sleep = asyncio.sleep
+        monkeypatch.setattr(gpt_backup, "clock", lambda: time.time() + self.offset)
+        monkeypatch.setattr(codex_login, "gpt_ready", lambda cfg: self.ready and not codex_login.limited_until())
+        monkeypatch.setattr(codex_login, "_limited_until", 0.0)
+        monkeypatch.setattr(runtime_mod, "make_provider", self.make)
+        monkeypatch.setattr(runtime_mod.asyncio, "sleep", lambda s, *a: real_sleep(0.01 if s in (3, 12) else s))
+
+    @property
+    def now(self):
+        return time.time() + self.offset
+
+    def make(self, tc, cfg, rt):
+        world, who = self, "gpt" if real_provider(tc) in ("codex", "codex_agent") else "claude"
+
+        class P:
+            supports_tools_well = True
+
+            async def chat(self, system, messages, tools):
+                world.calls.append(who)
+                err = getattr(world, who)
+                if err:
+                    raise err
+                return world.script(who)
+        return P()
+
+
+@pytest.fixture
+def world(monkeypatch):
+    return World(monkeypatch)
+
+
+async def _org(tmp_path, ledger=None, name="a"):
+    (tmp_path / name).mkdir(exist_ok=True)
+    org = Org(make_cfg(tmp_path / name), ledger=ledger)
+    await org.start(load=False)
+    org.claude_via = "login"
+    org.cfg["limits"].update(auto_recover=False, fallback_on_error=False)
+    return org, org.top_leaders()[0]
+
+
+def _said(org, text):
+    return [f.text for f in org.feed if text in f.text]
+
+
+def _step(org, a):
+    return org.runtimes[a.id].llm("s", [{"role": "user", "content": "go"}])
+
+
+def test_a_step_that_hits_the_limit_carries_on_with_gpt_and_returns_to_claude(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        rt = org.runtimes[ceo.id]
+        rt._pinned_tier = "executive"                                   # in the middle of a turn
+        world.claude = limit_error(resets=world.now + 3600)
+        assert (await _step(org, ceo)).text == "ok"
+        assert world.calls == ["claude", "gpt"]                         # the same step, at once
+        assert ceo.tier == "executive" and ceo.effective_tier == "gpt_lead"
+        await _step(org, ceo)
+        assert world.calls == ["claude", "gpt", "gpt"]                  # Claude isn't asked again
+        assert org.ledger.usage["tokens"] == 0 and not org.ledger.sub_log     # none of it is Claude's
+        assert len(_said(org, "GPT is covering for it")) == 1
+        assert "until " in _said(org, "GPT is covering for it")[0]
+
+        world.offset, world.claude = 3700, None                         # it has reset: same turn, next step
+        await _step(org, ceo)
+        gpt_backup.tick(org)
+        assert world.calls[-1] == "claude" and ceo.effective_tier is None
+        await _step(org, ceo)
+        assert len(_said(org, "Claude is back")) == 1 and len(_said(org, "covering for it.")) == 2
+        assert org.ledger.usage["tokens"] == 220
+        await org.stop()
+    run(go())
+
+
+def test_still_limited_after_the_reset_says_nothing_twice(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        world.claude = limit_error("You've hit your limit")             # no time given: half an hour at a time
+        await _step(org, ceo)
+        for _ in range(3):
+            world.offset += 1900
+            await _step(org, ceo)
+        assert world.calls == ["claude", "gpt"] * 4
+        assert len(_said(org, "GPT is covering")) == 1 and not _said(org, "Claude is back")
+        await org.stop()
+    run(go())
+
+
+def test_gpt_limited_failing_or_not_ready_gives_the_claude_error(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        world.claude, world.gpt = limit_error(resets=world.now + 3600), codex_login.GPTLimit("GPT's limit")
+        with pytest.raises(ProviderError, match="5-hour limit"):
+            await _step(org, ceo)
+        assert world.calls == ["claude", "gpt"] and codex_login.limited_until()
+        world.calls.clear()
+        with pytest.raises(ProviderError, match="5-hour limit"):
+            await _step(org, ceo)
+        assert world.calls == ["claude"] * 3                            # as without a backup
+        codex_login._limited_until, world.gpt = 0.0, ProviderError("codex broke")
+        with pytest.raises(ProviderError, match="5-hour limit"):        # not "codex broke": that's not the agent's fault
+            await _step(org, ceo)
+        await org.stop()
+    run(go())
+
+
+def test_switch_off_local_mode_api_key_and_ordinary_errors_never_use_gpt(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        world.claude = ProviderError("Claude Code (subscription) failed: overloaded_error 529")
+        with pytest.raises(ProviderError):
+            await _step(org, ceo)
+        assert not org.ledger.claude_limit
+        world.claude = limit_error(resets=world.now + 3600)
+        org.cfg["codex"]["backup"] = False
+        with pytest.raises(ProviderError):
+            await _step(org, ceo)
+        org.cfg["codex"]["backup"] = True
+        assert gpt_backup.cover(org, "coder") == "gpt_coder" and gpt_backup.cover(org, "local") is None
+        org.claude_via = "api"
+        assert gpt_backup.cover(org, "executive") is None
+        org.claude_via = "login"
+        org.set_brain_mode("local")
+        assert gpt_backup.cover(org, "executive") is None and ceo.effective_tier == "local_lead"
+        assert "gpt" not in world.calls and not _said(org, "GPT is covering")
+        await org.stop()
+    run(go())
+
+
+def test_two_businesses_share_the_limit_and_each_is_told_once(tmp_path, world):
+    async def go():
+        led = ClaudeLedger()
+        a, ceo_a = await _org(tmp_path, led, "a")
+        b, ceo_b = await _org(tmp_path, led, "b")
+        world.claude = limit_error(resets=world.now + 3600)
+        await _step(a, ceo_a)
+        await _step(b, ceo_b)
+        assert world.calls == ["claude", "gpt", "gpt"]                  # b didn't have to find out for itself
+        assert ceo_b.effective_tier == "gpt_lead"
+        world.offset, world.claude = 3700, None
+        await _step(b, ceo_b)
+        for o in (a, b):
+            gpt_backup.tick(o)
+            assert len(_said(o, "so GPT is covering")) == 1 and len(_said(o, "Claude is back")) == 1
+        await a.stop()
+        await b.stop()
+    run(go())
+
+
+def test_stopped_people_and_tasks_are_picked_up_when_gpt_can_run(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="senior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        world.ready, world.claude = False, limit_error(resets=world.now + 3600)
+        t = org.assign(by="human", assignee_id=w.id, title="Write", instructions="Write it")
+        org.message("human", ceo.id, "hello")
+        assert await wait_for(lambda: t.status == "blocked" and ceo.status == ERROR and ceo.stuck)
+        assert not org.retry_blocked() and not org.resume_held()        # no GPT: they wait, as today
+        world.script = lambda who: Reply(tool_calls=[ToolCall("1", "finish", {"result": "done"})])
+        world.ready = True
+        assert org.retry_blocked() == [t] and org.resume_held() == [ceo.id]
+        assert t.retries == 0 and "GPT is covering" in t.handoff_notes
+        assert await wait_for(lambda: t.status == "done" and ceo.status != ERROR)
+        assert world.calls[-1] == "gpt"
+        await org.stop()
+    run(go())
+
+
+def test_work_gpt_cannot_do_isnt_sent_round_and_round(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        gpt_backup.note_limit(org, LIMIT, world.now + 9 * 3600)
+        now = world.now
+        pick = lambda at, why=LIMIT: gpt_backup.picks_up(org, ceo, "executive", "t1", why, now, at)  # noqa: E731
+        assert pick(now) and not pick(now + 100) and pick(now + 130) and not pick(now + 400) and pick(now + 500)
+        assert not gpt_backup.picks_up(org, ceo, "executive", "t2", "the site answered 429", now, now)
+        await org.stop()
+    run(go())
+
+
+def test_budget_pause_stays_and_the_limit_survives_a_restart(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        world.ready, world.claude = False, limit_error(resets=world.now + 3600)
+        org.message("human", ceo.id, "hello")
+        assert await wait_for(lambda: ceo.status == ERROR and ceo.stuck)
+        org.pause(ceo.id, by="system", reason="budget")
+        world.ready = True
+        assert not org.resume_held() and org.runtimes[ceo.id].paused
+        gpt_backup.tick(org)
+        org.save_state()
+        await org.stop()
+        again = Org(org.cfg)
+        again.load_state()
+        again.claude_via = "login"
+        assert gpt_backup.cover(again, "executive") == "gpt_lead"
+        gpt_backup.tick(again)
+        assert len(_said(again, "so GPT is covering")) == 1
+    run(go())
+
+
+def test_a_claude_code_task_picks_its_brain_when_it_starts(tmp_path, world, monkeypatch):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        org.cfg["tiers"]["coder"]["provider"] = "claude_code"
+        runs, w = [], org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+
+        async def claude_code(rt, t, tier):
+            runs.append((tier, w.effective_tier))
+            org.complete(t.id, by=w.id, result="You've hit your session limit · resets 3:40pm", ok=False)
+
+        async def loop(rt, t):                                          # stands in for the Codex run
+            runs.append((rt._whole_tier, w.effective_tier))
+            org.complete(t.id, by=w.id, result="built", ok=True)
+        monkeypatch.setattr(runtime_mod.WorkerRuntime, "_run_claude_code", claude_code)
+        monkeypatch.setattr(runtime_mod.WorkerRuntime, "_run_tool_loop", loop)
+        t = org.assign(by="human", assignee_id=w.id, title="Build", instructions="Build it")
+        assert await wait_for(lambda: t.status in ("blocked", "done"))
+        org.retry_blocked()
+        assert await wait_for(lambda: t.status == "done")
+        assert runs == [("coder", None), ("gpt_coder", "gpt_coder")]
+        await org.stop()
+    run(go())
+
+
+def test_reading_the_limit(tmp_path):
+    now = datetime(2026, 12, 18, 13, 0).timestamp()
+    at = lambda *a: datetime(*a).timestamp()  # noqa: E731
+    assert infra.reset_time(LIMIT, now) == at(2026, 12, 18, 15, 40)
+    assert infra.reset_time("resets 9am", now) == at(2026, 12, 19, 9, 0)
+    assert infra.reset_time("resets 12:55pm", now) == at(2026, 12, 18, 12, 55)     # only just passed
+    assert infra.reset_time("resets Dec 20, 3pm", now) == at(2026, 12, 20, 15, 0)
+    assert infra.reset_time("resets Jan 2 at 12am", now) == at(2027, 1, 2, 0, 0)
+    assert infra.reset_time("no time here", now) == 0
+    for text in (LIMIT, "You've hit your limit", "You've hit your session limit"):
+        assert infra.service_of(text) == "claude" and infra.plan_limit(text)
+    assert not infra.plan_limit("rate_limit_error 429") and not infra.plan_limit("overloaded_error")
+    p = ClaudeLoginProvider({}, make_cfg(tmp_path))
+    with pytest.raises(ProviderError) as e:
+        p._parse(json.dumps({"type": "result", "is_error": True, "result": "You've hit your limit · resets 3pm"}), "", 1, [])
+    assert e.value.limit == "claude" and e.value.resets_at > time.time() - 900
+    info = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000}}
+    with pytest.raises(ProviderError) as e:
+        p._parse(json.dumps(info), "", 1, [])
+    assert (e.value.limit, e.value.resets_at) == ("claude", 1900000000)
+    with pytest.raises(ProviderError) as e:
+        p._parse(json.dumps({"type": "result", "is_error": True, "result": "Opus is not on your plan"}), "", 1, [])
+    assert e.value.limit == ""
