@@ -456,8 +456,8 @@ approve it before any work goes out. A team never spends a day on the wrong appr
 - **While you decide**, the leader can't hand out work for that directive: `assign_task` is refused with a message
   saying to wait for your Go. Read-only research is the exception. A leader can give out up to 2 tasks marked
   `research_only` at a time, to inform the plan. Those tasks are told to read, search and report back, and to build,
-  buy, send or publish nothing. Until then the leader's other work must say which directive it's for, so build work
-  can't slip out unlabelled. You can still give tasks out yourself.
+  buy, send or publish nothing. Until then other work from that leader, and from the leaders below them, must say
+  which directive or assignment it's for, so build work can't slip out unlabelled. You can still give tasks out yourself.
 - **Not a stall**: a directive waiting on your answer counts as moving, so the leader isn't woken to "report or
   assign" while you think. If the plan question is withdrawn or lost, the directive needs a plan again, and the
   wake-up asks for one.

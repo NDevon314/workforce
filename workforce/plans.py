@@ -93,15 +93,33 @@ def pending(org, d) -> bool:
     return d is not None and d.status == "open" and state(org, d) == "pending"
 
 
-def gate_assign(org, by: str, d, research_only: bool) -> None:
+def above(org, aid: str) -> list:
+    """Directives of the leaders above this agent that wait on a plan."""
+    up, a = set(), org.agents.get(aid)
+    while a is not None and a.parent_id and a.parent_id not in up:
+        up.add(a.parent_id)
+        a = org.agents.get(a.parent_id)
+    return [x for x in org.directives.values() if x.to_id in up and waiting(org, x)]
+
+
+def gate_assign(org, by: str, d, research_only: bool, parent=None) -> None:
     """Org.assign's check for work from an agent: no build work goes out for a big directive before the boss's Go.
     Besides the directive the work is for (gate), work that names no directive, or another one, is refused while one
-    of the assigner's own directives waits on a plan, unless it's for a directive they own or an assignment they hold."""
+    of the assigner's own directives waits on a plan, unless it's for a directive they own or an assignment they hold.
+    The same goes for a leader below the owner whose work is for no open directive or assignment of theirs (parent): a
+    team lead refused for the directive would otherwise get the same work out by leaving the directive off."""
     if by in ("human", "system"):
         return
     gate(org, d, research_only)
     mine = [x for x in org.directives.values() if x.to_id == by and waiting(org, x)]
     if not mine:
+        known = d is not None and d.status == "open" or parent is not None and parent.open and parent.assignee_id == by
+        if not known and not research_only and (theirs := above(org, by)):
+            x = theirs[0]
+            raise _err(f"Which directive is this for? {org.name_of(x.to_id)}'s plan for {x.id} isn't approved by the boss "
+                       f"yet, and its work goes out only after their Go. If this is for something else, give that "
+                       f"directive_id, or your assignment as for_task_id. Otherwise end your turn: "
+                       f"{org.name_of(x.to_id)} hands the work out after the Go. research_only=true can go now.")
         return
     ids = ", ".join(x.id for x in mine)
     if research_only:   # research for a waiting plan must say which directive, so its cap and preamble apply

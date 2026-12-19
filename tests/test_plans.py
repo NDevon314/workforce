@@ -396,3 +396,44 @@ def test_steps_sent_as_json_text_are_read_as_a_list():
     want = ["Lead: research", "Designer: draft in docs/plan.md", "Lead: review"]
     assert plans.clean_steps('["Lead: research", "Designer: draft in docs/plan.md", "Lead: review"]') == want
     assert plans.clean_steps("1. Lead: research\n2. Designer: draft in docs/plan.md\n3. Lead: review") == want
+
+
+def test_a_team_lead_cant_get_the_work_out_by_leaving_the_directive_off(tmp_path):
+    async def go():
+        org, ceo, _, _ = await _org(tmp_path)
+        lead = org.hire(kind="leader", tier=None, title="Design Lead", specialty="", parent_id=ceo.id, by="human")
+        org.runtimes[lead.id].pause()
+        worker = org.hire(kind="worker", tier="junior", title="Designer", specialty="", parent_id=lead.id, by="human")
+        org.runtimes[worker.id].pause()
+        d = org.directive("Make a garden planner app.", to_id=ceo.id, plan=True)
+        job = {"agent_id": worker.id, "title": "Draft the design", "instructions": "x"}
+        with pytest.raises(ToolError, match="needs a plan"):
+            await _call(org, lead, "assign_task", {**job, "directive_id": d.id})
+        with pytest.raises(ToolError, match=f"Which directive is this for.*{d.id}"):
+            await _call(org, lead, "assign_task", job)
+        assert not org.tasks
+        await _call(org, lead, "assign_task", {**job, "title": "Look around", "research_only": True})
+        assert [t.instructions.startswith("Research only") for t in org.tasks.values()] == [True]
+        # Work that belongs to something else goes out: the boss's own request to the lead, or another directive.
+        mine = org.assign(by="human", assignee_id=lead.id, title="Logo", instructions="A new logo")
+        await _call(org, lead, "assign_task", {**job, "title": "Sketch logos"})
+        assert [t.parent_task_id for t in org.tasks.values() if t.title == "Sketch logos"] == [mine.id]
+        await _call(org, lead, "create_routine", {"agent_id": worker.id, "title": "Logo check", "brief": "x",
+                                                 "schedule": "daily 09:00"})
+        second = org.assign(by="human", assignee_id=lead.id, title="Flyer", instructions="A flyer")
+        with pytest.raises(ToolError, match="for_task_id"):
+            await _call(org, lead, "assign_task", {**job, "title": "Fold flyers"})
+        await _call(org, lead, "assign_task", {**job, "title": "Fold flyers", "for_task_id": second.id})
+        org.complete(mine.id, by=lead.id, result="Done", ok=True)
+        org.complete(second.id, by=lead.id, result="Done", ok=True)
+        closed = org.directive("Tidy the files", to_id=lead.id)
+        org._close_directive(closed)
+        for extra in ({}, {"for_task_id": mine.id}, {"directive_id": closed.id}):    # finished things don't count
+            with pytest.raises(ToolError, match="Which directive"):
+                await _call(org, lead, "assign_task", {**job, **extra})
+        await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS})
+        org.answer(d.plan["qid"], by="human", answer="A) Go")
+        await _call(org, lead, "assign_task", job)
+        assert any(t.title == "Draft the design" for t in org.tasks.values())
+        await org.stop()
+    run(go())

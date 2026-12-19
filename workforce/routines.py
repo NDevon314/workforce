@@ -163,7 +163,7 @@ def create(org, *, by: str, title: str, brief: str, assignee_id: str, schedule: 
         d = org.directives.get(did or "")
         if d or not org._from_boss(org.tasks.get(parent or "")):      # as in Org.assign
             kickoff.gate(org, by, d)
-        plans.gate_assign(org, by, d, False)
+        plans.gate_assign(org, by, d, False, org.tasks.get(parent or ""))
     dup = next((r for r in org.routines.values() if r.enabled and r.assignee_id == a.id
                 and r.title.lower() == title.lower()), None)
     if dup:

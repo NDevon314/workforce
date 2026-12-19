@@ -714,9 +714,10 @@ class Org:
         for_d = self.directives.get(directive_id or "")
         if not (for_d is None and self._from_boss(parent)):
             kickoff.gate(self, by, for_d)    # a new business: the boss answers a few questions first
-        plans.gate_assign(self, by, for_d, research_only)   # a big directive's plan waits for the boss's Go first
+        plans.gate_assign(self, by, for_d, research_only, parent)   # a big directive's plan waits for the boss's Go first
         roadmaps.gate(self, by, for_d, research_only, parent, f"{title}\n{instructions}")   # ...and so does a roadmap they haven't approved
-        if research_only and plans.waiting(self, for_d) and not instructions.startswith("Research only"):
+        held = plans.waiting(self, for_d) or for_d is None and bool(plans.above(self, by))
+        if research_only and held and not instructions.startswith("Research only"):
             instructions = ("Research only: read, search and report back what you find. Build, buy, send or publish "
                             "nothing yet; the plan for this work is still waiting for the boss.\n\n" + instructions)
         t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
