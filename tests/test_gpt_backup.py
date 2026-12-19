@@ -280,6 +280,58 @@ def test_a_codex_run_that_cannot_cover_leaves_the_task_waiting_for_claude(tmp_pa
     run(go())
 
 
+def test_one_models_limit_moves_only_the_tiers_on_that_model(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)                                 # executive: Opus
+        w = org.hire(kind="worker", tier="senior", title="Writer", specialty="", parent_id=ceo.id, by="human")   # Sonnet
+        world.claude = limit_error("You've hit your Opus limit", world.now + 4 * 86400)
+        world.claude.limit_model = "opus"
+        await _step(org, ceo)
+        world.claude = None
+        await _step(org, w)
+        assert world.calls == ["claude", "gpt", "claude"] and w.effective_tier is None
+        assert gpt_backup.cover(org, "executive") == "gpt_lead" and gpt_backup.cover(org, "coder") is None
+        assert len(_said(org, "Claude's Opus limit is reached until")) == 1 and not _said(org, "is back")
+
+        gpt_backup.note_limit(org, LIMIT, world.now + 3600)             # the general limit comes on top...
+        assert gpt_backup.cover(org, "senior") == "gpt_senior"
+        assert str(gpt_backup.claude_error(org)) == LIMIT
+        world.offset = 3700                                             # ...and goes, while Opus stays out
+        await _step(org, w)
+        await _step(org, ceo)
+        assert world.calls[-2:] == ["claude", "gpt"]
+        assert _said(org, "is back") == ["Claude is back, so GPT has stopped covering for it."]
+        world.offset = 4 * 86400 + 100
+        await _step(org, ceo)
+        assert world.calls[-1] == "claude" and not org.ledger.claude_limit
+        assert len(_said(org, "Claude's Opus is back")) == 1 and len(_said(org, "Opus limit is reached")) == 1
+        await org.stop()
+    run(go())
+
+
+def test_a_workers_own_report_about_a_limit_is_not_claude_being_out(tmp_path, world):
+    for text in ("FAILED: the form hit your character limit of 500", "FAILED: PHP session limit is too low",
+                 "You've hit your character limit", "You've hit your limit of 500 characters",
+                 "FAILED: You've hit your limit, says the site", "The page says: You've hit your usage cap",
+                 "Session limit reached in php.ini, so logins fail"):
+        assert not infra.plan_limit(text), text
+    for text in ("FAILED: the form hit your character limit of 500", "FAILED: PHP session limit is too low"):
+        assert infra.cause(text) is None, text
+    e = ClaudeLoginProvider({}, make_cfg(tmp_path))
+    with pytest.raises(ProviderError) as got:
+        e._parse(json.dumps({"type": "result", "is_error": True, "result": "the form hit your character limit"}), "", 1, [])
+    assert got.value.limit == ""
+
+    async def go():
+        org, ceo = await _org(tmp_path)
+        gpt_backup.run_failed(org, "coder", "FAILED: the form hit your character limit of 500")
+        assert not org.ledger.claude_limit and gpt_backup.cover(org, "executive") is None
+        gpt_backup.run_failed(org, "coder", "Weekly limit reached ∙ resets 3pm")
+        assert gpt_backup.cover(org, "executive") == "gpt_lead"
+        await org.stop()
+    run(go())
+
+
 def test_reading_the_limit(tmp_path):
     now = datetime(2026, 12, 18, 13, 0).timestamp()
     at = lambda *a: datetime(*a).timestamp()  # noqa: E731
@@ -289,8 +341,12 @@ def test_reading_the_limit(tmp_path):
     assert infra.reset_time("resets Dec 20, 3pm", now) == at(2026, 12, 20, 15, 0)
     assert infra.reset_time("resets Jan 2 at 12am", now) == at(2027, 1, 2, 0, 0)
     assert infra.reset_time("no time here", now) == 0
-    for text in (LIMIT, "You've hit your limit", "You've hit your session limit"):
-        assert infra.service_of(text) == "claude" and infra.plan_limit(text)
+    for text in (LIMIT, "You've hit your limit", "You’ve hit your session limit · resets 3pm", "5-hour limit reached ∙ resets 3pm",
+                 "Weekly limit reached", "Claude AI usage limit reached|1734567890", f"Could not run: {LIMIT}",
+                 f"Provider error: {LIMIT}", "Claude Code exited with code 1 without a result.\nnoise\nWeekly limit reached"):
+        assert infra.service_of(text) == "claude" and infra.plan_limit(text) and not infra.limit_model(text), text
+    assert infra.limit_model("You've hit your Opus limit · resets Dec 22, 3pm") == "opus"
+    assert infra.limit_model("Sonnet weekly limit reached") == "sonnet"
     assert not infra.plan_limit("rate_limit_error 429") and not infra.plan_limit("overloaded_error")
     p = ClaudeLoginProvider({}, make_cfg(tmp_path))
     with pytest.raises(ProviderError) as e:
@@ -299,7 +355,11 @@ def test_reading_the_limit(tmp_path):
     info = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000}}
     with pytest.raises(ProviderError) as e:
         p._parse(json.dumps(info), "", 1, [])
-    assert (e.value.limit, e.value.resets_at) == ("claude", 1900000000)
+    assert (e.value.limit, e.value.resets_at, e.value.limit_model) == ("claude", 1900000000, "")
+    info["rate_limit_info"]["rateLimitType"] = "seven_day_opus"
+    with pytest.raises(ProviderError) as e:
+        p._parse(json.dumps(info), "", 1, [])
+    assert e.value.limit_model == "opus"
     with pytest.raises(ProviderError) as e:
         p._parse(json.dumps({"type": "result", "is_error": True, "result": "Opus is not on your plan"}), "", 1, [])
     assert e.value.limit == ""

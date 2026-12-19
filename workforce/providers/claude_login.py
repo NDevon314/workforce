@@ -178,6 +178,8 @@ def _failed(text: str, plan: dict | None) -> ProviderError:
     rejected = (plan or {}).get("status") == "rejected"
     if rejected or infra.plan_limit(text):
         e.limit, e.resets_at = "claude", float((rejected and plan.get("resetsAt")) or infra.reset_time(text))
+        window = str(plan.get("rateLimitType") or "") if rejected else ""     # "seven_day_opus": that model's own limit
+        e.limit_model = infra.limit_model(text) or next((m for m in ("opus", "sonnet", "haiku") if m in window), "")
     return e
 
 

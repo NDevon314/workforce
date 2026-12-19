@@ -1,7 +1,8 @@
 """GPT covers for Claude when the Claude plan hits its limit (the `codex.backup` switch).
 
 The limit is noted on the shared ledger, because every business on this computer uses the one plan. Until it resets,
-each step on a Claude tier runs on the GPT tier that stands in for it (`gpt_backup_for`). Nobody's own tier changes, and
+each step on a Claude tier runs on the GPT tier that stands in for it (`gpt_backup_for`). A limit on one model only
+moves the tiers on that model. Nobody's own tier changes, and
 the choice is made again at every step, so work is back on Claude as soon as it resets. When GPT can't take it, the
 Claude error stands and the work is parked as it is without a backup."""
 from __future__ import annotations
@@ -18,15 +19,28 @@ if TYPE_CHECKING:
     from .models import Agent
     from .org import Org
 
+MODELS = ("opus", "sonnet", "haiku")      # each can have a limit of its own
 UNKNOWN_S = 1800      # the limit's reset time isn't known: try Claude again after this long
 clock = time.time
 
 
 # ---------------------------------------------------------------------------------------------- the limit
-def limited_until(org: "Org", now: float | None = None) -> float:
-    """When work goes back to Claude, or 0 when the Claude plan isn't at its limit."""
-    until = float(org.ledger.claude_limit.get("until") or 0)
-    return until if until > (now or clock()) else 0.0
+def model_of(org: "Org", tier: str) -> str:
+    """opus, sonnet or haiku: whose own limit this tier is under, besides the plan's general one."""
+    model = str(org.cfg["tiers"].get(tier, {}).get("model") or "").lower()
+    return next((m for m in MODELS if m in model), "")
+
+
+def _active(org: "Org", now: float | None = None) -> dict:
+    """The limits in force: "" is the plan's general one, "opus" is for that model only."""
+    now = now or clock()
+    return {k: lim for k, lim in (org.ledger.claude_limit.get("limits") or {}).items() if lim["until"] > now}
+
+
+def limited_until(org: "Org", now: float | None = None, tier: str | None = None) -> float:
+    """When work goes back to Claude (on this tier), or 0 when no limit of the Claude plan stops it."""
+    return max([lim["until"] for k, lim in _active(org, now).items() if not k or tier is None or k == model_of(org, tier)]
+               or [0.0])
 
 
 def on_plan(org: "Org", tier: str) -> bool:
@@ -38,17 +52,19 @@ def on_plan(org: "Org", tier: str) -> bool:
     return kind in PAID and org.claude_via == "login"
 
 
-def note_limit(org: "Org", text: str, resets: float = 0.0) -> None:
-    """The Claude plan's limit was hit: remember until when, and let GPT take over in every business."""
+def note_limit(org: "Org", text: str, resets: float = 0.0, model: str = "") -> None:
+    """The Claude plan's limit was hit: remember until when, and let GPT take over in every business. `model`: it's that
+    model's own limit, so the others carry on."""
     now, led = clock(), org.ledger
-    if not resets:
+    if not resets and not model:
         resets = max([float(w["resets_at"]) for w in led.plan_view(now)["windows"].values()
                       if w.get("resets_at") and w.get("status") == "rejected"] or [0.0])
     resets = resets or infra.reset_time(text, now)
-    old = led.claude_limit if limited_until(org, now) else {}
-    if not old or (resets and resets > float(old.get("resets") or 0)):
+    active = _active(org, now)
+    if model not in active or resets > active[model]["resets"]:
         until = max(resets, now) + 60 if resets else now + UNKNOWN_S
-        led.claude_limit = {"until": until, "resets": resets, "text": text, "picks": old.get("picks") or {}}
+        led.claude_limit = {"limits": {**active, model: {"until": until, "resets": resets, "text": text}},
+                            "picks": led.claude_limit.get("picks") or {} if active else {}}
     for o in led.orgs:
         tick(o)
 
@@ -57,30 +73,31 @@ def step_failed(org: "Org", tier: str, e: ProviderError) -> bool:
     """A step on `tier` failed. Note the Claude plan's limit, and say whether that was why."""
     if e.limit != "claude" or not on_plan(org, tier):
         return False
-    note_limit(org, str(e), e.resets_at)
+    note_limit(org, str(e), e.resets_at, getattr(e, "limit_model", ""))
     return True
 
 
 def run_failed(org: "Org", tier: str, result: str) -> None:
     """A whole-agent run (Claude Code) ended blocked: its result is the plan's limit message when that's why."""
     if on_plan(org, tier) and infra.plan_limit(result):
-        note_limit(org, result)
+        note_limit(org, result, model=infra.limit_model(result))
 
 
 def claude_error(org: "Org") -> ProviderError | None:
-    """The limit error Claude gave, for a step GPT couldn't do either."""
-    lim = org.ledger.claude_limit
-    if not lim.get("text"):
+    """The limit error Claude gave, for a step GPT couldn't do either: the general limit's when there is one."""
+    limits = _active(org) or org.ledger.claude_limit.get("limits") or {}
+    if not limits:
         return None
+    lim = limits.get("") or max(limits.values(), key=lambda x: x["until"])
     e = ProviderError(lim["text"])
-    e.limit, e.resets_at = "claude", float(lim.get("resets") or 0)
+    e.limit, e.resets_at = "claude", lim["resets"]
     return e
 
 
 # ---------------------------------------------------------------------------------------------- GPT instead
 def cover(org: "Org", tier: str, now: float | None = None) -> str | None:
     """The GPT tier standing in for this Claude tier right now, or None: no limit, switched off, or GPT can't run."""
-    if (not limited_until(org, now) or org.brain_mode == "local" or not on_plan(org, tier)
+    if (not limited_until(org, now, tier) or org.brain_mode == "local" or not on_plan(org, tier)
             or not org.cfg.get("codex", {}).get("backup")):
         return None
     gpt = next((n for n, tc in org.cfg["tiers"].items()
@@ -114,26 +131,35 @@ def tick(org: "Org") -> None:
     now = clock()
     for rt in list(org.runtimes.values()):
         rt.effective_tier()
-    if not limited_until(org, now) or not any(
-            a.alive and cover(org, org.effective_for(a.tier), now) for a in org.agents.values()):
+    active = _active(org, now)
+    if not active:
         return
-    resets, said = float(org.ledger.claude_limit.get("resets") or 0), org.gpt_cover_said
-    if said and not (said["resets"] and resets > said["resets"] + 3600):   # a later limit (the weekly one) is news
-        return
-    org.gpt_cover_said = {"resets": resets}
-    org._dirty = True
-    org._feed("system", f"Claude's plan limit is reached until {_when(resets, now)}, so GPT is covering for it." if resets
-              else "Claude's plan limit is reached, so GPT is covering for it until the limit resets.", from_id="system")
+    covered = {org.effective_for(a.tier) for a in org.agents.values() if a.alive}
+    covered = {t for t in covered if cover(org, t, now)}
+    for model, lim in active.items():
+        if not covered or model and ("" in active or model not in {model_of(org, t) for t in covered}):
+            continue                             # a model's own limit is news only when it's what stops that model
+        said, resets = org.gpt_cover_said.get(model), lim["resets"]
+        if said is not None and not (said and resets > said + 3600):   # a later limit (the weekly one) is news
+            continue
+        org.gpt_cover_said = {**org.gpt_cover_said, model: resets}
+        org._dirty = True
+        what, who = (f"Claude's {model.title()} limit", model.title()) if model else ("Claude's plan limit", "it")
+        org._feed("system", f"{what} is reached until {_when(resets, now)}, so GPT is covering for {who}." if resets
+                  else f"{what} is reached, so GPT is covering for {who} until the limit resets.", from_id="system")
 
 
 def claude_worked(org: "Org", tier: str) -> None:
     """A model call on this tier went through. After a limit, that's the proof that Claude is back: say so once."""
     led = org.ledger
-    if not (led.claude_limit or any(o.gpt_cover_said for o in led.orgs)) or not on_plan(org, tier) or limited_until(org):
+    if not (led.claude_limit or any(o.gpt_cover_said for o in led.orgs)) or not on_plan(org, tier):
         return
-    led.claude_limit = {}
+    over = {"", model_of(org, tier)} - set(_active(org))      # another model's own limit isn't proved over by this one
+    left = {k: lim for k, lim in (led.claude_limit.get("limits") or {}).items() if k not in over}
+    led.claude_limit = {**led.claude_limit, "limits": left} if left else {}
     for o in led.orgs:
         o._dirty = True
-        if o.gpt_cover_said:
-            o.gpt_cover_said = {}
-            o._feed("system", "Claude is back, so GPT has stopped covering for it.", from_id="system")
+        for model in sorted(over & set(o.gpt_cover_said)):
+            o.gpt_cover_said = {k: v for k, v in o.gpt_cover_said.items() if k != model}
+            o._feed("system", f"Claude{chr(39) + 's ' + model.title() if model else ''} is back, so GPT has stopped "
+                              "covering for it.", from_id="system")

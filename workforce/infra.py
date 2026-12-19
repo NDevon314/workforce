@@ -9,6 +9,17 @@ import re
 import time
 from datetime import datetime, timedelta
 
+# The Claude plan's own limit, in Claude Code's words ("You've hit your 5-hour limit", "Weekly limit reached ∙ resets 3pm").
+# Only at the start of the text, after what Workforce puts before an error: a worker's report about some other limit
+# ("FAILED: the form hit your character limit") isn't Claude being out. What Claude Code printed before it quit is its own.
+_WORDS = r"(?:(?:usage|session|5-hour|weekly|plan|opus|sonnet|haiku) )"
+_PLAN_LIMIT = re.compile(
+    r"\s*(?:(?:provider error|could not run): )*"
+    r"(?:claude code \(subscription\) failed: |claude code exited with code -?\d+ without a result\..*?)?\s*(?P<what>"
+    rf"you(?:.{{1,3}}ve| have) (?:hit|reached) your {_WORDS}{{0,2}}limit(?=\s*(?:$|[^\w\s]|resets\b))"
+    rf"|(?:claude (?:ai )?)?{_WORDS}{{1,2}}limit reached(?=\s*(?:$|[·∙•|(]|resets\b))"
+    r"|you.{1,3}re out of (?:extra )?usage\b)", re.I | re.S)
+
 # (service, how to say it, pattern). The first match wins, so specific services come before the generic ones.
 _RULES: list[tuple[str, str, re.Pattern]] = [(s, say, re.compile(p, re.I | re.S)) for s, say, p in [
     ("gpu", "waiting for the GPU", r"waiting for (?:the|a free) gpu"),
@@ -30,7 +41,7 @@ _RULES: list[tuple[str, str, re.Pattern]] = [(s, say, re.compile(p, re.I | re.S)
      r"(?:chatgpt|codex|\bgpt\b)(?:(?!claude)[^\n]){0,300}(?:at capacity|overloaded|too many requests|rate[ _-]?limit|\b429\b)"),
     ("claude", "the Claude plan's rate limit",
      r"rate[ _-]?limit|usage limit|too many requests|\b429\b|overloaded_error|\b529\b|(?:5-hour|weekly) limit"
-     r"|(?:usage|plan|session) limit reached|session limit|hit your [^\n]{0,40}limit"),
+     r"|(?:usage|plan|session) limit reached"),
     ("service", "a local service being unreachable",
      r"econnrefused|connection refused|connecterror|connecttimeout|all connection attempts failed|server disconnected"
      r"|remoteprotocolerror"),
@@ -43,7 +54,7 @@ def cause(text: str) -> tuple[str, str] | None:
     if not text:
         return None
     for service, say, pat in _RULES:
-        if pat.search(text):
+        if pat.search(text) or service == "claude" and plan_limit(text):
             return service, say
     return None
 
@@ -58,14 +69,19 @@ def service_of(text: str) -> str:
     return c[0] if c else ""
 
 
-# The Claude plan's own limit, in Claude Code's words: not a 429, an overload, or another site's limit in a long report.
-_PLAN_LIMIT = re.compile(r"(?:hit|reached) your (?:[\w-]+ ){0,3}limit"
-                         r"|claude[^\n]{0,20} (?:usage|session|5-hour|weekly) limit reached|out of (?:extra )?usage", re.I)
 _RESETS = re.compile(r"resets?(?: at)? (?:([a-z]{3})[a-z]* (\d{1,2})(?:,| at)? )?(\d{1,2})(?::(\d\d))? ?(am|pm)\b", re.I)
 
 
 def plan_limit(text: str) -> bool:
-    return len(text or "") < 1000 and bool(_PLAN_LIMIT.search(text or ""))
+    """Is this Claude's own message that the plan's limit is reached?"""
+    return bool(_PLAN_LIMIT.match(text or ""))
+
+
+def limit_model(text: str) -> str:
+    """The one model a plan limit is about ("You've hit your Opus limit": opus), or "" when it's for all of Claude."""
+    m = _PLAN_LIMIT.match(text or "")
+    named = re.search(r"opus|sonnet|haiku", m.group("what"), re.I) if m else None
+    return named.group().lower() if named else ""
 
 
 def reset_time(text: str, now: float | None = None) -> float:
