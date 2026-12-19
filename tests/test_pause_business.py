@@ -283,3 +283,46 @@ def test_only_the_real_app_closes_them_and_a_quick_restart_doesnt(tmp_path, monk
     session(True, {})
     session(True)                               # the window's X, or Ctrl+C
     assert len(calls) == 2
+
+
+def test_starting_up_doesnt_start_ollama_twice(tmp_path, monkeypatch):
+    """Staff ask for Ollama while Workforce is still starting it: no second start, no "had stopped" alert."""
+    started = []
+    monkeypatch.setattr(discover, "find_ollama", lambda: {"bin": "ollama", "app": None})
+    monkeypatch.setattr(discover, "start_ollama", lambda found=None: started.append(1) or "Ollama")
+    monkeypatch.setattr("workforce.setup_api._listening", lambda *a: False)
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["ollama"]["autostart"] = True
+
+    async def go():
+        app = create_app(cfg)
+        pool = app.state.companies.compute
+
+        async def down():
+            for h in pool.hosts:
+                h.up = False
+        monkeypatch.setattr(pool, "refresh", down)
+        monkeypatch.setattr(pool, "_shared_refresh", down)
+        alerts = []
+        pool.on_alert = alerts.append
+        app.state.on_start()
+        assert await wait_for(lambda: started)
+        await pool.wait_until_up("ollama", 0)
+        assert started == [1] and alerts == []
+    run(go())
+
+
+def test_a_failed_startup_check_still_lets_staff_start_ollama(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path, mock=False)
+
+    async def go():
+        app = create_app(cfg)
+        pool = app.state.companies.compute
+
+        async def broken():
+            raise RuntimeError("no network")
+        monkeypatch.setattr(pool, "refresh", broken)
+        app.state.on_start()
+        assert await wait_for(lambda: any("Startup check" in n for n in pool.notes))
+        assert not pool._autostart_ts
+    run(go())

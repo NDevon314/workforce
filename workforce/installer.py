@@ -11,6 +11,7 @@ Only the fixed catalog commands, or commands you typed for your own agents, are 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -207,8 +208,13 @@ def open_terminal(command: str, title: str) -> bool:
     env = scrubbed_env()
     try:
         if IS_WINDOWS:
-            ps = (f"$host.UI.RawUI.WindowTitle = '{title}'; Write-Host 'Workforce: {title}'; Write-Host ''; {command}; "
-                  "Write-Host ''; Write-Host 'Finished. You can close this window and go back to Workforce.'")
+            # The command gets a PowerShell of its own inside the window. A window that stays open loads PSReadLine, whose
+            # old copy of a Windows class breaks Codex's installer; and an installer's `exit` would close the window.
+            inner = base64.b64encode(command.encode("utf-16-le")).decode()
+            ps = (f"$host.UI.RawUI.WindowTitle = '{title}'; Write-Host 'Workforce: {title}'; Write-Host ''; "
+                  f"powershell -NoProfile -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand {inner}; $ok = $?; Write-Host ''; "
+                  "if ($ok) { Write-Host 'Finished. You can close this window and go back to Workforce.' } "
+                  "else { Write-Host 'That did not work. The reason is above.' -ForegroundColor Yellow }")
             subprocess.Popen(["powershell", "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", ps],
                              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), env=env)
             return True

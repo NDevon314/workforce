@@ -243,3 +243,17 @@ def test_codex_not_installed_is_never_asked(tmp_path, monkeypatch):
     with _client(tmp_path, monkeypatch, mock=False, overrides=NO_GPU) as c:
         gpt = c.get("/api/install/catalog").json()["gpt"]
         assert not gpt["installed"] and not gpt["signed_in"] and not asked
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_install_window_runs_the_command_in_its_own_powershell(monkeypatch):
+    """A window that stays open loads PSReadLine, which breaks Codex's installer ("OSArchitecture cannot be found")."""
+    import base64
+    started = []
+    monkeypatch.setattr(inst.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    assert inst.open_terminal("irm https://example.com/i.ps1 | iex", "Installing X")
+    script = started[0][-1]
+    assert "example.com" not in script and "-NoExit" in started[0]
+    inner = script.split("powershell ", 1)[1].split(";")[0]
+    assert "-NoExit" not in inner
+    assert base64.b64decode(inner.split("-EncodedCommand ")[1]).decode("utf-16-le") == "irm https://example.com/i.ps1 | iex"

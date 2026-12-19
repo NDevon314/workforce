@@ -611,6 +611,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         if cfg.get("mock_mode"):
             return
         org.compute.autostart = start_again
+        tried = org.compute._autostart_ts     # this start-up is starting them: staff waiting for one don't start it again
+        tried.update(ollama=time.time(), comfyui=time.time())
+        comfy_asked = False
         try:
             await org.compute.refresh()
             local = [h for h in org.compute.hosts if h.kind == "ollama" and discover.is_local_url(h.url)]
@@ -627,11 +630,16 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 else:
                     org.compute.on_alert("Workforce started Ollama, but it isn't answering after 30 seconds. Open Setup "
                                          "to check it.")
-            jobs.spawn(comfy_on_start())
+            tried.pop("ollama", None)
+            jobs.spawn(comfy_on_start())     # clears its own mark
+            comfy_asked = True
             if cfg.get("auto_setup_agents", True):
                 await agent_setup.ensure(cfg, org.compute, jobs, notify_all)
         except Exception as e:  # noqa: BLE001 - never stop Workforce from starting
             org.compute.notes.append(f"Startup check: {type(e).__name__}: {e}")
+            tried.pop("ollama", None)
+            if not comfy_asked:
+                tried.pop("comfyui", None)
 
     async def comfy_on_start() -> None:
         """ComfyUI running: remember how it was started. Not running: start it that way (or as found on disk)."""
@@ -668,6 +676,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                                      "~/.workforce/logs/comfyui.log.")
         except Exception as e:  # noqa: BLE001
             org.compute.notes.append(f"Starting ComfyUI: {type(e).__name__}: {e}")
+        finally:
+            org.compute._autostart_ts.pop("comfyui", None)
 
     r.closing = False        # Workforce is quitting: start nothing more
     r.on_start = lambda: jobs.spawn(on_start())
