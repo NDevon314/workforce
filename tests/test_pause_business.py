@@ -50,7 +50,7 @@ def test_pause_stops_everyone_and_unpause_carries_on(tmp_path):
         org.unhalt()
         assert await wait_for(lambda: not boss.inbox)
         assert org.runtimes[new.id].main is not None
-        assert await wait_for(lambda: org.directives[d.id].status == "done", 40), "the work is finished after the pause"
+        assert await wait_for(lambda: org.directives[d.id].status == "closed", 40), "the work is finished after the pause"
         await org.stop()
     run(go())
 
