@@ -124,11 +124,11 @@ def test_idle_company_wakes_the_directive_owner_then_alerts_once(tmp_path):
     lead.inbox.clear()                                # ...took it, nothing moved
     org.check_idle_directives(t0 + 400)
     org.check_idle_directives(t0 + 701)
-    alerts = [f for f in org.feed if f.kind == "alert" and "dr_brief" in f.text]
+    alerts = [f for f in org.feed if f.kind == "alert" and f.directive_id == "dr_brief"]
     assert len(alerts) == 1
     org.check_idle_directives(t0 + 1100)
     org.check_idle_directives(t0 + 1500)
-    assert len([f for f in org.feed if f.kind == "alert" and "dr_brief" in f.text]) == 1, "one alert per directive"
+    assert len([f for f in org.feed if f.kind == "alert" and f.directive_id == "dr_brief"]) == 1, "one alert per directive"
     org.tasks = {}
     org.cfg["limits"]["directive_stale_after_s"] = 3600
     org._idle_since = None
@@ -551,5 +551,74 @@ def test_an_outage_is_retried_though_the_leader_was_flagged_for_repeating(tmp_pa
         org.notify(ceo.id, {"kind": "nudge", "text": "Look around."})
         assert await wait_for(lambda: ceo.stuck_reason.startswith("Provider error"), timeout=20)
         assert ceo.stuck_infra and ceo.id in org.resume_held(time.time() + 36_000), "held for the outage, then tried again"
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("text, along", [
+    ("Make it glow. Merge with the open fabric/size check (dr_kites) into ONE plan.", True),
+    ("One merged plan covering two requests (dr_other, briefed as dr_b1, and dr_kites).", True),
+    ("Supersedes/merges with dr_kites and dr_9", True),
+    ("Keep this separate from dr_kites.", False),
+    ("Don't merge this with dr_kites.", False),
+    ("Merge with dr_kites2 into one plan.", False),
+    ("Merge the two drafts. Background: dr_kites.", False),
+    ("See dr_kites for the colours.", False),
+])
+def test_a_brief_takes_another_request_along_only_when_it_says_so(text, along):
+    from workforce.org import takes_along
+    assert takes_along(text, "dr_kites") is along
+
+
+def test_a_request_merged_into_the_brief_for_a_newer_one_is_not_stuck(tmp_path):
+    """The Chief of Staff put two requests in one brief. Only the newer one counted as under way, so it was called stuck."""
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [])
+        for rt in org.runtimes.values():
+            rt.pause()
+        org.directives.clear()
+        old = org.directive("Compare three kite fabrics.", to_id=comms.id, by="human")
+        new = org.directive("Make the kites glow.", to_id=comms.id, by="human")
+        assert old in org.stalled_directives(comms) and new in org.stalled_directives(comms)
+        brief = org.directive(f"Make the kites glow. Merge with {old.id} into one plan.", to_id=ceo.id, by=comms.id, origin_id=new.id)
+        for a in org.agents.values():
+            a.inbox.clear()
+        assert org.stalled_directives(comms) == []
+        comms.stalls = 0
+        for _ in range(3):
+            org.after_turn(comms, ["search_files"], False)
+        assert not comms.stuck and not comms.stalls
+        brief.status = "closed"
+        assert old in org.stalled_directives(comms), "once the joint brief is done, both still need their report"
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("reason, says", [
+    ("Stalled on directive dr_kites: its team has nothing open, but it ended 3 turns in a row. Its last hire was refused: no",
+     'nothing is moving on your request "Compare three kite fabrics"'),
+    ("Repeating the same call 3x: read_file {'path': 'a.md'}", "keep repeating the same step"),
+    ("No activity for 600s while thinking", "for 10 min"),
+    ("Provider error: Ollama error (http://localhost:11434, model m): 404", "returned an error"),
+    ("Runtime crash: KeyError('x')", "something went wrong"),
+])
+def test_the_boss_reads_a_stuck_alert_in_plain_words(tmp_path, reason, says):
+    async def go():
+        org, ceo, comms, lead, _ = await _setup(tmp_path, [], auto_replace_stuck=False)
+        for rt in org.runtimes.values():
+            rt.pause()
+        org.directives["dr_kites"] = Directive("dr_kites", "Compare three kite fabrics\nThe boss's own words: yes", comms.id)
+        org.flag_stuck(comms, reason)
+        f = [f for f in org.feed if f.kind == "alert"][-1]
+        assert f.stuck_id == comms.id and f.text == comms.stuck_plain and says in f.text
+        assert "send them a message" in f.text, "nobody above them: what the boss can do"
+        for odd in ("dr_", "ag_", "tk_", "tier", "directive", "ALERT", "{", "http", "fire", "hire"):
+            assert odd not in f.text, odd
+        lead.inbox.clear(), ceo.inbox.clear()
+        org.flag_stuck(lead, reason)
+        assert "don't need to do anything yet" in lead.stuck_plain
+        assert lead.id in ceo.inbox[-1]["text"] and "plain" not in ceo.inbox[-1], "their boss still gets the exact one"
+        org.unflag_stuck(lead)
+        assert not lead.stuck_plain
         await org.stop()
     run(go())

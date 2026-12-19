@@ -791,7 +791,7 @@ function workFinished(state, paused) {
 }
 function resolvedStall(f, agents) {
   if (f.kind !== "alert") return false;
-  const id = /^ALERT: .*?\(([^,]+), .*?, tier [^)]+\) looks stuck:/.exec(f.text)?.[1];
+  const id = f.stuck_id || /^ALERT: .*?\(([^,]+), .*?, tier [^)]+\) looks stuck:/.exec(f.text)?.[1];   // older alerts name them
   const agent = id && agents[id];
   return !!agent && (!agent.stuck || agent.status === "fired");
 }
@@ -901,7 +901,7 @@ function card(a) {
     ${a.kind === "worker" && a.progress != null ? `<div class="bar"><i style="width:${a.progress}%"></i></div>` : ""}
     ${ctxBar(a)}
     ${budgetBar(a)}
-    ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_reason)}</div>` : ""}
+    ${a.stuck ? `<div class="stuckmsg">⚠ ${esc(a.stuck_plain || a.stuck_reason)}</div>` : ""}
     ${dep ? `<div class="teamSummary">${dep.headcount} staff &middot; ${dep.open} open task${dep.open === 1 ? "" : "s"}${dep.stuck ? ` &middot; <b class="red">${dep.stuck} stuck</b>` : ""}</div>` : ""}
     ${kpiRow(m)}
     ${dep ? rollup(dep) : ""}
@@ -1498,7 +1498,7 @@ function renderDrawer() {
   const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
       ${pipBadge(a)}${tierChip(a)}<button class="x" data-act="close">×</button></div>
       <div style="color:var(--muted)">${esc(titled(a) ? a.kind : a.title + " · " + a.kind)}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}</div>
-      ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ Stuck: ${esc(a.stuck_reason)}</div>` : ""}
+      ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ ${esc(a.stuck_plain || "Stuck: " + a.stuck_reason)}</div>` : ""}
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
       ${actions}</div>`;
   const body = `<div class="kv">
@@ -1690,8 +1690,14 @@ function toast(text, kind = "") {
   close.textContent = "\u00d7";
   close.onclick = () => t.remove();
   t.appendChild(close);
-  $("#toasts").appendChild(t);
-  setTimeout(() => t.remove(), kind === "error" ? 6000 : 4500);
+  const box = $("#toasts");
+  box.appendChild(t);
+  while (box.children.length > 5) box.firstChild.remove();
+  // Long enough to read (longer for longer text and for errors), and never gone while the mouse is on it.
+  const ms = Math.min(30000, (kind === "error" || kind === "alert" ? 15000 : 8000) + 60 * String(text).length);
+  let timer = setTimeout(() => t.remove(), ms);
+  t.onmouseenter = () => clearTimeout(timer);
+  t.onmouseleave = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), 5000); };
 }
 
 // ---------------------------------------------------------------- events

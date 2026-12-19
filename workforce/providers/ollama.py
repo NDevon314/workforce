@@ -79,7 +79,7 @@ class OllamaProvider(Provider):
             if done:
                 return task.result()
             if self.rt:
-                self.rt.agent.activity = f"Thinking on {where} (local model, {int(time.monotonic() - t0)} s so far)"
+                self.rt.agent.activity = f"Thinking, {int(time.monotonic() - t0)} seconds so far (a model on {where})"
                 self.rt.touch()
 
     async def _post(self, payload: dict) -> dict:

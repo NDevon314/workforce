@@ -18,6 +18,8 @@ test("only resolved staff stall alerts lose urgency", () => {
   const alert = { kind: "alert", text: "ALERT: Taylor (a, Designer, tier 2) looks stuck: Waiting." };
   assert.ok(resolvedStall(alert, state.agents));
   assert.ok(!resolvedStall(alert, { a: { stuck: true } }));
+  const plain = { kind: "alert", stuck_id: "a", text: "Designer looks stuck: nothing is moving." };
+  assert.ok(resolvedStall(plain, state.agents) && !resolvedStall(plain, { a: { stuck: true } }));
   assert.ok(!resolvedStall(alert, {}));
   assert.ok(!resolvedStall({ kind: "alert", text: "Budget reached" }, state.agents));
 });

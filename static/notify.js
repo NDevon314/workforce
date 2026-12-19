@@ -124,6 +124,7 @@
 
   async function show(title, opts) {
     if (!active()) return;
+    opts = { requireInteraction: true, ...opts };     // on a computer it stays until you click or close it
     try {
       const reg = await getReg();
       if (reg) { await reg.showNotification(title, { icon: ICON, badge: ICON, renotify: false, ...opts }); return; }

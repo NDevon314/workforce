@@ -4,6 +4,7 @@ import os
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from conftest import fake_program, make_cfg, run, wait_for
 
@@ -131,6 +132,43 @@ if "SLOW" in prompt:
     time.sleep(60)
 out({"type": "result", "subtype": "success", "is_error": False, "result": "Built app.py", "total_cost_usd": 0.0123})
 '''
+
+
+@pytest.mark.parametrize("final,expected_out", [(True, 30), (False, 23)])
+def test_worker_counts_each_response_once_and_reconciles_final_usage(tmp_path, final, expected_out):
+    # Two blocks and an output update for the same response, then another response.
+    # A missing message id is still a separate call. The CLI final also covers unseen output.
+    events = []
+    for mid, out in [("first", 5), ("first", 5), ("first", 8), ("second", 5), (None, 5), (None, 5)]:
+        usage = {"input_tokens": 10, "cache_read_input_tokens": 1000,
+                 "cache_creation_input_tokens": 20, "output_tokens": out}
+        events.append({"type": "assistant", "message": {"id": mid, "usage": usage, "content": []}})
+    events.append({"type": "result", "subtype": "success", "result": "Done", "total_cost_usd": 0.02,
+                   "usage": {"input_tokens": 40, "cache_read_input_tokens": 4000,
+                             "cache_creation_input_tokens": 80, "output_tokens": 30}})
+    if not final:
+        del events[-1]["usage"]
+    script = "#!/usr/bin/env python3\nimport sys\nif sys.platform == 'win32': sys.stdin.read()\n"
+    script += "".join(f"print({json.dumps(event)!r})\n" for event in events)
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["tiers"]["coder"]["provider"] = "claude_code"
+        cfg["claude_code"]["bin"] = fake_program(tmp_path / "claude", script)
+        org = Org(cfg)
+        await org.start(load=False)
+        try:
+            w = org.hire(kind="worker", tier="coder", title="Writer", specialty="",
+                         parent_id=org.top_leaders()[0].id, by="human")
+            t = org.assign(by="human", assignee_id=w.id, title="Notes", instructions="Summarize the outline")
+            assert await wait_for(lambda: t.status == "done")
+            assert t.tokens == 4120 + expected_out
+            assert (w.tokens_in, w.tokens_out) == (4120, expected_out)
+            assert w.cost_usd == 0.02
+            assert org.ledger.workforce_tokens(0) == 4120 + expected_out
+        finally:
+            await org.stop()
+    run(go())
 
 
 def test_claude_code_worker_subprocess(tmp_path):

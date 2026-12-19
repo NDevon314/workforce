@@ -67,6 +67,7 @@ class Agent:
     status: str = IDLE
     stuck: bool = False
     stuck_reason: str = ""
+    stuck_plain: str = ""     # the same for the boss, in plain words (plain.py)
     stuck_infra: str = ""     # set when the stuck reason is infrastructure (e.g. "Ollama being unreachable"), not the agent
     current_task_id: str | None = None
     queue: list[str] = field(default_factory=list)       # workers: queued task ids
@@ -253,6 +254,7 @@ class FeedItem:
     images: list = field(default_factory=list)
     pairs: list = field(default_factory=list)
     lesson_id: str | None = None      # a playbook lesson the line is about: the dashboard links to its history
+    stuck_id: str | None = None       # an alert that this staff member is stuck: over once they aren't
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)

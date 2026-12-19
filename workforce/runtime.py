@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, gpt_backup, hermes_run, local_models, prompts
+from . import codex_agent, gpt_backup, hermes_run, local_models, plain, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -309,7 +309,8 @@ class BaseRuntime:
         desc = describe_call(call.name, call.args)
         from .tables import log_args   # private table values never reach the log (shown live, saved, in handoffs)
         self.org.log(a, "tool", f"{call.name} {json.dumps(log_args(self.org, call.name, call.args), default=str)[:600]}")
-        self.set_status(ACTING, desc if call.name not in ("report_progress", "end_turn", "finish") else None)
+        self.set_status(ACTING, None if call.name in ("report_progress", "end_turn", "finish") else
+                        plain.doing(self.org, call.name, call.args))
         repeats = 0
         if call.name not in BENIGN_REPEATS:
             for s in reversed(self.recent_sigs):
@@ -362,7 +363,7 @@ class BaseRuntime:
         q = self.org.ask(self.agent.id, gates.question_text(self.agent.name, name, args, why), to_id="human",
                          blocking=True, approval=True, gated_tool=name)
         prev = self.shadow_status
-        self.set_status(BLOCKED, f"Waiting for the boss to approve {describe_call(name, args)}")
+        self.set_status(BLOCKED, f"Waiting for your OK: {plain.doing(self.org, name, args)}")
         try:
             ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
         except asyncio.TimeoutError:
@@ -454,7 +455,7 @@ class LeaderRuntime(BaseRuntime):
         self.org.log(a, "system", f"Turn {a.turns} started with {len(events)} event(s): {kinds}")
         self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
-            ok = await self._turn(a, events, kinds)
+            ok = await self._turn(a, events)
         finally:
             self._pinned_tier = None
         if ok and not self.stopped:
@@ -486,7 +487,7 @@ class LeaderRuntime(BaseRuntime):
                          "Take the next permitted action with a tool, or report the specific blocker."})
         return True
 
-    async def _turn(self, a, events, kinds) -> bool:
+    async def _turn(self, a, events) -> bool:
         if a.role_tag == "comms":
             system = prompts.comms_system(self.org, a, events)
             messages: list[dict] = [{"role": "user", "content": prompts.comms_briefing(self.org, a, events)}]
@@ -496,12 +497,12 @@ class LeaderRuntime(BaseRuntime):
         max_steps = int(self.cfg["limits"]["max_steps_per_turn"])
         for step in range(max_steps):
             await self.checkpoint(messages)
-            self.set_status(THINKING, f"Reviewing {kinds}" if step == 0 else None)
+            self.set_status(THINKING, plain.reading(e.get("kind") for e in events) if step == 0 else None)
             try:
                 reply = await self.llm(system, messages)
             except ProviderError as e:
                 a.inbox[0:0] = events
-                self.set_status(ERROR, "Brain unavailable")
+                self.set_status(ERROR, "Can't reach their AI model right now")
                 if a.stuck_reason.startswith(("Repeating", "Stalled")):     # an old flag would hide the outage, and only
                     self.org.unflag_stuck(a)                                # an outage that's flagged is retried later
                 self.org.flag_stuck(a, f"Provider error: {e}")
@@ -581,7 +582,7 @@ class WorkerRuntime(BaseRuntime):
         a = self.agent
         reason, self.compact_reason = self.compact_reason or "context compacted", None
         before = a.ctx_tokens
-        self.set_status(THINKING, "Compacting context: summarizing the work so far")
+        self.set_status(THINKING, "Summing up the work so far, to make room for more")
         summary = await self._summarize(t, messages)
         t.handoff_notes = self.org.restart_handoff(a, t, reason, summary=summary)
         self.org.note_compacted(a, t, reason, before)
@@ -755,7 +756,7 @@ class WorkerRuntime(BaseRuntime):
             try:
                 reply = await self.llm(system, messages)
             except ProviderError as e:
-                self.set_status(ERROR, "Brain unavailable")
+                self.set_status(ERROR, "Can't reach their AI model right now")
                 self.org.flag_stuck(a, f"Provider error: {e}")
                 self.org.complete(t.id, by=a.id, result=f"Could not run: {e}", ok=False)
                 return
@@ -824,7 +825,7 @@ class WorkerRuntime(BaseRuntime):
         if disallowed:
             cmd += ["--disallowedTools", ",".join(disallowed)]
         await self.checkpoint()
-        self.set_status(ACTING, f"Claude Code: {t.title}")
+        self.set_status(ACTING, f"Working on: {t.title}")
         a.progress = None
         env = dict(os.environ)
         if cc.get("lean", True) and Path(run_cwd).resolve() == Path(self.org.root).resolve():
@@ -851,6 +852,27 @@ class WorkerRuntime(BaseRuntime):
             proc.stdin.write(prompt.encode())
             await proc.stdin.drain()
             proc.stdin.close()
+        # Claude Code can repeat a response's usage on every streamed content block.
+        # Charge increments immediately for budget enforcement, then fill gaps from the run total.
+        seen_usage: dict[str, tuple[int, int]] = {}
+        charged_in = charged_out = 0
+
+        def account(usage, message_id=None, *, final=False):
+            nonlocal charged_in, charged_out
+            tin = sum(int(usage.get(k) or 0) for k in
+                      ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            tout = int(usage.get("output_tokens") or 0)
+            prev_in, prev_out = (charged_in, charged_out) if final else seen_usage.get(message_id, (0, 0))
+            if message_id:
+                seen_usage[message_id] = max(tin, prev_in), max(tout, prev_out)
+            inc_in, inc_out = max(0, tin - prev_in), max(0, tout - prev_out)
+            if inc_in or inc_out:
+                self.add_usage(inc_in, inc_out, tier=tier_name, subscription=on_sub)
+                charged_in += inc_in
+                charged_out += inc_out
+            if not final and tin > prev_in:
+                self.org.note_model_call(a, tin, tier_name)
+
         result_text, ok = None, False
         assert proc.stdout is not None
         async for raw in proc.stdout:
@@ -868,21 +890,15 @@ class WorkerRuntime(BaseRuntime):
                 self.org.log(a, "system", f"Claude Code session started (model {ev.get('model', '?')})")
             elif etype == "assistant":
                 msg = ev.get("message") or {}
-                u = msg.get("usage") or {}
-                self.add_usage(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0),
-                               int(u.get("output_tokens") or 0), tier=tier_name, subscription=on_sub)
-                if u:
-                    self.org.note_model_call(a, int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
-                                             + int(u.get("cache_creation_input_tokens") or 0), tier_name)
+                account(msg.get("usage") or {}, msg.get("id"))
                 for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text"):
                         self.org.log(a, "thought", block["text"])
                         self.agent.activity = block["text"].strip().splitlines()[0][:200]
                     elif block.get("type") == "tool_use":
                         a.steps += 1
-                        desc = describe_call(block.get("name", "?"), block.get("input") or {})
                         self.org.log(a, "tool", f"{block.get('name')} {json.dumps(block.get('input'), default=str)[:600]}")
-                        self.set_status(ACTING, desc)
+                        self.set_status(ACTING, plain.doing(self.org, block.get("name", "?"), block.get("input")))
             elif etype == "user":
                 for block in (ev.get("message") or {}).get("content") or []:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -893,6 +909,7 @@ class WorkerRuntime(BaseRuntime):
                 self.org.note_plan(ev["rate_limit_info"])
             elif etype == "result":
                 self._finished = True   # the work is done: a budget stop now must not throw it away and redo it
+                account(ev.get("usage") or {}, final=True)
                 result_text = ev.get("result") or ""
                 ok = ev.get("subtype") == "success" and not ev.get("is_error")
                 if ev.get("total_cost_usd"):
@@ -960,7 +977,7 @@ class WorkerRuntime(BaseRuntime):
                 continue
             verdict, text = seen.look(await self.org.compute.model_state(seen.model))
             if verdict == "dead":
-                a.activity = "Hermes shows no sign of life: ending the run"
+                a.activity = "Their program stopped responding: ending this try"
                 self._dead_run = seen.why_dead()
                 self.org.log(a, "error", self._dead_run)
                 await self._end_hermes(cli)
@@ -1008,7 +1025,7 @@ class WorkerRuntime(BaseRuntime):
         await self.checkpoint()
         limit = float(tier.get("stuck_after_s", self.cfg["limits"]["stuck_after_s"]))
         seen = hermes_run.RunWatch(prompt, model, limit, hermes)
-        self.set_status(ACTING, f"{tier.get('label', tier_name)}: {t.title}")
+        self.set_status(ACTING, f"Working on: {t.title}")
         a.progress = None
         self.org.log(a, "system", f"Launching {cmd[0]} {' '.join(x if len(x) < 60 else x[:57] + '...' for x in args)}")
         try:

@@ -33,6 +33,7 @@ self.addEventListener("push", (e) => {
   e.waitUntil(self.registration.showNotification(p.title || "Workforce", {
     body: p.body || "", tag: p.tag || "wf", data: p.data || {}, actions: notificationActions(p),
     icon: "/static/icon-192.png", badge: "/static/icon-192.png", renotify: false,
+    requireInteraction: true,      // on a computer it stays until you click or close it
   }));
 });
 

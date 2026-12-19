@@ -233,7 +233,8 @@ def test_codex_card_shows_sign_in_and_limit(tmp_path, monkeypatch):
         status.update(loggedIn=True, reason="")
         assert c.get("/api/install/catalog").json()["gpt"]["signed_in"]
         c.get("/api/install/catalog")
-        assert asked[0] is False and asked[-2:] == [True, False]
+        # (the limits meter may ask too, in the background: only the one fresh look counts)
+        assert asked[0] is False and asked.count(True) == 1 and asked[-1] is False
 
 
 def test_codex_not_installed_is_never_asked(tmp_path, monkeypatch):

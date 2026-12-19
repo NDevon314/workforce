@@ -10,8 +10,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, pip, plans, recovery,
-               roadmaps)
+from . import (budgets, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, pip, plain, plans,
+               recovery, roadmaps)
 from .bus import EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -156,6 +156,21 @@ class ClaudeLedger:
 def _fit(text: str, most: int) -> str:
     """text, or its first `most` characters with a line that says the rest exists (never a silent cut)."""
     return text if len(text) <= most else text[:most] + "\n… (the rest is in the audit log)"
+
+
+_MERGE = re.compile(r"\b(?:merg(?:e[sd]?|ing)|combin(?:e[sd]?|ing)|cover(?:s|ed|ing)?|includ(?:e[sd]?|ing)|supersed(?:e[sd]?|ing))\b", re.I)
+_APART = re.compile(r"\b(?:separate(?:ly)?|apart|not|never|without|except|excluding|\w+n['’]t)\b", re.I)
+
+
+def takes_along(text: str, directive_id: str) -> bool:
+    """Does this brief say it does that other request's work too ("Merge with dr_x into one plan")? Only naming it, or
+    keeping it apart, doesn't count: a real stall would be hidden."""
+    for m in re.finditer(rf"\b{re.escape(directive_id)}\b", text):
+        sentence = re.split(r"[.;!?]\s|\n", text[:m.start()])[-1]
+        after = re.split(r"[.;!?](?:\s|$)|\n", text[m.end():])[0]
+        if _MERGE.search(sentence) and not _APART.search(sentence + " " + after):
+            return True
+    return False
 
 
 class Org:
@@ -550,9 +565,9 @@ class Org:
 
     def _feed(self, kind: str, text: str, from_id: str = "human", directive_id: str | None = None,
               question_id: str | None = None, images: list | None = None, pairs: list | None = None,
-              lesson_id: str | None = None) -> FeedItem:
+              lesson_id: str | None = None, stuck_id: str | None = None) -> FeedItem:
         f = FeedItem(new_id("fd"), kind, redact(text), from_id, directive_id, question_id,
-                     images=list(images or []), pairs=list(pairs or []), lesson_id=lesson_id)
+                     images=list(images or []), pairs=list(pairs or []), lesson_id=lesson_id, stuck_id=stuck_id)
         self.feed.append(f)
         self.bus.emit("feed", f.to_dict())
         self._dirty = True
@@ -610,12 +625,14 @@ class Org:
         """Deliver an event to an agent (leaders: inbox; workers: next-step note) or to the human feed."""
         ev = {"ts": time.time(), **ev}
         ev.pop("quiet", None)
+        for_boss = ev.pop("plain", "")         # the boss's version of an alert: staff act on the exact one
         if not wake:
             ev["quiet"] = True    # sits unread until something else wakes them: not "work in progress" (_busy_inbox)
         if target in (None, "", "human", "system"):
             kind = {"question": "question", "alert": "alert", "task_done": "report", "task_failed": "alert"}.get(ev["kind"], "system")
-            self._feed(kind, ev["text"], from_id=ev.get("from", "system"), question_id=ev.get("ref") if kind == "question" else None,
-                       images=ev.get("images"), pairs=ev.get("pairs"))
+            self._feed(kind, for_boss or ev["text"], from_id=ev.get("from", "system"),
+                       question_id=ev.get("ref") if kind == "question" else None,
+                       images=ev.get("images"), pairs=ev.get("pairs"), stuck_id=ev.get("ref") if for_boss else None)
             return
         a = self.agents.get(target)
         hops = 0
@@ -2625,13 +2642,14 @@ class Org:
             infra.cause(reason) or (infra.cause(a.activity) if reason.startswith("No activity") else None))
         a.stuck, a.stuck_reason = True, reason
         a.stuck_infra = why[1] if why else ""
+        a.stuck_plain = plain.stuck(self, a)
         t = self.tasks.get(a.current_task_id or "")
         if why:
             # Infrastructure, not the agent: not counted, no auto-replace, and no new leader turn to spend on it.
             self.__dict__.setdefault("_held", {})[a.id] = (why[0], time.time())   # resume_held retries it when it's back
             self.log(a, "error", f"BLOCKED: {reason} ({why[1]}; not counted against {a.name})")
             self.emit_agent(a)
-            self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text":
+            self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "plain": a.stuck_plain, "text":
                         f"{a.name} ({a.id}) is held up by {why[1]}: {reason}. That's not {a.name}'s fault: don't fire, "
                         f"replace or re-tier them for it. Work resumes, and blocked tasks are retried, when it's back."},
                         wake=False)
@@ -2642,7 +2660,7 @@ class Org:
         head = (f"ALERT: {a.name} ({a.id}, {a.title}, tier {a.tier}) looks stuck: {reason}."
                 + (f" Current task: {t.id} \"{t.title}\"." if t else ""))
         text = head + " Options: send_message with guidance, reassign_task, or fire with replace=true (maybe a stronger tier)."
-        self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "text": text})
+        self.notify(a.parent_id or "human", {"kind": "alert", "ref": a.id, "plain": a.stuck_plain, "text": text})
         comms = self.comms_agent()
         if (not a.parent_id and a.kind == "leader" and comms and comms.id != a.id and reason.startswith(("Stalled", "Repeating"))
                 and not self.cfg["limits"].get("auto_replace_stuck")):
@@ -2703,7 +2721,7 @@ class Org:
 
     def unflag_stuck(self, a: Agent) -> None:
         if a.stuck:
-            a.stuck, a.stuck_reason, a.stuck_infra = False, "", ""
+            a.stuck, a.stuck_reason, a.stuck_plain, a.stuck_infra = False, "", "", ""
             self.log(a, "system", "No longer stuck.")
             self.emit_agent(a)
 
@@ -2771,7 +2789,9 @@ class Org:
         if any(t.open and (t.directive_id == d.id or t.assigned_by in team or t.assignee_id in below)
                for t in self.tasks.values()):
             return True
-        if any(b.status == "open" and b.origin_id == d.id for b in self.directives.values()):
+        # A brief belongs to one request, but may say it takes another along ("merge with dr_..."): both are under way.
+        if any(b.status == "open" and (b.origin_id == d.id or (b.from_id == owner and takes_along(b.text, d.id)))
+               for b in self.directives.values()):
             return True
         if any(q.status == "open" and q.from_id in team for q in self.questions.values()):
             return True
@@ -2891,10 +2911,10 @@ class Org:
             self.notify(owner.id, {"kind": "nudge", "ref": d.id, "text": self.stall_note(owner, d)})
         elif stage == 1:
             handled[d.id] = 2
-            self._feed("alert", f"Directive {d.id} has been open with nothing happening for a while: {owner.name} "
-                                f"({owner.title}) was woken to report or assign the next step, but nothing moved. "
-                                f"Message {owner.name}, or close the directive.\n{d.text[:300]}", from_id="system",
-                       directive_id=d.id)
+            name = plain.request_title(self, d)
+            self._feed("alert", f"Nothing is happening on {name}. {owner.title} was asked to report or hand out the next "
+                                f"step, but nothing moved. Send {owner.title} a message saying what to do next, or close "
+                                "the request if you no longer need it.", from_id="system", directive_id=d.id)
 
     def check_idle_capacity(self, now: float | None = None) -> None:
         """No directive from the boss, yet staff sit idle for a long while: wake the top leader to pick the next steps
@@ -3077,7 +3097,7 @@ class Org:
         for a in self.agents.values():
             if not a.alive:
                 continue
-            a.stuck, a.stuck_reason, a.stuck_infra = False, "", ""
+            a.stuck, a.stuck_reason, a.stuck_plain, a.stuck_infra = False, "", "", ""
             if a.status != PAUSED:
                 a.status = IDLE
             if a.kind == "worker":

@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from . import gpt_plan, prompts
+from . import gpt_plan, plain, prompts
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import scrubbed_env
@@ -110,7 +110,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes)
     limit_s = float(cx.get("agent_timeout_s") or 0)
     deadline = time.monotonic() + limit_s if limit_s else None
-    rt.set_status(ACTING, f"Codex: {t.title}")
+    rt.set_status(ACTING, f"Working on: {t.title}")
     rt.agent.progress = None
     while True:
         turn = _Turn(rt, tier_name)
@@ -274,12 +274,11 @@ class _Turn:
             rt.org.log(a, "note", str(item.get("message") or "")[:800])
 
     def _tool(self, name: str, args) -> None:
-        from .runtime import describe_call
         args = args if isinstance(args, dict) else {"input": args}
         self.worked = True
         self.rt.agent.steps += 1
         self.rt.org.log(self.rt.agent, "tool", f"{name} {json.dumps(args, default=str)[:600]}")
-        self.rt.set_status(ACTING, describe_call(name, args))
+        self.rt.set_status(ACTING, plain.doing(self.rt.org, name, args))
 
 
 def _inside(path: str, rt: "WorkerRuntime") -> bool:

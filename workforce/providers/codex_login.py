@@ -562,7 +562,7 @@ class CodexLoginProvider(Provider):
                     waited = int(time.monotonic() - t0)
                     if waited >= timeout:
                         raise ProviderError(f"Codex took over {int(timeout)} s on one step; stopped it.")
-                    self._beat(f"Thinking on GPT (ChatGPT plan, {waited} s so far)")
+                    self._beat(f"Thinking, {waited} seconds so far (GPT)")
             finally:
                 if proc.returncode is None:   # cancelled (a stopped task, a cancelled eval) or timed out: don't orphan it
                     kill_tree(proc)

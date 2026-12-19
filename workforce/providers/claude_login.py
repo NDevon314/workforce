@@ -283,7 +283,7 @@ class ClaudeLoginProvider(Provider):
                     else:
                         proc.kill()
                     raise ProviderError(f"Claude Code took over {int(timeout)} s on one step; stopped it.")
-                self._beat(f"Thinking on Claude (subscription, {int(waited)} s so far)")
+                self._beat(f"Thinking, {int(waited)} seconds so far (Claude)")
         finally:
             if proc.returncode is None:   # cancelled (a stopped task, a cancelled eval) or timed out: don't orphan it
                 kill_tree(proc)
