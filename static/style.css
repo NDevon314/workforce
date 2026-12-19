@@ -1074,6 +1074,24 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
   .viewMenu { top: calc(100% - 4px); left: min(140px, 100% - 320px); right: auto; }
 }
 
+/* Keep usage alongside staff counts, with the controls on their own row. */
+@media (min-width: 1200px) {
+  #app > header { row-gap: 4px; }
+  #app > header::before { content: ""; order: 1; flex: 0 0 100%; }
+  #app > header .stats { order: 2; flex: 1 1 0; gap: 5px; scrollbar-color: var(--muted) transparent; }
+  #app > header .stats::-webkit-scrollbar { display: block; height: 6px; }
+  #app > header .meter { order: 3; }
+  #app > header .srch { flex-basis: 140px; }
+  #app > header .stat { font-size: 12px; padding: 4px 8px; gap: 4px; }
+  #app > header .mbar { width: 36px; }
+  #app > header #gptPlanMeter:not(.alert) .mbar i { background: var(--teal); }
+}
+
+@media (min-width: 1200px) and (max-width: 1319px) {
+  #app > header .brand:has(.mock:not([hidden])) .brandName { display: none; }
+  #app > header .coswitch { max-width: 180px; }
+}
+
 /* Phone section navigation */
 @media (max-width: 760px) {
   #mnav button.on { background: var(--panel2); box-shadow: inset 0 3px var(--blue); }
