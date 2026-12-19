@@ -252,7 +252,7 @@ async def local_ollama(compute, jobs_for: dict) -> str | None:
     for j in jobs_for.values():
         j.note("Starting Ollama...")
     try:
-        discover.start_ollama(found)
+        discover.start_ollama(found, discover.ollama_env(compute.cfg))
     except OSError as e:
         for j in jobs_for.values():
             j.note(f"Couldn't start Ollama: {e}")

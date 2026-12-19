@@ -542,7 +542,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             return {"ok": True, "message": f"(demo) {body.what} would start here."}
         try:
             if body.what == "ollama":
-                started = discover.start_ollama()
+                started = discover.start_ollama(env=discover.ollama_env(org.cfg))
             elif body.what == "comfyui":
                 installs = await asyncio.to_thread(discover.find_comfy_installs)
                 if not 0 <= body.index < len(installs):
@@ -594,7 +594,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 return ""
             if r.closing:
                 return ""
-            discover.start_ollama(found)
+            discover.start_ollama(found, discover.ollama_env(cfg))
             return "Ollama had stopped: started it again."
         cc = cfg.get("comfyui", {})
         if not cc.get("enabled", True) or not cc.get("autostart", True):
@@ -620,7 +620,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             found = discover.find_ollama()
             if (local and not any(h.up for h in local) and cfg["ollama"].get("autostart", True)
                     and (found["bin"] or found["app"]) and not r.closing):
-                discover.start_ollama(found)
+                discover.start_ollama(found, discover.ollama_env(cfg))
                 org.compute.notes.append("Started Ollama (it was installed but not running).")
                 for _ in range(15):
                     await asyncio.sleep(2)

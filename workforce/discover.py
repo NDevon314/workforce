@@ -347,11 +347,23 @@ def _log_file(name: str) -> Path:
     return d / f"{name}.log"
 
 
-def start_ollama(found: dict | None = None) -> str:
-    """Start Ollama in the background. Returns what was started."""
+def ollama_env(cfg: dict) -> dict | None:
+    """The environment to start Ollama with: this one plus `ollama: env:` from the config (a blank value removes that
+    variable). None when nothing is set there."""
+    extra = (cfg.get("ollama") or {}).get("env") or {}
+    if not extra:
+        return None
+    names = {str(k).upper() for k in extra}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in names}
+    env.update({str(k): str(v) for k, v in extra.items() if v not in (None, "")})
+    return env
+
+
+def start_ollama(found: dict | None = None, env: dict | None = None) -> str:
+    """Start Ollama in the background, with `env` (see ollama_env) if given. Returns what was started."""
     found = found or find_ollama()
     if IS_WINDOWS and found.get("app"):
-        subprocess.Popen([found["app"]], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
+        subprocess.Popen([found["app"]], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True, env=env)
         return "Ollama app"
     if sys.platform == "darwin" and found.get("app"):
         subprocess.Popen(["open", "-a", "Ollama"])
@@ -360,7 +372,7 @@ def start_ollama(found: dict | None = None) -> str:
         raise FileNotFoundError("Ollama isn't installed.")
     log = open(_log_file("ollama"), "ab")  # noqa: SIM115 - handed to the child process
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {"start_new_session": True}
-    subprocess.Popen([found["bin"], "serve"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, **kw)
+    subprocess.Popen([found["bin"], "serve"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, **kw)
     return "ollama serve"
 
 

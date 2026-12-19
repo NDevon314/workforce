@@ -304,3 +304,19 @@ def test_comfy_is_started_the_way_it_last_ran(tmp_path, monkeypatch):
 def test_comfy_autostart_defaults_on():
     from workforce.config import DEFAULTS
     assert DEFAULTS["comfyui"]["autostart"] is True
+
+
+def test_ollama_starts_with_the_configs_environment(monkeypatch):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    assert discover.ollama_env({"ollama": {}}) is None and discover.ollama_env({"ollama": {"env": None}}) is None
+    env = discover.ollama_env({"ollama": {"env": {"hip_visible_devices": "", "OLLAMA_VULKAN": 0}}})
+    assert not any(k.upper() == "HIP_VISIBLE_DEVICES" for k in env)
+    assert env["OLLAMA_VULKAN"] == "0" and env["KEEP_ME"] == "yes"
+
+    started = []
+    monkeypatch.setattr(discover.subprocess, "Popen", lambda argv, **kw: started.append((argv, kw["env"])))
+    monkeypatch.setattr(discover, "IS_WINDOWS", True)
+    discover.start_ollama({"app": "ollama app.exe", "bin": None}, env)
+    discover.start_ollama({"app": "ollama app.exe", "bin": None})
+    assert started == [(["ollama app.exe"], env), (["ollama app.exe"], None)]

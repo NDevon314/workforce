@@ -53,6 +53,8 @@ ollama:
   enabled: true
   autostart: true                      # start Ollama when it's installed but not running
   stop_on_quit: true                   # quitting Workforce closes Ollama on this computer too
+  env: {}                              # environment variables for the Ollama that Workforce starts (blank removes one),
+                                       # e.g. {HIP_VISIBLE_DEVICES: "", OLLAMA_VULKAN: "0"}; see docs/gpu-and-images.md
   url: http://localhost:11434          # used when `hosts` is empty
   default_model: qwen2.5-coder:14b     # model for the ask_local_model tool
   num_ctx: 16384

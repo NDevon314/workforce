@@ -120,7 +120,8 @@ the Windows sandbox are in [GPT through your ChatGPT account](brains-and-tokens.
 Workforce uses the Ollama and ComfyUI you already have; you don't need to install or configure them again.
 
 - **Ollama** is looked for on its usual port (and `OLLAMA_HOST`) and as a program on disk. If it's installed but not running,
-  Workforce starts it when it starts (turn off with `ollama: autostart: false`).
+  Workforce starts it when it starts (turn off with `ollama: autostart: false`). `ollama: env:` sets environment variables
+  for the Ollama that Workforce starts, and a blank value removes one (not for the macOS app).
 - **ComfyUI** is looked for on port 8188 (portable and manual installs), 8000 (ComfyUI Desktop) and 8189, on `COMFYUI_URL`,
   and as ComfyUI Desktop or a ComfyUI folder in your home folder, Desktop, Downloads, Documents and the top of each drive
   (portable, git, Stability Matrix and Pinokio installs). Setup's **Found on this computer** has a **Start ComfyUI** button.

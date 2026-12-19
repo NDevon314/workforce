@@ -216,7 +216,24 @@ had the GPU reserved and Ollama's model unloaded:
   device — no rocblas support for gfx target"). Without that variable, ROCm lists the iGPU as device 0 and the 9070 XT
   as device 1.
 
-The fix: run Ollama on ROCm (tested on the separate server above; not yet switched in Ollama itself). For Ollama only (ComfyUI may need `HIP_VISIBLE_DEVICES=1` to pick the 9070 XT), start
-Ollama without `HIP_VISIBLE_DEVICES` and with `OLLAMA_VULKAN=0`, then check `llama-server.exe` in Task Manager:
-dedicated GPU memory about 8 GB, shared under 2 GB. Don't set `GGML_VK_PREFER_HOST_MEMORY`: it asks for host memory
-on purpose.
+The fix: run Ollama on ROCm. For Ollama only (ComfyUI may need `HIP_VISIBLE_DEVICES=1` to pick the 9070 XT), start
+Ollama without `HIP_VISIBLE_DEVICES` and with `OLLAMA_VULKAN=0`. In `config.yaml`:
+
+```yaml
+ollama:
+  env: {HIP_VISIBLE_DEVICES: "", OLLAMA_VULKAN: "0"}   # a blank value removes the variable
+```
+
+This only applies when Workforce starts Ollama. If Ollama starts with Windows, it's already running by then, without
+these settings: turn off its startup entry (Task Manager, Startup apps) so Workforce starts it.
+
+Then check `llama-server.exe` in Task Manager: dedicated GPU memory about 8 GB, shared under 2 GB. Measured in Ollama
+itself with gemma4:12b, after ComfyUI had run jobs (the same three requests before and after; restarting Ollama also
+updated it from 0.40.23 to 0.40.24):
+
+| Ollama on | VRAM / shared memory | llama-server private memory | Prompt tokens/s | Output tokens/s |
+|---|---|---|---|---|
+| Vulkan | 5.2 / 4.5 GB | 12.8 GB | 730 to 770 | 27 to 29 |
+| ROCm | 7.7 / 1.8 GB | 10.4 GB | 690 to 790 | 37 to 39 |
+
+Don't set `GGML_VK_PREFER_HOST_MEMORY`: it asks for host memory on purpose.

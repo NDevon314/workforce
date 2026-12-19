@@ -14,7 +14,8 @@ DEFAULTS: dict = {
     "workspace_root": "./workspaces/company",
     "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384,
                "autostart": True,    # start Ollama when it's installed but not running
-               "stop_on_quit": True},   # quitting Workforce closes this computer's Ollama too
+               "stop_on_quit": True,   # quitting Workforce closes this computer's Ollama too
+               "env": {}},   # environment variables for the Ollama that Workforce starts; blank removes one
     "auto_setup_agents": True,   # set up OpenClaw/Hermes on local Ollama when they're installed but not set up
     "comfyui": {
         "enabled": True,

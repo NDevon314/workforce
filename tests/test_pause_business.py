@@ -289,7 +289,7 @@ def test_starting_up_doesnt_start_ollama_twice(tmp_path, monkeypatch):
     """Staff ask for Ollama while Workforce is still starting it: no second start, no "had stopped" alert."""
     started = []
     monkeypatch.setattr(discover, "find_ollama", lambda: {"bin": "ollama", "app": None})
-    monkeypatch.setattr(discover, "start_ollama", lambda found=None: started.append(1) or "Ollama")
+    monkeypatch.setattr(discover, "start_ollama", lambda found=None, env=None: started.append(1) or "Ollama")
     monkeypatch.setattr("workforce.setup_api._listening", lambda *a: False)
     cfg = make_cfg(tmp_path, mock=False)
     cfg["ollama"]["autostart"] = True
