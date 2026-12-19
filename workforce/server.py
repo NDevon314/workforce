@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import discover
+from . import discover, running
 from .companies import Companies, CompanyError
 from .config import ROOT
 from .org import OrgError
@@ -177,7 +177,13 @@ def create_app(cfg: dict) -> FastAPI:
     async def lifespan(app: FastAPI):
         await companies.start(load=not cfg.get("fresh"))
         app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
+        marker = companies.base / "running.json"
+        marking = (asyncio.create_task(running.keep(marker, cfg["server"]["bound_port"], app.state.server))
+                   if app.state.mark_running else None)
         yield
+        if marking:
+            marking.cancel()
+            running.remove(marker)   # first, so a slow or stuck shutdown isn't taken for a crash
         _setup.closing = True
         await companies.stop()
         if app.state.close_helpers and app.state.serving():
@@ -189,6 +195,7 @@ def create_app(cfg: dict) -> FastAPI:
     app.state.companies = companies
     app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too
     app.state.serving = lambda: True  # ...but not one that never got its port: another program may be using them
+    app.state.mark_running = False    # and this: running.json is there while it runs (see running.py)
     app.state.org = companies.orgs[companies.default_id]
     app.state.metrics = companies.metrics[companies.default_id]
 
