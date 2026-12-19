@@ -72,9 +72,16 @@ def _paid(cfg: dict, tier) -> bool:
     return bool(tc) and real_provider(tc) in METERED
 
 
+def replaces(args: dict) -> bool:
+    """Does this fire call ask for a replacement? Only when it says so; a small model may write "true" as text."""
+    return str((args or {}).get("replace")).strip().lower() == "true"
+
+
 def _tier_used(cfg: dict, name: str, args: dict):
     """The tier this call puts someone on, including the default the org picks when no tier is given."""
     args = args or {}
+    if name == "fire" and not replaces(args):
+        return None  # new_tier is ignored unless someone is hired
     tier = args.get(SPEND_TIER_ARG.get(name, ""))
     if tier:
         return tier
@@ -95,7 +102,7 @@ def needs_approval(cfg: dict, name: str, args: dict) -> str:
             return name
         if name in CATEGORIES.get(item, ()):
             return item
-        if item == "hire" and name == "fire" and args.get("replace", True) is not False:
+        if item == "hire" and name == "fire" and replaces(args):
             return "hire"                       # firing with a replacement hires someone new
         if item == "spend" and name in SPEND_TIER_ARG and _paid(cfg, _tier_used(cfg, name, args)):
             return "spend"

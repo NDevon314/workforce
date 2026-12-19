@@ -1116,6 +1116,15 @@ class ComputePool:
                     res = self.reserved()
                     free = [] if res else [h for h in cands if h.inflight < h.max_concurrent
                                            and self._admits(self._shared_lease(h), side, key=key, since=since)]
+                    if not free and not res and kind == "ollama" and model and not pin:
+                        # A health check may have found another copy of this model while we waited.
+                        # Only borrow a confirmed, immediately usable slot, never a last-resort host.
+                        free = [h for h in self.candidates(kind, model)
+                                if h not in cands and h.up and h.models and _model_match(model, h.models)
+                                and (not exclude or h.name not in exclude) and h.inflight < h.max_concurrent
+                                and self._admits(self._shared_lease(h), side, key=key, since=since)]
+                        if free and self._shared_lease(free[0]) is not None:
+                            self._ensure_watcher()
                     if free:
                         chosen = free[0]
                         chosen.inflight += 1

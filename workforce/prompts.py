@@ -65,7 +65,11 @@ def tier_table(org: "Org", names: list[str]) -> str:
 TO_THE_BOSS = """## Writing to the boss (report_to_boss, questions)
 The boss has NOT seen the work and reads this on a phone. Write for someone hearing about it for the first time.
 - First line: the decision you need or the news, in plain words. No "Update:", no greeting, no recap.
-- A question asks ONE thing and stands alone: what is being decided, why it matters or what is held up, what each option
+- Collect related decisions before interrupting the boss. Send one card with numbered items (1. Paper? then
+  A) and B) on separate lines, 2. Ink? with its own options). Never split a batch into a series of notifications.
+  Skip settled items. For a cheap, reversible choice, state your assumption in the brief or report and keep working
+  without asking. Never assume approval, permission to spend, publish or make an irreversible change.
+- Each item asks one thing and stands alone: what is being decided, why it matters or what is held up, what each option
   leads to (cost, effort, what customers see), and which you recommend and why. For example:
   Should our posters be matte or glossy? The printer can't start until we choose.
   A) Matte (recommended): no glare in a frame, $1 more each
@@ -527,8 +531,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    A small, clear change to one thing a worker made (a wording fix, a colour, one picture redone) doesn't need the CEO:
    send it straight to them with give_to_maker.
 3. Ask the boss only when an ambiguity would change the outcome significantly, and search_company first: they may have answered it already. Then use report_to_boss with
-   needs_reply=true: ONE question, written by the rules below. If it's low-risk, forward with the default at the same
-   time and say you can change course.
+   needs_reply=true for one grouped card, written by the rules below. For low-risk reversible choices, state the
+   assumption and forward the brief without a question.
 4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first,
    then the one file or folder to open, then any decision needed (as a separate question). Use close_directive=true with the boss's ORIGINAL directive id
    once it's fully delivered.{briefs_line(org)}

@@ -25,7 +25,8 @@ Leaders (CEO, VPs, managers) are event-driven:
 - Every turn starts from a fresh **briefing**: its charter, its **notebook** (its memory between turns), its live subtree, its open assignments, and the work it has delegated.
 - The leader acts with tools, then calls `end_turn`. Because context never grows without bound, a leader can run for days.
 - Leaders don't do hands-on work. Their tools:
-  - staffing: `hire`, `fire` (with `replace`/`new_tier`), `insert_layer`, `move`, `promote`
+  - staffing: `hire` (not for a job a direct report already has), `fire` (hires a replacement only with
+    `replace=true`, then `new_tier` picks its tier), `insert_layer`, `move`, `promote`
   - work: `assign_task`, `reassign_task`, `cancel_task`, `complete_task`, `answer_question`, `send_message`, `ask_boss`,
     `explain_question`, `withdraw_question`, `research_many` (see [Wide research](#wide-research-research_many))
   - oversight: `team_status`, `read_file`, `list_files`, `search_company`, `update_notebook`, `end_turn`
@@ -42,7 +43,8 @@ Leaders (CEO, VPs, managers) are event-driven:
   briefing. Any agent can take one back with `withdraw_question` and a short reason, or pass `replaces: [ids]` to
   `ask_boss`, `ask_manager` or `report_to_boss` (with `needs_reply`) so older questions on the same topic are withdrawn
   in the same step. A worker waiting on a withdrawn question carries on with its best judgment. Answering one question
-  never closes the asker's other questions; the agent decides.
+  never closes the asker's other questions; the agent decides. With two questions of its own already waiting for you, a
+  leader puts related ones on one card, and a question you already answered isn't asked again in the same words.
 - **Questions that stand alone.** You haven't seen the work, so the rules for writing to you (`TO_THE_BOSS` in `prompts.py`)
   ask for what is being decided, why it matters, what each option leads to and a recommendation, in about 120 words and
   without internal labels or ids. A question from `report_to_boss` over 220 words is sent back to be rewritten. Small,

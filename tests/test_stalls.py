@@ -295,7 +295,10 @@ def test_a_refusal_followed_by_a_success_of_the_same_tool_is_dropped(tmp_path):
         org, ceo, comms, lead, brain = await _setup(tmp_path, [[bad, good, ("end_turn", {"summary": "Hired."})]], stall_retries=2)
         org.directive("Finish the candle catalogue.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
         assert await wait_for(lambda: lead.times_stuck >= 1)
-        assert len([x for x in org.agents.values() if x.parent_id == lead.id]) == 1
+        # The demo CEO can already have replaced the stalled leader and moved the writer.
+        # Who hired them is stable even when their current manager changes.
+        hires = [x for x in org.agents.values() if x.hired_by == lead.id]
+        assert [(x.title, x.tier) for x in hires] == [("Writer", "senior")]
         assert any("SYSTEM CHECK" in m for m in brain.seen)
         assert not any("REFUSED" in m for m in brain.seen)
         await org.stop()

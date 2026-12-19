@@ -465,6 +465,27 @@ class LeaderRuntime(BaseRuntime):
             self.org.after_turn(a, self.turn_tools, self.empty_end, self.turn_refused)
         return ok
 
+    def _retry_with_findings(self, messages: list[dict]) -> bool:
+        """Spend the first stall retry here, before a fresh briefing drops the successful checks."""
+        a = self.agent
+        if (a.stalls or self.turn_refused or self.stopped or self.org._busy_inbox(a)
+                or int(self.cfg["limits"].get("stall_retries", 2)) < 1):
+            return False
+        checks = [name for name in self.turn_tools if name != "end_turn"]
+        if not checks or not all(name.startswith(LOOKING) for name in checks):
+            return False
+        stalled = self.org.stalled_directives(a)
+        if not stalled:
+            return False
+        a.stalls += 1
+        self._end_turn = None
+        self.empty_end = False
+        self.org.log(a, "system", f"Only checked information. Retrying {stalled[0].id} with the results still in context.")
+        messages.append({"role": "user", "content": self.org.stall_note(a, stalled[0]) +
+                         "\nYou only checked information. Use the results above now instead of repeating the checks. "
+                         "Take the next permitted action with a tool, or report the specific blocker."})
+        return True
+
     async def _turn(self, a, events, kinds) -> bool:
         if a.role_tag == "comms":
             system = prompts.comms_system(self.org, a, events)
@@ -491,6 +512,8 @@ class LeaderRuntime(BaseRuntime):
             if not reply.tool_calls:
                 self.empty_end = not reply.text   # a soft failure: counts toward the stall retries
                 self._end_turn = reply.text or "(ended turn without summary)"
+                if step + 1 < max_steps and self._retry_with_findings(messages):
+                    continue
                 break
             results = [await self.exec_tool(c) for c in reply.tool_calls]
             # A refused call didn't happen: a report that was sent back isn't a report (after_turn).
@@ -503,6 +526,8 @@ class LeaderRuntime(BaseRuntime):
                     self.turn_refused.append((c.name, why))
             messages.append({"role": "tool", "results": results})
             if self._end_turn is not None:
+                if step + 1 < max_steps and self._retry_with_findings(messages):
+                    continue
                 break
         else:
             self.org.log(a, "error", f"Turn hit the {max_steps}-step cap")

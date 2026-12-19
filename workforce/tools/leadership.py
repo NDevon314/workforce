@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from .approval import replaces
 from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
                    withdraw_replaced)
 
@@ -27,7 +28,7 @@ def _org_err(fn):
 
 
 @tool("hire",
-      "Hire a direct report. kind='leader' creates a sub-leader (a new department or team lead, who builds their own team); "
+      "Check team_status first. Reuse an existing direct report for the same job. Hire a direct report. kind='leader' creates a sub-leader (a new department or team lead, who builds their own team); "
       "kind='worker' creates a hands-on worker. Pick the tier that fits the work (see the tier table). "
       "They stay idle until you assign_task.",
       {"kind": S("'leader' or 'worker'", enum=["leader", "worker"]),
@@ -37,6 +38,13 @@ def _org_err(fn):
       ["kind", "title", "description"])
 @_org_err
 async def hire(rt, args):
+    def role(title):
+        return re.sub(r"[\s_-]+", " ", title.casefold()).strip()
+    for report in rt.org.reports(rt.agent.id):
+        if report.role_tag != "temp" and report.kind == args["kind"] and role(report.title) == role(args["title"]):
+            raise ToolError(f"{report.name} (id={report.id}) is already your {report.title}. "
+                            "Use team_status and assign_task instead of hiring the same role again. If two really must work at "
+                            "the same time, give the new one a title that says what they do differently.")
     a = rt.org.hire(kind=args["kind"], tier=args.get("tier"), title=args["title"], specialty=args["description"],
                     parent_id=rt.agent.id, by=rt.agent.id)
     return (f"Hired {a.name} (id={a.id}) as {a.title} [{a.kind}, tier {a.tier}, {a.provider}:{a.model}]. "
@@ -205,11 +213,11 @@ async def complete_task(rt, args):
 
 
 @tool("fire",
-      "Fire someone in your organization (anyone below you). With replace=true (default) a new hire takes over their "
+      "Fire someone in your organization (anyone below you). With replace=true a new hire takes over their "
       "open work, notes and team, optionally on a different tier (e.g. upgrade a struggling local model to senior). "
-      "With replace=false their work returns to you unassigned and their team reports to their boss.",
+      "With replace=false (default) their work returns to you unassigned and their team reports to their boss.",
       {"agent_id": S("Who."), "reason": S("Why (recorded and shown to the replacement)."),
-       "replace": B("Hire a replacement. Default true."), "new_tier": S("Tier for the replacement. Default: same tier."),
+       "replace": B("Hire a replacement. Default false."), "new_tier": S("Tier for the replacement. Default: same tier."),
        "override_reason": S("Only when firing is refused because their failures were infrastructure (Ollama/ComfyUI "
                             "down, the rate limit): the real problem with their own work. Logged to the boss's feed.")},
       ["agent_id", "reason"])
@@ -219,7 +227,7 @@ async def fire(rt, args):
     target = rt.org.agents.get(args["agent_id"])
     note = fire_note(rt.org, target) if target and target.alive else ""   # not on an improvement plan: remind them
     fired, repl = rt.org.fire(args["agent_id"], by=rt.agent.id, reason=args["reason"],
-                              replace=bool(args.get("replace", True)), new_tier=args.get("new_tier"),
+                              replace=replaces(args), new_tier=args.get("new_tier"),
                               override_reason=str(args.get("override_reason") or ""))
     if repl:
         return f"Fired {fired.name}. {repl.name} (id={repl.id}, tier {repl.tier}) replaces them and has their work.{note}"
@@ -266,11 +274,42 @@ async def send_message(rt, args):
     return "Sent."
 
 
+def _ordinary_card(q):
+    return not (q.approval or q.fixed or q.gated_tool or q.images or q.pairs or q.plan_for or q.kickoff_for or q.roadmap_for)
+
+
+def _check_boss_question(rt, text, replaces=None, *, separate=False):
+    """Decline repeated decisions before creating a card. Never answer, edit or close one for the boss."""
+    from ..decisions import parse
+
+    key = " ".join(text.casefold().split())
+    pending = []
+    for q in reversed(rt.org.questions.values()):
+        if q.to_id != "human" or not _ordinary_card(q):
+            continue
+        if " ".join(q.text.casefold().split()) == key:
+            if q.status == "answered" and q.answered_by == "human":
+                raise ToolError(f"The boss already answered {q.id}: {q.answer[:500]}\n"
+                                "Check the full decision before proceeding. This grants no new approval. "
+                                "If circumstances changed, ask about the change explicitly.")
+            if q.status == "open":
+                raise ToolError(f"That question is already open ({q.id}). Keep working on independent tasks.")
+        if q.status == "open" and q.from_id == rt.agent.id and not q.thread and not q.about:
+            pending.append(q.id)
+    if (len(pending) >= 2 and not (isinstance(separate, str) and separate.strip())
+            and not set(id_list(replaces)).intersection(pending) and not parse(text)["multi"]):
+        raise ToolError(f"You already have open cards ({', '.join(pending)}). Group related decisions as numbered "
+                        "items on one card with replaces for the ids it fully covers. For cheap reversible choices "
+                        "state your assumption in the report and continue. Never assume permission. For an independent urgent "
+                        "decision, give a separate_reason.")
+
+
 @tool("ask_boss", "Ask your own boss a question. Their answer arrives as an event in a later turn; keep working meanwhile.",
-      {"question": S("One question that makes sense to someone who hasn't seen the work: what is being decided, why it "
+      {"question": S("Group related decisions as numbered items. Each must make sense to someone who hasn't seen the work: what is being decided, why it "
                      "matters, what each option A/B/C leads to, and which you recommend and why. No internal labels."),
        "replaces": REPLACES, "images": IMAGES, "pairs": PAIRS,
        "approval_of_images": APPROVAL,
+       "separate_reason": S("Why this independent decision cannot wait for the other open questions."),
        "guardrail_exception": S("Only to ask the human boss for an exception to an output guardrail: the exact words "
                                 "that were blocked or flagged (e.g. 'Paw Patrol', when the business licensed it). "
                                 "The question then goes to the boss with A) Allow / B) Keep blocked; put your reason in "
@@ -283,6 +322,9 @@ async def ask_boss(rt, args):
         return (f"Asked the boss for an exception ({q.id}). If they allow it, the words go on this business's "
                 "allow-list; you'll get their answer as an event.")
     images, pairs, approval, visual = carry_pictures(rt, args, args["question"])
+    comms = rt.org.comms_agent()
+    if not rt.agent.parent_id and (not comms or comms.id == rt.agent.id) and not (approval or images or pairs or visual):
+        _check_boss_question(rt, args["question"], args.get("replaces"), separate=args.get("separate_reason"))
     q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=images, pairs=pairs, approval=approval)
     return (f"Asked ({q.id})." + withdraw_replaced(rt, args.get("replaces"), f"replaced by {q.id}")
             + picture_warning(visual, q.images))
@@ -318,6 +360,9 @@ async def answer_question(rt, args):
       {"question_id": S("Id of the question waiting for you.")}, ["question_id"])
 @_org_err
 async def pass_question_to_boss(rt, args):
+    old = rt.org.questions.get(args["question_id"])
+    if old and old.to_id == rt.agent.id and old.status == "open" and _ordinary_card(old):
+        _check_boss_question(rt, old.text, separate="forwarded question")
     q = rt.org.pass_to_boss(args["question_id"], by=rt.agent.id)
     return f"The boss has {q.id} now. The answer goes straight to {rt.org.name_of(q.from_id)}; nothing more for you to do."
 
@@ -343,6 +388,7 @@ async def explain_question(rt, args):
       {"message": S("The report, written for a busy owner: outcome first, then where to find deliverables."),
        "directive_id": S("Directive this is about."), "close_directive": B("True when the directive is fully delivered."),
        "needs_reply": B("True if you need a decision from the boss."),
+       "separate_reason": S("Why this independent decision cannot wait for the other open questions."),
        "replaces": A("With needs_reply: ids of your own earlier open questions this one replaces; they're withdrawn. "
                      "If you attach no images, theirs (and approval_of_images) carry over."),
        "about_question": A("With needs_reply: ids of the questions asked to YOU that this one is about. Give them here, "
@@ -375,6 +421,8 @@ async def report_to_boss(rt, args):
         x for old in (rt.org.questions.get(i) for i in id_list(args.get("replaces")))
         if old and old.from_id == rt.agent.id for x in old.about]
     reader = rt.org.report_line(rt.agent.id, args.get("directive_id"), question=bool(args.get("needs_reply")))
+    if not reader and args.get("needs_reply") and not (images or pairs or approval or visual):
+        _check_boss_question(rt, args["message"], args.get("replaces"), separate=args.get("separate_reason"))
     reader = reader.name if reader else "the boss"
     shown = rt.org.report_to_boss(rt.agent.id, args["message"], directive_id=args.get("directive_id"), about=about,
                                   close=bool(args.get("close_directive")), needs_reply=bool(args.get("needs_reply")),

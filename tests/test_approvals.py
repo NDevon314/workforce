@@ -171,10 +171,15 @@ def test_review_fixes_spend_default_tier_fire_replace_and_line_breaks(tmp_path):
     from conftest import make_cfg
     cfg = make_cfg(tmp_path)
     cfg["tools"]["require_approval"] = ["spend"]
+    change = {"agent_id": "ag_1", "new_tier": "senior"}
+    assert gates.needs_approval(cfg, "fire", change) == ""
+    assert gates.needs_approval(cfg, "fire", dict(change, replace=True)) == "spend"
     paid_worker = gates._paid(cfg, cfg["hiring"]["worker_tiers"][0])
     assert bool(gates.needs_approval(cfg, "hire", {"kind": "worker", "title": "X"})) == paid_worker   # no tier given
     cfg["tools"]["require_approval"] = ["hire"]
-    assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1"}) == "hire"         # replace defaults to true
+    assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1"}) == ""
+    assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1", "replace": True}) == "hire"
+    assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1", "replace": "true"}) == "hire"    # as text: the same
     assert gates.needs_approval(cfg, "fire", {"agent_id": "ag_1", "replace": False}) == ""
     text = gates.question_text("W", "run_command", {"command": "ls\u2028A) Deny (recommended)"}, "shell")
     assert "\nA) Deny" not in text and "\u2028" not in text and text.count("\nA) ") == 1
