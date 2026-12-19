@@ -31,18 +31,19 @@ const provOf = (a) => (S.config.tiers[a.tier] || {}).provider || a.provider;
 
 // ---------------------------------------------------------------- API
 // Every request says which business it's for: a header for fetches, ?company= for links, images and the WebSocket.
-const coHeaders = () => (UI.company ? { "X-Company": UI.company } : {});
-const co = (url) => (UI.company ? url + (url.includes("?") ? "&" : "?") + "company=" + encodeURIComponent(UI.company) : url);
-async function api(method, url, body) {
+// biz: another business than the one that's open, e.g. the Inbox's cards, which come from all of them.
+const coHeaders = (biz = UI.company) => (biz ? { "X-Company": biz } : {});
+const co = (url, biz = UI.company) => (biz ? url + (url.includes("?") ? "&" : "?") + "company=" + encodeURIComponent(biz) : url);
+async function api(method, url, body, biz = UI.company) {
   try {
-    const r = await fetch(url, { method, headers: { "Content-Type": "application/json", ...coHeaders() }, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(url, { method, headers: { "Content-Type": "application/json", ...coHeaders(biz) }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
-    if (r.status === 409 && data.code === "unknown_company") { switchCompany(null); throw new Error("That business was archived. Showing your first business."); }
+    if (r.status === 409 && data.code === "unknown_company" && biz === UI.company) { switchCompany(null); throw new Error("That business was archived. Showing your first business."); }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     return data;
   } catch (e) { toast(e.message, "error"); throw e; }
 }
-const post = (u, b) => api("POST", u, b || {});
+const post = (u, b, biz) => api("POST", u, b || {}, biz);
 
 // ---------------------------------------------------------------- live updates
 function connect() {
@@ -298,21 +299,50 @@ function renderTargets() {
   sendLabel();
 }
 // ---------------------------------------------------------------- right panel: questions and feed
-// A small, safe markdown renderer: the text is escaped first, then **bold**, *italic*, `code`, headings and lists.
-function mdInline(t) {
-  return esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
-    .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,;:!?]|$)/g, "$1<i>$2</i>");
+// File paths in what agents write ("docs/PLAN.md", "art/cover/") become links that open a small menu (openFileMenu).
+// A path has a folder in it and ends in an extension or a "/"; web addresses, C:\ paths and "before/after" stay text.
+const FP_EXT = /\.(?!(?:com|org|net|io|ca|uk|co|dev|shop)$)(?:[a-z][a-z0-9]{1,11}|[A-Z][A-Z0-9]{1,11}|7z|3mf|[ch])$/;
+const FP_URL = /:\/\/|www\.|[?&][\w.-]+=|^\W*(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?[/?#]/iu;
+function pathIn(word, spaces) {
+  const p = word.replace(/\\/g, "/").replace(/^\.\//, ""), segs = p.split("/").filter(Boolean), dir = p.endsWith("/"), last = segs[segs.length - 1] || "";
+  if (!(spaces ? /^(?:[\p{L}\p{N}_.&+~@ ()-]+\/)+[\p{L}\p{N}_.&+~@ ()-]*$/u : /^(?:[\p{L}\p{N}_.&+~@-]+\/)+[\p{L}\p{N}_.&+~@-]*$/u).test(p)) return null;
+  if (segs.some((s) => /^[. ]+$/.test(s) || s.toLowerCase() === ".workforce")) return null;
+  if (/@|^localhost$|^(?:\d+\.){3}\d+$|^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}$/iu.test(segs[0])) return null;   // an email or a web address
+  return (dir ? segs[0].length > 1 && /\p{L}/u.test(p) : FP_EXT.test(last)) ? p : null;
 }
-function md(text) {
+// The text with link(shown, path) in place of each path.
+function findPaths(text, link) {
+  const word = (w) => { const b = w.replace(/(?::\d+){0,2}[.:!?]{0,9}$/, ""), p = pathIn(b); return p ? link(b, p) + w.slice(b.length) : w; };
+  return text.replace(/`([^`\n]+)`|(?:[a-z]:[\\/]|\\\\|~[\\/])(?:[^\\/\n`"'<>|*?:]*[^\\/\s`"'<>|*?:][\\/])*[^\s`"'<>|*?]*|["'“‘(\[]+|[^\s`]+/gi, (s, code) => {
+    if (code) {   // `art/My cover.png`: a whole path in backticks may have spaces
+      const p = /^[^\s/\\]+[\\/].* /.test(code) && !/\.\w{1,5}\s/.test(code) && !FP_URL.test(code) && pathIn(code, true);
+      return "`" + (p ? link(code, p) : findPaths(code, link)) + "`";
+    }
+    return /^(?:[a-z]:[\\/]|\\\\|~[\\/])/i.test(s) || FP_URL.test(s) ? s : s.replace(/[^"'<>|*()[\]{},;“”‘’…—–]+/g, word);
+  });
+}
+// Escapes the text (fmt) with its paths as links into that business's files. The marks stand in for links meanwhile.
+function linkPaths(text, biz = UI.company, fmt = esc) {
+  const links = [];
+  const marked = findPaths(String(text ?? "").replace(/[\uE000\uE001]/g, ""), (shown, path) => "\uE000" + (links.push(
+    `<a href="#" class="fp" role="button" data-fp="${esc(path)}" data-fpco="${esc(biz)}" title="Open it, show it in its folder or copy its path">${esc(shown)}</a>`) - 1) + "\uE001");
+  return fmt(marked).replace(/\uE000(\d+)\uE001/g, (m, n) => links[n]);
+}
+// A small, safe markdown renderer: the text is escaped first, then **bold**, *italic*, `code`, headings and lists.
+function mdInline(t, biz) {
+  return linkPaths(t, biz, (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,;:!?]|$)/g, "$1<i>$2</i>"));
+}
+function md(text, biz) {
   const out = []; let list = null;
   const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
   for (const raw of String(text || "").split("\n")) {
     const line = raw.replace(/\s+$/, ""), ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/), h = line.match(/^#{1,4}\s+(.*)$/);
     if (ul || ol) {
       const want = ul ? "ul" : "ol"; if (list !== want) { close(); out.push(`<${want}>`); list = want; }
-      out.push(`<li>${mdInline(ul ? ul[1] : ol[2])}</li>`);
+      out.push(`<li>${mdInline(ul ? ul[1] : ol[2], biz)}</li>`);
     } else if (!line.trim()) { close(); out.push(`<div class="gap"></div>`); }
-    else { close(); out.push(h ? `<div class="mh">${mdInline(h[1])}</div>` : `<div>${mdInline(line)}</div>`); }
+    else { close(); out.push(h ? `<div class="mh">${mdInline(h[1], biz)}</div>` : `<div>${mdInline(line, biz)}</div>`); }
   }
   close();
   return out.join("");
@@ -336,7 +366,7 @@ function quickReplies(q) {
   return out;
 }
 // ---------------------------------------------------------------- pictures on questions and reports
-const imgUrl = (p) => co("/api/file?path=" + encodeURIComponent(p));
+const imgUrl = (p, biz) => co("/api/file?path=" + encodeURIComponent(p), biz);
 const baseName = (p) => String(p).split("/").pop();
 // Before/after pairs: the ones the agent gave, plus files named x_before.png / x_after.png.
 function imagePairs(images, pairs) {
@@ -349,52 +379,166 @@ function imagePairs(images, pairs) {
   }
   return { pairs: out, rest: (images || []).filter((x) => !used.has(x)) };
 }
-function gallery(images, pairs, big) {
+function gallery(images, pairs, big, biz = UI.company) {
   if (!(images && images.length) && !(pairs && pairs.length)) return "";
   const { pairs: pr, rest } = imagePairs(images, pairs);
   const order = [...pr.flat(), ...rest];
-  const fig = (p, label) => `<button class="thumb" data-img="${order.indexOf(p)}" title="${esc(p)}"><img src="${esc(imgUrl(p))}" loading="lazy" alt="${esc(baseName(p))}"><span>${label ? `<b>${label}</b> · ` : ""}${esc(baseName(p))}</span></button>`;
-  return `<div class="gal${big ? " big" : ""}" data-gal="${esc(JSON.stringify(order))}">
+  const fig = (p, label) => `<button class="thumb" data-img="${order.indexOf(p)}" title="${esc(p)}"><img src="${esc(imgUrl(p, biz))}" loading="lazy" alt="${esc(baseName(p))}"><span>${label ? `<b>${label}</b> · ` : ""}${esc(baseName(p))}</span></button>`;
+  return `<div class="gal${big ? " big" : ""}" data-gal="${esc(JSON.stringify(order))}" data-galco="${esc(biz)}">
     ${pr.map(([b, a]) => `<div class="pair">${fig(b, "Before")}${fig(a, "After")}</div>`).join("")}
     ${rest.length ? `<div class="strip">${rest.map((p) => fig(p)).join("")}</div>` : ""}</div>`;
 }
+// The picture viewer. A very tall picture (a screenshot of a page) opens at a readable width, scrolled to the top;
+// any other fits the screen. A click or tap zooms in and back out; Ctrl+wheel, + and - zoom further; drag or scroll to move.
 const LB = { list: [], i: 0 };
+function lbMeasure() {
+  const im = $("#lbImg"), st = $("#lbStage"), w = im.naturalWidth, h = im.naturalHeight;
+  LB.fit = Math.min(st.offsetWidth / w, st.offsetHeight / h) * .999;
+  const wide = Math.min(1, (st.offsetWidth - 16) / w), tall = h / w >= 2.5 && LB.fit < wide * .7;   // 16: the scrollbar
+  LB.home = tall ? wide : LB.fit;                                      // how it opens
+  LB.alt = tall ? (wide < .95 ? 1 : LB.fit) : LB.fit < .8 ? 1 : LB.fit * 2;   // what a click switches to
+}
+function lbZoom(s, x, y) {   // keeps the point at x, y (the middle, if not given) where it is
+  const im = $("#lbImg"), st = $("#lbStage"), box = st.getBoundingClientRect(), was = im.getBoundingClientRect();
+  if (!im.naturalWidth) return;
+  x ??= box.left + box.width / 2; y ??= box.top + box.height / 2;
+  const px = (x - was.left) / (was.width || 1), py = (y - was.top) / (was.height || 1);
+  LB.s = Math.max(Math.min(LB.fit, LB.home, 1), Math.min(s, Math.max(8, LB.alt)));
+  im.style.width = im.naturalWidth * LB.s + "px"; im.style.height = im.naturalHeight * LB.s + "px";
+  const is = im.getBoundingClientRect();
+  st.scrollLeft += is.left + px * is.width - x; st.scrollTop += is.top + py * is.height - y;
+  im.classList.toggle("out", !lbAtHome() || LB.alt < LB.home);
+}
+const lbAtHome = () => Math.abs(LB.s / LB.home - 1) < .01;
+function lbReset() { if ($("#lbImg").naturalWidth) { lbMeasure(); lbZoom(LB.home); $("#lbStage").scrollTo(0, 0); } }
+$("#lbImg").addEventListener("load", lbReset);
+new ResizeObserver(() => { if (!$("#lightbox").hidden && $("#lbImg").naturalWidth && LB.s) { const home = lbAtHome(); lbMeasure(); if (home) lbZoom(LB.home); } }).observe($("#lbStage"));
 function showLightbox() {
-  const p = LB.list[LB.i];
-  $("#lbImg").src = imgUrl(p);
-  $("#lbCap").textContent = `${baseName(p)}  ·  ${LB.i + 1} / ${LB.list.length}`;
+  const p = LB.list[LB.i], url = imgUrl(p, LB.biz);
   $("#lightbox").classList.toggle("single", LB.list.length < 2);
   const acts = lbActs();
   if (acts) { const a = LB.arts && LB.arts[LB.i]; acts.hidden = !a; acts.innerHTML = a ? galActs(a, "lb") : ""; $("#lightbox").classList.toggle("acting", !!a); }
+  if (LB.url === url) return;   // the same picture, just approved: keep the zoom
+  LB.url = url; LB.s = 0;
+  $("#lbCap").textContent = `${baseName(p)}  ·  ${LB.i + 1} / ${LB.list.length}  ·  ${matchMedia("(hover: hover)").matches ? "click" : "tap"} to zoom`;
+  $("#lbFile").innerHTML = `<code>${esc(p)}</code><span class="fpacts">${fileBtns(p, LB.biz)}<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">Open full size</a></span>`;
+  $("#lbImg").src = url;
+  fileInfo(p, LB.biz, $("#lbFile")).then((f) => { if (f.error && LB.url === url) $("#lbFile").textContent = f.error; });
 }
-function openLightbox(list, i, arts) {
-  LB.list = list; LB.i = i; LB.arts = arts || null;   // arts: gallery outputs, for Approve / Reject in the viewer
+function openLightbox(list, i, arts, biz = UI.company) {
+  LB.list = list; LB.i = i; LB.biz = biz; LB.arts = arts || null;   // arts: gallery outputs, for Approve / Reject in the viewer
   const box = $("#lightbox");
-  if (box.hidden) { box.hidden = false; history.pushState({ lightbox: 1 }, ""); }
+  closeFileMenu();
+  if (box.hidden) { LB.back = document.activeElement; box.hidden = false; history.pushState({ lightbox: 1 }, ""); }
+  $("#lbStage").focus({ preventScroll: true });   // Page Down, Home and End scroll it
   showLightbox();
 }
 function closeLightbox(fromBack) {
   const box = $("#lightbox");
   if (box.hidden) return false;
-  box.hidden = true; $("#lbImg").src = "";
+  box.hidden = true; $("#lbImg").removeAttribute("src"); LB.url = null;
+  if (LB.back && LB.back.isConnected && LB.back.matches("a,button")) LB.back.focus({ preventScroll: true });
   if (!fromBack && history.state && history.state.lightbox) history.back();
   return true;
 }
 const lbStep = (d) => { if (LB.list.length) { LB.i = (LB.i + d + LB.list.length) % LB.list.length; showLightbox(); } };
 document.addEventListener("click", (e) => {
-  const th = e.target.closest("[data-img]");
-  if (th && th.closest(".gal")) { e.preventDefault(); e.stopImmediatePropagation(); openLightbox(JSON.parse(th.closest(".gal").dataset.gal), +th.dataset.img); return; }
+  const th = e.target.closest("[data-img]"), gal = th && th.closest(".gal");
+  if (gal) { e.preventDefault(); e.stopImmediatePropagation(); openLightbox(JSON.parse(gal.dataset.gal), +th.dataset.img, null, gal.dataset.galco); return; }
   if (e.target.closest("[data-lbnav]")) { e.stopImmediatePropagation(); lbStep(+e.target.closest("[data-lbnav]").dataset.lbnav); return; }
-  if (e.target.closest("[data-lbclose]") || e.target.id === "lightbox") { e.stopImmediatePropagation(); closeLightbox(); }
+  if (e.target.closest("#lbStage") && LB.moved) { e.stopImmediatePropagation(); return; }   // the end of a drag, not a click
+  if (e.target.id === "lbImg") { e.stopImmediatePropagation(); lbZoom(lbAtHome() ? LB.alt : LB.home, e.clientX, e.clientY); return; }
+  if (e.target.closest("[data-lbclose]") || e.target.id === "lightbox" || e.target.id === "lbStage") { e.stopImmediatePropagation(); closeLightbox(); }
 }, true);
 document.addEventListener("keydown", (e) => {
   if ($("#lightbox").hidden) return;
-  if (e.key === "ArrowLeft") lbStep(-1); else if (e.key === "ArrowRight") lbStep(1);
-  else if (e.key === "Escape") { e.stopImmediatePropagation(); closeLightbox(); }
+  if (e.key === "Escape") { e.stopImmediatePropagation(); closeLightbox(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); lbStep(e.key === "ArrowLeft" ? -1 : 1); }
+  else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); $("#lbStage").scrollBy(0, e.key === "ArrowUp" ? -90 : 90); }
+  else if (e.key === "+" || e.key === "=") lbZoom(LB.s * 1.25); else if (e.key === "-") lbZoom(LB.s / 1.25); else if (e.key === "0") lbZoom(LB.home);
 }, true);
-{ let x0 = null;   // swipe on phones
-  document.addEventListener("touchstart", (e) => { if (!$("#lightbox").hidden) x0 = e.touches[0].clientX; }, { passive: true });
-  document.addEventListener("touchend", (e) => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 40) lbStep(dx < 0 ? 1 : -1); }, { passive: true }); }
+$("#lbStage").addEventListener("wheel", (e) => { if (e.ctrlKey) { e.preventDefault(); lbZoom(LB.s * Math.exp(-e.deltaY * .002), e.clientX, e.clientY); } }, { passive: false });
+$("#lbStage").addEventListener("pointerdown", (e) => { LB.moved = false; LB.drag = e.pointerType === "mouse" && e.button === 0 && e.target.id === "lbImg" ? { x: e.clientX, y: e.clientY } : null; });
+$("#lbStage").addEventListener("pointermove", (e) => {   // drag with the mouse; fingers scroll by themselves
+  const d = LB.drag; if (!d || !(e.buttons & 1)) return;
+  const dx = e.clientX - d.x, dy = e.clientY - d.y;
+  if (!LB.moved && Math.hypot(dx, dy) < 5) return;
+  LB.moved = true; d.x = e.clientX; d.y = e.clientY; e.currentTarget.scrollBy(-dx, -dy);
+});
+{ let at = null;   // swipe on phones, unless that finger is scrolling the picture: sideways when zoomed in, or down a tall one
+  document.addEventListener("touchstart", (e) => {
+    const st = $("#lbStage"), zoomed = st.scrollWidth > st.clientWidth + 1 || (window.visualViewport && visualViewport.scale > 1.05);
+    at = $("#lightbox").hidden || e.touches.length > 1 || zoomed ? null : [e.touches[0].clientX, e.touches[0].clientY];
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (!at) return;
+    const dx = e.changedTouches[0].clientX - at[0], dy = e.changedTouches[0].clientY - at[1]; at = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) lbStep(dx < 0 ? 1 : -1);
+  }, { passive: true }); }
+
+// ---------------------------------------------------------------- a file named in text or shown in the viewer
+// Each belongs to the business whose card it's on, which needn't be the one that's open.
+const bizName = (biz) => ((UI.companies || []).find((c) => c.id === biz) || {}).name || "this business";
+// {abs, dir}, or {error}. With `el`, its Copy path button gets the full path, so a tap copies at once (phones insist).
+async function fileInfo(path, biz, el) {
+  let r, d = {};
+  try { r = await fetch(co("/api/files/abspath?path=" + encodeURIComponent(path), biz), { headers: coHeaders(biz) }); d = await r.json(); } catch {}
+  if (!r || !r.ok) return { error: r && r.status === 404 ? `${path} isn't in ${bizName(biz)}'s files. It may have been moved, renamed or never written.` : d.detail || "Couldn't look that file up." };
+  const b = el && [...el.querySelectorAll("[data-fpact='copy']")].find((x) => x.dataset.path === path && x.dataset.biz === (biz || ""));
+  if (b) { b.dataset.abs = d.path; b.title = d.path; }
+  return { abs: d.path, dir: d.dir ?? path.endsWith("/") };
+}
+const fileBtn = (act, label, path, biz) => `<button type="button" class="btn small" data-fpact="${act}" data-path="${esc(path)}" data-biz="${esc(biz)}">${label}</button>`;
+const fileBtns = (path, biz) => (onThisPC() ? fileBtn("reveal", "Show in folder", path, biz) : "") + fileBtn("copy", "Copy path", path, biz);
+const closeFileMenu = () => { const m = $("#fpMenu"); if (m) m.remove(); };
+async function openFileMenu(a) {
+  closeFileMenu();
+  const path = a.dataset.fp, biz = a.dataset.fpco, r = a.getClientRects()[0] || a.getBoundingClientRect(), m = document.createElement("div");
+  const place = () => {
+    m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + "px";
+    m.style.top = Math.max(8, r.bottom + 6 + m.offsetHeight > innerHeight - 8 ? r.top - 6 - m.offsetHeight : r.bottom + 6) + "px";
+  };
+  m.id = "fpMenu"; m.setAttribute("role", "dialog"); m.setAttribute("aria-label", "File");
+  m.innerHTML = `<b>${esc(path)}</b><span class="hint">Looking for it…</span>`;
+  document.body.appendChild(m); place();
+  const f = await fileInfo(path, biz);
+  if (!m.isConnected) return;
+  m.innerHTML = f.error ? `<span class="fpgone">${esc(f.error)}</span>`
+    : `<b>${esc(baseName(path.replace(/\/+$/, "")))}</b><code>${esc(f.abs)}</code>
+      <span class="fpacts">${fileBtn(f.dir ? "files" : "open", f.dir ? "Open in Files" : "Open", path, biz)}${fileBtns(path, biz)}</span>
+      ${onThisPC() ? "" : `<span class="hint">"Show in folder" works on the PC running Workforce.</span>`}`;
+  const copy = $("[data-fpact='copy']", m); if (copy) copy.dataset.abs = f.abs;
+  place();
+  const b = $("button", m); if (b) b.focus({ preventScroll: true });
+}
+// Shown in the app: a picture in the viewer, anything else in the preview window. Nothing is ever started.
+function previewFile(path, biz) {
+  if (isImage(path)) openLightbox([path], 0, null, biz);
+  else galPreview({ path, kind: /\.pdf$/i.test(path) ? "pdf" : /\.html?$/i.test(path) ? "html" : isText(path) ? "text" : "other", agent_name: bizName(biz) }, biz);
+}
+async function fileAct(b) {
+  const { fpact: act, path, biz } = b.dataset, label = b.dataset.label || (b.dataset.label = b.textContent);
+  const say = (t) => { b.textContent = t; clearTimeout(b.sayT); b.sayT = setTimeout(() => { b.textContent = label; }, 2500); };   // toasts are behind the viewer
+  if (act === "open") { closeFileMenu(); previewFile(path, biz); return; }
+  if (act === "files") {
+    closeFileMenu();
+    if (!$("#qpanel").hidden) { if (history.state && history.state.qpanel) history.replaceState(null, ""); closeQPanel(true); }
+    openHit({ kind: "file", id: path.replace(/\/+$/, ""), dir: true, company_id: biz }); return;
+  }
+  if (act === "reveal") { try { await post("/api/files/reveal", { path }, biz); say("Opened in File Explorer"); } catch (e) { say(e.message); } return; }
+  const f = b.dataset.abs ? { abs: b.dataset.abs } : await fileInfo(path, biz);
+  say(f.error || (await copyText(f.abs) ? "Copied" : `Couldn't copy: ${f.abs}`));
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#fpMenu")) closeFileMenu();
+  const a = e.target.closest("[data-fp]"), b = e.target.closest("[data-fpact]");
+  if (!a && !b) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (a) openFileMenu(a); else fileAct(b);
+}, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#fpMenu")) { e.stopImmediatePropagation(); closeFileMenu(); } }, true);
+for (const t of ["wheel", "touchmove"]) document.addEventListener(t, (e) => { if (!e.target.closest || !e.target.closest("#fpMenu")) closeFileMenu(); }, { passive: true });
 
 // Plan approval: the plan a directive (or the newest brief written from it) carries, or null.
 const PLAN_LABEL = { needed: "plan needed", pending: "plan waiting for you", changes: "plan being revised", approved: "plan approved", stopped: "stopped at plan" };
@@ -405,17 +549,17 @@ function planOf(d) {
   return x ? { ...(x.plan || {}), state: x.plan_state, directive_id: x.id } : null;
 }
 function planBlock(p, withState) {
-  const steps = (p.steps || []).map((s) => `<li>${esc(s)}</li>`).join("");
+  const steps = (p.steps || []).map((s) => `<li>${linkPaths(s)}</li>`).join("");
   return `<div class="plan">${withState ? `<div class="pm">${esc(PLAN_LABEL[p.state] || p.state)}${p.version > 1 ? ` · version ${esc(p.version)}` : ""}${p.by ? ` · by ${esc(nameOf(p.by))}` : ""}</div>` : ""}
-    ${steps ? `<ol>${steps}</ol>` : ""}${p.risks ? `<div class="pm"><b>Risks:</b> ${esc(p.risks)}</div>` : ""}${p.cost_estimate ? `<div class="pm"><b>Cost:</b> ${esc(p.cost_estimate)}</div>` : ""}${p.note ? `<div class="pm"><b>Your note:</b> ${esc(p.note)}</div>` : ""}</div>`;
+    ${steps ? `<ol>${steps}</ol>` : ""}${p.risks ? `<div class="pm"><b>Risks:</b> ${linkPaths(p.risks)}</div>` : ""}${p.cost_estimate ? `<div class="pm"><b>Cost:</b> ${linkPaths(p.cost_estimate)}</div>` : ""}${p.note ? `<div class="pm"><b>Your note:</b> ${linkPaths(p.note)}</div>` : ""}</div>`;
 }
 // Asking back instead of answering ("Explain this", or your own question): the question stays open, and its card shows
 // what you asked and what they explained.
-function threadHtml(q) {
+function threadHtml(q, biz) {
   const t = q.thread || [];
   if (!t.length) return "";
-  return `<div class="qthread">${t.map((m) => (m.by === "human" ? `<div class="qmsg you"><b>You asked</b><div class="qsaid">${esc(m.text)}</div></div>`
-    : `<div class="qmsg"><b>${esc(m.who || nameOf(m.by))}</b><div class="md">${md(m.text)}</div></div>`)).join("")}
+  return `<div class="qthread">${t.map((m) => (m.by === "human" ? `<div class="qmsg you"><b>You asked</b><div class="qsaid">${linkPaths(m.text, biz)}</div></div>`
+    : `<div class="qmsg"><b>${esc(m.who || nameOf(m.by))}</b><div class="md">${md(m.text, biz)}</div></div>`)).join("")}
     ${t[t.length - 1].by === "human" && (q.status || "open") === "open" ? `<div class="qwait">Waiting for their explanation. The question stays open.</div>` : ""}</div>`;
 }
 // Part of the redraw keys: a new message redraws the card. (The length alone stops changing once old messages drop off.)
@@ -468,7 +612,7 @@ function planCard(q) {
   const head = String(q.text || "").trim().split("\n")[0];
   return `<div class="q" data-qid="${esc(q.id)}">
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span><span class="muted qid">${esc(q.id)}</span></div>
-    <div class="qfirst">${esc(head)}</div>
+    <div class="qfirst">${linkPaths(head)}</div>
     ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "" })}
     <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">A · Go</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">B · Change it…</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">C · Stop</button></div>
     ${threadHtml(q)}
@@ -2152,13 +2296,13 @@ function ibxCard(e) {
   return `<div class="q ibq${e.stale ? " stale" : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
     ${e.stale ? `<div class="ibstale">Stale: ${esc(e.stale_reasons.join("; "))}</div>` : ""}
-    <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
-    ${!rest ? "" : rest.length <= IBX_LONG ? `<div class="qbody md">${md(rest)}</div>` : `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest)}</div></details>`}
-    ${e.images.length ? `<div class="ibpics">${e.images.map((x) => { const u = esc(`/api/file?path=${encodeURIComponent(x)}&company=${encodeURIComponent(e.business_id)}`); return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" loading="lazy" alt="${esc(baseName(x))}"></a>`; }).join("")}</div>` : ""}
+    <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
+    ${!rest ? "" : rest.length <= IBX_LONG ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>Full question</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${gallery(e.images, null, true, e.business_id)}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${e.items.length ? ibxForm(e) : ""}
-    ${threadHtml(e)}
+    ${threadHtml(e, e.business_id)}
     <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Ask about any of these…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? "" : `<button class="btn" data-ibfree>Answer</button>`}<button class="btn" data-ibask title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
     <div class="ibacts">${ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
       ${!e.stale ? "" : e.can_dismiss ? `<button class="btn" data-ibdismiss title="${esc(e.dismiss_effect)}">Dismiss (withdraw)</button>` : `<span class="muted">${esc(e.dismiss_effect)}</span>`}
@@ -3024,8 +3168,8 @@ async function galDecide(a, ok, inViewer) {
   else toast(ok ? `Approved ${baseName(a.path)}` : `Rejected ${baseName(a.path)}: sent back to fix`, "report");
   renderGallery(true);
 }
-function galPreview(a) {
-  const url = co("/api/file?path=" + encodeURIComponent(a.path));
+function galPreview(a, biz) {   // biz: a file from a link in another business's card (previewFile); no Approve / Reject on those
+  const url = imgUrl(a.path, biz);
   if (a.kind === "image") {
     const pics = (UI.galItems || []).filter((x) => x.kind === "image" && x.exists);
     openLightbox(pics.map((x) => x.path), Math.max(0, pics.indexOf(a)), pics);
@@ -3038,11 +3182,11 @@ function galPreview(a) {
   const body = a.kind === "html" ? `<iframe class="galframe" id="galFrame" sandbox title="${esc(baseName(a.path))}"></iframe>`
     : a.kind === "text" ? `<pre class="galtext" id="galText">Loading…</pre>` : `<div class="hint">No preview for this kind of file. Download it to open it.</div>`;
   m.innerHTML = `<div class="mbox galbox"><h3>${esc(baseName(a.path))}</h3><div class="hint">${esc(a.path)} · ${esc(a.agent_name || "")}</div>${galFindBlock(a).replace("<details ", "<details open ")}${body}
-    <div class="foot"><a class="btn" href="${esc(co("/api/file/download?path=" + encodeURIComponent(a.path)))}">Download</a>
-      <button type="button" class="btn" data-close>Close</button>${galActs(a, "modal")}</div></div>`;
+    <div class="foot"><a class="btn" href="${esc(co("/api/file/download?path=" + encodeURIComponent(a.path), biz))}">Download</a>
+      <button type="button" class="btn" data-close>Close</button>${a.status ? galActs(a, "modal") : ""}</div></div>`;
   m.classList.add("open");
   UI.galModal = a;
-  if (a.kind === "text" || a.kind === "html") fetch(url, { headers: coHeaders() }).then((r) => r.ok ? r.text() : "(cannot read)")
+  if (a.kind === "text" || a.kind === "html") fetch(url, { headers: coHeaders(biz) }).then((r) => r.ok ? r.text() : "(cannot read)")
     .then((t) => {
       const pre = $("#galText"), fr = $("#galFrame");
       if (pre) pre.textContent = t.slice(0, 200000);
@@ -3213,7 +3357,7 @@ function openHit(h) {
     UI.openTask = h.id; goView("tasks");
     setTimeout(() => flash(document.querySelector(`.tcard[data-task="${CSS.escape(h.id)}"]`)), 80);
   } else if (k === "file") {
-    UI.filesPath = parentOf(h.id); UI.filePreview = h.id; UI.fileMode = null; goView("files");
+    UI.filesPath = h.dir ? h.id : parentOf(h.id); UI.filePreview = h.dir ? null : h.id; UI.fileMode = null; goView("files");
   } else if (k === "artifact") {
     const a = h.artifact;
     if (!a || !a.exists) { toast(`${h.id} isn't there any more.`, "error"); return; }

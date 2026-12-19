@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from .auth import is_local
 from .tools import ToolError
 from .tools.base import safe_path
 
@@ -262,23 +263,25 @@ def files_router(get_org, same_site) -> APIRouter:
     @r.get("/api/files/abspath")
     async def abspath(path: str = "."):
         """The full path of a workspace file or folder on the computer running Workforce, for "Copy path"."""
-        return {"path": str(resolve(path))}
+        p = resolve(path)
+        return {"path": str(p), "dir": p.is_dir()}
 
     @r.post("/api/files/reveal", dependencies=guard)
     async def reveal(body: PathIn, request: Request):
-        """Show a file or folder in File Explorer (Finder, or your file manager) on the computer running Workforce."""
-        if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        """Show a file or folder in File Explorer (Finder, or your file manager) on the computer running Workforce.
+        Only a folder is ever opened; anything else is selected in its folder, never started."""
+        if not is_local(request.scope):   # also a phone coming in through a proxy (tailscale serve)
             raise HTTPException(400, "This opens a window on the computer running Workforce, so it only works from that computer.")
         p = resolve(body.path)
         try:
             if os.name == "nt":
                 # Explorer parses its own command line: `/select,"C:\path with spaces\f.png"` works, but Python's list
                 # quoting wraps the whole `"/select,C:\..."` and Explorer then opens Documents instead.
-                subprocess.Popen(f'explorer /select,"{p}"' if p.is_file() else f'explorer "{p}"')
+                subprocess.Popen(f'explorer /select,"{p}"' if not p.is_dir() else f'explorer "{p}"')
             elif sys.platform == "darwin":
-                subprocess.Popen(["open", "-R", str(p)] if p.is_file() else ["open", str(p)])
+                subprocess.Popen(["open", "-R", str(p)] if not p.is_dir() else ["open", str(p)])
             else:
-                subprocess.Popen(["xdg-open", str(p.parent if p.is_file() else p)])
+                subprocess.Popen(["xdg-open", str(p if p.is_dir() else p.parent)])
         except OSError as e:
             raise HTTPException(500, f"Couldn't open the file manager: {e}")
         return {"ok": True}
