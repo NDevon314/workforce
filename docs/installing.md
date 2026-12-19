@@ -104,6 +104,7 @@ Setup → **Agents and models** installs and manages everything without a termin
   Claude Code; `openclaw onboard` or `hermes setup` if you want to change how OpenClaw or Hermes is set up).
 - **Models:** download Ollama models with a progress bar: the models your tiers use, a recommended list sized by GPU
   memory, or any model from `ollama.com/library`. Downloads go to this computer by default, or to any Ollama machine you've added.
+  Installed ones show what they take, with a switch and an **Uninstall** button ([below](#installed-models-space-graphics-memory-turning-off-uninstalling)).
 - **Add another agent program:** any command-line agent that takes a task and prints an answer becomes a new worker tier.
   Give its command and arguments (`{prompt}`, `{workspace}`, `{model}` are filled in per task), optionally with install and
   setup commands. These are saved in `custom_agents.yaml` next to `config.yaml`.
@@ -114,6 +115,32 @@ websites open in your browser are refused.
 **Codex** (GPT on your ChatGPT plan) installs with OpenAI's official script, or run `npm install -g @openai/codex` yourself.
 If its installer asks **Start Codex now?**, answer no, then click **Sign in with ChatGPT** on its card. Limits, credits and
 the Windows sandbox are in [GPT through your ChatGPT account](brains-and-tokens.md#gpt-through-your-chatgpt-account).
+
+### Installed models: space, graphics memory, turning off, uninstalling
+
+Setup → **Agents and models** → **Installed on this computer** shows for each Ollama model:
+
+- **Space on disk.** Copies that share one download (such as the `-ctx64k` ones Workforce makes for Hermes) say so, and the
+  total counts that download once.
+- **Graphics memory.** An estimate of what it needs to run, from its size, its shape and the context size it runs with here
+  (`num_ctx` of the tier or of `ollama:`, or the one saved in the model). While a model is loaded you see the real figure from
+  Ollama instead, except when that is clearly wrong (Ollama sometimes leaves out the model's weights). When Ollama doesn't say
+  how much the context takes, you see "at least" and the size without it.
+- **Whether it fits this computer's graphics card:** fits, tight, or too big, which means part of it runs in slower system
+  memory. Not shown for other machines, or when the card's size or the memory for the context isn't known.
+
+**The On/Off switch:** a model that is off stays on disk, but no staff use it, in any business: tiers move to another installed
+model (the page says which), leaders aren't offered it, and its `-ctx64k` copy is off too. It can't be turned off while a tier
+would have no local model left, or while Hermes is set up to run on it: first
+[choose another model on the Hermes card](#openclaw-and-hermes-agent). After a restart with Ollama closed, a tier whose model
+is off starts Ollama, or waits for it, like any other, then uses the other model.
+
+**Uninstall** first says how much space it frees (nothing while a copy still shares the download), what your tiers will use
+instead and whether Hermes runs on it. If you had turned the model off, its `-ctx64k` copy stays off, with its
+own switch. It's refused while running work uses the model or it's being downloaded. Afterwards Workforce never downloads that
+model again by itself; click **Download** to get it back.
+
+Both choices are saved in `models.yaml` next to `config.yaml`, which isn't changed.
 
 ## Finding what's already installed
 
@@ -151,7 +178,23 @@ alone. Progress shows on its card in Setup, which also has **Set up automaticall
 - Hermes: `hermes config set` for `model.provider custom`, `model.base_url <ollama>/v1`, `model.default` and
   `model.context_length 65536`. Hermes needs a 64K context window and Ollama gives less by default, so Workforce first
   makes a 64K copy of the model in Ollama (`<model>-ctx64k`, no extra download). A 64K window uses a lot of GPU memory; on
-  an 8 GB card Hermes runs, but slowly.
+  an 8 GB card Hermes runs, but slowly. It also saves Ollama in Hermes as a named provider
+  (`providers.workforce-ollama`: name, address and a 64K window), unless Hermes already has one for that address.
+
+**Choose Hermes' model.** The Hermes card in Setup lists every chat model installed in this computer's Ollama, including
+ones from Hugging Face (`hf.co/...`). Pick one and click **Use this model**: Workforce makes its 64K copy and points Hermes
+at it. Under the list you see a warning when the model probably won't fit your graphics card with a 64K window, or only just (an 8B
+Llama needs about 13 GB that way, so on a 12 GB card it runs partly from normal memory and is slow), when it can't remember 64K of
+text, or when it can't use tools. You can use it anyway. The size is the same estimate as in the
+[list of installed models](#installed-models-space-graphics-memory-turning-off-uninstalling); no size warning means it should
+fit, or that Ollama or the card doesn't tell enough to say. Models you turned off are marked **turned off** and can't be chosen, and
+Workforce's own pick skips them. The choice is kept in Hermes' own settings, so it stays after a restart and after **Set up
+again**.
+
+Hermes' own list (`hermes model`, or `/model` in a chat) shows the same models under **Ollama (this computer)**. If Hermes was
+set up by an older Workforce, click **Set up again** once to add it. Prefer the Setup page for changing the model: a model
+picked inside Hermes has no 64K copy, so Ollama usually gives it a much shorter memory. The Hermes card says so, and **Use this
+model** there fixes it. In Hermes' list, the `-ctx64k` names are the copies that have it.
 
 Details of each:
 

@@ -1,6 +1,7 @@
 """One graphics card shared by Ollama and ComfyUI: they take turns instead of both filling its memory."""
 import asyncio
 import json
+import threading
 import time
 
 import httpx
@@ -8,7 +9,7 @@ import pytest
 
 from conftest import make_cfg, run
 
-from workforce import infra
+from workforce import infra, local_models
 from workforce.compute import ComputePool, model_key, same_model
 from workforce.org import Org
 from workforce.tools import media
@@ -21,7 +22,10 @@ class FakeGpuBox:
     def __init__(self, comfy_status=200, history_status=200):
         self.calls: list[str] = []
         self.loaded = ["gemma4:12b"]
+        self.answering: set[str] = set()     # Ollama unloads these only once they're done
+        self.expires_at = ""
         self.comfy_status = comfy_status
+        self.devices: list[dict] = []
         self.queue = {"queue_running": [], "queue_pending": []}
         self.history_status = history_status
 
@@ -30,10 +34,11 @@ class FakeGpuBox:
         self.calls.append(f"{request.method} {request.url.port} {path}")
         if request.url.port == 11434:
             if path == "/api/ps":
-                return httpx.Response(200, json={"models": [{"name": m} for m in self.loaded]})
+                return httpx.Response(200, json={"models": [{"name": m, "expires_at": self.expires_at}
+                                                            for m in self.loaded]})
             if path == "/api/generate":
                 body = json.loads(request.content)
-                if body.get("keep_alive") == 0:
+                if body.get("keep_alive") == 0 and body["model"] not in self.answering:
                     self.loaded = [m for m in self.loaded if m != body["model"]]
                 return httpx.Response(200, json={"done": True})
             return httpx.Response(200, json={"models": []})
@@ -42,7 +47,7 @@ class FakeGpuBox:
         if path == "/queue":
             return httpx.Response(200, json=self.queue)
         if path == "/system_stats":
-            return httpx.Response(self.comfy_status, json={"devices": []})
+            return httpx.Response(self.comfy_status, json={"devices": self.devices})
         if self.comfy_status >= 500:
             return httpx.Response(self.comfy_status, text="CUDA error: unspecified launch failure")
         if path == "/prompt":
@@ -521,3 +526,208 @@ def test_the_system_ram_alert_is_not_repeated_after_a_restart():
     assert not compute._alerted_recently(now + 7 * 3600)
     compute._forget_reload_failed()                  # a good load clears both
     assert not compute._alerted_recently(now) and not compute._reload_failed_recently(now)
+
+
+RUN, LEADER = "mimo-v2.6-ctx64k:9b", "gemma4:12b"
+
+
+def _two_models(card_gb, **gpu):
+    """A shared card with an agent run's model and a leader's, 6.6 and 8 GB on disk."""
+    pool = _shared_pool(**gpu)
+    for h in pool.hosts:
+        if h.kind == "ollama":
+            h.model_gb = {RUN: 6.6, LEADER: 8.0}
+        else:
+            h.vram_total_gb = card_gb
+    return pool
+
+
+async def _leader(pool, seen, waits=None):
+    async with pool.use("ollama", LEADER, who="Ada", ctx=16384, on_wait=(waits.append if waits is not None else None)):
+        seen.append(time.monotonic())
+
+
+def test_a_leader_gets_a_turn_on_a_small_card_next_to_an_agent_run(box):
+    async def go():
+        pool = _two_models(17.1, model_switch_after_s=0)
+        box.loaded, box.answering = [RUN], {RUN}
+        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+            seen, waits, t0 = [], [], time.monotonic()
+            lead = asyncio.ensure_future(_leader(pool, seen, waits))
+            await asyncio.sleep(0.9)
+            assert not seen and box.loaded == [RUN], "the run's answer isn't cut off"
+            assert any("finishes its answer, then makes room" in w for w in waits)
+            assert all(infra.cause(w) for w in waits), "waiting for the card never counts as stuck"
+            pool.cfg["gpu"]["model_switch_after_s"] = 60
+            box.answering = set()          # its answer is done: Ollama can let the model go
+            box.loaded = []
+            await asyncio.wait_for(lead, 5)
+            assert seen[0] - t0 >= 0.9
+            # The run asked its model again meanwhile and is being answered. The leader's next request goes at once all
+            # the same: it doesn't wait for that answer, nor the whole time again.
+            box.loaded, box.answering, asked = [LEADER, RUN], {RUN}, box.count("/api/generate")
+            t0 = time.monotonic()
+            await asyncio.wait_for(_leader(pool, seen), 5)
+            assert time.monotonic() - t0 < 2 and box.count("/api/generate") == asked
+            # Once that turn is over, the next one waits for the run again (and isn't locked out for good).
+            pool.leases["local"].turn = (pool.leases["local"].turn[0], 0)
+            later = asyncio.ensure_future(_leader(pool, seen))
+            await asyncio.sleep(0.3)
+            assert not later.done()
+            later.cancel()
+    run(go())
+
+
+def test_an_agent_run_gets_in_next_to_leaders_that_never_pause(box):
+    async def go():
+        pool = _two_models(17.1, model_switch_after_s=0.2)
+        ollama = next(h for h in pool.hosts if h.kind == "ollama")
+        ollama.max_concurrent, ollama.sem = 2, asyncio.Semaphore(2)
+        box.loaded, stop, held = [LEADER], asyncio.Event(), asyncio.Event()
+
+        async def leader(delay):           # two at a time, one always answering
+            await asyncio.sleep(delay)
+            while not stop.is_set():
+                async with pool.use("ollama", LEADER, who="Ada", ctx=16384):
+                    await asyncio.sleep(0.2)
+        leaders = [asyncio.ensure_future(leader(d)) for d in (0, 0.1)]
+        await asyncio.sleep(0.15)
+
+        async def hera():
+            async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+                held.set()
+        agent, t0 = asyncio.ensure_future(hera()), time.monotonic()
+        await asyncio.wait_for(held.wait(), 8)
+        assert time.monotonic() - t0 >= 0.2
+        stop.set()
+        await asyncio.wait_for(asyncio.gather(agent, *leaders), 10)
+    run(go())
+
+
+def test_models_that_fit_together_dont_take_turns(box):
+    async def go():
+        pool = _two_models(34.2, model_switch_after_s=60)
+        box.loaded = [RUN]
+        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+            await asyncio.wait_for(_leader(pool, []), 2)
+            assert box.loaded == [RUN] and not box.count("/api/generate")
+    run(go())
+
+
+@pytest.mark.parametrize("card_gb,run_gb", [(None, 6.6), (17.1, None)])
+def test_nothing_changes_when_a_size_isnt_known(box, card_gb, run_gb):
+    async def go():
+        pool = _two_models(card_gb, model_switch_after_s=60)
+        next(h for h in pool.hosts if h.kind == "ollama").model_gb[RUN] = run_gb
+        box.loaded, box.answering = [RUN], {RUN}
+        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+            for _ in range(2):
+                await asyncio.wait_for(_leader(pool, []), 3)
+            async with pool.use("ollama", LEADER, who="Ada", ctx=16384):
+                async def second_run():
+                    async with pool.hold_gpu(who="Hugo", model=RUN, ctx=65536):
+                        pass
+                await asyncio.wait_for(second_run(), 3)
+            await pool.watch_once()
+        assert not box.count("/api/generate") and not pool.leases["local"].turn
+        # A model that the run's tier names counted before too: it still does.
+        async with pool.hold_gpu(who="Claw", model=RUN, ctx=65536, named=True):
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(_leader(pool, []), 0.4)
+    run(go())
+
+
+def test_one_model_with_two_context_sizes_gets_turns_too(box):
+    async def go():
+        pool = _two_models(34.2, model_switch_after_s=0)
+        box.loaded, box.answering = [RUN], {RUN}
+
+        async def ask():
+            async with pool.use("ollama", RUN, who="Ada", ctx=16384):
+                pass
+        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+            await asyncio.wait_for(ask(), 3)
+            pool.cfg["gpu"]["model_switch_after_s"] = 60
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(ask(), 0.4)
+            pool.leases["local"].turn = (model_key(RUN, 16384), time.monotonic() + 60)
+            await asyncio.wait_for(ask(), 3)
+        assert not box.count("/api/generate"), "Ollama reloads it by itself"
+    run(go())
+
+
+def test_the_cards_size_is_kept_and_comes_from_its_driver_when_comfyui_cant_say(box, monkeypatch):
+    asked = []
+    monkeypatch.setattr(local_models, "card_memory", lambda: asked.append(threading.current_thread()) or 17_100_000_000)
+    run_key, leader_key = model_key(RUN, 65536), model_key(LEADER, 16384)
+
+    async def go():
+        pool = _two_models(None)
+        comfy = next(h for h in pool.hosts if h.kind == "comfyui")
+        for box.devices, box.comfy_status in (([{"vram_total": 17_100_000_000}], 200), ([{"vram_total": None}], 200), ([], 503)):
+            await pool.refresh()
+            assert comfy.vram_total_gb == 17.1 and not asked, "the last known size"
+        pool = _two_models(None)      # ComfyUI hasn't run since Workforce started
+        await pool.refresh()
+        await pool.refresh()
+        assert pool.card_gb == 17.1 and len(asked) == 1 and asked[0] is not threading.main_thread()
+        next(h for h in pool.hosts if h.kind == "ollama").model_gb = {RUN: 6.6, LEADER: 8.0}
+        g = pool._lease("local")
+        assert pool._fits(g, run_key, leader_key) is False
+        pool.card_gb = 34.2
+        assert pool._fits(g, run_key, leader_key) is True
+        pool.card_gb = 0.0
+        assert pool._fits(g, run_key, leader_key) is None
+    run(go())
+
+
+def test_a_run_gets_the_card_back_after_a_leaders_turn(box):
+    async def go():
+        pool = _two_models(17.1, model_switch_after_s=0.1)
+        next(h for h in pool.hosts if h.kind == "ollama").model_gb["my-chat:8b"] = 5.0
+        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+            # Ollama put the run's model next to the leader's. Another program loaded a third one.
+            box.loaded = there = [LEADER, RUN, "my-chat:8b"]
+            lease = pool.leases["local"]
+            await pool.watch_once()
+            assert box.loaded == there, "nobody had a turn: nothing to clear"
+            lease.turn = (model_key(LEADER, 16384), time.monotonic() + 60)
+            await pool.watch_once()
+            assert box.loaded == there, "still the leader's turn"
+            lease.turn = (lease.turn[0], 0)
+            await pool.watch_once()
+            assert box.loaded == [RUN, "my-chat:8b"], "only the model whose turn is over"
+            box.loaded = there
+            await pool.watch_once()
+            assert box.loaded == there and box.count("/api/generate") == 1, "once"
+            lease.turn = (model_key(LEADER, 16384), 0)
+        await pool.watch_once()
+        assert box.loaded == there and not lease.turn, "no run holds the card: nothing to clear"
+    run(go())
+
+
+def test_the_next_leaders_turn_unloads_the_model_of_the_one_before(box):
+    async def go():
+        pool = _two_models(17.1, model_switch_after_s=0)
+        next(h for h in pool.hosts if h.kind == "ollama").model_gb["qwen:14b"] = 9.0
+        async with pool.hold_gpu(who="Hera", model=RUN, ctx=65536):
+            box.loaded = [LEADER, RUN, "my-chat:8b"]
+            pool.leases["local"].turn = (model_key(LEADER, 16384), 0)
+            async with pool.use("ollama", "qwen:14b", who="Bob", ctx=16384):
+                assert box.loaded == ["my-chat:8b"]
+    run(go())
+
+
+def test_model_state_tells_answering_from_loaded(box):
+    async def go():
+        pool = _shared_pool()
+        box.loaded = [RUN]
+        for stamp, want in (("2020-01-01T10:00:00.5395094-07:00", "busy"), ("2099-01-01T10:00:00.539509412Z", "loaded"),
+                            ("0001-01-01T00:00:00Z", "loaded"), ("", "loaded")):
+            box.expires_at = stamp
+            assert await pool.model_state("ollama/" + RUN) == want, stamp
+        box.loaded = []
+        assert await pool.model_state(RUN) == "unloaded" and await pool.model_state("") == ""
+        async with pool.use("ollama", LEADER, who="Ada", ctx=16384):
+            assert await pool.model_state(RUN) == "waiting", "another request has the card"
+    run(go())

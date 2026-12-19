@@ -8,6 +8,7 @@ import uuid
 
 import httpx
 
+from ..local_models import is_off
 from .base import Provider, ProviderError, Reply, ToolCall
 
 
@@ -61,6 +62,7 @@ class OllamaProvider(Provider):
         self.pin = tier_cfg.get("host") or tier_cfg.get("url")   # optionally pin this tier to one machine
         self.num_ctx = int(tier_cfg.get("num_ctx") or ollama_cfg.get("num_ctx", 16384))
         self.rt = runtime
+        self.ollama_cfg = ollama_cfg
 
     def _on_wait(self, text: str) -> None:
         if self.rt:
@@ -120,9 +122,30 @@ class OllamaProvider(Provider):
                 break
         raise httpx.ConnectError(f"no Ollama machine reachable: {last}")
 
+    async def _find_stand_in(self) -> None:
+        """The tier's model is turned off. What runs instead is only known once Ollama answers (discover.adapt), so after a
+        restart look first, and start Ollama or wait for it like any other call does."""
+        pool = getattr(getattr(self.rt, "org", None), "compute", None)
+        if pool is None:
+            return
+        await pool.refresh()
+        self.model = self.tier_cfg.get("model") or self.model
+        if is_off(self.ollama_cfg, self.model):
+            wait_s = float(pool.cfg.get("limits", {}).get("local_outage_wait_s", 120) or 0)
+            up = (await pool.wait_until_up("ollama", wait_s, self._on_wait, pin=self.pin) if wait_s else
+                  any(h.up for h in pool.hosts if h.kind == "ollama"))
+            if not up:
+                raise ProviderError(f"Ollama error ({self.url}): no Ollama machine reachable, and {self.model} is turned off "
+                                    "on the Setup page.")
+            self.model = self.tier_cfg.get("model") or self.model
+
     async def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         # Follow the tier's model when Workforce switches it to one that is actually installed (discover.adapt).
         self.model = self.tier_cfg.get("model") or self.model
+        if is_off(self.ollama_cfg, self.model):
+            await self._find_stand_in()
+        if is_off(self.ollama_cfg, self.model):
+            raise ProviderError(f"The local model {self.model} is turned off on the Setup page and there is no other to use.")
         payload = {
             "model": self.model,
             "messages": to_ollama(system, messages),

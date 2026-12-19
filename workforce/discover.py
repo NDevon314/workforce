@@ -289,8 +289,10 @@ def pick_model(wanted: str, have: list[str]) -> str | None:
 
 def adapt(cfg: dict, hosts: list) -> list[str]:
     """Point tiers and the image checkpoint at what is actually installed. Returns notes on what changed."""
+    from .local_models import is_off, usable
     notes: list[str] = []
-    models = sorted({m for h in hosts if h.kind == "ollama" and h.up for m in h.models})
+    oc = cfg.get("ollama") or {}
+    models = usable(oc, sorted({m for h in hosts if h.kind == "ollama" and h.up for m in h.models}))
     if models:
         for name, tc in cfg.get("tiers", {}).items():
             prov = tc.get("real_provider", tc.get("provider"))
@@ -300,12 +302,16 @@ def adapt(cfg: dict, hosts: list) -> list[str]:
                 prefix = "ollama/"          # OpenClaw is given "ollama/<model>"
             elif prov != "ollama":
                 continue
+            off = is_off(oc, wanted)
             use = pick_model(wanted[len(prefix):], models)
+            if off and not use:
+                continue                    # nothing to stand in for it: never go back to a model that's turned off
             use = prefix + use if use else None
             now = use or wanted
             if now != tc.get("model"):
                 tc["model"] = now
-                notes.append(f"Tier {name}: using {now}" + (f" ({wanted} isn't installed)" if use else " (now installed)"))
+                why = "is turned off" if off else "isn't installed"
+                notes.append(f"Tier {name}: using {now}" + (f" ({wanted} {why})" if use else " (now installed)"))
             if use:
                 tc["wanted_model"] = wanted
             else:

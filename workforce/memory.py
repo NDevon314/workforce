@@ -138,8 +138,9 @@ def local_brain(org):
     hosts = [h for h in org.compute.hosts if h.kind == "ollama" and h.up]
     if not hosts:
         return None
-    model = _pick_model(cfg, [m for h in hosts for m in h.models], settings(cfg)["model"])
-    if not model:
+    from .local_models import is_off, usable
+    model = _pick_model(cfg, usable(cfg["ollama"], [m for h in hosts for m in h.models]), settings(cfg)["model"])
+    if not model or is_off(cfg["ollama"], model):
         return None
     from .providers.ollama import OllamaProvider
     return OllamaProvider({"model": model, "max_tokens": 4096}, cfg["ollama"], runtime=_Caller(org))

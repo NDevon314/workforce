@@ -12,11 +12,15 @@ Two more things keep a shared card calm:
 - Image jobs Workforce didn't start (a script posting to ComfyUI directly) are seen in ComfyUI's queue and hold the
   card too: model work waits, and Ollama is unloaded, until that queue is empty. Those jobs are never touched.
 - Requests are grouped by model: while one model is loaded, its requests go first, and Workforce switches to another
-  model only when the loaded one has no work left, or after the other has waited `gpu.model_switch_after_s`."""
+  model only when the loaded one has no work left, or after the other has waited `gpu.model_switch_after_s`.
+- Two models known not to fit in the card's memory together take turns on it: Ollama may load the second one next to
+  the first, and then both run at a quarter of their speed. Workforce unloads an agent run's model before a leader's
+  turn and the leader's after it. During the turn the run may load its own again: it talks to Ollama itself."""
 from __future__ import annotations
 
 import asyncio
 import csv
+import datetime
 import io
 import os
 import re
@@ -43,6 +47,8 @@ class Host:
     models: list[str] = field(default_factory=list)
     gpu: str = ""
     vram_free_gb: float | None = None
+    vram_total_gb: float | None = None
+    model_gb: dict = field(default_factory=dict)    # Ollama: each model's size on disk
     error: str = ""
     served: int = 0
     last_check: float = 0.0
@@ -75,10 +81,12 @@ class GpuLease:
     loaded: tuple | None = None    # (model, num_ctx) of the model work let in last: what Ollama has loaded
     active_keys: Counter = field(default_factory=Counter)    # models of the requests running now
     long_keys: Counter = field(default_factory=Counter)      # models of the agent runs holding the card
+    own_keys: set = field(default_factory=set)               # of those: read from the agent's own settings, not a tier's
     waiting_keys: Counter = field(default_factory=Counter)   # models of the requests waiting
     ps_seen: set = field(default_factory=set)                # models Ollama had loaded at the last look
     loads: deque = field(default_factory=lambda: deque(maxlen=500))   # (time, model) each time Ollama loaded one
     reload_alerted: float = 0.0
+    turn: tuple | None = None         # (model, until): its requests go ahead of an agent run's model until then
     ollama_mem: tuple | None = None   # (dedicated, shared) GB of Ollama's runner on this card, from Windows' counters
     host_backed: bool = False         # most of Ollama's model sits in shared system RAM, not VRAM
     host_checked: float = 0.0
@@ -268,7 +276,23 @@ def _remember_reload_failed(now: float) -> None:
         pass
 
 
+def card_gb(size_gb: float, ctx: int | None) -> float:
+    """About how much of the card a model takes, from its size on disk and its context (on the high side)."""
+    return size_gb * 1.1 + (ctx or 8192) / 1024 * 0.035
+
+
+def _expired(stamp: str, now: float) -> bool:
+    """Is Ollama's `expires_at` in the past? (It writes 7 or 9 decimals, which Python may not read.)"""
+    try:
+        t = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", str(stamp)).replace("Z", "+00:00"))
+        return t.year > 2000 and t.timestamp() < now - 5
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
 class ComputePool:
+    MAKE_ROOM_S = 600     # longest wait for another model's current answer before both run side by side after all
+
     def __init__(self, cfg: dict, on_change=None):
         self.cfg = cfg
         self.on_change = on_change or (lambda: None)
@@ -297,6 +321,7 @@ class ComputePool:
         self.reserved_why = ""
         self.autostart = None          # async (kind) -> str: start a local Ollama/ComfyUI that stopped (set by the app)
         self._autostart_ts: dict[str, float] = {}
+        self.card_gb: float | None = None   # this computer's card, from its driver: for when ComfyUI can't say
 
     # ------------------------------------------------------------------ reserving the GPUs for work outside Workforce
     def reserved(self) -> dict | None:
@@ -434,23 +459,58 @@ class ComputePool:
         gc = self._gpu_cfg()
         return g.batch >= gc["max_image_batch"] or (g.batch > 0 and time.monotonic() - g.batch_started > gc["image_batch_s"])
 
-    def _loaded_now(self, g: GpuLease) -> tuple | None:
+    def _held(self, g: GpuLease, key: tuple) -> list[tuple]:
+        """Models of the agent runs holding the card that count for a request for `key`. One read from the agent's own
+        settings counts only when it's known not to fit next to `key`: otherwise it's as if the run named no model."""
+        return [k for k, n in g.long_keys.items()
+                if n > 0 and (k not in g.own_keys or self._fits(g, k, key) is False
+                              or (same_model(k, key) and self._fits(g, k, key)))]
+
+    def _loaded_now(self, g: GpuLease, key: tuple) -> tuple | None:
         """The model Ollama is busy with: an agent run's model while one holds the card, else the last one let in."""
-        held = [k for k in g.long_keys if g.long_keys[k] > 0]
+        held = self._held(g, key)
         return held[0] if held else g.loaded
+
+    def _fits(self, g: GpuLease, a: tuple, b: tuple) -> bool | None:
+        """Do these two models fit on the card together, with room left for the desktop? None: can't tell, because the
+        card's or a model's size isn't known. One model with two context sizes doesn't: Ollama reloads it."""
+        from .discover import is_local_url
+        hosts = [h for h in self.hosts if self.group_of(h) == g.key]
+        total = max((h.vram_total_gb or 0 for h in hosts), default=0)
+        if not total and any(is_local_url(h.url) for h in hosts):
+            total = self.card_gb
+        sizes: dict = {}
+        for h in hosts:
+            sizes.update(h.model_gb)
+        if not total or not all(sizes.get(k[0]) for k in (a, b)):
+            return None
+        if a[0] == b[0]:
+            return same_model(a, b)
+        return sum(card_gb(sizes[k[0]], k[1]) for k in (a, b)) + 2 <= total
+
+    def _run_models(self, g: GpuLease, key: tuple) -> list[tuple]:
+        """Models of the agent runs holding the card that are known not to fit there next to `key`."""
+        return [k for k, n in g.long_keys.items() if n > 0 and self._fits(g, k, key) is False]
+
+    def _has_turn(self, g: GpuLease, key: tuple) -> bool:
+        return bool(g.turn and g.turn[0] == key and time.monotonic() < g.turn[1])
 
     def _model_ok(self, g: GpuLease, key: tuple | None, since: float) -> bool:
         """Run requests for the loaded model first; switch models only when it has no work left, or after waiting
-        model_switch_after_s. Each switch makes Ollama read several GB from disk."""
-        cur = self._loaded_now(g)
-        if key is None or same_model(cur, key):
+        model_switch_after_s. Each switch makes Ollama read several GB from disk. A model that fits next to an agent
+        run's doesn't wait. One that doesn't gets a turn of model_switch_after_s once it has waited, so a leader's few
+        requests in a row don't each wait again."""
+        if key is None or same_model(cur := self._loaded_now(g, key), key):
             return True
         if any(n > 0 and not same_model(k, key) for k, n in g.active_keys.items()):
             return False          # requests for another model are running: let them finish first
+        held = self._held(g, key)
+        if (held and all(self._fits(g, k, key) for k in held)) or self._has_turn(g, key):
+            return True
         if time.monotonic() - since >= self._gpu_cfg()["model_switch_after_s"]:
             return True
         busy = any(n > 0 and same_model(k, cur) for k, n in g.waiting_keys.items()) or \
-            any(n > 0 and same_model(k, cur) for k, n in g.long_keys.items())
+            any(same_model(k, cur) for k in held)
         return not busy
 
     def _admits(self, g: GpuLease | None, side: str, long: bool = False, key: tuple | None = None,
@@ -478,7 +538,8 @@ class ComputePool:
             return self._batch_spent(g)    # images just had a full turn: model work goes first
         return True
 
-    def _take(self, g: GpuLease, side: str, label: str, long: bool = False, key: tuple | None = None) -> str:
+    def _take(self, g: GpuLease, side: str, label: str, long: bool = False, key: tuple | None = None,
+              own: bool = False) -> str:
         """Record that `label` now uses the card. Returns the clearing work to do first: unload | free | ''."""
         g.holders.append(label)
         if side == "image":
@@ -492,7 +553,10 @@ class ComputePool:
             return "unload"
         if key is not None:
             (g.long_keys if long else g.active_keys)[key] += 1
-            g.loaded = key
+            if long:
+                (g.own_keys.add if own else g.own_keys.discard)(key)
+            if not own:
+                g.loaded = key
         if g.image_waiting and not (g.long and not long):
             if g.tickets <= 0:       # first one in after an image turn: let in everyone already waiting
                 g.tickets = max(g.llm_waiting, 1)
@@ -528,8 +592,8 @@ class ComputePool:
             return f"Waiting for the GPU: {g.switching[0].lower()}{g.switching[1:]}"
         if side == "llm" and g.outside:
             return f"Waiting for the GPU: an {g.outside_text()}"
-        cur = self._loaded_now(g)
-        if side == "llm" and key and cur and not same_model(cur, key) and not g.images:
+        cur = self._loaded_now(g, key) if key else None
+        if side == "llm" and cur and not same_model(cur, key) and not g.images:
             return (f"Waiting for the GPU: {_key_text(cur)} is loaded; switching to {_key_text(key)} when its work is "
                     f"done (at most {int(self._gpu_cfg()['model_switch_after_s'])} s)")
         if side == "image":
@@ -591,6 +655,75 @@ class ComputePool:
         except (httpx.HTTPError, ValueError):
             pass
 
+    async def _make_room(self, g: GpuLease, h: Host, key: tuple, on_wait=None) -> None:
+        """Before the first request of a turn for `key`, while an agent run holds the card with a model that doesn't fit
+        next to it: have Ollama unload that model once its current answer is done (it's never cut off). The run's next
+        request loads it again. The turn's later requests go straight through: waiting each time for what the run asked
+        meanwhile would take longer than running next to it."""
+        runs = self._run_models(g, key)
+        if not runs or self.cfg.get("mock_mode") or self._has_turn(g, key):
+            return
+        others = {k[0] for k in runs} | ({g.turn[0][0]} if g.turn else set())     # and the turn before this one
+        others.discard(key[0])        # with another context size: Ollama itself reloads it
+        end, tries = time.monotonic() + self.MAKE_ROOM_S, 0
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as c:
+                while others and time.monotonic() < end:
+                    r = await c.get(f"{h.url}/api/ps")
+                    r.raise_for_status()
+                    there = sorted(others & {m.get("name") or m.get("model") for m in r.json().get("models", [])})
+                    if not there:
+                        break
+                    if tries % 10 == 0:      # again now and then: the run's next request cancels it
+                        for m in there:
+                            await c.post(f"{h.url}/api/generate", json={"model": m, "keep_alive": 0})
+                    tries += 1
+                    if on_wait:
+                        on_wait(f"Waiting for the GPU: {', '.join(there)} finishes its answer, then makes room")
+                    await asyncio.sleep(0.5)
+        except (httpx.HTTPError, ValueError):
+            pass
+        if not self._has_turn(g, key):
+            g.turn = (key, time.monotonic() + self._gpu_cfg()["model_switch_after_s"])
+
+    async def _clear_after_turn(self, c: httpx.AsyncClient, g: GpuLease, ollamas: list[Host]) -> None:
+        """A turn next to an agent run is over: unload that turn's model, once, so the run has the card to itself again.
+        Other models are left alone: they may be another program's."""
+        if not g.turn or time.monotonic() < g.turn[1] or (g.long and g.llm > g.long):
+            return
+        key, g.turn = g.turn[0], None
+        if not self._run_models(g, key) or key[0] in {k[0] for k in g.long_keys}:
+            return
+        for h in ollamas:
+            try:
+                await c.post(f"{h.url}/api/generate", json={"model": key[0], "keep_alive": 0})
+            except httpx.HTTPError:
+                pass
+
+    async def model_state(self, model: str) -> str:
+        """What this computer's Ollama is doing with a model: 'busy' (answering), 'loaded' (can't tell), 'waiting' (not
+        loaded, while another request has the card), 'unloaded', 'down', or '' when there's nothing to ask. Ollama keeps
+        a model past its `expires_at` only while it's answering, and never shows that for the first answer after loading."""
+        from .discover import is_local_url
+        key = model_key(model)
+        hosts = [h for h in self.hosts if h.kind == "ollama" and is_local_url(h.url)]
+        if not key or not hosts or self.cfg.get("mock_mode"):
+            return ""
+        state = "down"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
+            for h in hosts:
+                try:
+                    r = await c.get(f"{h.url}/api/ps")
+                    r.raise_for_status()
+                    there = [m for m in r.json().get("models", []) if (m.get("name") or m.get("model")) == key[0]]
+                except (httpx.HTTPError, ValueError):
+                    continue
+                if there:
+                    return "busy" if _expired(there[0].get("expires_at", ""), time.time()) else "loaded"
+                g = self._shared_lease(h)
+                state = "waiting" if g and (g.llm > g.long or g.images) else "unloaded"
+        return state
+
     def _local_llm_leases(self) -> list[GpuLease]:
         """The shared cards that OpenClaw and Hermes use: the ones under this computer's Ollama."""
         from .discover import is_local_url
@@ -598,10 +731,13 @@ class ComputePool:
         return [self._lease(k) for k in sorted(keys) if self.shared(k)]
 
     @asynccontextmanager
-    async def hold_gpu(self, who: str = "", on_wait=None, model: str | None = None, ctx: int | None = None):
+    async def hold_gpu(self, who: str = "", on_wait=None, model: str | None = None, ctx: int | None = None,
+                       named: bool = False):
         """Hold the model side of this computer's shared card for a whole local agent run (OpenClaw, Hermes), which
         talks to Ollama itself. Image jobs wait for it, and it waits for a running image job. `model` (when known)
-        groups it with requests for the same model."""
+        groups it with requests for the same model. Unless the tier `named` it, it only matters next to a model that's
+        known not to fit on the card with it, and then for model_switch_after_s at most: other staff's requests can
+        follow each other without a gap."""
         leases = self._local_llm_leases()
         while (res := self.reserved()):           # the GPU is reserved: a local agent run waits like any other job
             if on_wait:
@@ -618,23 +754,29 @@ class ComputePool:
         self._ensure_watcher()
         label = who or "local agent"
         key, since = model_key(model, ctx), time.monotonic()
+
+        def gate(g: GpuLease) -> tuple | None:
+            if not named and time.monotonic() - since >= self._gpu_cfg()["model_switch_after_s"]:
+                return None
+            there = (*g.active_keys, *g.long_keys, *([g.loaded] if g.loaded else []))
+            return key if key and (named or any(self._fits(g, k, key) is False for k in there)) else None
         async with self._cond:
             for g in leases:
                 g.llm_waiting += 1
                 if key:
                     g.waiting_keys[key] += 1
             try:
-                while (res := self.reserved()) or not all(self._admits(g, "llm", long=True, key=key, since=since) for g in leases):
+                while (res := self.reserved()) or not all(self._admits(g, "llm", long=True, key=gate(g), since=since) for g in leases):
                     if on_wait and res:
                         on_wait(f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}")
                     elif on_wait:
-                        on_wait(next((t for g in leases if (t := self._wait_text(g, "llm", key))), "Waiting for the GPU"))
+                        on_wait(next((t for g in leases if (t := self._wait_text(g, "llm", gate(g)))), "Waiting for the GPU"))
                     self.on_change()
                     try:
                         await asyncio.wait_for(self._cond.wait(), timeout=5)
                     except asyncio.TimeoutError:
                         pass
-                work = [(g, self._take(g, "llm", label, long=True, key=key)) for g in leases]
+                work = [(g, self._take(g, "llm", label, long=True, key=key, own=not named)) for g in leases]
             finally:
                 for g in leases:
                     g.llm_waiting -= 1
@@ -717,8 +859,10 @@ class ComputePool:
                         if gc["unload_ollama"]:
                             for h in (h for h in same if h.kind == "ollama"):
                                 await self._unload_ollama(c, h)
-                for h in (h for h in same if h.kind == "ollama"):
+                ollamas = [h for h in same if h.kind == "ollama"]
+                for h in ollamas:
                     await self._count_loads(c, g, h)
+                await self._clear_after_turn(c, g, ollamas)
                 await self._check_host_memory(c, g, same)
         self._reload_alert()
 
@@ -843,10 +987,20 @@ class ComputePool:
             # Not where the config says? Look on the other usual local ports (ComfyUI Desktop uses 8000).
             await asyncio.gather(*(self._relocate(c, h) for h in self.hosts if h.up is False), return_exceptions=True)
         if not self.cfg.get("mock_mode"):
+            await self._ask_card()
             from .discover import adapt
             for note in adapt(self.cfg, self.hosts):
                 self.notes = (self.notes + [note])[-20:]
         self.on_change()
+
+    async def _ask_card(self) -> None:
+        """ComfyUI says how much memory the card has. When it hasn't (it's closed), ask this computer's driver, once."""
+        here = [h for g in self._local_llm_leases() for h in self.hosts if self.group_of(h) == g.key]
+        if self.card_gb is not None or not here or any(h.vram_total_gb for h in here):
+            return
+        from .local_models import card_memory
+        gb = (await asyncio.to_thread(card_memory) or 0) / 1e9
+        self.card_gb = round(gb, 1) if gb >= 4 else 0.0      # less: built-in graphics, which also use the system's memory
 
     async def _relocate(self, c: httpx.AsyncClient, h: Host) -> None:
         from .discover import candidate_urls, is_local_url
@@ -862,7 +1016,8 @@ class ComputePool:
                 old = h.url
                 h.url, h.up, h.error, h.models, h.gpu = url, True, "", probe.models, probe.gpu
                 h.vram_free_gb, h.checkpoints, h.found_at = probe.vram_free_gb, probe.checkpoints, url
-                h.unets = probe.unets
+                h.unets, h.model_gb = probe.unets, probe.model_gb
+                h.vram_total_gb = probe.vram_total_gb or h.vram_total_gb
                 self.notes = (self.notes + [f"{h.kind}: found it running at {url} (configured {old})"])[-20:]
                 return
 
@@ -872,7 +1027,9 @@ class ComputePool:
             if h.kind == "ollama":
                 r = await c.get(f"{h.url}/api/tags")
                 r.raise_for_status()
-                h.models = sorted(m.get("name", "") for m in r.json().get("models", []))
+                found = r.json().get("models", [])
+                h.models = sorted(m.get("name", "") for m in found)
+                h.model_gb = {m.get("name", ""): round((m.get("size") or 0) / 1e9, 2) for m in found}
             else:
                 r = await c.get(f"{h.url}/system_stats")
                 r.raise_for_status()
@@ -881,6 +1038,8 @@ class ComputePool:
                     h.gpu = devs[0].get("name", "")
                     free = devs[0].get("vram_free")
                     h.vram_free_gb = round(free / 1e9, 1) if free else None
+                    total = devs[0].get("vram_total")
+                    h.vram_total_gb = round(total / 1e9, 1) if total else h.vram_total_gb     # the last known one
                 try:
                     from .discover import parse_checkpoint_list
                     oi = await c.get(f"{h.url}/object_info/CheckpointLoaderSimple")
@@ -990,6 +1149,8 @@ class ComputePool:
         try:
             if lease is not None and work:
                 await self._clear(lease, work, on_wait)
+            if lease is not None and key:
+                await self._make_room(lease, chosen, key, on_wait)
             yield chosen
             chosen.served += 1
         finally:

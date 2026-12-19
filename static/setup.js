@@ -106,6 +106,37 @@ if ($("#gptBackup")) $("#gptBackup").onchange = async (e) => {
   } catch (err) { box.checked = !want; msg($("#gptMsg"), err.message, false); }
   box.disabled = false;
 };
+let AGENT_MODELS = {}, modelPick = "";   // what Hermes can be set to; what the boss picked but hasn't applied yet
+function modelChooser(key, busy) {
+  const c = AGENT_MODELS[key];
+  if (!c) return "";
+  if (!c.models.length) return `<span class="hint">To choose its model, start Ollama and download a model below.</span>`;
+  if (modelPick === c.current) modelPick = "";   // applied
+  const { now, sel, blocked, note } = modelPicked(c);
+  const opts = c.models.map((m) => `<option value="${esc(m.model)}"${m === sel ? " selected" : ""}${m.on ? "" : " disabled"}>${esc(m.model)} · ${m.size_gb} GB${m === now ? " · in use" : ""}${m.on ? "" : " · turned off"}</option>`);
+  if (!sel) opts.unshift(`<option value="" selected disabled>Choose a model…</option>`);
+  return `<div class="acts"><select data-agentmodel="${key}" aria-label="Model to use" style="flex:1;min-width:0;width:auto" ${busy ? "disabled" : ""}>${opts.join("")}</select>
+      <button class="btn small" data-usemodel="${key}" ${busy || blocked ? "disabled" : ""}>Use this model</button></div>
+    <span class="hint" role="status" data-modelnote="${key}" style="color:var(--amber)" ${note ? "" : "hidden"}>${esc(note)}</span>`;
+}
+function modelPicked(c) {   // the model shown in the list; blocked: "Use this model" has nothing to do (fix: it has, for the one in use)
+  const now = c.models.find((m) => m.model === c.current), sel = c.models.find((m) => m.model === modelPick) || now;
+  return { now, sel, blocked: !sel || !sel.on || (sel === now && !c.fix), note: sel ? [sel === now ? c.fix : "", sel.note].filter(Boolean).join(" ") : "" };
+}
+function pickModel(list) {   // only the note and the button change: drawing the card again would take the keyboard off the list
+  const key = list.dataset.agentmodel, box = document.querySelector(`[data-modelnote="${key}"]`);
+  modelPick = list.value;
+  const { blocked, note } = modelPicked(AGENT_MODELS[key]);
+  document.querySelector(`[data-usemodel="${key}"]`).disabled = blocked;
+  box.textContent = note; box.hidden = !note;
+}
+let askingModels = false;
+async function loadAgentModels() {   // separate: with Ollama off this takes seconds, and the cards must not wait for it
+  if (askingModels || !CAT.items.some((a) => a.key === "hermes" && a.installed)) return;
+  askingModels = true;
+  try { AGENT_MODELS = await call("GET", "/api/agents/models"); drawAgents(); } catch { /* keep the last list */ }
+  askingModels = false;
+}
 function agentCard(a) {
   const gpt = a.key === "codex" ? CAT.gpt : null;
   const busy = jobBusy(a.job);
@@ -129,11 +160,33 @@ function agentCard(a) {
     <span class="hint">${esc(a.what)}${a.tier ? ` Tier: <code>${esc(a.tier)}</code>` : ""}</span>
     ${a.installed && rd ? `<span class="hint">${esc(rd.detail)}${rd.ready ? "" : " Workforce sets it up on your local Ollama when it starts, or click Set up automatically."}</span>`
       : gpt && gpt.reason ? `<span class="hint">${esc(gpt.reason)}</span>` : a.installed && a.setup_note && !(gpt && gpt.signed_in) ? `<span class="hint">${esc(a.setup_note)}</span>` : ""}
+    ${a.installed && rd ? modelChooser(a.key, busy) : ""}
     <div class="acts">${acts.join("")}</div>
     ${a.command ? `<details><summary>Show the install command</summary><pre class="cmd">${esc(a.command)}</pre></details>` : ""}
     ${jobLine(a.job)}</div>`;
 }
-function modelRows(m) {
+// One installed model: what it takes, whether it fits the graphics card, and the switch and Uninstall button.
+function memoryText(v) {
+  if (!v) return "";
+  const ctx = v.ctx ? ` with a ${Math.round(v.ctx / 1024)}K context` : "";
+  const amount = v.part ? `Needs at least ${v.gb} GB of graphics memory, plus its context (Ollama doesn't say how much)` : v.estimate ? `Needs about ${v.gb} GB of graphics memory${ctx} (estimate)` : `Loaded now: ${v.gb} GB of memory${ctx}`;
+  const [fit, cls] = v.spill ? [`${v.spill} GB of it is in slower system memory`, "warn"]
+    : { fits: ["fits your card", "ok"], tight: ["tight fit", "warn"], big: ["too big for your card: part of it runs in slower system memory", "bad"] }[v.fit] || ["", ""];
+  return `<span>${amount}${v.estimate && v.loaded ? ". Loaded now" : ""}</span>${fit ? `<span class="badge ${cls}">${fit}</span>` : ""}`;
+}
+function installedRow(i, up) {
+  const who = [i.used_by.length ? `your ${i.used_by.join(", ")} tier${i.used_by.length > 1 ? "s" : ""}` : "", i.agent].filter(Boolean).join(" and ");
+  const why = !i.on ? (i.off_with ? `Off together with ${i.off_with}.` : `Turned off: staff don't use it. ${i.instead}`)
+    : who ? `Used by ${who}.` : i.copy ? "Not used now." : "Not used by a tier yet; leaders can still pick it.";
+  const shared = i.shares_with.length ? `Shares its download with ${i.shares_with.join(", ")}.` : "";
+  return `<div class="mrow inst${i.on ? "" : " off"}"><div class="minfo"><b>${esc(i.model)}</b>
+      <span class="sub">${esc(why)}${i.copy ? " A long-memory copy Workforce made for Hermes." : ""}</span></div>
+    <div class="minfo sub">${i.disk_gb != null ? `<span>${i.disk_gb} GB on disk. ${esc(shared)}</span>` : ""}${memoryText(i.memory)}</div>
+    <div class="macts"><label title="Off: it stays on disk, but staff don't use it"><input type="checkbox" data-model-on="${esc(i.model)}"
+        ${i.on ? "checked" : ""} ${i.off_with ? "disabled" : ""}> ${i.on ? "On" : "Off"}</label>
+      <button class="btn small danger" data-uninstall="${esc(i.model)}" data-host="${esc(i.host)}" ${up ? "" : "disabled"}>Uninstall</button></div></div>`;
+}
+function modelRows(m, host) {
   const jobs = (CAT.jobs || []).filter((j) => j.kind === "model");
   const right = (model) => {
     const j = jobs.find((x) => x.target === model);
@@ -142,14 +195,14 @@ function modelRows(m) {
   };
   const row = (model, why, extra, rightHtml) => `<div class="mrow"><b>${esc(model)}</b><span class="sub">${why}</span>
       <span class="sub">${extra}</span><span>${rightHtml}</span></div>`;
-  const installed = m.installed || [];
-  const have = new Set(installed.map((i) => i.model));
+  const have = new Set((m.installed || []).map((i) => i.model));
+  const installed = (m.installed || []).filter((i) => !host || i.host === host.name);
+  const box = (m.machines || {})[host && host.name] || {};
   const out = [];
-  out.push(`<div class="section-h">Installed on this computer</div>`);
-  out.push(installed.length ? installed.map((i) => row(i.model,
-      /-ctx\d+k:/.test(i.model) ? "A long-memory (64K) copy Workforce made for Hermes; it shares the original's download."
-        : i.used_by.length ? "Used by your " + esc(i.used_by.join(", ")) + " tier" + (i.used_by.length > 1 ? "s" : "") : "Not used by a tier yet; leaders can still pick it.",
-      "", `<span class="badge ok">downloaded</span>`)).join("")
+  out.push(`<div class="section-h">Installed on ${host && hostLabel(host) !== "This computer" ? esc(hostLabel(host)) : "this computer"}</div>`);
+  if (installed.length && box.disk_gb != null) out.push(`<div class="hint">${installed.length} model${installed.length === 1 ? " takes" : "s take"} ${box.disk_gb} GB of disk space together`
+    + `${installed.some((i) => i.shares_with.length) ? ", counting shared downloads once" : ""}.${box.card_gb ? ` Your graphics card has ${box.card_gb} GB of memory.` : ""}</div>`);
+  out.push(installed.length ? installed.map((i) => installedRow(i, CAT.mock || host.up)).join("")
     : `<div class="hint">No models yet. Download one below.</div>`);
   const missing = m.tier_models.filter((t) => !t.present);
   if (missing.length) {
@@ -169,13 +222,43 @@ function modelRows(m) {
   }
   return out.join("");
 }
+function drawAgents() {
+  if (document.activeElement?.matches("[data-agentmodel]")) return;   // not while that list is open
+  $("#agents").innerHTML = CAT.items.map(agentCard).join("");
+}
+document.addEventListener("change", (e) => { if (e.target.dataset.agentmodel) pickModel(e.target); });
+const hostLabel = (h) => h.name === "main" || /localhost|127\.0\.0\.1/.test(h.url) ? "This computer" : h.name;
+function modelMsg(text, ok) { msg($("#modelMsg"), text, ok); $("#modelMsg").scrollIntoView({ block: "nearest" }); }
+async function switchModel(box) {
+  const model = box.dataset.modelOn, on = box.checked, i = CAT.models.installed.find((x) => x.model === model);
+  const after = (i && i.if_off) || {};
+  if (!on && !after.problem && after.text && !confirm(`Turn off ${model}? It stays on disk.\n\n${after.text}`)) { box.checked = true; return; }
+  box.disabled = true;
+  try { modelMsg((await call("POST", "/api/install/model/switch", { model, on })).message, true); }
+  catch (e) { modelMsg(e.message, false); }
+  loadCatalog(); loadStatus(); loadFound();
+}
+async function uninstallModel(btn) {
+  const body = { model: btn.dataset.uninstall, host: btn.dataset.host };
+  btn.disabled = true;
+  try {
+    const { ask } = await call("POST", "/api/install/model/uninstall", body);
+    if (confirm(ask)) {
+      modelMsg(`Uninstalling ${body.model}…`, true);
+      modelMsg((await call("POST", "/api/install/model/uninstall", { ...body, confirm: true })).message, true);
+    }
+  } catch (e) { modelMsg(e.message, false); }
+  loadCatalog(); loadStatus(); loadFound();
+}
+$("#models").addEventListener("change", (e) => { if (e.target.dataset.modelOn) switchModel(e.target); });
 async function loadCatalog() {
   try { CAT = await call("GET", "/api/install/catalog"); } catch { return; }
-  $("#agents").innerHTML = CAT.items.map(agentCard).join("");
+  drawAgents();
+  loadAgentModels();
   renderGpt(CAT.gpt);
   const m = CAT.models, hosts = m.hosts || [];
   const sel = $("#modelHost"), keep = sel.value;
-  sel.innerHTML = hosts.map((h) => `<option value="${esc(h.name)}">${esc(h.name === "main" || /localhost|127\.0\.0\.1/.test(h.url) ? "This computer" : h.name)}</option>`).join("");
+  sel.innerHTML = hosts.map((h) => `<option value="${esc(h.name)}">${esc(hostLabel(h))}</option>`).join("");
   if (keep && hosts.some((h) => h.name === keep)) sel.value = keep;
   sel.style.display = hosts.length > 1 ? "" : "none";
   const host = hosts.find((h) => h.name === sel.value) || hosts[0];
@@ -183,7 +266,7 @@ async function loadCatalog() {
   if (!hosts.length) msg(warn, "Ollama is turned off in the configuration.", false);
   else if (host && host.up === false && !CAT.mock) msg(warn, "Ollama isn't running on this computer. Install it above (or start it), then download models here.", false);
   else { warn.textContent = ""; warn.className = "msg"; }
-  $("#models").innerHTML = modelRows(m);
+  $("#models").innerHTML = modelRows(m, host);
   $("#modelList").innerHTML = m.recommended.map((r) => `<option value="${esc(r.model)}">`).join("");
   const busy = CAT.jobs.some(jobBusy);
   if (busy && !polling) polling = setInterval(loadCatalog, 1500);
@@ -201,6 +284,10 @@ document.addEventListener("click", async (e) => {
   try {
     if (t.dataset.install) { t.disabled = true; await call("POST", "/api/install/agent", { key: t.dataset.install }); loadCatalog(); }
     else if (t.dataset.autosetup) { t.disabled = true; await call("POST", "/api/agents/setup", { key: t.dataset.autosetup, force: !!t.dataset.force }); setTimeout(loadCatalog, 400); }
+    else if (t.dataset.usemodel) {
+      const model = document.querySelector(`[data-agentmodel="${t.dataset.usemodel}"]`).value;
+      t.disabled = true; await call("POST", "/api/agents/setup", { key: t.dataset.usemodel, model }); setTimeout(loadCatalog, 400);
+    }
     else if (t.dataset.start) {
       t.disabled = true;
       const r = await call("POST", "/api/setup/start", { what: t.dataset.start, index: +(t.dataset.idx || 0) });
@@ -208,6 +295,7 @@ document.addEventListener("click", async (e) => {
       setTimeout(loadFound, 6000); setTimeout(loadStatus, 6000);
     }
     else if (t.dataset.setup) { const r = await call("POST", "/api/install/setup", { key: t.dataset.setup }); alert(r.message); }
+    else if (t.dataset.uninstall) uninstallModel(t);
     else if (t.dataset.pull) { t.disabled = true; pull(t.dataset.pull); }
     else if (t.dataset.remove) {
       if (!confirm(`Remove the ${t.dataset.remove} agent type? This doesn't uninstall the program.`)) return;

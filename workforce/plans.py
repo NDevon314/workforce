@@ -16,6 +16,7 @@ The state lives on the Directive (plan_state, plan) and the question (plan_for),
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -169,7 +170,11 @@ def stall_note(org, a, d) -> str:
 # ------------------------------------------------------------------ submitting
 def clean_steps(steps) -> list[str]:
     if isinstance(steps, str):
-        steps = steps.splitlines()
+        try:                             # local models often send the list as JSON text
+            parsed = json.loads(steps)
+        except ValueError:
+            parsed = None
+        steps = parsed if isinstance(parsed, list) else steps.splitlines()
     out = []
     for s in steps or []:
         s = re.sub(r"^\s*(?:[-*•]|\d+[.)]|step\s*\d+\s*[:.)-])\s*", "", " ".join(str(s or "").split()), flags=re.I)

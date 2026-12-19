@@ -122,18 +122,22 @@ class Job:
 
 
 class Jobs:
-    def __init__(self) -> None:
+    def __init__(self, refuse=None) -> None:
+        self.refuse = refuse or (lambda model: "")   # why Workforce mustn't download this model by itself, or ""
         self.items: dict[str, Job] = {}
         self._n = 0
         self._tasks: set[asyncio.Task] = set()
 
-    def new(self, kind: str, target: str, title: str, host: str | None = None) -> Job:
+    def new(self, kind: str, target: str, title: str, host: str | None = None, asked: bool = False) -> Job:
+        """asked: the boss clicked Download. Any other model download ends at once, failed, if it's refused."""
         self._n += 1
         job = Job(f"job{self._n}", kind, target, title, host=host)
         self.items[job.id] = job
         for old in sorted(self.items.values(), key=lambda j: j.started)[:-30]:
             if old.status != "running":
                 self.items.pop(old.id, None)
+        if kind == "model" and not asked and (why := self.refuse(target)):
+            job.end(False, why)
         return job
 
     def spawn(self, coro) -> None:

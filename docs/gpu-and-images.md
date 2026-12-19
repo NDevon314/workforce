@@ -143,14 +143,84 @@ A model with a different context size counts as a different model, because Ollam
 
 So on a shared card, requests are grouped by model and context size. While one model is loaded, its waiting requests go
 first. Workforce switches to another model only when the loaded one has no work running or waiting, or once the other
-has waited `gpu.model_switch_after_s` (120 s). An OpenClaw or Hermes run counts for its tier's `model`; set `model:` on
-the `hermes` tier so it is grouped too.
+has waited `gpu.model_switch_after_s` (120 s). An OpenClaw or Hermes run counts for its tier's `model`. When the
+`hermes` tier names none, Workforce reads the model from Hermes' own settings, if Hermes uses an Ollama on this computer
+that Workforce knows. That model only counts next to one that's known not to fit on the card with it.
+
+**A leader and a Hermes run on different models.** A run holds the card for its whole length, and Ollama may load the
+leader's model next to the run's, even when the two don't fit: it can misjudge how much of the card is free. Measured
+on a 16 GB card with ROCm, where `gemma4:12b` needs about 9 GB and `mimo-v2.6-ctx64k:9b` with 64K about 7 GB:
+
+| On the card | Output tokens/s |
+|---|---|
+| gemma4:12b alone | 40 to 65 |
+| mimo-v2.6-ctx64k:9b alone, or just after gemma began loading next to it | 40 to 50 |
+| both loaded, both answering | 10 to 16 each |
+| both loaded, only gemma answering | 15 to 20 |
+
+Having both in memory is what makes it slow, not only both answering at once. So when the two don't fit, they take turns:
+
+1. A leader's request waits while the run has the card, at most `gpu.model_switch_after_s`. It doesn't wait for the
+   whole run, which can take an hour.
+2. Then Workforce has Ollama unload the run's model once its current answer is done (it's never cut off), and the
+   leader's turn begins. If that answer takes over 10 minutes more, the request runs next to it after all.
+3. For the next `gpu.model_switch_after_s` the leader's other requests go at once. After that the leader's model is
+   unloaded, once, and the run has the card to itself until a leader has waited again.
+
+**The two still overlap during a leader's turn.** Hermes talks to Ollama directly, so Workforce can't hold its requests
+back: after its next tool call it asks its model again, and Ollama loads that model after the leader's current answer or
+next to it. The first answer of a turn often runs alone; the later ones mostly run next to the run's model, both slow.
+So turns keep the run fast between a leader's turns, and the leader pays for it. In a simulation of a leader with 20
+short requests during a run, with the speeds above, the run took 33 minutes instead of 80 and the leader 24 instead of
+11. One request in four waited 2 to 3 minutes, the others not at all. To avoid both the waits and the overlap,
+put both on one model with one context size.
+
+Workforce estimates whether two models fit from their size on disk, their context and the card's memory, with 2 GB to
+spare. The card's memory is what ComfyUI last reported, or what the graphics driver says when ComfyUI hasn't run yet. When
+the two fit, or when a size isn't known, there are no turns for Hermes' own model: nobody waits and nothing is unloaded.
+Workforce only unloads the run's model and the one whose turn is over, never a model that another program loaded. All this
+needs a card that Ollama and ComfyUI share.
 
 Workforce also counts how often Ollama loads a model (from `GET /api/ps`). The count for the last hour is in
 `/api/state` (`compute[].gpu_lease.reloads_last_hour`, next to `loaded_model` and `outside`). Past
 `gpu.reload_alert_per_hour` (10), the feed gets one line an hour naming the two models, for example "Ollama loaded models
 23 times in the last hour on GPU local, mostly gemma4:12b and mimo-v2.6-ctx64k:9b". The fix is to put those tiers on one
 model and one context size.
+
+### Slow or stuck: what a Hermes run is doing
+
+Hermes prints nothing until it's done, and one answer of a local model can take many minutes. So Workforce looks every
+5 seconds at Hermes' own log (`logs/agent.log` in its home folder) and at Ollama, and the staff card says what it sees:
+
+- "Step 7: working, 5 min so far, about 13 tokens a second. Slow, not stuck. Last tool: terminal."
+- "Step 7: waiting for its turn on the GPU, 2 min since the last step."
+- "Step 7: no sign of life for 6 min. Workforce ends the run at 15 min."
+- "Step 7: nothing new in Hermes' log for 6 min. Its model is loaded, but that may be for someone else, so Workforce can't
+  tell if it's slow or stuck."
+
+Each finished step counts on the card and gets a line in the staff member's activity log. Only step numbers, times,
+token counts and tool names are read from Hermes' log, never what was asked or answered.
+
+"Slow, not stuck" means Ollama is answering with the run's model now. Ollama only shows that for an answer that has gone
+on longer than its keep-alive (5 minutes unless you changed it), and never for the first answer after it loads the model.
+Otherwise, or while someone else uses the same model, the model is just loaded, and the card says Workforce can't tell. It
+doesn't end such a run. After the tier's
+`stuck_after_s` (900 s) without a new line in the log, its leader is told, as for any staff member who goes quiet.
+
+Workforce ends a run only when it can know that nothing is happening: Hermes' settings point at an Ollama on this computer
+that Workforce knows, and for `stuck_after_s` there was no new line in the log and the model wasn't loaded or waiting for
+the card. The task fails with the reason, so its leader can send it out again. If Ollama isn't reachable, the task is
+blocked and retried instead. A long answer isn't ended while the model is answering, up to 6 times `stuck_after_s` (90
+minutes) for one step. When Hermes' model runs somewhere else (Ollama on another computer, LM Studio, llama.cpp, a cloud
+model), its run is never ended for being quiet; the usual stuck check tells its leader. Runs of other agents (OpenClaw, your own)
+aren't ended; a long silence shows as slow while their local model is answering, and otherwise the usual stuck check
+tells their leader.
+
+**Stopping a run.** Hermes works in a background process (its gateway) that can outlive the `hermes` command. When a
+task is taken away or a run is ended, Workforce asks Hermes to stop with `hermes gateway stop --interrupt`, for at most
+45 seconds, and then ends the command. It does that only when Hermes started that process by itself and nobody else is
+using it. Otherwise, and when you fire someone or close Workforce, the command is ended at once, as before. Hermes then
+notes "exited UNCLEANLY" and "unknown_execution" in its log. That doesn't hold up later runs: each one gets a new session.
 
 ## Images: models, LoRAs and samplers
 

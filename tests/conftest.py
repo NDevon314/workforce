@@ -24,6 +24,7 @@ def _private_home(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HERMES_HOME", str(home / "hermes"))     # on Windows Hermes lives in LOCALAPPDATA, not home
 
 
 @pytest.fixture(autouse=True)

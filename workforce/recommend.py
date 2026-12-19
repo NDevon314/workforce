@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .config import GPT, METERED, cloud_ready, real_provider, tier_available
+from .local_models import is_off, usable
 
 from .providers.codex_login import gpt_ready
 
@@ -33,7 +34,8 @@ def capacity(org: "Org") -> dict:
     hosts = org.compute.status()
     agents = {k: bool(v) for k, v in org.cfg.get("detected_agents", {}).items() if k not in ("claude_code", "codex")}
     return {
-        "ollama": [{"name": h["name"], "up": h["up"], "models": h["models"]} for h in hosts if h["kind"] == "ollama"],
+        "ollama": [{"name": h["name"], "up": h["up"], "models": usable(org.cfg["ollama"], h["models"])}
+                   for h in hosts if h["kind"] == "ollama"],
         "comfyui": [{"name": h["name"], "up": h["up"], "gpu": h["gpu"]} for h in hosts if h["kind"] == "comfyui"],
         "agents": agents,
         "claude_api": bool(org.cfg.get("mock_mode")) or bool(os.environ.get(org.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))),
@@ -72,6 +74,8 @@ def tier_status(org: "Org", tier: str) -> dict:
         has = [h for h in up if not h.models or model in h.models or (model + ":latest") in h.models]
         if not up:
             ready, why = False, "no Ollama machine reachable" if any(h.up is False for h in org.compute.hosts) else "Ollama not checked yet"
+        elif is_off(org.cfg["ollama"], model):
+            ready, why = False, f"model {model} is turned off on the Setup page"
         elif not has:
             ready, why = False, f"model {model} not pulled on any machine (ollama pull {model})"
         else:

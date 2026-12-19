@@ -200,6 +200,9 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     saved_gates = read_approvals(candidate.parent / APPROVALS_FILE)
     if saved_gates is not None:
         cfg["tools"]["require_approval"] = saved_gates
+    # Ollama models turned off or uninstalled on the Setup page (models.yaml, next to the config).
+    from .local_models import CHOICES_FILE, read_choices
+    cfg["ollama"].update(read_choices(candidate.parent / CHOICES_FILE))
     cfg["mock_mode"] = bool(mock)
     # Remote access switched on or off from the Setup page overrides config.yaml (saved in ~/.workforce/auth.json).
     from .auth import STORE

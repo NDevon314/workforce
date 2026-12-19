@@ -43,6 +43,10 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/guidance` | `{text}` sets coaching notes |
 | POST | `/api/agents/{id}/tier` | `{tier, reason}` changes the tier without firing |
 | GET/POST | `/api/setup/...`, `/setup` | setup: API key, machines, config editor |
+| POST | `/api/install/model/switch` | `{model, on}` lets staff use an installed Ollama model, or not, in every business (409 with the reason when it can't be turned off) |
+| POST | `/api/install/model/uninstall` | `{model, host?, confirm?}`: without `confirm` only returns `ask`, what uninstalling it means; with `confirm: true` deletes it (409 while it's in use or downloading) |
+| GET | `/api/agents/models` | the installed Ollama models Hermes can run on: `current`, `fix` (what's wrong with how Hermes runs on it, or empty), and `models`, each with `on` (false: turned off) and `note` |
+| POST | `/api/agents/setup` | `{key?, force?, model?}` sets up `openclaw` or `hermes` (no key: both) on the local Ollama; `force` again, and `model` (Hermes only) on that installed model |
 | POST | `/api/questions/{id}/answer` | `{answer}` |
 | GET | `/api/decisions` | open questions to you in every business (see [Decision inbox](#decision-inbox)) |
 | POST | `/api/decisions/accept_recommended` · `/answer` · `/dismiss` | answer with the recommended option, answer one, or withdraw one |

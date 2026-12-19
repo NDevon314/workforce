@@ -390,3 +390,9 @@ def test_an_answer_that_arrives_as_the_business_stops_isnt_lost(tmp_path):
         await org.stop()
         assert [e["text"][:3] for e in ceo.inbox] == ["Go "]        # plus a note that they were interrupted
     run(go())
+
+
+def test_steps_sent_as_json_text_are_read_as_a_list():
+    want = ["Lead: research", "Designer: draft in docs/plan.md", "Lead: review"]
+    assert plans.clean_steps('["Lead: research", "Designer: draft in docs/plan.md", "Lead: review"]') == want
+    assert plans.clean_steps("1. Lead: research\n2. Designer: draft in docs/plan.md\n3. Lead: review") == want

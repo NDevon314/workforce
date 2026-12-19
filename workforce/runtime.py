@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, gpt_backup, prompts
+from . import codex_agent, gpt_backup, hermes_run, local_models, prompts
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, make_provider
@@ -22,6 +22,7 @@ from .tools import ToolError, tools_for
 from .tools import approval as gates
 
 IS_WINDOWS = os.name == "nt"
+CLI_LOOK_S = 5.0      # how often a whole local agent's run is looked at (hermes_run.py)
 
 
 def resolve_bin(name: str) -> str:
@@ -522,6 +523,7 @@ class WorkerRuntime(BaseRuntime):
         self.compact_reason: str | None = None     # set by Org.compact: shrink the context at the next step
         self._loop_task_id: str | None = None      # the task Workforce's own tool loop is running
         self._hold: tuple[str, str] | None = None   # (task id, why): a run stopped on purpose, to be queued again
+        self._ends_itself = False    # a Hermes run: its job ends it the clean way when it's cancelled
 
     def finish_task(self, result: str, ok: bool) -> None:
         self._finish = (result, ok)
@@ -573,7 +575,8 @@ class WorkerRuntime(BaseRuntime):
 
     def abort_task(self, task_id: str) -> None:
         if self.current_task and self.current_task.id == task_id and self.job and not self.job.done():
-            self.kill_process()
+            if not self._ends_itself:
+                self.kill_process()
             self.job.cancel()
 
     def hold_subprocess(self, why: str) -> bool:
@@ -584,7 +587,8 @@ class WorkerRuntime(BaseRuntime):
         if not t or not p or p.returncode is not None or not self.job or self.job.done() or getattr(self, "_finished", False):
             return False
         self._hold = (t.id, why)
-        self.kill_process()
+        if not self._ends_itself:
+            self.kill_process()
         self.job.cancel()
         return True
 
@@ -847,13 +851,80 @@ class WorkerRuntime(BaseRuntime):
 
     async def _run_cli_agent(self, t: "Task", tier_name: str) -> None:
         """Run a whole local agent (OpenClaw, Hermes Agent, ...) as a subprocess for one task. It talks to this computer's
-        Ollama itself, so it holds the model side of the graphics card for the whole run (image jobs take turns)."""
+        Ollama itself, so it holds the model side of the graphics card for the whole run (image jobs take turns).
+        Hermes picks its own model when the tier names none; the card has to know which, to take turns with others.
+        Its model is only watched when Hermes really uses one of this computer's Ollamas."""
         tier = self.cfg["tiers"].get(tier_name, {})
-        async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait, model=tier.get("model"),
-                                             ctx=tier.get("num_ctx")):
-            await self._run_cli_agent_once(t, tier_name)
+        if local_models.is_off(self.cfg["ollama"], local_models.tier_model(tier, "model")):
+            if not await self._find_stand_in(t, tier):
+                return               # never run the turned-off model; the task may be queued again or blocked by now
+        model, ctx = tier.get("model"), tier.get("num_ctx")
+        named, watched = bool(model), model
+        if tier.get("agent") == "hermes":
+            own, own_ctx = hermes_run.local_model([h.url for h in self.org.compute.hosts if h.kind == "ollama"])
+            if not named:
+                model, ctx = own, own_ctx
+            there = {m for h in self.org.compute.hosts if h.kind == "ollama" for m in h.models}
+            watched = model if own and (not named or local_models.full(model) in there) else ""
+        async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait, model=model, ctx=ctx,
+                                             named=named):
+            await self._run_cli_agent_once(t, tier_name, str(watched or ""))
 
-    async def _run_cli_agent_once(self, t: "Task", tier_name: str) -> None:
+    async def _find_stand_in(self, t: "Task", tier: dict) -> bool:
+        """The agent's model is turned off. What runs instead is only known once Ollama answers (discover.adapt), so after
+        a restart look first, and start Ollama or wait for it. False when there is none: the task is handled then."""
+        pool, up = self.org.compute, True
+        await pool.refresh()
+        if local_models.is_off(self.cfg["ollama"], local_models.tier_model(tier, "model")):
+            up = await pool.wait_until_up("ollama", float(self.cfg["limits"].get("local_outage_wait_s", 120) or 0),
+                                          self.note_wait)
+        if not local_models.is_off(self.cfg["ollama"], name := local_models.tier_model(tier, "model")):
+            return t.open
+        if t.open:
+            self.org.complete(t.id, by=self.agent.id, ok=False, result=
+                              f"The local model {name} is turned off on the Setup page, and there is no other to use." if up else
+                              f"Ollama error: no Ollama machine reachable, and {name} is turned off on the Setup page.")
+        return False
+
+    async def _watch_cli_agent(self, seen: hermes_run.RunWatch, cli: str) -> None:
+        """Show on the staff card what a whole local agent is doing, and end a run that shows no sign of life."""
+        a = self.agent
+        while True:
+            await asyncio.sleep(CLI_LOOK_S)
+            for step in await asyncio.to_thread(seen.read):
+                a.steps += 1
+                self.org.log(a, "note", step)
+            if self.paused:
+                seen.hear()
+                continue
+            verdict, text = seen.look(await self.org.compute.model_state(seen.model))
+            if verdict == "dead":
+                a.activity = "Hermes shows no sign of life: ending the run"
+                self._dead_run = seen.why_dead()
+                self.org.log(a, "error", self._dead_run)
+                await self._end_hermes(cli)
+                return
+            if text:
+                a.activity = text
+            if verdict:
+                self.touch()
+            elif text:
+                self.org.emit_agent(a)
+
+    async def _end_hermes(self, cli: str) -> None:
+        """End a Hermes run: the clean way when Hermes can (its work goes on in a background process otherwise), then
+        make sure its program is gone."""
+        proc = self._proc
+        self.org.emit_agent(self.agent)
+        try:
+            if await hermes_run.stop_gateway(cli) and proc:
+                await asyncio.wait_for(proc.wait(), 5)      # it reports the stop and leaves by itself
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self.kill_process()
+
+    async def _run_cli_agent_once(self, t: "Task", tier_name: str, model: str = "") -> None:
         a = self.agent
         tier = self.cfg["tiers"][tier_name]
         spec = self.cfg["cli_agents"][tier["agent"]]
@@ -871,7 +942,11 @@ class WorkerRuntime(BaseRuntime):
         args += [sub(x) for x in tier.get("extra_args", [])]
         cmd = [resolve_bin(spec.get("bin", tier["agent"])), *args]
         via_stdin = spec.get("prompt_via") == "stdin"
+        hermes = tier["agent"] == "hermes"
+        self._dead_run = ""          # why the watch ended this run
         await self.checkpoint()
+        limit = float(tier.get("stuck_after_s", self.cfg["limits"]["stuck_after_s"]))
+        seen = hermes_run.RunWatch(prompt, model, limit, hermes)
         self.set_status(ACTING, f"{tier.get('label', tier_name)}: {t.title}")
         a.progress = None
         self.org.log(a, "system", f"Launching {cmd[0]} {' '.join(x if len(x) < 60 else x[:57] + '...' for x in args)}")
@@ -897,6 +972,7 @@ class WorkerRuntime(BaseRuntime):
                 line = raw.decode(errors="replace").rstrip()
                 if not line:
                     continue
+                seen.hear()
                 self.touch()
                 if is_err:
                     err_lines.append(line[:400])
@@ -907,10 +983,28 @@ class WorkerRuntime(BaseRuntime):
                     if spec.get("output") != "json":
                         self.org.log(a, "thought", line[:800])
                         a.activity = line[:200]
-        await asyncio.gather(pump(proc.stdout, False), pump(proc.stderr, True))
-        rc = await proc.wait()
+        self._ends_itself = hermes
+        watch = asyncio.create_task(self._watch_cli_agent(seen, cmd[0]))
+        try:
+            await asyncio.gather(pump(proc.stdout, False), pump(proc.stderr, True))
+            rc = await proc.wait()
+            if self._dead_run:
+                await watch
+        except asyncio.CancelledError:
+            if hermes and not self.stopped:      # taken away or held: end it before the next run starts
+                watch.cancel()
+                a.activity = "Stopping Hermes"
+                await self._end_hermes(cmd[0])
+            raise
+        finally:
+            self._ends_itself = False
+            watch.cancel()
+            seen.close()
         self.attach_process(None)
         if self._hold:   # stopped on purpose (a budget ran out): it goes back in the queue, not failed
+            return
+        if self._dead_run and not (rc == 0 and out_lines):      # it didn't finish after all, just then
+            self.org.complete(t.id, by=a.id, result=self._dead_run, ok=False)
             return
         raw_out = "\n".join(out_lines)
         result = raw_out

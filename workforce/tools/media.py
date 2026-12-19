@@ -13,6 +13,8 @@ import httpx
 
 from ..artifacts import record_from_tool
 from ..compute import comfyui_restart_msg
+from ..discover import pick_model
+from ..local_models import is_off, usable
 from .base import I, S, ToolError, make_registry, refuse_boss_answers, safe_path
 
 OLLAMA_TOOLS, otool = make_registry()
@@ -31,6 +33,11 @@ def _who(rt) -> str:
 async def ask_local_model(rt, args):
     oc = rt.cfg["ollama"]
     model = args.get("model") or oc["default_model"]
+    if is_off(oc, model):
+        on = usable(oc, sorted({m for h in rt.org.compute.hosts if h.kind == "ollama" and h.up for m in h.models}))
+        if args.get("model") or not (other := pick_model(model, on)):
+            raise ToolError(f"The boss turned {model} off. Models you can use: {', '.join(on) or 'none'}.")
+        model = other
     payload = {"model": model, "prompt": args["prompt"], "stream": False, "options": {"num_ctx": oc.get("num_ctx", 16384)}}
     if args.get("system"):
         payload["system"] = args["system"]
@@ -61,7 +68,8 @@ async def list_local_models(rt, args):
     hosts = [h for h in rt.org.compute.hosts if h.kind == "ollama"]
     if not any(h.up for h in hosts):
         raise ToolError("No Ollama machine is reachable: " + "; ".join(f"{h.name}: {h.error}" for h in hosts))
-    return "\n".join(f"{h.name} ({h.url}): {', '.join(h.models) or 'no models'}" for h in hosts if h.up)
+    return "\n".join(f"{h.name} ({h.url}): {', '.join(usable(rt.cfg['ollama'], h.models)) or 'no models'}"
+                     for h in hosts if h.up)
 
 
 _PLACEHOLDER = re.compile(r'("?)\{\{(\w+)(?:\|([^{}"]*))?\}\}("?)')

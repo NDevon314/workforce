@@ -2,16 +2,20 @@
 import asyncio
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
+from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from conftest import make_cfg
 
-from workforce import agent_setup, discover
+from workforce import agent_setup, discover, local_models
 from workforce import installer as inst
 from workforce.compute import ComputePool, Host
 from workforce.server import create_app
@@ -168,6 +172,8 @@ def test_agent_readiness(home):
     # Nothing on the list, but a close model is downloaded: use it rather than download another.
     mine = ["mimo-v2.6:9b", "gemma4:12b", "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"]
     assert agent_setup.agent_model(cfg, mine) == "mimo-v2.6:9b"
+    assert agent_setup.agent_model({**cfg, "ollama": {"models_off": ["mimo-v2.6:9b"]}}, mine) != "mimo-v2.6:9b"
+    assert agent_setup.agent_model({**cfg, "ollama": {"models_off": ["llama3.1:8b"]}}, ["llama3.1:8b", "gemma4:12b"]) == "gemma4:12b"
     assert discover.pick_model("qwen2.5-coder:14b", mine) == "gemma4:12b"
     assert discover.pick_model("qwen2.5:32b", mine) == "gemma4:12b"          # stand-ins stay small enough to be quick
     assert discover.pick_model("qwen2.5:32b", ["hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"]) == "hf.co/someone/Qwen3.8-27B-GGUF:IQ3_M"
@@ -219,6 +225,246 @@ def test_workforce_sets_up_both_agents(tmp_path, home, monkeypatch):
     calls.write_text("", encoding="utf-8")
     asyncio.run(agent_setup.ensure(cfg, ComputePool(cfg), jobs, notes.append))
     assert calls.read_text(encoding="utf-8") == ""
+
+
+BIG = "hf.co/someone/Demo-27B-GGUF:IQ3_M"
+TAGS = [{"name": "qwen3.5:9b", "size": 6_500_000_000, "capabilities": ["completion", "tools"]},
+        {"name": "qwen3.5-ctx64k:9b", "size": 6_500_000_000, "capabilities": ["completion", "tools"]},
+        {"name": BIG, "size": 13_200_000_000, "capabilities": ["completion", "tools"], "details": {"context_length": 262144}},
+        {"name": "small-window:14b", "size": 9_000_000_000, "details": {"context_length": 32768}},
+        {"name": "talker:3b", "size": 2_000_000_000, "capabilities": ["completion"]},
+        {"name": "finder:latest", "size": 300_000_000, "capabilities": ["embedding"]},
+        {"name": "nomic-embed-text:latest", "size": 300_000_000}]
+
+
+def _shape(arch="llama", **kv):
+    """/api/show's model_info for an 8B of the usual kind: 32 layers that all keep the whole context."""
+    d = {"block_count": 32, "attention.head_count": 32, "attention.head_count_kv": 8, "embedding_length": 4096,
+         "context_length": 262144, **kv}
+    return {"general.architecture": arch, **{f"{arch}.{k}": v for k, v in d.items()}}
+
+
+def _seen(tags, **show):
+    """What local_models.look returns; show: {name: model_info, or the context size saved in the model}."""
+    mixed = _shape("mixed", full_attention_interval=4)          # like the 9B and 27B: one layer in four keeps the context
+    by = {t["name"]: show.get(t["name"], mixed) for t in tags}
+    return {"tags": {t["name"]: t for t in tags}, "loaded": {},
+            "show": {n: {"info": mixed if isinstance(s, int) else s, "ctx": s if isinstance(s, int) else 0, "blob": ""}
+                     for n, s in by.items()}}
+
+
+def test_names_of_long_memory_copies():
+    assert agent_setup.ctx_name("qwen3.5:9b") == "qwen3.5-ctx64k:9b" and agent_setup.ctx_name("demo") == "demo-ctx64k:latest"
+    assert agent_setup.ctx_name(BIG) == "hf.co/someone/Demo-27B-GGUF-ctx64k:IQ3_M"
+    assert agent_setup.ctx_name("registry:5000/me/demo:7b") == "registry:5000/me/demo-ctx64k:7b"   # a port is not a tag
+    assert agent_setup.ctx_name("qwen3.5-ctx64k:9b") == "qwen3.5-ctx64k:9b"                        # no copy of a copy
+    long = agent_setup.ctx_name(f"hf.co/someone/{'x' * 90}:Q4")
+    assert len(long.split("/")[-1].split(":")[0]) == 80 and long.endswith("-ctx64k:Q4")
+
+
+def test_the_memory_warning_follows_the_models_shape(monkeypatch):
+    monkeypatch.delenv("OLLAMA_KV_CACHE_TYPE", raising=False)
+
+    def note(size, info, gib=12):
+        return agent_setup.model_note({}, {"name": "m", "size": size}, {"info": info}, gib << 30)
+    assert "about 13 GB" in note(4_900_000_000, _shape()) and "more than your 12 GB" in note(4_900_000_000, _shape())
+    assert "nearly all of what your 16 GB" in note(6_500_000_000, _shape(), 16)
+    gemma = _shape("gemma3", **{"block_count": 48, "attention.key_length": 256, "attention.value_length": 256,
+                                "attention.sliding_window": 1024})
+    assert note(6_000_000_000, gemma) == ""                                                   # a window, and no pattern
+    assert note(6_000_000_000, {**_shape("newer"), "newer.attention.sliding_window": 1024}) == "" == note(6_000_000_000, {})
+    assert "at least 19 GB, more than your 16 GB" in note(20_000_000_000, {}, 16)              # the file alone is too big
+    small = note(9_000_000_000, _shape(context_length=32768, block_count=48))                 # it never gets more than 32K
+    assert "about 15 GB with a 32K memory" in small and "only remember 32K" in small
+
+
+def test_hermes_without_its_64k_copy_can_be_fixed(tmp_path, home, monkeypatch):
+    monkeypatch.delenv("OLLAMA_KV_CACHE_TYPE", raising=False)
+    cfg, conf = make_cfg(tmp_path, mock=False), home / ".hermes" / "config.yaml"
+
+    def choices(name, *models, **show):
+        _touch(conf, f"model: {{provider: custom, default: '{name}'}}")
+        return agent_setup.model_choices(cfg, _seen([{"name": m, "size": 10 ** 9} for m in models], **show))
+    got = choices(BIG, BIG, agent_setup.ctx_name(BIG))                                        # picked in Hermes' own list
+    assert got["current"] == BIG and "without its 64K copy" in got["fix"]
+    assert choices("demo-ctx64k:7b", "demo:7b", "demo-ctx64k:7b")["fix"] == ""
+    assert choices("demo-ctx64k", "demo:latest", "demo-ctx64k:latest")["fix"] == ""           # Ollama's default tag
+    assert choices("mine:7b", "mine:7b", **{"mine:7b": 65536})["fix"] == ""                   # has the 64K saved in it
+    gone = choices("demo-ctx64k:7b", "demo:7b")                                               # the copy was uninstalled
+    assert gone["current"] == "demo:7b" and "isn't installed any more" in gone["fix"]
+    cfg["ollama"]["models_off"] = ["demo:7b"]
+    off = choices("demo:7b", "demo:7b", "other:7b")
+    assert off["fix"] == "" and [(m["model"], m["on"]) for m in off["models"]] == [("demo:7b", False), ("other:7b", True)]
+    assert "turned off" in off["models"][0]["note"]
+
+
+def test_models_hermes_can_use(tmp_path, home, monkeypatch):
+    monkeypatch.delenv("OLLAMA_KV_CACHE_TYPE", raising=False)
+    cfg = make_cfg(tmp_path, mock=False)
+    _touch(home / ".hermes" / "config.yaml", "model: {provider: custom, default: 'qwen3.5-ctx64k:9b'}")
+    got = agent_setup.model_choices(cfg, _seen(TAGS, **{BIG: _shape("mixed", full_attention_interval=4, block_count=64)}),
+                                    card=16 << 30)
+    notes = {m["model"]: m["note"] for m in got["models"]}
+    assert got["current"] == "qwen3.5:9b"                           # shown as the original, not as our copy
+    assert list(notes) == [BIG, "qwen3.5:9b", "small-window:14b", "talker:3b"]       # no copies, no embedding models
+    assert "about 17 GB" in notes[BIG] and "16 GB graphics card" in notes[BIG] and "slow" in notes[BIG]
+    assert notes["qwen3.5:9b"] == "" and "32K" in notes["small-window:14b"] and "tools" in notes["talker:3b"]
+    for card in (None, 24 << 30):
+        assert {m["model"]: m["note"] for m in agent_setup.model_choices(cfg, _seen(TAGS), card)["models"]}[BIG] == ""
+    only_copy = agent_setup.model_choices(cfg, _seen([TAGS[1]]))    # the original was deleted: the copy is a model
+    assert only_copy["current"] == "qwen3.5-ctx64k:9b" == only_copy["models"][0]["model"]
+
+
+@pytest.fixture
+def hermes(tmp_path, home, monkeypatch):
+    """Hermes installed, with a fake `hermes config set` that edits its real settings file format."""
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["config_path"] = str(tmp_path / "config.yaml")
+    path, calls, made = home / "hh" / "config.yaml", [], []
+    monkeypatch.setenv("HERMES_HOME", str(path.parent))
+    monkeypatch.setattr("workforce.config.detect_agents", lambda c: c.update(detected_agents={"hermes": True}))
+    tags = list(TAGS)
+
+    async def fake_run(argv, job, timeout=600):
+        assert argv[1:3] == ["config", "set"]
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        *folders, last = argv[3].split(".")
+        at = data
+        for f in folders:
+            at = at.setdefault(f, {})
+        at[last] = argv[4]
+        _touch(path, yaml.safe_dump(data))
+        calls.append(argv[3])
+        return 0
+
+    async def fake_models(url):
+        return [t["name"] for t in tags] if setup.answers else None
+
+    async def fake_ctx(url, base, job, ctx=65536):
+        made.append(base)
+        return agent_setup.ctx_name(base, ctx)
+
+    async def fake_local(compute, jobs_for):
+        return "http://localhost:11434"
+
+    for name, fn in (("run", fake_run), ("ollama_models", fake_models), ("make_ctx_model", fake_ctx), ("local_ollama", fake_local)):
+        monkeypatch.setattr(agent_setup, name, fn)
+
+    def setup(**kw):
+        jobs = inst.Jobs()
+        calls.clear()
+        asyncio.run(agent_setup.ensure(cfg, ComputePool(cfg), jobs, lambda note: None, only=["hermes"], **kw))
+        return next(iter(jobs.items.values()), None)
+    setup.path, setup.calls, setup.made, setup.tags, setup.cfg, setup.answers = path, calls, made, tags, cfg, True
+    return setup
+
+
+def test_the_model_chosen_for_hermes_is_used_and_kept(hermes):
+    assert hermes().status == "done" and hermes.made == ["qwen3.5:9b"]               # Workforce's own pick
+    assert hermes(model=BIG, force=True).status == "done"
+    data = yaml.safe_load(hermes.path.read_text(encoding="utf-8"))
+    assert data["model"]["default"] == "hf.co/someone/Demo-27B-GGUF-ctx64k:IQ3_M" and data["model"]["provider"] == "custom"
+    hermes.tags.append({"name": data["model"]["default"]})
+    assert hermes() is None                                                          # a restart leaves it alone
+    assert hermes(force=True).status == "done" and hermes.made[-1] == BIG            # so does "Set up again"
+    gone = hermes(model="deleted:7b", force=True)                                    # not downloaded behind your back
+    assert gone.status == "failed" and "isn't installed" in gone.log[-1] and not hermes.calls
+
+
+def test_hermes_never_gets_a_model_that_is_off(hermes):
+    oc = hermes.cfg["ollama"]
+    oc["models_off"] = ["qwen3.5:9b"]
+    assert hermes().status == "done" and hermes.made == ["talker:3b"]                # not the one it would pick first
+    refused = hermes(model="qwen3.5:9b", force=True)
+    assert refused.status == "failed" and "turned off" in refused.log[-1] and not hermes.calls
+    oc["models_off"] = ["talker:3b"]                                                 # "Set up again" leaves it too
+    assert hermes(force=True).status == "done" and hermes.made[-1] == "qwen3.5:9b"
+    oc["models_off"] = [t["name"] for t in hermes.tags]
+    none = hermes(force=True)
+    assert none.status == "failed" and "turned off" in none.log[-1]
+
+
+def test_an_installed_model_is_not_refused_as_uninstalled(hermes):
+    oc = hermes.cfg["ollama"]
+    oc["models_removed"], oc["models_off"] = [BIG, "gone:7b"], [agent_setup.ctx_name(BIG)]     # back through `ollama pull`
+    assert hermes(model=BIG, force=True).status == "done"
+    assert oc["models_removed"] == ["gone:7b"] and oc["models_off"] == []
+    assert not local_models.no_auto_download(hermes.cfg, BIG)
+    hermes.answers = False
+    silent = hermes(model=BIG, force=True)
+    assert silent.status == "failed" and "stopped answering" in silent.log[-1]
+
+
+def test_hermes_own_picker_gets_ollama_as_a_named_provider(hermes):
+    hermes()
+    data = yaml.safe_load(hermes.path.read_text(encoding="utf-8"))
+    assert data["providers"] == {"workforce-ollama": {"name": "Ollama (this computer)", "context_length": "65536",
+                                                      "base_url": "http://localhost:11434/v1"}}
+    hermes(force=True)
+    assert not [c for c in hermes.calls if c.startswith("providers.")]               # once is enough
+    _touch(hermes.path, "providers: {mine: {api: 'http://127.0.0.1:11434/v1/'}}")    # the boss already has one
+    hermes(force=True)
+    assert list(yaml.safe_load(hermes.path.read_text(encoding="utf-8"))["providers"]) == ["mine"]
+
+
+def test_hermes_model_endpoints(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path)
+    asked = {}
+
+    async def fake_ensure(cfg, compute, jobs, notify, **kw):
+        asked.update(kw)
+
+    with TestClient(create_app(cfg)) as c:
+        got = c.get("/api/agents/models").json()["hermes"]
+        assert got["current"] in [m["model"] for m in got["models"]] and got["fix"] == ""
+        assert c.post("/api/agents/setup", json={"key": "hermes", "model": BIG}).json()["ok"]
+        assert c.post("/api/agents/setup", json={"key": "openclaw", "model": BIG}).status_code == 400
+        assert c.post("/api/agents/setup", json={"key": "hermes", "model": "no good; name"}).status_code == 400
+        monkeypatch.setattr(agent_setup, "ensure", fake_ensure)
+        cfg["mock_mode"] = False
+        assert c.post("/api/agents/setup", json={"key": "hermes", "model": BIG}).json()["ok"]
+        cfg["mock_mode"] = True
+    assert asked == {"only": ["hermes"], "force": True, "model": BIG}
+
+
+CHOOSER_JS = r"""
+const asked = [], bySel = {}, agents = { innerHTML: "" };
+let answer;
+const el = (o) => Object.assign({ dataset: {}, matches: () => false, style: {} }, o);
+const other = el({ innerHTML: "", value: "", addEventListener() {} });
+globalThis.document = { activeElement: null, addEventListener() {}, querySelector: (s) => bySel[s] || null, querySelectorAll: () => [] };
+const $ = (s) => s === "#agents" ? agents : other, esc = String, msg = () => {}, loadStatus = () => {};
+const CATALOG = { items: [{ key: "hermes", name: "Hermes", installed: true, what: "", ready: { ready: true, detail: "" } }],
+  models: { hosts: [], installed: [], recommended: [], tier_models: [] }, jobs: [] };
+const call = async (method, url) => { asked.push(url); return url.endsWith("catalog") ? CATALOG : new Promise((r) => { answer = r; }); };
+%s
+(async () => {
+  await Promise.race([loadCatalog(), new Promise((r) => setTimeout(r, 200))]);
+  const early = agents.innerHTML.includes("Hermes") && !agents.innerHTML.includes("data-agentmodel");
+  answer({ hermes: { current: "a:7b", fix: "No copy.", models: [{ model: "a:7b", size_gb: 4, on: true, note: "" },
+    { model: "b:7b", size_gb: 4, on: false, note: "It's off." }, { model: "c:7b", size_gb: 4, on: true, note: "Too big." }] } });
+  await new Promise((r) => setTimeout(r, 20));
+  const html = agents.innerHTML, button = el({ disabled: false }), note = el({ textContent: "", hidden: true });
+  const list = el({ dataset: { agentmodel: "hermes" }, value: "c:7b", matches: () => true });
+  bySel['[data-usemodel="hermes"]'] = button; bySel['[data-modelnote="hermes"]'] = note;
+  document.activeElement = list;
+  pickModel(list);
+  const c = [note.textContent, button.disabled], kept = agents.innerHTML === html;
+  list.value = "b:7b"; pickModel(list);
+  console.log(JSON.stringify({ early, kept, c, off: button.disabled,
+    fixable: /data-usemodel="hermes" >/.test(html) && html.includes("No copy."), marked: /value="b:7b" disabled>[^<]*turned off/.test(html) }));
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+def test_the_page_draws_the_cards_first_and_keeps_the_keyboard_in_the_list():
+    js = (Path(__file__).resolve().parent.parent / "static" / "setup.js").read_text(encoding="utf-8")
+    part = js[js.index("let CAT = null"):js.index("async function pull(model)")]
+    out = subprocess.run(["node", "-"], input=CHOOSER_JS.replace("%s", part).encode(), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode()
+    assert json.loads(out.stdout) == {"early": True, "kept": True, "c": ["Too big.", False], "off": True, "fixable": True,
+                                      "marked": True}
 
 
 def test_setup_endpoints_demo(tmp_path):

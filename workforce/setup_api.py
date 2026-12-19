@@ -17,8 +17,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_setup, discover
+from . import agent_setup, discover, local_models
 from . import installer as inst
+from .compute import Host
 from .providers import claude_login, codex_login
 from .config import DEFAULTS, ROOT, detect_agents, load_config, validate, write_approvals
 from .tools import approval as gates
@@ -58,6 +59,17 @@ class ModelIn(BaseModel):
     host: str | None = None
 
 
+class ModelSwitchIn(BaseModel):
+    model: str
+    on: bool
+
+
+class ModelRemoveIn(BaseModel):
+    model: str
+    host: str | None = None
+    confirm: bool = False     # False: only say what uninstalling it means
+
+
 class StartIn(BaseModel):
     what: str                 # ollama | comfyui
     index: int = 0            # which ComfyUI install, from /api/setup/discover
@@ -66,6 +78,7 @@ class StartIn(BaseModel):
 class AgentSetupIn(BaseModel):
     key: str | None = None    # openclaw | hermes; None = both
     force: bool = False       # set up again even if it looks set up
+    model: str = ""           # hermes only: the installed Ollama model to use (sets it up again)
 
 
 class AgentIn(BaseModel):
@@ -327,7 +340,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         return await _probe(body.url, "comfyui")
 
     # ------------------------------------------------------------------ installs
-    jobs = inst.Jobs()
+    jobs = inst.Jobs(refuse=lambda model: local_models.no_auto_download(get_org().cfg, model))
     guard = [Depends(same_site)]
 
     def redetect() -> list[str]:
@@ -363,20 +376,35 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
     def ollama_hosts(org) -> list[dict]:
         return [h for h in org.compute.status() if h["kind"] == "ollama"]
 
+    def all_cfgs() -> list[dict]:
+        return list({id(o.cfg): o.cfg for o in [get_org(), *all_orgs()]}.values())
+
+    async def models_changed(note) -> str:
+        """Look at the machines again (tiers move to a model they can use), then tell every business note()."""
+        org = get_org()
+        if org.cfg.get("mock_mode"):
+            discover.adapt(org.cfg, [Host("demo", "", "ollama", up=True, models=local_models.demo_names(org.cfg))])
+        else:
+            for pool in {id(o.compute): o.compute for o in [org, *all_orgs()]}.values():
+                await pool.refresh()
+        text = note()
+        for o in all_orgs():
+            o.agents_changed(text)
+        return text
+
     @r.get("/api/install/catalog")
     async def install_catalog():
         org = get_org()
         hosts = ollama_hosts(org)
-        have = {m for h in hosts for m in (h.get("models") or [])}
+        local = await local_models.overview(org.cfg, org.compute.hosts)
+        have = {m["model"] for m in local["installed"]}
         tier_models = [dict(t, present=_has_model(have, t["model"])) for t in inst.tier_models(org.cfg)]
         readiness = agent_setup.states(org.cfg)
         return {"os": inst.OS_KEY, "mock": bool(org.cfg.get("mock_mode")),
                 "items": [item_view(org, k, v, readiness) for k, v in inst.catalog(org.cfg).items()],
                 "models": {"hosts": hosts, "recommended": [dict(m, present=_has_model(have, m["model"]))
                                                           for m in inst.RECOMMENDED_MODELS],
-                           "tier_models": tier_models,
-                           "installed": [{"model": mname, "used_by": inst.tiers_using(org.cfg).get(mname, [])}
-                                         for mname in sorted(have)]},
+                           "tier_models": tier_models, **local},
                 "gpt": await asyncio.to_thread(gpt_view, org.cfg),
                 "jobs": jobs.list()}
 
@@ -453,7 +481,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         running = jobs.running("model", model)
         if running and running.host == host["name"]:
             return {"ok": True, "job": running.to_dict()}
-        job = jobs.new("model", model, f"Download {model} on {host['name']}", host=host["name"])
+        local_models.choose(all_cfgs(), model, removed=False)
+        job = jobs.new("model", model, f"Download {model} on {host['name']}", host=host["name"], asked=True)
         if org.cfg.get("mock_mode"):
             jobs.spawn(inst.simulate(job))
         else:
@@ -465,6 +494,59 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                         o.agents_changed(f"Model {model} downloaded on {host['name']}. Local tiers that use it can run there now.")
             jobs.spawn(go())
         return {"ok": True, "job": job.to_dict()}
+
+    @r.post("/api/install/model/switch", dependencies=guard)
+    async def switch_model(body: ModelSwitchIn):
+        """Turn a model on or off for staff in every business. Off: it stays on disk, and no tier runs it."""
+        org = get_org()
+        name = local_models.full(body.model)
+        if not inst.MODEL_NAME.match(name):
+            raise HTTPException(400, "That isn't a valid model name.")
+        after = {"text": "", "problem": ""} if body.on else local_models.if_off(org.cfg, org.compute.hosts, name)
+        if after["problem"]:
+            raise HTTPException(409, f"{name} stays on. {after['problem']}")
+        local_models.choose(all_cfgs(), name, off=not body.on)
+        note = (f"The local model {name} is on again." if body.on else
+                f"The local model {name} is turned off. {after['text']}".strip())
+        return {"ok": True, "message": await models_changed(lambda: note)}
+
+    @r.post("/api/install/model/uninstall", dependencies=guard)
+    async def uninstall_model(body: ModelRemoveIn):
+        """Delete a model from a machine. Without confirm: only what that means, in words, to ask the boss."""
+        org = get_org()
+        cfg, pool = org.cfg, org.compute
+        hosts = [h for h in pool.hosts if h.kind == "ollama"]
+        host = next((h for h in hosts if body.host in (None, h.name)), None)
+        if not host:
+            raise HTTPException(404, f"No Ollama machine named '{body.host}'.")
+        seen = await local_models.look(cfg, host.url)
+        if seen is None:
+            raise HTTPException(409, "Ollama isn't answering. Start it, then try again.")
+        model = next((m for m in seen["tags"] if local_models.full(m) == local_models.full(body.model)), None)
+        if not model:
+            raise HTTPException(404, f"{body.model} isn't installed there any more.")
+        try:
+            ask = local_models.check_uninstall(cfg, pool, host, model, seen, jobs)
+            if not body.confirm:
+                return {"ok": True, "ask": ask}
+            await local_models.delete(cfg, pool, host, model, model in seen["loaded"])
+        except local_models.Refused as e:
+            raise HTTPException(409, str(e))
+        gb = local_models.frees(seen, model) / 1e9
+        before = local_models.tiers_on(cfg).get(local_models.full(model), [])
+        elsewhere = any(h is not host and model in h.models for h in hosts)      # still off there, if it was
+        kept = [] if elsewhere else local_models.copies_off(cfg, hosts, model)
+        for copy_name in kept:
+            local_models.choose(all_cfgs(), copy_name, off=True)
+        local_models.choose(all_cfgs(), model, off=None if elsewhere else False, removed=True)
+
+        def note() -> str:
+            moved = {t: m for m, tiers in local_models.tiers_on(cfg).items() for t in tiers
+                     if t in before and m != local_models.full(model)}
+            return (f"Uninstalled the local model {model}{f', which freed {gb:.1f} GB' if gb else ''}. "
+                    f"{', '.join(kept) + (' stays' if len(kept) == 1 else ' stay') + ' turned off. ' if kept else ''}"
+                    f"{local_models.moves_text(moved, done=True)}").strip()
+        return {"ok": True, "message": await models_changed(note)}
 
     @r.post("/api/install/custom_agent", dependencies=guard)
     async def add_agent(body: AgentIn):
@@ -524,7 +606,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             return {"mock": True, "ollama": {"bin": "(demo) ollama", "app": None},
                     "comfy_installs": [{"kind": "portable", "label": "ComfyUI portable", "path": "(demo) C:\\ComfyUI_windows_portable",
                                         "can_start": True}],
-                    "hosts": hosts, "notes": ["(demo) Tier local: using llama3.1:8b (qwen2.5-coder:14b isn't installed)"],
+                    "hosts": hosts, "notes": ["(demo) Tier local_lead: using qwen2.5-coder:14b (qwen2.5:32b isn't installed)"],
                     "checkpoint": org.cfg["comfyui"].get("checkpoint"), "agents": agent_setup.states(org.cfg)}
         installs = await asyncio.to_thread(discover.find_comfy_installs)
         for i in installs:
@@ -567,15 +649,25 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
     async def agents_readiness():
         return agent_setup.states(get_org().cfg)
 
+    @r.get("/api/agents/models")
+    async def agents_models():
+        """The installed models Hermes can be set to (the chooser on its card)."""
+        org = get_org()
+        return {"hermes": await agent_setup.hermes_choices(org.cfg, org.compute)}
+
     @r.post("/api/agents/setup", dependencies=guard)
     async def agents_setup(body: AgentSetupIn):
         org = get_org()
         if body.key and body.key not in agent_setup.AGENTS:
             raise HTTPException(400, "Workforce can set up openclaw and hermes.")
+        model = body.model.strip()
+        if model and (body.key != "hermes" or not inst.MODEL_NAME.match(model)):
+            raise HTTPException(400, "Choose one of the installed Ollama models, for Hermes.")
         if org.cfg.get("mock_mode"):
             return {"ok": True, "message": "(demo) Both agents are set up.", "agents": agent_setup.states(org.cfg)}
         only = [body.key] if body.key else None
-        jobs.spawn(agent_setup.ensure(org.cfg, org.compute, jobs, notify_all, only=only, force=body.force))
+        jobs.spawn(agent_setup.ensure(org.cfg, org.compute, jobs, notify_all, only=only,
+                                       force=body.force or bool(model), model=model))
         return {"ok": True, "message": "Checking and setting up; progress shows below.", "agents": agent_setup.states(org.cfg)}
 
     async def start_again(kind: str) -> str:
