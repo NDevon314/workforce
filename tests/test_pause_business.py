@@ -283,6 +283,43 @@ def test_only_the_real_app_closes_them_and_a_quick_restart_doesnt(tmp_path, monk
     session(True, {})
     session(True)                               # the window's X, or Ctrl+C
     assert len(calls) == 2
+    log = discover._log_file("quit").read_text("utf8")
+    assert "quick restart requested" in log and "never started listening" in log
+    assert "Dashboard Quit requested. keep_helpers=False" in log and "Shutdown finished." in log
+
+
+def test_quit_log_explains_why_ollama_was_skipped(ended, monkeypatch):
+    discover.stop_helpers(_cfg(ollama={"enabled": False}), LOCAL)
+    discover.stop_helpers(_cfg(ollama={"stop_on_quit": False}), LOCAL)
+    discover.stop_helpers(_cfg(), [_host("ollama", "http://other.invalid:11434")])
+    monkeypatch.setattr(discover, "_python_procs", lambda: [(999999, "python -m workforce --app --private=test-only")])
+    assert discover.stop_helpers(_cfg(), LOCAL) == []
+    log = discover._log_file("quit").read_text("utf8")
+    for reason in ("Ollama is disabled", "stop_on_quit is off", "no local Ollama", "Another Workforce matched pid=999999"):
+        assert reason in log
+    assert "test-only" not in log and "ollama" not in ended
+
+
+def test_ollama_stop_failures_are_logged_without_raw_output(monkeypatch):
+    def fake(argv, **kwargs):
+        if argv[-1] == "ollama app.exe":
+            return SimpleNamespace(returncode=1, stderr=b"Access is denied private-output")
+        raise discover.subprocess.TimeoutExpired(argv, 10)
+    monkeypatch.setattr(discover, "IS_WINDOWS", True)
+    monkeypatch.setattr(discover, "_python_procs", lambda: [])
+    monkeypatch.setattr(discover.subprocess, "run", fake)
+    assert discover.stop_helpers(_cfg(), LOCAL[:1]) == []
+    log = discover._log_file("quit").read_text("utf8")
+    assert "ollama app.exe returned 1 (access denied)" in log and "ollama.exe failed (TimeoutExpired)" in log
+    assert "No Ollama stop command succeeded" in log and "private-output" not in log
+
+
+def test_quit_log_disk_failure_does_not_stop_shutdown(monkeypatch, ended):
+    def unavailable(name):
+        raise OSError("full")
+    monkeypatch.setattr(discover, "_log_file", unavailable)
+    assert discover.stop_helpers(_cfg(), LOCAL[:1]) == ["Ollama"]
+    assert ended == ["ollama"]
 
 
 def test_starting_up_doesnt_start_ollama_twice(tmp_path, monkeypatch):

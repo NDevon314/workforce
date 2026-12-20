@@ -574,6 +574,9 @@ class Org:
                      images=list(images or []), pairs=list(pairs or []), lesson_id=lesson_id, stuck_id=stuck_id)
         self.feed.append(f)
         self.bus.emit("feed", f.to_dict())
+        if kind in ("report", "briefing", "question"):
+            from .chat import mirror_feed
+            mirror_feed(self, f)
         self._dirty = True
         return f
 
@@ -789,6 +792,9 @@ class Org:
                             "nothing yet; the plan for this work is still waiting for the boss.\n\n" + instructions)
         t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
                  directive_id=directive_id, done_checks=checks, research_only=research_only)
+        source = self.tasks.get(parent_task_id or "") or self.directives.get(directive_id or "")
+        if source:
+            t.chat_id = source.chat_id
         self.tasks[t.id] = t
         if by not in ("human", "system"):
             self.log(self.agents[by], "system", f"Assigned {t.id} \"{t.title}\" to {assignee.name}")
@@ -1010,6 +1016,11 @@ class Org:
             self.notify(t.assigned_by, {
                 "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
                 "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
+        # Their own chat gets the result. Work passed down inside the team doesn't: its leader reports on it in plain words.
+        if t.chat_id and t.chat_id == t.assignee_id and by != "human":
+            from .chat import mirror
+            mirror(self, t.chat_id, f"task:{t.id}", result or f"{t.title}: {t.status}",
+                   sender=t.assignee_id, task_id=t.id)
         if a and by != "human":
             pip.after_task(self, a, t, ok)
         return t
@@ -1699,6 +1710,8 @@ class Org:
         if target.kind != "leader":
             raise OrgError("Directives go to leaders. Use a message for a worker.")
         d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"))
+        if origin_id and origin_id in self.directives:
+            d.chat_id = self.directives[origin_id].chat_id
         d.kickoff = {"state": "ask"} if kickoff.starts(self, by) else {}
         held = kickoff.open_one(self) if by == "human" and not d.kickoff else None    # the first request still waits
         d.plan_state = plans.initial_state(self, said or text, by, d.plan_first, self.directives.get(origin_id or ""),
@@ -1816,6 +1829,10 @@ class Org:
         q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
                      plan_for=plan_for, fixed=fixed, about=list(about or []), kickoff_for=kickoff_for,
                      roadmap_for=roadmap_for)
+        if origin := (plan_for or kickoff_for):
+            q.request_id = origin
+        elif task := self.tasks.get(a.current_task_id or ""):
+            q.request_id = task.id
         if blocking:
             q.future = asyncio.get_running_loop().create_future()
         self.questions[q.id] = q
@@ -2194,7 +2211,8 @@ class Org:
         if reader:
             # The boss's Chief of Staff owns the conversation with the boss: report to them instead.
             if needs_reply:
-                self.ask(by, text, to_id=comms.id, images=imgs, pairs=prs, approval=approval, about=about)
+                q = self.ask(by, text, to_id=comms.id, images=imgs, pairs=prs, approval=approval, about=about)
+                q.request_id = d.id
             else:
                 shown = (f"\nImages attached (pass them on to the boss with images=[...]): {', '.join(imgs)}"
                          if imgs else "")

@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -516,11 +517,23 @@ def start_comfy(install: dict, hidden: bool = False) -> str:
 _WORKFORCE_CMD = re.compile(r"(?:-m\s+workforce|/bin/workforce|[\\/]workforce(?:\.exe|-script\.py)[\"']?)(?=\s|$)", re.I)
 
 
+def quit_log(message: str) -> None:
+    """Leave a durable breadcrumb even when the desktop app has no console."""
+    try:
+        with _log_file("quit").open("a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} {message}\n")
+    except OSError:
+        pass  # disk full or read-only: never prevent saving or closing
+
+
 def _other_workforce(procs: list[tuple[int, str]]) -> bool:
-    """Another Workforce (not a demo) is open on this computer and still needs Ollama and ComfyUI. This one shows up
-    twice on Windows: the venv's launcher and the Python it starts."""
+    """Ignore this process and its venv launcher. Never log command lines."""
     mine = {os.getpid(), os.getppid()}
-    return any(pid not in mine and _WORKFORCE_CMD.search(line) and "--mock" not in line for pid, line in procs)
+    for pid, line in procs:
+        if pid not in mine and _WORKFORCE_CMD.search(line) and "--mock" not in line:
+            quit_log(f"Leaving helpers open. Another Workforce matched pid={pid}, own parent={os.getppid()}.")
+            return True
+    return False
 
 
 def _is_comfy(line: str, port: int) -> bool:
@@ -545,10 +558,17 @@ def _end(pid: int) -> bool:
 
 
 def _run_ok(argv: list[str]) -> bool:
+    label = argv[-1] if argv[0] == "taskkill" else argv[0]
     try:
-        return subprocess.run(argv, capture_output=True, timeout=10,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        result = subprocess.run(argv, capture_output=True, timeout=10,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        reason = ""
+        if result.returncode and b"access is denied" in (result.stderr or b"").lower():
+            reason = " (access denied)"
+        quit_log(f"Stop command for {label} returned {result.returncode}{reason}.")
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        quit_log(f"Stop command for {label} failed ({type(exc).__name__}).")
         return False
 
 
@@ -568,14 +588,29 @@ def stop_helpers(cfg: dict, hosts) -> list[str]:
         on = c.get("enabled", True) and c.get("stop_on_quit", True)
         return [h for h in hosts if h.kind == kind and is_local_url(h.url)] if on else []
     ollama, comfy = wanted("ollama"), wanted("comfyui")
-    if cfg.get("mock_mode") or not (ollama or comfy):
+    if cfg.get("mock_mode"):
+        quit_log("Leaving helpers open in demo mode.")
         return []
+    if not ollama:
+        settings = cfg.get("ollama") or {}
+        why = ("Ollama is disabled" if not settings.get("enabled", True) else
+               "stop_on_quit is off" if not settings.get("stop_on_quit", True) else
+               "no local Ollama host is configured")
+        quit_log(f"Leaving Ollama open. {why}.")
+    if not (ollama or comfy):
+        return []
+    quit_log(f"Checking for another Workforce before stopping helpers. Parent pid={os.getppid()}.")
     procs = _python_procs()
     if _other_workforce(procs):
         return []
     closed = []
-    if ollama and _end_ollama():
-        closed.append("Ollama")
+    if ollama:
+        quit_log("Requesting Ollama shutdown.")
+        if _end_ollama():
+            closed.append("Ollama")
+            quit_log("At least one Ollama stop command succeeded.")
+        else:
+            quit_log("No Ollama stop command succeeded. It may already be closed.")
     for port in sorted({urlparse(h.url).port or 8188 for h in comfy}):
         if any([_end(pid) for pid, line in procs if _is_comfy(line, port)]):
             closed.append("ComfyUI")

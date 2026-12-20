@@ -684,3 +684,177 @@ def test_a_clock_that_is_set_back_keeps_the_order_and_the_unread_count(tmp_path,
         monkeypatch.undo()
         await org.stop()
     run(go())
+
+
+def test_ongoing_updates_are_quiet_and_durable(tmp_path):
+    async def go():
+        org = await company(tmp_path)
+        a = org.comms_agent()
+        events = org.bus.subscribe()
+        chat.send(org, a.id, "Where is it?")
+        org.report_to_boss(a.id, "The garden is ready.")
+        org._feed("briefing", "Six trees planted.", from_id=a.id)
+        org.report_to_boss(a.id, "Which tree?", needs_reply=True)
+        c = org.chats[a.id]
+        assert len(chat.unanswered(c)) == 1 and chat.unread(c) == 3
+        assert said(org, a, "agent") == ["The garden is ready.", "Six trees planted.", "Which tree?"]
+        assert c["msgs"][-1]["question_id"] in org.questions
+        assert not chat._live(org, a.id)["notice"]
+        assert all(events.get_nowait()["type"] != "chat_unread" for _ in range(events.qsize()))
+        org.pause(a.id)
+        await org.stop()
+        org = Org(make_cfg(tmp_path))
+        await org.start()
+        chat.mirror_feed(org, next(f for f in org.feed if f.text == "Which tree?"))
+        assert len(said(org, a, "agent")) == 3
+        await org.stop()
+    run(go())
+
+
+def test_onward_brief_worker_and_quiet_update(tmp_path):
+    async def go():
+        org = await company(tmp_path)
+        a, w = org.comms_agent(), worker(org)
+        chat.hand_over(org, a, _msg("Build a garden"), "Garden", "", False)
+        d = list(org.directives.values())[-1]
+        b = org.forward_directive(a.id, "Objective: plant trees.", origin_id=d.id)
+        assert b.chat_id == a.id
+        org.report_to_boss(b.to_id, "Seeds ready.", directive_id=b.id)
+        assert all("Seeds ready." not in x for x in said(org, a)), "the Chief of Staff reads it and tells the boss"
+        boss = org.agents[b.to_id]
+        t = org.assign(by=boss.id, assignee_id=w.id, title="Dig", instructions="Dig.", directive_id=b.id)
+        assert t.chat_id == a.id
+        org.complete(t.id, by=w.id, result="Raw notes: spade.py exit 0", ok=True)
+        assert all("spade" not in x for x in said(org, a)), "results inside the team stay there"
+        chat.hand_over(org, w, _msg("Draw a tree"), "Tree", "", False)
+        t = list(org.tasks.values())[-1]
+        c = org.chats[w.id]
+        now = time.time() + 2800
+        org.halted = True
+        chat.follow_through(org, w, c, now)
+        assert not c.get("last_update")
+        org.halted = False
+        chat.follow_through(org, w, c, now)
+        chat.follow_through(org, w, c, now + 7100)
+        assert c["last_update"] == now and w.name in said(org, w)[-1]
+        org.complete(t.id, by=w.id, result="Tree drawn.", ok=True)
+        assert said(org, w, "agent") == ["Tree drawn."]
+        await org.stop()
+    run(go())
+
+
+def test_chat_answers_only_ordinary_unambiguous_questions(tmp_path, monkeypatch):
+    async def go():
+        org = await company(tmp_path)
+        a = org.comms_agent()
+
+        def ask(text):
+            org.report_to_boss(a.id, text, needs_reply=True)
+            return list(org.questions.values())[-1]
+
+        q = ask("Which tree?")
+        other = ask("Which pot?")
+        brain = Brain(monkeypatch, Reply(text="Done", tool_calls=[
+            ToolCall("c2", "answer_question", {"question_id": q.id, "answer": "wrong"})]))
+
+        async def respond(text):
+            chat.send(org, a.id, text)
+            await chat.reply(org, a)
+
+        await respond("yes")
+        assert q.status == other.status == "open" and "Which question" in said(org, a)[-1]
+        for key in ("approval", "plan_for", "kickoff_for", "roadmap_for", "gated_tool", "fixed"):
+            setattr(q, key, True)
+            await respond("Use the willow.")
+            assert q.status == "open" and "card" in said(org, a)[-1]
+            setattr(q, key, False)
+        await respond("Use the willow,  please.")
+        assert q.answer == "Use the willow,  please." and q.answered_by == "human"
+        assert "Which tree?" in said(org, a, "workforce")[-1]
+        assert brain.calls[-1][2][-1]["name"] == "answer_question"
+        assert other.status == "open"
+        await org.stop()
+    run(go())
+
+
+def test_an_answer_in_two_messages_that_also_asks_for_work(tmp_path, monkeypatch):
+    async def go():
+        org = await company(tmp_path)
+        a = org.comms_agent()
+        org.report_to_boss(a.id, "Which tree?", needs_reply=True)
+        q = list(org.questions.values())[-1]
+        Brain(monkeypatch, Reply(text="Thanks, willow it is.", tool_calls=[
+            ToolCall("c1", "answer_question", {"question_id": q.id}),
+            ToolCall("c2", "hand_over_work", {"title": "Add a bench", "details": "A bench under the tree."})]))
+        chat.send(org, a.id, "The willow.")
+        chat.send(org, a.id, "Also add a bench.")
+        await chat.reply(org, a)
+        assert q.answer == "The willow.\nAlso add a bench." and q.status == "answered"
+        assert "Thanks, willow it is." in said(org, a, "agent")
+        lines = said(org, a, "workforce")
+        assert any("Which tree?" in x for x in lines) and any("Add a bench" in x for x in lines)
+        assert [d for d in org.directives.values() if "Also add a bench." in d.text and d.chat_id == a.id]
+        await org.stop()
+    run(go())
+
+
+def test_answers_to_two_questions_are_never_mixed_up_and_new_work_is_never_lost(tmp_path, monkeypatch):
+    async def go():
+        org = await company(tmp_path)
+        a = org.comms_agent()
+        for text in ("Which tree?", "Which pot?"):
+            org.report_to_boss(a.id, text, needs_reply=True)
+        tree, pot = list(org.questions.values())[-2:]
+
+        def answer(q):
+            return ToolCall("c", "answer_question", {"question_id": q.id})
+        bench = ToolCall("w", "hand_over_work", {"title": "Build a bench", "details": "A bench."})
+        Brain(monkeypatch, Reply(text="", tool_calls=[answer(tree), answer(pot)]), Reply(text="", tool_calls=[answer(tree)]),
+              Reply(text="", tool_calls=[answer(tree)]),
+              Reply(text="", tool_calls=[answer(tree), bench]))
+
+        async def respond(*texts):
+            for x in texts:
+                chat.send(org, a.id, x)
+            await chat.reply(org, a)
+        before = len(org.directives)
+        for texts in (("Willow.", "Clay."), ("Yes", "No"), ("Yes\nNo",)):
+            await respond(*texts)
+            assert tree.status == pot.status == "open" and said(org, a)[-1] == chat.WHICH
+        assert len(org.directives) == before
+        org.answer(tree.id, by="human", answer="Willow")          # on its card meanwhile
+        await respond("Willow. Also build a bench.")
+        assert pot.status == "open" and "Build a bench" in said(org, a, "workforce")[-1]
+        assert sum("Also build a bench." in d.text for d in org.directives.values() if d.from_id == "human") == 1
+        await org.stop()
+    run(go())
+
+
+def test_on_it_is_only_a_promise_in_context():
+    assert not chat.promises("He is working on it.")
+    assert all(chat.promises(s) for s in ("I'm on it", "We're on it", "Good. On it."))
+
+
+def test_chat_prompt_and_report_scope(tmp_path):
+    async def go():
+        org = await company(tmp_path)
+        w, a = worker(org), org.comms_agent()
+        org.report_to_boss(w.id, "Unrelated garden report.")
+        assert not said(org, w)
+        chat.hand_over(org, w, _msg("Draw the tree"), "Tree", "", False)
+        w.current_task_id = list(org.tasks)[-1]
+        org.report_to_boss(w.id, "Sketch in progress.")
+        assert said(org, w, "agent") == ["Sketch in progress."]
+        for i in range(7):
+            org.report_to_boss(a.id, f"Garden update {i}.")
+        org.report_to_boss(a.id, "A " * 300 + "Try garden/index.html?", needs_reply=True)
+        prompt = chat.system_prompt(org, w)
+        assert "Garden update 0." not in prompt and prompt.index("Garden update 1.") < prompt.index("Garden update 6.")
+        prompt = chat.system_prompt(org, a)
+        assert "garden/index.html" in prompt and "Garden update 6." not in prompt
+        for i in range(25):
+            org.report_to_boss(a.id, "Long question " * 100, needs_reply=True)
+        facts = chat.system_prompt(org, a).split("## What is true")[1].split("## How to answer")[0]
+        assert len(facts) < 12200
+        await org.stop()
+    run(go())

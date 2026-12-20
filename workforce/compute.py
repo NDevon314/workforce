@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import datetime
+import errno
 import io
 import os
 import re
@@ -259,6 +260,33 @@ def _remember_alerted(now: float) -> None:
 def card_gb(size_gb: float, ctx: int | None) -> float:
     """About how much of the card a model takes, from its size on disk and its context (on the high side)."""
     return size_gb * 1.1 + (ctx or 8192) / 1024 * 0.035
+
+
+def _connection_refused(exc: BaseException) -> bool:
+    """HTTPX wraps socket errors. Multiple addresses must all have refused the connection."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_connection_refused(error) for error in exc.exceptions)
+    if isinstance(exc, OSError) and (exc.errno in (errno.ECONNREFUSED, 10061) or getattr(exc, "winerror", None) == 10061):
+        return True
+    return exc.__cause__ is not None and _connection_refused(exc.__cause__)
+
+
+def _resident_models(response: httpx.Response) -> list[tuple[str, str]]:
+    """An empty list is meaningful only if the entire Ollama status response is valid."""
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("models"), list) or data.get("error"):
+        raise ValueError("Missing or invalid Ollama model list")
+    rows = []
+    for model in data["models"]:
+        if not isinstance(model, dict):
+            raise ValueError("Invalid Ollama model record")
+        name = model.get("name") or model.get("model")
+        expires = model.get("expires_at", "")
+        if not isinstance(name, str) or not name.strip() or not isinstance(expires, str):
+            raise ValueError("Invalid Ollama model name or expiration")
+        rows.append((name, expires))
+    return rows
 
 
 def _expired(stamp: str, now: float) -> bool:
@@ -671,12 +699,10 @@ class ComputePool:
     async def _unload_ollama(self, c: httpx.AsyncClient, h: Host, on_wait=None, *, only=None) -> bool:
         """Ask Ollama to let its models (or `only` these) go. False when one is still there, or that can't be told."""
         try:
-            r = await c.get(f"{h.url}/api/ps")
-            r.raise_for_status()
-            models = [m for m in r.json().get("models", []) if only is None or (m.get("name") or m.get("model")) in only]
-            loaded = [m.get("name") or m.get("model") for m in models
-                      if not _expired(m.get("expires_at", ""), time.time())]
-            loaded = [m for m in loaded if m]
+            url = f"{h.url}/api/ps"
+            models = [(name, expiry) for name, expiry in _resident_models(await c.get(url))
+                      if only is None or name in only]
+            loaded = [name for name, expiry in models if not _expired(expiry, time.time())]
             if not loaded:
                 return not models
             if on_wait:
@@ -684,17 +710,15 @@ class ComputePool:
             for m in loaded:
                 await c.post(f"{h.url}/api/generate", json={"model": m, "keep_alive": 0})
             for _ in range(20):          # Ollama frees the memory a moment after it answers
-                r = await c.get(f"{h.url}/api/ps")
-                r.raise_for_status()
-                there = {m.get("name") or m.get("model") for m in r.json().get("models", [])}
-                if not (there if only is None else there & set(only)):
+                there = {name for name, _ in _resident_models(await c.get(url)) if only is None or name in only}
+                if not there:
                     return True
                 if not there & set(loaded):
                     return False         # the ones asked are gone; another is still answering
                 await asyncio.sleep(0.5)
             return False
-        except httpx.ConnectError:
-            return True           # Ollama isn't running: nothing is loaded
+        except httpx.ConnectError as exc:
+            return _connection_refused(exc)
         except (httpx.HTTPError, ValueError):
             return False
 

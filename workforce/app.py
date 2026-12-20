@@ -97,3 +97,6 @@ def _quit(server: uvicorn.Server) -> None:
 def _shutdown(server: uvicorn.Server, thread: threading.Thread) -> None:
     server.should_exit = True
     thread.join(timeout=45)   # saves, stops everyone, then closes Ollama and ComfyUI
+    if thread.is_alive():
+        from .discover import quit_log
+        quit_log("Desktop stopped waiting after 45 seconds. Helper shutdown may be incomplete.")

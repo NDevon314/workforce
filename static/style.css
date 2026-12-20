@@ -1031,6 +1031,10 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .ms.boss .mt { background: #1d3a6e; border-color: #2c5299; }
 .ms.workforce { max-width: 100%; margin-inline: auto; } .ms.workforce .mt { background: none; border-style: dashed; color: var(--muted); font-size: 13px; }
 .mm { color: var(--dim); font-size: 11px; margin: 2px 4px 0; } .ms.boss .mm { text-align: right; } .mm .linkbtn { font-size: 11px; }
+.mm [data-mstatus] { margin-inline-start: 6px; color: var(--muted); }
+.mm .linkbtn[data-mquestion] { padding: 5px 10px; min-height: 32px; font-size: 13px; font-weight: 600; border: 1px solid var(--line2); border-radius: 8px; }
+.mm [data-mquestion]:hover { background: var(--panel2); }
+@media (pointer: coarse) { .mm [data-mquestion] { min-height: 44px; } }
 .mnew { position: absolute; bottom: 92px; left: 50%; transform: translateX(-50%); } .mnew[hidden] { display: none; }
 .mstate { padding: 0 14px 6px; color: var(--muted); } .mstate:empty { display: none; }
 .mconv form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; padding: 10px 12px; border-top: 1px solid var(--line); }

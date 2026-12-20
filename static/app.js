@@ -20,6 +20,7 @@ function ago(ts) {
 const fmtTok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const alive = (a) => a && a.status !== "fired";
+const formerStaff = () => Object.values(S.agents).filter((a) => !alive(a) && a.role_tag !== "temp");   // not short-term research helpers
 // "Name (Title)", or just the name when staff are named by their title (no "Copywriter (Copywriter)")
 // Same rule as the server's _title_name: whitespace collapsed, first 40 characters, "Staff" when empty.
 const titleBase = (t) => (String(t || "").split(/\s+/).filter(Boolean).join(" ").slice(0, 40) || "Staff");
@@ -121,7 +122,7 @@ function apply(ev) {
   const d = ev.data;
   if (window.wfNotify) window.wfNotify.event(ev);
   if (["feed", "lesson", "chat_unread", "question"].includes(ev.type)) window.refreshNotices?.();
-  if (window.wfChat && (ev.type === "chat" || ev.type === "chat_unread" || ev.type === "agent")) setTimeout(() => window.wfChat.event(ev), 0);   // chat.js, once S is up to date
+  if (window.wfChat && (ev.type === "question" || ev.type === "chat" || ev.type === "chat_unread" || ev.type === "agent")) setTimeout(() => window.wfChat.event(ev), 0);   // chat.js, once S is up to date
   switch (ev.type) {
     case "agent": S.agents[d.id] = d; break;
     case "task": S.tasks[d.id] = d; break;
@@ -432,7 +433,7 @@ function renderStats() {
     `<span class="stat"><span class="dot s-thinking"></span>Working <b>${c((a) => a.status === "thinking" || a.status === "acting")}</b></span>`,
     `<span class="stat"><span class="dot s-waiting"></span>Waiting <b>${c((a) => a.status === "waiting" || a.status === "blocked")}</b></span>`,
     `<span class="stat ${stuck ? "alert" : ""}">Stuck <b>${stuck}</b></span>`,
-    `<span class="stat">Fired <b>${as.length - live.length}</b></span>`,
+    `<span class="stat" title="Listed under Former staff on the org chart">Fired <b>${formerStaff().length}</b></span>`,
     `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
     cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
     goalChip(),
@@ -1002,7 +1003,7 @@ function renderOrg() {
   const tops = Object.values(S.agents).filter((a) => alive(a) && !a.parent_id)
     .sort((a, b) => (b.role_tag === "comms") - (a.role_tag === "comms") || a.hired_ts - b.hired_ts);
   const unassigned = Object.values(S.tasks).filter((t) => t.status === "pending" && !t.assignee_id && !t.fanout_of);
-  const fired = Object.values(S.agents).filter((a) => !alive(a) && a.role_tag !== "temp").sort((a, b) => b.fired_ts - a.fired_ts);
+  const fired = formerStaff().sort((a, b) => b.fired_ts - a.fired_ts);
   const banner = unassigned.length ? `<div class="banner">⚠ ${unassigned.length} unassigned task(s) waiting for a manager to reassign: ${unassigned.map((t) => esc(t.title)).join(", ")}</div>` : "";
   const html = banner + legend() + (tops.length ? (() => {
       const staff = tops.filter((a) => a.role_tag === "comms"), rest = tops.filter((a) => a.role_tag !== "comms");

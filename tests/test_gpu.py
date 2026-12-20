@@ -896,7 +896,7 @@ def test_an_agent_with_an_unknown_model_gets_its_turn_alone_while_memory_is_shor
 def test_the_card_counts_as_empty_only_when_every_model_is_gone():
     async def go():
         answers = []
-        async def ask(*replies):
+        async def ask(*replies, only=None):
             answers[:] = replies
             def handler(request):
                 if request.url.path == "/api/generate":
@@ -907,7 +907,7 @@ def test_the_card_counts_as_empty_only_when_every_model_is_gone():
                 return r
             pool = _shared_pool()
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-                return await pool._unload_ollama(c, pool.hosts[0])
+                return await pool._unload_ollama(c, pool.hosts[0], only=only)
         def ps(*models):
             return httpx.Response(200, json={"models": [{"name": n, "expires_at": "2020-01-01T10:00:00Z" if busy else ""}
                                                         for n, busy in models]})
@@ -917,5 +917,24 @@ def test_the_card_counts_as_empty_only_when_every_model_is_gone():
         assert await ask(ps(idle), httpx.Response(500)) is False
         assert await ask(httpx.ReadTimeout("slow")) is False
         assert await ask(httpx.Response(200, text="not json")) is False
-        assert await ask(httpx.ConnectError("refused")) is True, "Ollama isn't running"
+        assert await ask(ps(idle, busy), ps(busy), only={"a:1"}) is True
+        for data in ({}, {"error": "busy"}, [], {"models": None}, {"models": {}},
+                     {"models": [{}]}, {"models": [None]}, {"models": [{"name": ["a:1"]}]}):
+            assert await ask(httpx.Response(200, json=data)) is False
+            assert await ask(ps(idle), httpx.Response(200, json=data), only={"a:1"}) is False
+
+        def failed(cause):
+            error = httpx.ConnectError("connection failed")
+            error.__cause__ = cause
+            return error
+
+        import errno
+        refused = OSError(errno.ECONNREFUSED, "refused")
+        unreachable = OSError(errno.ENETUNREACH, "unreachable")
+        assert await ask(failed(refused)) is True
+        assert await ask(failed(OSError(10061, "refused"))) is True
+        assert await ask(httpx.ConnectError("refused")) is False, "text alone is not proof"
+        assert await ask(ps(idle), failed(unreachable)) is False
+        assert await ask(failed(ExceptionGroup("addresses", [refused, unreachable]))) is False
+        assert await ask(failed(ExceptionGroup("addresses", [refused, refused]))) is True
     run(asyncio.wait_for(go(), 5))

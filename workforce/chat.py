@@ -24,10 +24,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import budgets, gpt_backup, kickoff, plans, roadmaps
+from . import budgets, decisions, gpt_backup, kickoff, plain, plans, roadmaps
 from .config import GPT, METERED, real_provider, resolve_local
 from .evals import CHAT_PROVIDERS, OneShot, chat_tiers, claude_blocked
-from .models import OrgError, new_id
+from .models import ACTING, THINKING, OrgError, new_id
 from .providers import ProviderError, make_provider
 from .secrets import redact
 
@@ -50,7 +50,7 @@ TOOL = {"name": "hand_over_work",
             "about_current_task": {"type": "boolean", "description": "True when it changes the task you're doing right now."}},
             "required": ["title", "details"]}}
 # Words that say it will act, or has: true only when hand_over_work came with them.
-PROMISE = re.compile(r"\b(?:i(?:'|’)?ll|i will|we(?:'|’)?ll|i(?:'|’)?m (?:going to|on it|starting)|on it\b|will do\b|right away|consider it done|"
+PROMISE = re.compile(r"\b(?:i(?:'|’)?ll|i will|we(?:'|’)?ll|i(?:'|’)?m (?:going to|on it\b|starting)|we(?:'|\u2019)?re on it\b|^on it\b|will do\b|right away|consider it done|"
                      r"i(?:'|’)?ve (?:just )?(?:passed|sent|told|asked|assigned|added|started|updated|changed|noted|queued|handed))\b", re.I)
 OFFER = re.compile(r"\b(?:if|once|when|unless|until) (?:you|that|it)\b|\b(?:tell me|let me know|want me to|say the word)\b|\?\s*$", re.I)
 NOTE = "(Note from Workforce: "
@@ -68,7 +68,8 @@ def load(raw) -> dict:
     for aid, c in (raw.items() if isinstance(raw, dict) else ()):
         msgs = [m for m in (c.get("msgs") or []) if isinstance(m, dict) and m.get("id") and "text" in m] if isinstance(c, dict) else []
         if msgs:
-            out[str(aid)] = {"msgs": msgs[-MAX_KEPT:], "read": float(c.get("read") or 0)}
+            out[str(aid)] = {"msgs": msgs[-MAX_KEPT:], "read": float(c.get("read") or 0),
+                             "last_update": float(c.get("last_update") or 0)}
     return out
 
 
@@ -140,6 +141,28 @@ def add(org, a, by: str, text: str, **extra) -> dict:
     c["msgs"] = [*c["msgs"], m][-MAX_KEPT:]
     org._dirty = True
     return m
+
+
+def mirror(org, aid, source, text, sender=None, **links):
+    """Copy existing words without starting a reply or scheduling another phone alert."""
+    a = org.agents.get(aid)
+    if not a or any(m.get("source") == source for m in org.chats.get(aid, {}).get("msgs", [])):
+        return
+    if sender and sender != aid:
+        text = f"{org.name_of(sender)}: {text}"
+    msg = add(org, a, "agent", text, source=source, **links)
+    emit(org, a, [msg])
+
+
+def mirror_feed(org, item):
+    q = org.questions.get(item.question_id or "") if item.kind == "question" else None
+    author = org.agents.get(item.from_id)
+    ref = item.directive_id or (q.request_id if q else "") or getattr(author, "current_task_id", None)
+    work = org.directives.get(ref) or org.tasks.get(ref)
+    aid = item.from_id if org._is_comms(item.from_id) else getattr(work, "chat_id", "")
+    if aid:
+        mirror(org, aid, f"question:{q.id}" if q else f"feed:{item.id}", q.text if q else item.text,
+               sender=item.from_id, question_id=q.id if q else None, directive_id=item.directive_id)
 
 
 def send(org, agent_id: str, text: str) -> dict:
@@ -238,16 +261,18 @@ def hand_over(org, a, msgs: list[dict], title: str, details: str, current: bool,
     extra = {}
     if a.kind == "leader":
         d = org.directive(brief, to_id=a.id, said=words)             # a direct order: plan approval and the CEO's heads-up as usual
+        d.chat_id = a.id
         line = f"Sent to {a.name} as a directive: \"{title}\"." + (
             " You'll get a short plan to approve before any work starts." if d.plan_state in ("needed", "brief") else "")
     elif current and t and rt and getattr(rt, "can_compact", lambda _: False)(t.id):
         note = f"Message from the boss (human owner): {brief}"
+        t.chat_id = a.id
         rt.pending_notes.append(note)               # Workforce's own tool loop reads it before its next step
         extra = {"waiting_note": note, "waiting_task": t.id, "title": title, "brief": brief}
         line = f"Passed to {a.name}, who reads it at the next step of \"{t.title}\"."
     else:                                           # a Claude Code, Codex or CLI run can't be told anything part-way
         head = f"Follow-up to \"{t.title}\": " if current and t else ""
-        org.assign(by="human", assignee_id=a.id, title=head + title, instructions=brief)
+        org.assign(by="human", assignee_id=a.id, title=head + title, instructions=brief).chat_id = a.id
         line = f"Given to {a.name} as a task: \"{title}\". " + (
             f"It waits until {a.name} is working again." if org.halted or rt and rt.paused
             else f"It comes after \"{t.title}\"." if t and len(a.queue) <= 1
@@ -288,7 +313,7 @@ def settle_notes(org, a) -> None:
         if note in rt.pending_notes and not (t and t.open and t.assignee_id == a.id and a.current_task_id in (None, t.id)):
             m.pop("waiting_note")
             rt.pending_notes.remove(note)
-            org.assign(by="human", assignee_id=a.id, title=m["title"], instructions=m["brief"])
+            org.assign(by="human", assignee_id=a.id, title=m["title"], instructions=m["brief"]).chat_id = a.id
             emit(org, a, [add(org, a, "workforce", f"That task ended first, so {a.name} has it as a new task: \"{m['title']}\".")])
             org._dirty = True
 
@@ -306,6 +331,51 @@ def chat_tier(cfg: dict, tier: str | None) -> str | None:
     workers = [t for t in same if t in cfg["hiring"]["worker_tiers"]] or same
     model = str(tc.get("model") or "").lower()
     return next((t for t in workers if model and model in str(cfg["tiers"][t].get("model") or "").lower()), workers[0] if workers else None)
+
+
+ANSWER = {"name": "answer_question",
+          "description": "Deliver the boss's exact message as an answer to one clear, chat-eligible question you asked.",
+          "input_schema": {"type": "object", "properties": {"question_id": {"type": "string"}},
+                           "required": ["question_id"]}}
+
+
+def _questions(org, a):
+    return [q for q in org.questions.values() if q.status == "open" and q.to_id == "human" and q.from_id == a.id]
+
+
+def _card_only(org, q):
+    return (q.approval or q.gated_tool or q.plan_for or q.roadmap_for or q.kickoff_for or q.fixed
+            or decisions.read(org, q)[1])
+
+
+WHICH = "Which question are you answering, and what should I tell the team? I haven't sent or started anything yet."
+SHORT = re.compile(r"(yes|yep|yeah|no|nope|ok|okay|sure|go ahead|do it|[a-z0-9])[.! ]*", re.I)
+
+
+def _chat_answer(org, a, calls, fresh):
+    """Send the boss's new words as the answer to one question. Returns what to say instead when that can't be done, and
+    the question answered."""
+    ids = {str(c.args.get("question_id")) if isinstance(c.args, dict) else "" for c in calls}
+    if len(ids) > 1:                     # which words belong to which question is the boss's to say
+        return WHICH, None
+    qid = ids.pop()
+    questions = _questions(org, a)
+    q = next((q for q in questions if q.id == qid), None)
+    if not q:
+        return "I don't have that question open for you.", None
+    if _card_only(org, q):
+        return "Please open the question and answer it on its card.", None
+    words = "\n".join(m["text"] for m in fresh)
+    if not fresh or q.ts > fresh[0]["ts"] or words.endswith("?") or (
+            len(questions) > 1 and any(SHORT.fullmatch(x.strip()) for x in words.splitlines())):
+        return WHICH, None
+    try:
+        org.answer(q.id, by="human", answer=words)
+    except OrgError:
+        return "Please open the question to finish answering it.", None
+    for m in fresh:
+        m["answered_question"] = q.id
+    return "", q
 
 
 def system_prompt(org, a) -> str:
@@ -332,9 +402,14 @@ def system_prompt(org, a) -> str:
     if a.kind == "leader":
         done = sorted((x for x in org.tasks.values() if x.assigned_by == a.id and not x.open), key=lambda x: x.updated_ts)[-5:]
     facts += [f"Finished ({_ago(x.updated_ts)}): {x.title} [{x.status}] {_clip(x.result, 250)}" for x in done]
-    facts += [f"Waiting for the boss's answer on a question card: {_clip(q.text, 250)}" for q in org.questions.values()
-              if q.status == "open" and q.to_id == "human" and q.from_id == a.id]
-    lines = "\n".join("- " + f for f in facts)
+    visible = "\n".join(m.get("text", "") for m in history(org.chats.get(a.id, {"msgs": []})))
+    reports = [f for f in org.feed if f.kind in ("report", "briefing")][-6:]
+    recent = [f"{org.name_of(f.from_id)} to the boss: {_clip(f.text, 500)}" for f in reports if f.text[:500] not in visible]
+    requests = [f"From this chat [{d.status}, plan {d.plan_state or 'none'}]: {_clip(d.text, 240)}"
+                for d in reversed(list(org.directives.values())) if d.chat_id == a.id]
+    cards = [f"Question {q.id} ({'card only' if _card_only(org, q) else 'chat answer allowed'}): {_clip(q.text, 900)}"
+             for q in reversed(_questions(org, a))]
+    lines = "\n".join("- " + f for f in [facts[0], *recent, *requests[:6], *cards, *facts[1:], *requests[6:]])[:12000]
     boss = org.agents.get(a.parent_id or "")
     return f"""You are {a.name}, {a.title} in {_company(org)}. {'You lead a team.' if a.kind == 'leader' else 'You do hands-on work.'} You report to {boss.name if boss else 'the boss'}.
 Your {'charter' if a.kind == 'leader' else 'specialty'}: {a.specialty or a.title}
@@ -344,10 +419,13 @@ The boss (the human owner) is writing to you directly in a chat on their phone o
 {lines}
 
 ## How to answer
-- Answer what the boss said, like a capable colleague: plain words, 1 to 4 short sentences. No greeting, no ids, no jargon.
+- This is an ongoing conversation. Results and questions about work come back here automatically. Say so briefly
+  when handing work over. Ask a short follow-up if the answer changes the work.
+- Answer every part of what the boss said, like a capable colleague: plain words, 1 to 4 short sentences. No greeting, no ids, no jargon.
 - Say only what the records above or this chat show. If you don't know, say so. Never guess at progress.
-- This chat can't run tools, change files, spend, send or approve anything. A question card is approved, stopped or
-  answered on the card, never here. If the boss wants a plan or roadmap changed, or adds something while the first
+- This chat can't run tools, change files, spend, send or approve anything. For a clear answer to one of your own
+  chat-eligible questions call answer_question with its id alone. Workforce delivers the exact message. If unclear, ask.
+  For card-only decisions, say in one sentence to open the card. If the boss wants a plan or roadmap changed, or adds something while the first
   questions are awaited, call hand_over_work: Workforce puts their words on that card for them. For any other card,
   hand_over_work gives work of its own and the card stays open for them to answer.
 - When the boss clearly asks for work, or changes what you should do, call hand_over_work in this same reply and say in
@@ -365,6 +443,8 @@ def history(c: dict) -> list[dict]:
     for m in sorted(c["msgs"], key=lambda m: m["id"] in new)[-HISTORY:]:
         role = "assistant" if m["by"] == "agent" else "user"
         text = f"{NOTE}{m['text']})" if m["by"] == "workforce" else m["text"]
+        if not out and m.get("source"):
+            out.append({"role": "user", "content": f"{NOTE}Earlier updates in this chat.)"})
         if out and out[-1]["role"] == role:
             out[-1]["text" if role == "assistant" else "content"] += "\n" + text
         elif role == "user":
@@ -391,7 +471,8 @@ class ChatCall(OneShot):
 
 
 async def _call(org, a, tier: str, system: str, messages: list[dict]):
-    reply = await make_provider(org.cfg["tiers"][tier], org.cfg, ChatCall(org, a)).chat(system, messages, [TOOL])
+    tools = [TOOL, ANSWER] if _questions(org, a) else [TOOL]
+    reply = await make_provider(org.cfg["tiers"][tier], org.cfg, ChatCall(org, a)).chat(system, messages, tools)
     kind, tokens = real_provider(org.cfg["tiers"][tier]), reply.tokens_in + reply.tokens_out
     a.tokens_in, a.tokens_out, a.cost_usd = a.tokens_in + reply.tokens_in, a.tokens_out + reply.tokens_out, a.cost_usd + reply.cost_usd
     # Like any other step of theirs, but not added to the task they happen to be on.
@@ -470,10 +551,26 @@ async def reply(org, a) -> None:
     live.update(note="", retry=0.0, fails=0)
     text = "\n".join(ln for ln in (r.text or "").splitlines() if not ln.strip().startswith(NOTE.strip())).strip()
     call = next((x for x in r.tool_calls if x.name == TOOL["name"]), None)
-    new = [add(org, a, "agent", text or "OK. That's work for me.")]
+    answers = [x for x in r.tool_calls if x.name == ANSWER["name"]]
+    fresh = [m for m in pending if not m.get("handed")]
+    if answers:
+        said, q = _chat_answer(org, a, answers, fresh)
+        if q:
+            new = [add(org, a, "agent", text)] if text else []
+            new.append(add(org, a, "workforce", f'Sent as your answer to "{" ".join(q.text.split())[:120]}".', question_id=q.id))
+            if not call:                 # with hand_over_work as well, the same message also asked for something new
+                text = ""                # "I'll pass it on" is true: it went
+                for m in fresh:
+                    m["handed"] = True
+        else:
+            if said == WHICH:
+                call = None              # otherwise the new work in the same message still goes out below
+            text = said
+            new = [add(org, a, "agent", text)]
+    else:
+        new = [add(org, a, "agent", text or "OK. That's work for me.")]
     for m in pending:
         m["answered"] = True
-    fresh = [m for m in pending if not m.get("handed")]
     to_give = since_handed(c, fresh) if fresh else []
     if call and to_give:
         args = call.args if isinstance(call.args, dict) else {}
@@ -490,11 +587,39 @@ async def reply(org, a) -> None:
     elif not call and fresh and promises(text):
         new.append(add(org, a, "workforce", "Nothing has been started from this message. If you want it done, tap \"Give as work\" under it."))
     org.log(a, "note", f"Chat with the boss. They wrote: {' / '.join(m['text'] for m in pending)[:300]} You answered: {new[0]['text'][:300]}")
-    live["notice"] = time.time() + UNREAD_S
+    if new[0]["by"] == "agent":
+        live["notice_id"] = new[0]["id"]
+        live["notice"] = time.time() + UNREAD_S
     emit(org, a, [*pending, *new])
 
 
 # ------------------------------------------------------------------ the loop
+def follow_through(org, a, c, now):
+    """One quiet-work update per conversation, with no model call."""
+    if org.halted or now - c.get("last_update", 0) < 7200 or unanswered(c):
+        return
+    last = max((m["ts"] for m in c["msgs"]), default=0)
+    if now - last < 2700:
+        return
+    work = [(t.updated_ts, t.assignee_id, t.title, t.status) for t in org.tasks.values()
+            if t.open and t.chat_id == a.id and not t.fanout_of]
+    work += [(d.ts, d.to_id, d.text.splitlines()[0] if d.text else "Request", d.status)
+             for d in org.directives.values() if d.chat_id == a.id and d.status == "open"]
+    if not work or now - max(x[0] for x in work) < 2700:
+        return
+    at_it = [x for x in work if (p := org.agents.get(x[1])) and p.status in (THINKING, ACTING)]
+    _, who, title, status = max(at_it or work, key=lambda x: x[0])
+    owner = org.agents.get(who)
+    if not owner or not owner.alive or getattr(org.runtimes.get(who), "paused", False):
+        return
+    activity = owner.activity if at_it else {"blocked": "Waiting to resume.", "queued": "Waiting to start."}.get(
+        status, "Still open, but nobody is working on it right now.")
+    if match := re.match(r"^([\w.]+)\(", activity):
+        activity = plain.doing(org, match[1], {})
+    c["last_update"] = now
+    emit(org, a, [add(org, a, "workforce", f"{owner.name} has \"{title[:80]}\". {activity[:150]}")])
+
+
 def _tick(org, jobs: dict) -> None:
     now = time.time()
     for aid, c in list(org.chats.items()):
@@ -510,10 +635,13 @@ def _tick(org, jobs: dict) -> None:
             settle_notes(org, a)
             if not busy and now >= live["retry"] and unanswered(c):
                 jobs[aid] = asyncio.get_running_loop().create_task(reply(org, a), name=f"chat-{aid}")
+        if free and not org.halted and not busy and now >= live.get("follow_check", 0):
+            live["follow_check"] = now + 60
+            follow_through(org, a, c, now)
         if live["notice"] and now >= live["notice"]:
             live["notice"] = 0.0
-            m = next((m for m in reversed(c["msgs"]) if m["by"] == "agent"), None)
-            if m and unread(c):                     # phones and the dashboard (push.py, notify.js)
+            m = next((m for m in reversed(c["msgs"]) if m["id"] == live.get("notice_id")), None)
+            if m and m["ts"] > c["read"]:                     # phones and the dashboard (push.py, notify.js)
                 org.bus.emit("chat_unread", {"agent_id": aid, "name": a.name, "id": m["id"], "text": m["text"][:300]})
         if live["shown"] and state(org, a) != live["shown"]:
             emit(org, a)

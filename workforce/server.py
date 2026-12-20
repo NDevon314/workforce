@@ -189,20 +189,33 @@ def create_app(cfg: dict) -> FastAPI:
         marking = (asyncio.create_task(running.keep(marker, cfg["server"]["bound_port"], app.state.server, host))
                    if app.state.mark_running else None)
         yield
+        discover.quit_log("Shutdown started. Saving businesses before stopping helpers.")
         if marking:
             marking.cancel()
             running.remove(marker)   # first, so a slow or stuck shutdown isn't taken for a crash
         _setup.closing = True
         gpt_plan.stop()          # a reading of the ChatGPT plan's limits is never waited for
         await companies.stop()
-        if app.state.close_helpers and app.state.serving():
-            closed = await asyncio.to_thread(discover.stop_helpers, cfg, companies.compute.hosts)
-            if closed:
-                print("Closed " + " and ".join(closed) + ".")
-        running.release(app.state.only_copy)   # everything is saved: a Workforce waiting to start may go ahead
+        try:
+            if not app.state.close_helpers:
+                reason = "quick restart requested" if app.state.keep_helpers else "demo or unmanaged server"
+                discover.quit_log(f"Leaving helpers open. Reason: {reason}.")
+            elif not app.state.serving():
+                discover.quit_log("Leaving helpers open. This server never started listening.")
+            else:
+                closed = await asyncio.to_thread(discover.stop_helpers, cfg, companies.compute.hosts)
+                if closed:
+                    print("Closed " + " and ".join(closed) + ".")
+            discover.quit_log("Shutdown finished.")
+        except Exception as exc:
+            discover.quit_log(f"Helper shutdown interrupted ({type(exc).__name__}).")
+            raise
+        finally:
+            running.release(app.state.only_copy)   # businesses are saved, a waiting copy may start
 
     app = FastAPI(title="Workforce", lifespan=lifespan)
     app.state.companies = companies
+    app.state.keep_helpers = False
     app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too
     app.state.serving = lambda: True  # ...but not one that never got its port: another program may be using them
     app.state.mark_running = False    # and this: running.json is there while it runs (see running.py)
@@ -290,7 +303,9 @@ def create_app(cfg: dict) -> FastAPI:
         if stop is None:
             return {"ok": False, "error": "Workforce was started in a way it can't stop itself: press Ctrl+C in its window."}
         if body and body.keep_helpers:
+            app.state.keep_helpers = True
             app.state.close_helpers = False
+        discover.quit_log(f"Dashboard Quit requested. keep_helpers={app.state.keep_helpers}.")
         for o in companies.active_orgs():
             o.save_state()
         asyncio.get_running_loop().call_later(0.5, stop)   # let this reply reach the page first

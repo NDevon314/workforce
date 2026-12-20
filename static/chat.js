@@ -54,8 +54,14 @@
     list.innerHTML = html; list.dataset.h = html; list.scrollTop = top;
     if (at) { const b = list.querySelector(`[data-mp="${CSS.escape(at)}"]`); if (b) b.focus({ preventScroll: true }); }
   }
+  function questionLink(id) {
+    const q = S.questions[id];
+    if (!q) return "";
+    return q.status === "open" ? `<button type="button" class="linkbtn" data-mquestion="${esc(id)}">Open the question</button>`
+      : q.status === "answered" ? "Answered" : "Closed";
+  }
   const bubble = (m) => `<div class="mt">${m.by === "agent" ? linkPaths(m.text) : esc(m.text)}</div>
-    <div class="mm">${when(m.ts)}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
+    <div class="mm">${when(m.ts)}${m.by === "agent" && m.question_id ? ` <span data-mstatus="${esc(m.question_id)}">${questionLink(m.question_id)}</span>` : ""}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
   // Add or update messages in place. Nothing already on the page is redrawn unless it changed.
   // all: msgs is the whole conversation, so what's on the page but not in it came in after it was fetched.
   function put(msgs, jump, all) {
@@ -143,6 +149,10 @@
   }
   function event(ev) {
     const d = ev.data || {};
+    if (ev.type === "question") {
+      body.querySelectorAll(`[data-mstatus="${CSS.escape(d.id)}"]`).forEach(el => { el.innerHTML = questionLink(d.id); });
+      return;
+    }
     if (ev.type === "agent") {
       const still = d.status === "paused" || d.status === "fired" ? d.status : "";
       if (d.id === C.open && C.still !== still) { C.still = still; load(d.id); }    // paused, resumed or fired: the line under the chat
@@ -158,6 +168,14 @@
   window.wfChat = { open, event, snapshot, show: () => { drawList(); if (C.open) { drawState(); catchUp(); read(C.open); } } };
 
   view.addEventListener("click", (e) => {
+    const q = e.target.closest("[data-mquestion]");
+    if (q) {
+      e.stopPropagation();
+      openQPanel();
+      const card = document.querySelector(`#qpList [data-qid="${CSS.escape(q.dataset.mquestion)}"]`);
+      if (card) { card.tabIndex = -1; card.focus({ preventScroll: true }); card.scrollIntoView({ block: "start" }); }
+      return;
+    }
     const p = e.target.closest("[data-mp]"), w = e.target.closest("[data-mwork]");
     if (p) { e.stopPropagation(); open(p.dataset.mp); }
     else if (w) { e.stopPropagation(); w.disabled = true; post(`/api/chats/${encodeURIComponent(C.open)}/work`, { message_id: w.dataset.mwork }).catch(() => { w.disabled = false; }); }

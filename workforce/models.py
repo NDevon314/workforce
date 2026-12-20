@@ -167,6 +167,7 @@ class Task:
     updated_ts: float = field(default_factory=time.time)
     first_started_ts: float = 0.0   # when a worker first started it (0 = never)
     stale_check: bool = False       # this start is the first, after a long wait in the queue (prompts.stale_task_note)
+    chat_id: str = ""  # originating staff conversation, saved across restarts
 
     @property
     def open(self) -> bool:
@@ -244,6 +245,7 @@ class Directive:
     plan_state: str = ""
     plan: dict = field(default_factory=dict)   # {steps, risks, cost_estimate, by, ts, version, qid, note, answered_ts}
     kickoff: dict = field(default_factory=dict)   # a new business's first directive: {state, qid, items, answer} (kickoff.py)
+    chat_id: str = ""  # originating staff conversation, saved across restarts
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
