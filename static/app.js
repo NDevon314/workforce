@@ -148,9 +148,9 @@ function apply(ev) {
       }
       if (!UI.seenFeed.has(d.id)) {
         UI.seenFeed.add(d.id);
-        if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + plainText(d.text).slice(0, 160), "report", true);
-        if (d.kind === "briefing") toast("Briefing. " + plainText(d.text).replace(/\*\*/g, "").slice(0, 160), "report", true);
-        if (d.kind === "alert" || d.kind === "question") toast(plainText(d.text).slice(0, 180), "alert", true);
+        if (d.kind === "report") toast("Report from " + nameOf(d.from_id) + ": " + popText(d.text), "report", true);
+        if (d.kind === "briefing") toast("Briefing. " + popText(d.text), "report", true);
+        if (d.kind === "alert" || d.kind === "question") toast(popText(d.text), "alert", true);
       }
       break;
     case "settings": S.settings = d; break;
@@ -162,7 +162,7 @@ function apply(ev) {
     case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
     case "lesson_updated": if (UI.view === "playbook") renderPlaybook(); if (UI.lhist && d.id === UI.lhist) openLessonHistory(UI.lhist); break;
     case "lesson":
-      toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + String(d.text || "").slice(0, 140), "report", true);
+      toast("New lesson: " + (d.topic ? "[" + d.topic + "] " : "") + popText(d.text), "report", true);
       if (UI.view === "playbook") renderPlaybook();
       break;
     case "artifact":
@@ -503,6 +503,12 @@ function md(text, biz) {
   close();
   return out.join("");
 }
+// Selecting text to copy ends in a click: that click must not fold the row or redraw what's selected.
+let held = false;      // a redraw was put off while text was selected: do it once the selection is gone
+document.addEventListener("selectionchange", () => { if (held && window.getSelection().isCollapsed) { held = false; schedule(); } });
+const selecting = (el) => { const s = window.getSelection(); return !!(s && !s.isCollapsed && el && el.contains(s.anchorNode)); };
+// A pop-up's words: whole when they're short, else cut at a word. The bell keeps the full text.
+const popText = (t) => { const s = plainText(t).replace(/\*\*/g, "").trim(); return s.length <= 420 ? s : s.slice(0, 400).replace(/\s+\S*$/, "") + "\u2026 Open the bell to read it all."; };
 const firstLine = (t) => String(t || "").trim().split("\n").find((l) => l.trim()) || "";
 // One-tap replies: the question's choices (read on the server: decisions.py), or a plain numbered list ("1. ..."), and
 // phrases like Reply "approve all". A question with several decisions (q.multi) gets none: one tap would answer one and
@@ -906,6 +912,7 @@ function renderFeed() {
   const plansKey = Object.values(S.directives).map((x) => x.plan_state || "").join("");
   const key = UI.feedFilter + items.length + ":" + latest?.id + ":" + items[latest ? 1 : 0]?.id + ":" + items.filter(gone).length + ":" + items.filter(answeredQ).length + ":" + plansKey + ":" + [...resolved].map((f) => f.id).join(",");
   if (el.dataset.k === key) return;
+  if (selecting(el)) { held = true; return; }
   const back = (el.dataset.k || "").startsWith(UI.feedFilter) ? holdPlace(el, ".fi", "fi") : () => {};
   el.dataset.k = key;
   const label = { resolved: "Resolved", directive: "You", brief: "Brief", report: "Report", question: "Question", withdrawn: "Withdrawn", alert: "Alert", hr: "HR", system: "System", lesson: "Lesson", briefing: "Briefing" };
@@ -917,12 +924,12 @@ function renderFeed() {
     const d = f.directive_id && S.directives[f.directive_id];
     const pics = (f.images || []).length;
     const summary = plainText(f.text);
-    const more = summary !== f.text || f === latest || pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90;
+    const more = summary !== f.text || f === latest || pics || String(f.text || "").trim().includes("\n") || String(f.text || "").length > 90 || String(answeredQ(f)?.answer || "").trim().includes("\n");
     const kind = resolved.has(f) ? "resolved" : f.kind;
     return `<div class="fi ${kind}${f === latest ? " latest" : ""}${open.has(f.id) ? " open" : ""}" data-fi="${f.id}" title="${label[kind] || kind}${more ? " · click to expand" : ""}">
-      <div class="fl"><span class="ic k" aria-label="${label[kind] || kind}">${kind === "resolved" ? "&#10003;" : KIND_ICON[kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(summary).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button></div>
+      <div class="fl"><span class="ic k" aria-label="${label[kind] || kind}">${kind === "resolved" ? "&#10003;" : KIND_ICON[kind] || "·"}</span><span class="tm">${f === latest ? `<span data-ago="${Number(f.ts)}">${ago(f.ts)}</span> ago` : feedTime(f.ts)}</span>${who ? `<b class="fw">${esc(who)}</b>` : ""}<span class="f1">${mdInline(firstLine(summary).replace(/^#+\s*/, ""))}</span>${d ? `<span class="badge">${d.status === "closed" ? "✓" : "open"}</span>${(() => { const p = f.kind === "directive" && planOf(d); return p ? `<span class="badge${p.state === "pending" ? " plan-wait" : ""}" title="Plan approval">${esc(PLAN_LABEL[p.state] || p.state)}</span>` : ""; })()}<button class="chip dtchip" data-dtree="${esc(d.id)}" title="Show every task done for this directive">tasks</button>` : ""}${gone(f) ? `<span class="badge" title="${esc(S.questions[f.question_id].withdraw_reason || "")}">withdrawn</span>` : ""}${pics ? `<span class="badge" title="${pics} image${pics > 1 ? "s" : ""}: click to see">🖼 ${pics}</span>` : ""}${f.lesson_id ? `<button class="chip" data-lhist="${esc(f.lesson_id)}" title="Open this lesson's history: compare versions or revert it">history</button>` : ""}<button class="chip brainadd" data-brainfeed="${esc(f.id)}" title="${answeredQ(f) ? "Save your answer" : "Save this"} as a shared fact every agent reads">+ Save fact</button>${more ? `<button class="linkbtn fmore" aria-expanded="${open.has(f.id)}">${open.has(f.id) ? "Show less" : "Show all"}</button>` : ""}</div>
       ${answeredQ(f) ? `<div class="fans"><b>You answered:</b> ${esc(firstLine(answeredQ(f).answer))}</div>` : ""}
-      ${more ? `<div class="ft"><div class="md">${readable(f.text, "", md)}</div>${gallery(f.images, f.pairs)}${f === latest ? `<div class="briefLinks"><button class="btn small" data-mview="gallery">View outputs</button><button class="btn small" data-mview="tasks">Check tasks</button></div>` : ""}</div>` : ""}</div>`;
+      ${more ? `<div class="ft"><div class="md">${readable(f.text, "", md)}</div>${answeredQ(f) && String(answeredQ(f).answer).trim().includes("\n") ? `<div class="fans"><b>Your whole answer:</b><div class="md">${md(answeredQ(f).answer)}</div></div>` : ""}<button class="linkbtn" data-fcopy="${esc(f.id)}">Copy</button>${gallery(f.images, f.pairs)}${f === latest ? `<div class="briefLinks"><button class="btn small" data-mview="gallery">View outputs</button><button class="btn small" data-mview="tasks">Check tasks</button></div>` : ""}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">${UI.feedFilter === "hr" ? "No staff changes or alerts yet." : Object.keys(S.directives).length ? "Your team's updates will appear here." : "Start with one goal in the box above. Select the approval option to review a plan before work starts."}</div>`;
   back();
 }
@@ -1823,10 +1830,13 @@ document.addEventListener("click", (e) => {
   }
   const mo = e.target.closest("[data-more]");
   if (mo) { const b = mo.previousElementSibling; b.classList.toggle("clamp"); mo.textContent = b.classList.contains("clamp") ? "Show more" : "Show less"; return; }
+  const fc = e.target.closest("[data-fcopy]");
+  if (fc) { const f = S.feed.find((x) => x.id === fc.dataset.fcopy); if (f) copyText(f.text + (answeredQ(f) ? "\n\nYour answer: " + answeredQ(f).answer : "")).then((ok) => { fc.textContent = ok ? "Copied" : "Couldn't copy"; setTimeout(() => { fc.textContent = "Copy"; }, 2000); }); return; }
   const fi = e.target.closest("[data-fi]");
-  if (fi && fi.querySelector(".ft") && !e.target.closest("a,button,textarea,input,details")) {
-    const open = UI.feedOpen || (UI.feedOpen = new Set());
-    fi.classList.toggle("open") ? open.add(fi.dataset.fi) : open.delete(fi.dataset.fi);
+  if (fi && fi.querySelector(".ft") && (e.target.closest(".fmore") || !selecting(fi) && !e.target.closest("a,button,textarea,input,details"))) {
+    const open = UI.feedOpen || (UI.feedOpen = new Set()), now = fi.classList.toggle("open"), b = $(".fmore", fi);
+    now ? open.add(fi.dataset.fi) : open.delete(fi.dataset.fi);
+    if (b) { b.textContent = now ? "Show less" : "Show all"; b.setAttribute("aria-expanded", now); }
     return;
   }
   const sk = e.target.closest("[data-sort]");

@@ -60,7 +60,8 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
 
     if webview is not None:
         try:
-            webview.create_window(title, url, width=1500, height=950, min_size=(1000, 650))
+            webview.create_window(title, url, width=1500, height=950, min_size=(1000, 650),
+                                  text_select=True)       # off by default: nothing could be selected or copied
             webview.start()  # blocks until the window is closed
         except Exception as e:  # no GUI backend available (e.g. headless): fall back to the browser
             print(f"Native window unavailable ({e}); opening in your browser instead.")

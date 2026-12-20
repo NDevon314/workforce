@@ -4,7 +4,7 @@
 (() => {
   const view = $("#view-messages");
   if (!view) return;
-  const C = { biz: null, people: {}, open: null, want: null, drafts: {}, loaded: false, pinned: true, missed: false };
+  const C = { biz: null, people: {}, open: null, want: null, drafts: {}, loaded: false, pinned: true, missed: false, texts: new Map() };
   view.innerHTML = `<div class="msgs">
     <div class="mlist" role="list" aria-label="Staff"></div>
     <section class="mconv" hidden>
@@ -60,8 +60,8 @@
     return q.status === "open" ? `<button type="button" class="linkbtn" data-mquestion="${esc(id)}">Open the question</button>`
       : q.status === "answered" ? "Answered" : "Closed";
   }
-  const bubble = (m) => `<div class="mt">${m.by === "agent" ? linkPaths(m.text) : esc(m.text)}</div>
-    <div class="mm">${when(m.ts)}${m.by === "agent" && m.question_id ? ` <span data-mstatus="${esc(m.question_id)}">${questionLink(m.question_id)}</span>` : ""}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
+  const bubble = (m) => `<div class="mt${m.by === "agent" ? " md" : ""}">${m.by === "agent" ? md(m.text) : esc(m.text)}</div>
+    <div class="mm">${when(m.ts)} · <button class="linkbtn" data-mcopy="${esc(m.id)}">Copy</button>${m.by === "agent" && m.question_id ? ` <span data-mstatus="${esc(m.question_id)}">${questionLink(m.question_id)}</span>` : ""}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
   // Add or update messages in place. Nothing already on the page is redrawn unless it changed.
   // all: msgs is the whole conversation, so what's on the page but not in it came in after it was fetched.
   function put(msgs, jump, all) {
@@ -72,11 +72,12 @@
     const places = new Map();                      // the server's order, never the clock's: each goes before the next one that's there
     if (all) [...msgs].reverse().forEach((m) => { places.set(m.id, before); before = find(m.id) || before; });
     msgs.forEach((m) => {
+      C.texts.set(m.id, m.text);
       let el = find(m.id);
       if (!el) { el = document.createElement("div"); el.dataset.mid = m.id; el.className = "ms " + m.by; added = true;
         body.insertBefore(el, places.get(m.id) || null); }
       const html = bubble(m);
-      if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+      if (el.dataset.h !== html && !selecting(el)) { el.innerHTML = html; el.dataset.h = html; }
     });
     if (follow) toBottom(); else if (added) { if (showing()) more.hidden = false; else C.missed = true; }
   }
@@ -158,7 +159,7 @@
       if (d.id === C.open && C.still !== still) { C.still = still; load(d.id); }    // paused, resumed or fired: the line under the chat
       clearTimeout(C.t); C.t = setTimeout(() => { if (showing()) { drawList(); if (C.open) drawState(); } }, 250); return;
     }
-    if (ev.type === "chat_unread") { if (!onScreen(d.agent_id)) toast(`${d.name}: ${String(d.text || "").slice(0, 160)}`, "report"); return; }
+    if (ev.type === "chat_unread") { if (!onScreen(d.agent_id)) toast(`${d.name}: ${popText(d.text)}`, "report"); return; }
     if (ev.type !== "chat") return;
     const { msgs, ...p } = d;
     C.people[d.agent_id] = p;
@@ -174,6 +175,12 @@
       openQPanel();
       const card = document.querySelector(`#qpList [data-qid="${CSS.escape(q.dataset.mquestion)}"]`);
       if (card) { card.tabIndex = -1; card.focus({ preventScroll: true }); card.scrollIntoView({ block: "start" }); }
+      return;
+    }
+    const c = e.target.closest("[data-mcopy]");
+    if (c) {
+      e.stopPropagation();
+      copyText(C.texts.get(c.dataset.mcopy) || "").then((ok) => { c.textContent = ok ? "Copied" : "Couldn't copy"; setTimeout(() => { c.textContent = "Copy"; }, 2000); });
       return;
     }
     const p = e.target.closest("[data-mp]"), w = e.target.closest("[data-mwork]");

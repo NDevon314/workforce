@@ -31,7 +31,8 @@ GRACE_S = 10 * 60          # due longer ago than this: Workforce was closed, or 
 MISSED_S = 30 * 60         # ...so one comes this long after it's back, however many were missed
 FIRST_S = 20 * 60          # a business that was never briefed gets its first one this soon after work starts
 MODEL_TIMEOUT_S = 60       # for the whole call, a wait for the GPU included
-MAX_LINE = 130             # characters in one line; four lines take about 15 seconds to read
+MAX_LINE = 400             # characters in one line. The model is asked for 15 words; a longer line is kept whole,
+                           # because what's cut here is gone: there's nothing to expand
 SHOWN = 3                  # tasks named in one line of the plain version
 FACTS = 8                  # tasks per heading given to the model
 LABELS = ("Done", "Now", "Next")
@@ -172,8 +173,8 @@ def plain(org, f: dict) -> dict:
     good = [*(_goal(g) for g in f["goals"]), *(t.title for t in f["done"])]
     good, bad = ([x if _clean(x) else "an untitled task" for x in xs] for xs in (good, [t.title for t in f["failed"]]))
     if bad:
-        done = _clean((f"{_clean(good[0], 60)}{f' and {len(good) - 1} more' if len(good) > 1 else ''}. " if good else "")
-                      + f"Didn't work: {_clean(bad[0], 50)}{f' and {len(bad) - 1} more' if len(bad) > 1 else ''}")
+        done = _clean((f"{_clean(good[0], 120)}{f' and {len(good) - 1} more' if len(good) > 1 else ''}. " if good else "")
+                      + f"Didn't work: {_clean(bad[0], 120)}{f' and {len(bad) - 1} more' if len(bad) > 1 else ''}")
     elif good:
         done = _names(good)
     elif f["reported"]:
@@ -234,12 +235,12 @@ def parse(text: str, source: str) -> dict | None:
     for ln in str(text or "").splitlines():
         if m := _LINE.match(ln.strip()):
             out.setdefault(m.group(1).capitalize(), _clean(m.group(2), 1000))
-    if any(not out.get(k) or len(out[k]) > 2 * MAX_LINE for k in LABELS):
+    if any(not out.get(k) or len(out[k]) > MAX_LINE for k in LABELS):
         return None
     known = set(re.findall(r"\d+", source))
     if any(n not in known for k in LABELS for n in re.findall(r"\d+", out[k])):
         return None
-    return {k: _clean(out[k]) for k in LABELS}
+    return {k: out[k] for k in LABELS}
 
 
 async def _worded(org, f: dict, base: dict) -> dict | None:

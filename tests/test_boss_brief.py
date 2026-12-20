@@ -101,11 +101,21 @@ def test_it_stays_short(tmp_path, monkeypatch):
     for i in range(5):
         org.questions[f"q_{i}"] = Question(f"q_{i}", "ag_x", "human", "Long question " * 60)
     text = run(bb.brief(org, T0 + 1)).text
-    assert len(text.splitlines()) == 4 and all(len(ln) < 170 for ln in text.splitlines())
+    assert len(text.splitlines()) == 4 and all(len(ln) < 440 for ln in text.splitlines())
     monkeypatch.setitem(org.cfg["briefings"], "tier", "junior")
     says(monkeypatch, "\n".join(f"{k}: " + "word " * 45 for k in ("Done", "Now", "Next")))
     org.boss_briefs = {}
-    assert all(len(ln) < 170 for ln in run(bb.brief(org, T0 + 1)).text.splitlines())
+    assert all(len(ln) < 440 for ln in run(bb.brief(org, T0 + 1)).text.splitlines())
+
+
+def test_a_line_from_the_model_is_never_cut(tmp_path, monkeypatch):
+    org = make_org(tmp_path, tier="junior")
+    task(org, "tk_1", "Plant the garden", "done")
+    line = ("The garden plan is finished, with the paths, beds and pond now agreed. The tool shed has a new door and roof, and "
+            "the new seed packets for spring and autumn are ready to print")
+    says(monkeypatch, f"Done: {line}\nNow: Nothing is in progress\nNext: Nothing is lined up")
+    text = run(bb.brief(org, T0 + 1)).text
+    assert line + "." in text and "\u2026" not in text
 
 
 def test_one_interval_after_work_starts_then_only_when_something_changed(tmp_path):

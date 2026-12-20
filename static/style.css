@@ -613,6 +613,8 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 .fi .fl .fw { flex: none; max-width: 32%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fi .fl .f1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fi .fl .badge { flex: none; }
+.fi .fl .fmore { flex: none; margin-inline-start: auto; font-size: 12.5px; }
+.ms .mt.md { white-space: normal; } .ms .mt.md ul, .ms .mt.md ol { padding-inline-start: 4px; }
 .fi .ft { display: none; padding: 4px 0 4px 26px; word-break: break-word; }
 .fi.open .ft { display: block; }
 .fi.open .fl .f1 { visibility: hidden; }   /* the full text is shown below */
