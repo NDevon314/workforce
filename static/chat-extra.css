@@ -1,0 +1,4 @@
+/* Keep the position of the first unread message visible while catching up. */
+.mfirst { display: flex; align-items: center; gap: 10px; color: var(--blue); font-size: 12px; font-weight: 600; margin: 8px 0 14px; }
+.mfirst::before, .mfirst::after { content: ""; flex: 1; background: currentColor; height: 1px; opacity: .45; }
+.mstate [data-mretry] { margin-inline-start: 6px; }

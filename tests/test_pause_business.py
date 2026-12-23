@@ -363,3 +363,35 @@ def test_a_failed_startup_check_still_lets_staff_start_ollama(tmp_path, monkeypa
         assert await wait_for(lambda: any("Startup check" in n for n in pool.notes))
         assert not pool._autostart_ts
     run(go())
+
+
+def test_a_page_that_is_closing_does_not_skip_the_rest_of_the_shutdown():
+    """Closing the window closes its live connection, which made uvicorn stop before the app's own shutdown ran."""
+    import uvicorn
+    from workforce.app import Server, free_port
+    done, closed = [], []
+
+    async def app(scope, receive, send):
+        assert scope["type"] == "lifespan"
+        await receive()
+        await send({"type": "lifespan.startup.complete"})
+        await receive()
+        done.append("saved and closed")
+        await send({"type": "lifespan.shutdown.complete"})
+
+    class Closing:
+        transport = SimpleNamespace(close=lambda: closed.append(1))
+
+        def shutdown(self):
+            server.server_state.connections.discard(self)
+            raise RuntimeError("connection is closing")
+    server = Server(uvicorn.Config(app, host="127.0.0.1", port=free_port("127.0.0.1"), log_level="critical", lifespan="on"))
+
+    async def go():
+        job = asyncio.create_task(server.serve())
+        await wait_for(lambda: server.started)
+        server.server_state.connections.add(Closing())
+        server.should_exit = True
+        await asyncio.wait_for(job, 5)
+    run(go())
+    assert done == ["saved and closed"] and closed == [1]

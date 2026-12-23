@@ -49,6 +49,11 @@ web:
   allow_private: false          # block fetching LAN/localhost addresses
   max_fetch_chars: 12000
 
+# Once a day, look which Claude, GPT and agent program versions are out and recommend the newer ones (AI models in the
+# dashboard). Nothing about you is sent, and nothing switches by itself.
+updates:
+  check: true
+
 # Claude API: billed per token, separately from a Claude Pro/Max subscription. Paste the key in Setup or export it.
 anthropic:
   api_key_env: ANTHROPIC_API_KEY
@@ -162,22 +167,22 @@ tiers:
   # For Claude's strongest model at the top, set the model to claude-fable-5-2 (twice the list price of Opus 5.5;
   # on some Claude plans it uses paid usage credits, without asking).
   executive:
-    {provider: anthropic, model: claude-opus-5-5, max_tokens: 8000, label: "Executive (Opus)",
+    {provider: anthropic, model: claude-opus-5-6, max_tokens: 8000, label: "Executive (Opus)",
      use_for: "Top-level leadership: strategy, org design, final review.", local_fallback: [local_lead]}
   manager:
-    {provider: anthropic, model: claude-sonnet-5-5, max_tokens: 8000, label: "Manager (Sonnet)",
+    {provider: anthropic, model: claude-sonnet-5-6, max_tokens: 8000, label: "Manager (Sonnet)",
      use_for: "Leading a department or team; planning, delegating, reviewing.", local_fallback: [local_lead]}
   local_lead:
-    {provider: ollama, model: "qwen2.5:32b", label: "Local lead (Ollama)",
+    {provider: ollama, model: "gemma4:12b", label: "Local lead (Ollama)",
      use_for: "Free leader for small, low-stakes teams. Weaker judgment.", cloud_upgrade: [manager]}
   senior:
-    {provider: anthropic, model: claude-sonnet-5-5, max_tokens: 8000, label: "Senior (Sonnet)",
+    {provider: anthropic, model: claude-sonnet-5-6, max_tokens: 8000, label: "Senior (Sonnet)",
      use_for: "Hard reasoning, writing, research, design, tricky debugging.", local_fallback: [hermes, local]}
   junior:
     {provider: anthropic, model: claude-haiku-5-5, max_tokens: 4096, label: "Junior (Haiku)",
      use_for: "Fast, cheap, well-specified tasks: formatting, summarizing, small edits.", local_fallback: [local]}
   local:
-    {provider: ollama, model: "qwen2.5-coder:14b", label: "Local (Ollama)",
+    {provider: ollama, model: "gemma4:12b", label: "Local (Ollama)",
      use_for: "Free bulk work: drafts, variations, data munging, image-prompt writing. Weak at long multi-step tool use.",
      cloud_upgrade: [junior]}
   # Example: a small-model tier pinned to the 2070 Super box

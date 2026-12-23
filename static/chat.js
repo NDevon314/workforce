@@ -4,7 +4,7 @@
 (() => {
   const view = $("#view-messages");
   if (!view) return;
-  const C = { biz: null, people: {}, open: null, want: null, drafts: {}, loaded: false, pinned: true, missed: false, texts: new Map() };
+  const C = { biz: null, people: {}, open: null, want: null, drafts: {}, sending: new Set(), loaded: false, pinned: true, missed: false, texts: new Map() };
   view.innerHTML = `<div class="msgs">
     <div class="mlist" role="list" aria-label="Staff"></div>
     <section class="mconv" hidden>
@@ -19,16 +19,45 @@
   const root = $(".msgs", view), list = $(".mlist", view), conv = $(".mconv", view), body = $(".mbody", view), box = $("textarea", view),
     stateEl = $(".mstate", view), more = $(".mnew", view);
   const key = (id) => `${C.biz}/${id}`;
+  const current = (id, biz) => C.open === id && C.biz === biz && UI.company === biz;
   const showing = () => UI.view === "messages" && !view.hidden && view.offsetParent !== null;
   const covered = () => !$("#qpanel").hidden || (isPhone() && $("#drawer").classList.contains("open"));      // the questions, or a profile on a phone
   const onScreen = (id) => C.open === id && C.loaded && showing() && !covered() && !document.hidden && document.hasFocus();
   // While another tab is open nothing here has a size, so what counts is where it was left (pinned: at the bottom).
-  const atBottom = () => (showing() ? body.scrollHeight - body.scrollTop - body.clientHeight < 40 : C.pinned);
+  const atBottom = () => (showing() ? body.scrollHeight - body.scrollTop - body.clientHeight <= 4 : C.pinned);
   const toBottom = () => { C.pinned = true; if (!showing()) { C.missed = true; return; } body.scrollTop = body.scrollHeight; more.hidden = true; };
   function catchUp() {                             // back on this tab: follow what came in meanwhile, or say it's there
+    if (!showing()) return;
+    if (C.pendingDivider) {
+      positionDivider(C.pendingDivider);
+      return;
+    }
     if (!C.missed) return;
     C.missed = false;
-    if (C.pinned) toBottom(); else more.hidden = false;
+    if (C.pinned) toBottom(); else showMore();
+  }
+  function showMore() {
+    const n = C.people[C.open]?.unread;
+    more.textContent = n ? n + (n === 1 ? " new message " : " new messages ") + "\u2193" : "New messages \u2193";
+    more.hidden = false;
+  }
+  function firstUnread(msgs, p) {
+    if (!p.unread) return;
+    const first = msgs.find(m => m.by === "agent" && m.ts > (p.read || 0));
+    const row = first && body.querySelector(`[data-mid="${CSS.escape(first.id)}"]`);
+    if (!row) return;
+    const line = document.createElement("div");
+    line.className = "mfirst"; line.textContent = "First unread";
+    body.insertBefore(line, row);
+    if (!showing()) { C.pendingDivider = line; return; }
+    positionDivider(line);
+  }
+  function positionDivider(line) {
+    C.pendingDivider = null;
+    C.missed = false;
+    body.scrollTop += line.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
+    C.pinned = atBottom();
+    if (!C.pinned) showMore();
   }
   const when = (ts) => { const d = new Date(ts * 1000), t = clock(ts).slice(0, 5); return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + t; };
 
@@ -79,35 +108,63 @@
       const html = bubble(m);
       if (el.dataset.h !== html && !selecting(el)) { el.innerHTML = html; el.dataset.h = html; }
     });
-    if (follow) toBottom(); else if (added) { if (showing()) more.hidden = false; else C.missed = true; }
+    if (follow) toBottom(); else if (added) { if (showing()) showMore(); else C.missed = true; }
   }
   function drawState() {
     const p = C.people[C.open] || {}, a = S.agents[C.open];
     if (!a) return;
-    const follow = atBottom(), html = p.note ? esc(p.note) : p.typing ? `<span class="mtyping"><i></i><i></i><i></i></span> ${esc(a.name)} is typing…` : "";
+    const follow = atBottom(), html = C.loadError
+      ? `Couldn't load messages. <button type="button" class="btn small" data-mretry${C.retrying ? " disabled" : ""}>Retry</button>`
+      : p.note ? esc(p.note) : p.typing ? `<span class="mtyping"><i></i><i></i><i></i></span> ${esc(a.name)} is typing…` : "";
     if (stateEl.dataset.h !== html) { stateEl.innerHTML = html; stateEl.dataset.h = html; }
     const can = p.can_send !== false && alive(a);
-    box.disabled = $("form button", conv).disabled = !can;
+    const button = $("form button", conv), sending = C.sending.has(key(C.open));
+    box.disabled = !can;
+    button.disabled = !can || sending;
+    button.textContent = sending ? "Sending\u2026" : "Send";
     const ph = can ? `Message ${a.name}` : "You can't write here any more";
     if (box.placeholder !== ph) box.placeholder = ph;
     if (follow) toBottom();
   }
   function read(id) {
     const p = C.people[id];
-    if (!p || !p.unread || !onScreen(id)) return;
-    p.unread = 0; drawList();
-    post(`/api/chats/${encodeURIComponent(id)}/read`, { ts: (p.last || {}).ts || 0 }).catch(() => {});
+    // A reconnect can deliver the summary before the actual messages.
+    if (!p?.unread || !C.texts.has(p.last?.id) || C.pendingDivider || !onScreen(id) || !atBottom() || !current(id, C.biz)) return;
+    const ts = p.last?.ts || 0, biz = C.biz, previous = p.unread;
+    const oldRead = p.read;
+    p.read = ts; p.unread = 0; drawList();
+    post(`/api/chats/${encodeURIComponent(id)}/read`, { ts }, biz).catch(() => {
+      if (C.biz === biz && C.people[id] === p) { p.read = oldRead; p.unread = previous; drawList(); }
+    });
   }
-  async function load(id, jump) {
-    const biz = C.biz;
+  // Keep live messages and read receipts that arrived while a request was in flight.
+  const newer = (p, d) => p?.last?.ts > (d?.last?.ts || 0) || p?.read > (d?.read || 0);
+  async function load(id) {
+    const biz = C.biz, ticket = C.ticket = {};
     let d;
-    try { d = await api("GET", `/api/chats/${encodeURIComponent(id)}`); } catch { return; }
-    if (C.open !== id || C.biz !== biz) return;
-    C.people[id] = { ...C.people[id], ...d, msgs: undefined };
-    put(d.msgs, jump, true); C.loaded = true; drawState(); drawList(); read(id);
+    try { d = await api("GET", `/api/chats/${encodeURIComponent(id)}`, undefined, biz); }
+    catch {
+      if (current(id, biz) && C.ticket === ticket) { C.retrying = false; C.loadError = true; drawState(); }
+      return;
+    }
+    if (!current(id, biz) || C.ticket !== ticket) return;
+    C.retrying = C.loadError = false;
+    const existing = C.people[id];
+    if (!newer(existing, d)) {
+      C.people[id] = { ...existing, ...d, msgs: undefined };
+    }
+    put(d.msgs, !C.loaded, true);
+    drawState(); drawList();
+    if (!C.loaded) firstUnread(d.msgs, C.people[id]);
+    C.loaded = true; read(id);
   }
   function keepDraft() { if (C.open) C.drafts[key(C.open)] = box.value; }
-  function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight + 2, 160) + "px"; }
+  function grow() {
+    const follow = atBottom();
+    box.style.height = "auto";
+    box.style.height = Math.min(box.scrollHeight + 2, 160) + "px";
+    if (follow) toBottom();
+  }
   function leave() { keepDraft(); C.open = null; conv.hidden = true; root.classList.remove("open"); $(".mnone", view).hidden = false; drawList(); }
   function open(id) {
     const a = S.agents[id];
@@ -116,7 +173,7 @@
     UI.sel = null;                          // the staff window closes
     if (!$("#qpanel").hidden) { if (history.state && history.state.qpanel) history.replaceState(null, ""); closeQPanel(true); }
     if (C.open !== id) {                    // before the tab shows, or the one left open there would count as read
-      keepDraft(); C.pinned = true; C.missed = C.loaded = false;
+      keepDraft(); C.pendingDivider = null; C.pinned = true; C.missed = C.loaded = C.retrying = C.loadError = false; C.texts.clear();
       C.open = id; C.still = ["paused", "fired"].includes(a.status) ? a.status : ""; body.innerHTML = ""; more.hidden = true; stateEl.innerHTML = stateEl.dataset.h = "";
       box.value = C.drafts[key(id)] || "";
     }
@@ -125,26 +182,34 @@
     conv.hidden = false; root.classList.add("open"); $(".mnone", view).hidden = true;
     $(".mname", conv).textContent = a.name;
     $(".mrole", conv).textContent = titled(a) ? "" : a.title;
-    drawState(); drawList(); grow(); load(id, !body.childElementCount);
+    drawState(); drawList(); grow(); load(id);
     if (!isPhone() && !box.disabled) box.focus();
   }
   async function send() {
-    const id = C.open, text = box.value.trim();
-    if (!id || !text || C.sending) return;
-    C.sending = true;
+    const id = C.open, biz = C.biz, k = key(id), text = box.value.trim();
+    if (!id || !current(id, biz) || box.disabled || !text || C.sending.has(k)) return;
+    toBottom();
+    C.sending.add(k); drawState();
     try {
-      const m = await post(`/api/chats/${encodeURIComponent(id)}`, { text });
-      if (C.open === id) { if (box.value.trim() === text) { box.value = ""; grow(); } put([m], true); }
-      else if ((C.drafts[key(id)] || "").trim() === text) C.drafts[key(id)] = "";
-    } catch {} finally { C.sending = false; }     // api() said why; the text stays in the box
+      const m = await post(`/api/chats/${encodeURIComponent(id)}`, { text }, biz);
+      if (current(id, biz)) {
+        if (box.value.trim() === text) { box.value = ""; grow(); }
+        put([m]);   // The owner may have scrolled up while the send was pending.
+      } else if ((C.drafts[k] || "").trim() === text) C.drafts[k] = "";
+    } catch {} // api() said why. Keep the draft.
+    finally { C.sending.delete(k); if (current(id, biz)) drawState(); }
   }
   async function snapshot() {                      // first load, a reconnect, a pause, or another business
     if (C.biz !== UI.company) { if (C.open) leave(); C.biz = UI.company; C.people = {}; }
-    const biz = C.biz;
+    const biz = C.biz, request = C.snapshot = {};
     let d;
     try { d = await api("GET", "/api/chats"); } catch { return; }
-    if (C.biz !== biz) return;
-    C.people = Object.fromEntries(d.chats.map((p) => [p.agent_id, p]));
+    if (C.biz !== biz || UI.company !== biz || request !== C.snapshot) return;
+    const people = Object.fromEntries(d.chats.map((p) => [p.agent_id, p]));
+    for (const [id, p] of Object.entries(C.people)) {
+      if (newer(p, people[id])) people[id] = p;
+    }
+    C.people = people;
     drawList();
     if (C.want) open(C.want); else if (C.open) load(C.open);
   }
@@ -169,6 +234,7 @@
   window.wfChat = { open, event, snapshot, show: () => { drawList(); if (C.open) { drawState(); catchUp(); read(C.open); } } };
 
   view.addEventListener("click", (e) => {
+    if (e.target.closest("[data-mretry]")) { e.stopPropagation(); C.retrying = true; drawState(); load(C.open); return; }
     const q = e.target.closest("[data-mquestion]");
     if (q) {
       e.stopPropagation();
@@ -185,12 +251,12 @@
     }
     const p = e.target.closest("[data-mp]"), w = e.target.closest("[data-mwork]");
     if (p) { e.stopPropagation(); open(p.dataset.mp); }
-    else if (w) { e.stopPropagation(); w.disabled = true; post(`/api/chats/${encodeURIComponent(C.open)}/work`, { message_id: w.dataset.mwork }).catch(() => { w.disabled = false; }); }
+    else if (w) { e.stopPropagation(); w.disabled = true; post(`/api/chats/${encodeURIComponent(C.open)}/work`, { message_id: w.dataset.mwork }, C.biz).catch(() => { w.disabled = false; }); }
     else if (e.target.closest("[data-mback]")) { e.stopPropagation(); leave(); }
     else if (e.target.closest("[data-mprofile]")) { e.stopPropagation(); selectAgent(C.open); }
-    else if (e.target.closest(".mnew")) toBottom();
+    else if (e.target.closest(".mnew")) { toBottom(); read(C.open); }
   });
-  body.addEventListener("scroll", () => { if (!showing()) return; C.pinned = atBottom(); if (C.pinned) more.hidden = true; });
+  body.addEventListener("scroll", () => { if (!showing()) return; C.pinned = atBottom(); if (C.pinned) { more.hidden = true; read(C.open); } });
   box.addEventListener("input", grow);
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
   $("form", conv).addEventListener("submit", (e) => { e.preventDefault(); send(); });

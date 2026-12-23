@@ -182,6 +182,7 @@ def create_app(cfg: dict) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await companies.start(load=not cfg.get("fresh"))
+        updates.start()
         app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
         marker = companies.base / "running.json"
         host = cfg["server"].get("bound_host") or "127.0.0.1"
@@ -194,6 +195,7 @@ def create_app(cfg: dict) -> FastAPI:
             marking.cancel()
             running.remove(marker)   # first, so a slow or stuck shutdown isn't taken for a crash
         _setup.closing = True
+        updates.stop()
         gpt_plan.stop()          # a reading of the ChatGPT plan's limits is never waited for
         await companies.stop()
         try:
@@ -261,6 +263,8 @@ def create_app(cfg: dict) -> FastAPI:
     from .goals_api import goals_router; app.include_router(goals_router(cur_org, same_site))  # noqa: E702
     from .evals_api import evals_router; app.include_router(evals_router(cur_org, same_site))  # noqa: E702
     from .tables_api import tables_router; app.include_router(tables_router(cur_org, same_site))  # noqa: E702
+    from .documents_api import documents_router
+    app.include_router(documents_router(cur_org, same_site))
     from .artifacts_api import artifacts_router; app.include_router(artifacts_router(cur_org, same_site))  # noqa: E702
     from .search_api import search_router; app.include_router(search_router(cur_org, companies))  # noqa: E702
     # The decision inbox: open questions to the boss in every business, with "accept recommended" (decisions.py).
@@ -272,6 +276,9 @@ def create_app(cfg: dict) -> FastAPI:
     from .push import PushHub, push_router  # noqa: E402
     from .notifications import notification_router
     app.include_router(notification_router(companies, same_site))
+    from .model_updates import Updates, updates_router      # new versions of the models staff use
+    updates = app.state.updates = Updates(companies)
+    app.include_router(updates_router(updates, cur_org, same_site))
     push_hub = PushHub(cfg)
     for _o in companies.orgs.values():
         push_hub.attach(_o)

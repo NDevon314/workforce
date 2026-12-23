@@ -7,7 +7,7 @@
   document.body.appendChild(dialog);
   const list = dialog.querySelector("section");
   dialog.querySelector("button").onclick = () => dialog.close();
-  const labels = {message:"Message", question:"Question", alert:"Alert", lesson:"New lesson", briefing:"Briefing", report:"Report", page:"Update"};
+  const labels = {message:"Message", question:"Question", alert:"Alert", lesson:"New lesson", briefing:"Briefing", models:"AI models", report:"Report", page:"Update"};
   const api = async (part, data) => {
     const r = await fetch("/api/notifications" + part, data ? {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
@@ -47,7 +47,9 @@
     button.append(meta, document.createTextNode(plainText(n.text, n.kind)));
     button.onclick = () => {
       dialog.close();
+      if (n.kind === "models") return openModels();
       const kind = ["report","briefing","alert"].includes(n.kind) ? "feed" : n.kind;
+      if (window.wfDocuments?.notice(n)) return;
       openHit({kind, id:n.target || "", company_id:n.company, snippet:n.text});
     };
     return button;

@@ -832,6 +832,12 @@ class WorkerRuntime(BaseRuntime):
             # Staff work from Workforce's prompt, not from your own CLAUDE.md, memory, skills, plugins, MCP servers and
             # hooks. A session imported from your own project keeps them: it is your session, in your folder.
             cmd, env = claude_login.lean(cmd, env)
+            # Every tool's description is sent before the work starts: all of them take 46,000 tokens a run, these 13,000.
+            if cc.get("tools"):
+                cmd += ["--tools", ",".join(dict.fromkeys(
+                    str(x).split("(")[0].strip() for x in [*cc["tools"], *allowed]))]      # and any the owner allowed by name
+            # Nothing goes back to a finished run, and other apps (Codex) list each saved one as a session of yours.
+            cmd.append("--no-session-persistence")
         on_sub = bool(cc.get("use_subscription", True)) or not env.get(
             self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))
         if cc.get("use_subscription", True):

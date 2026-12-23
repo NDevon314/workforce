@@ -34,9 +34,10 @@ class History:
 
     def add(self, company, kind, target, text, source=None):
         with closing(self.connect()) as db, db:
-            db.execute("INSERT OR IGNORE INTO notices(ts,company,kind,target,text,source) VALUES(?,?,?,?,?,?)",
-                       (time.time(), company, kind, target, redact(str(text))[:4000], source))
+            new = db.execute("INSERT OR IGNORE INTO notices(ts,company,kind,target,text,source) VALUES(?,?,?,?,?,?)",
+                       (time.time(), company, kind, target, redact(str(text))[:4000], source)).rowcount
             db.execute("DELETE FROM notices WHERE id IN (SELECT id FROM notices ORDER BY id DESC LIMIT -1 OFFSET 300)")
+        return new > 0
 
     def attach(self, org):
         def event(name, data):

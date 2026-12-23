@@ -74,14 +74,19 @@ CATALOG: dict[str, dict] = {
     },
 }
 
-# Models worth having. Sizes are approximate downloads; "fits" is the GPU memory they need to run fast.
+# Local models worth having, best first, "gb" is the download. The order is from Workforce's own test on a 16 GB card
+# (Dec 2026): read files, follow a rule in a note, write a result, check it and finish. gemma4:12b got all three tries
+# right, as did qwen3.5:9b. The Setup page shows only the ones that fit your card.
 RECOMMENDED_MODELS = [
-    {"model": "qwen2.5-coder:7b", "size": "about 4.7 GB", "fits": "8 GB GPU", "good_for": "Code, and general work on smaller GPUs"},
-    {"model": "llama3.1:8b", "size": "about 4.9 GB", "fits": "8 GB GPU", "good_for": "Writing and general tasks"},
-    {"model": "qwen3:8b", "size": "about 5.2 GB", "fits": "8 GB GPU", "good_for": "Reasoning and general tasks"},
-    {"model": "qwen2.5-coder:14b", "size": "about 9 GB", "fits": "12 GB GPU", "good_for": "The default local tier: drafts, code, bulk work"},
-    {"model": "qwen2.5:32b", "size": "about 20 GB", "fits": "24 GB GPU", "good_for": "The default local_lead tier: free managers"},
+    {"model": "gemma4:12b", "gb": 7.7, "good_for": "Got every try right in Workforce's test of multi-step work, and it's quick"},
+    {"model": "qwen3.5:9b", "gb": 6.6, "good_for": "Got every try right in Workforce's test, and takes less memory"},
+    {"model": "qwen3.5:4b", "gb": 3.3, "good_for": "For smaller cards. Workforce hasn't tested this size"},
 ]
+# Ones that did badly in the same test, and what they did wrong.
+WEAK_MODELS = {
+    "qwen2.5-coder:14b": "In Workforce's test it made up what a file said instead of reading it, every time.",
+    "mimo-v2.6:9b": "In Workforce's test it finished multi-step work with a wrong result, every time.",
+}
 
 MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$")
 AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{1,30}$")

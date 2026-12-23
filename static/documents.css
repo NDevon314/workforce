@@ -1,0 +1,58 @@
+/* Documents and the wide reading surface */
+.docShelf { max-width: 960px; margin: auto; padding: clamp(4px,2vw,24px); }
+.docShelf h2 { font-size: 25px; margin: 0; letter-spacing: -.5px; }
+.docShelf p { color: var(--muted); margin: 6px 0 16px; }
+.docShelf h3 { font-size: 15px; margin: 24px 0 8px; }
+.docShelf small { color: var(--dim); font-weight: 400; }
+.docShelf details { margin-top: 24px; }
+.docShelf summary,.docReader summary { cursor: pointer; font-weight: 600; }
+.docFilters,.docActions,.docBy,.docTop { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.docFilters .chip { min-height: 32px; padding-inline: 13px; font-size: 13px; }
+.docFilters [aria-pressed=true] { color: #cae1ff; background: #203657; border-color: #467bc2; }
+.docNeeds { margin: 20px 0; border-left: 3px solid #ebb563; padding-left: 14px; }
+.docNeeds h4 { color: #f3ce93; margin: 0; font-size: 14px; }
+.docNeeds h3 { margin: 12px 0 6px; }
+.docRow { display: grid; grid-template-columns: 38px minmax(0,1fr) auto; gap: 12px; align-items: center; background: var(--panel); color: var(--text); text-align: left; width: 100%; padding: 16px 12px; border-radius: 10px; border: 1px solid var(--line); margin: 5px 0; }
+.docRow:hover,.docRow:focus-visible { background: var(--panel2); border-color: var(--blue); }
+.docInfo { display: grid; gap: 5px; min-width: 0; font-size: 13px; color: var(--muted); }
+.docInfo > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.docInfo strong { font-size: 15px; color: var(--text); }
+.docIcon { background: #203657; color: #acd1ff; border-radius: 9px; display: grid; place-items: center; height: 42px; }
+.docTag { display: inline-block; width: fit-content; color: var(--muted); background: var(--panel2); padding: 4px 9px; font-size: 12px; border-radius: 12px; }
+.docTag.attention { background: #44341e; color: #ffda98; }
+.docTag.approved { background: #173931; color: #89e1b8; }
+.docReader { padding: 0; border: 1px solid var(--line2); border-radius: 15px; width: min(1060px,96vw); height: min(94dvh,1200px); background: var(--panel); color: var(--text); overflow: hidden; }
+.docReader[open] { display: flex; flex-direction: column; }
+.docReader::backdrop { background: rgb(3 9 20 / .82); }
+.docTop,.docTools { padding: 12px 20px; background: var(--panel2); }
+.docTop { border-bottom: 1px solid var(--line); }
+.docTop span { color: var(--muted); flex: 1; }
+.docScroll { overflow: auto; overscroll-behavior: contain; flex: 1; }
+.docPaper { max-width: 840px; margin: auto; padding: 34px 32px 55px; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.docPaper h2 { font-size: clamp(23px,3vw,34px); margin: 16px 0 4px; letter-spacing: -.025em; }
+.docPath,.docBy,.docHistory small { font-size: 13px; color: var(--muted); }
+.docPath { margin-bottom: 24px; }
+.docPath a { color: var(--blue); }
+.docDelta,.docDecision,.docHistory { margin: 16px 0; padding: 14px 18px; background: var(--panel2); border-radius: 10px; line-height: 1.55; }
+.docDelta { border-left: 3px solid var(--blue); }
+.docHistory p,.docDecision p { white-space: pre-wrap; }
+.docTools { border-top: 1px solid var(--line); max-height: 45%; overflow: auto; }
+.docActions textarea { flex: 1; min-width: 190px; min-height: 39px; max-height: 120px; }
+.docActions .btn { min-height: 38px; }
+.docQuote { color: var(--muted); padding-bottom: 8px; }
+.docQuote span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docTools [role=status]:not(:empty) { margin-top: 6px; }
+@media (max-width:760px) {
+  #mnav { grid-template-columns: 1.12fr .9fr .9fr 1.3fr .9fr .8fr .8fr; }
+  #mnav button { min-width: 0; font-size: clamp(9px,2.7vw,11.5px); padding-inline: 0; }
+  .docReader { width: 100vw; height: 100dvh; max-width: none; max-height: none; border: none; border-radius: 0; }
+  .docTop,.docTools { padding: 10px; font-size: 12px; }
+  .docTools { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .docPaper { padding: 20px 16px; }
+  .docActions { gap: 5px; }
+  .docActions textarea { flex-basis: 100%; font-size: 16px; }
+  .docActions .btn { flex: auto; padding-inline: 6px; min-height: 42px; }
+  .docRow { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .docIcon { display: none; }
+  .docFilters { gap: 5px; }
+}

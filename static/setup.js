@@ -243,6 +243,8 @@ function modelRows(m, host) {
       const why = (using.length ? "Using " + using.map((mod) => `<b>${esc(mod)}</b>`).join(", ") + " instead." : "This model is listed in your settings.") +
         `<details data-detail="missing-${esc(t.model)}"><summary>Details</summary>Roles in settings: ${esc(t.tiers.join(", "))}</details>`;
       const rec = m.recommended.find((r) => r.model === t.model);
+      const big = (m.too_big || []).find((x) => x.model === t.model);
+      if (big) return row(t.model, `${why} Too big for this computer: it needs about ${big.need} GB of graphics memory and your card has ${big.card} GB.`, "", "");
       return row(t.model, why, rec ? esc([rec.size, rec.fits ? "needs " + rec.fits : ""].filter(Boolean).join(" · ")) : "", right(t.model));
     }).join(""));
   }

@@ -9,6 +9,9 @@
   <link rel="apple-touch-icon" href="/static/icon-192.png">
   <title>Workforce</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/chat-extra.css">
+  <link rel="stylesheet" href="/static/document-content.css">
+  <link rel="stylesheet" href="/static/documents.css">
 </head>
 <body>
 <div id="app">
@@ -49,6 +52,7 @@
         <button class="tab" data-view="tasks">Tasks</button>
         <button class="tab" data-view="messages" title="Talk with anyone on staff: ask, get an answer, or give them work">Messages<span class="nb" id="msgN" hidden></span></button>
         <button class="tab" data-view="inbox" title="Every open question to you, from every business, with one-tap answers and Accept recommended">Inbox<span class="nb" id="inboxN" hidden></span></button>
+        <button class="tab" data-view="documents">Documents<span class="nb" data-doc-count hidden></span></button>
         <button class="tab" data-view="files">Files</button>
         <details id="moreViews">
           <summary><span id="moreLabel">More</span><span class="reviewCount" data-review="all" hidden></span></summary>
@@ -65,6 +69,7 @@
             </section>
             <section><strong>Review</strong>
               <button class="tab" data-view="insights">Insights</button>
+              <button class="tab" data-models title="Which AI models your staff use, and which newer ones are out">AI models</button>
               <button class="tab" data-view="audit" title="Who did what: hires, firings, coaching, answers, cancellations">Audit</button>
               <button class="tab" data-view="evals" title="Saved test cases: re-run them to see whether a change helps or hurts">Evaluations</button>
             </section>
@@ -90,6 +95,7 @@
       <div class="view" id="view-goals" hidden></div>
       <div class="view" id="view-evals" hidden></div>
       <div class="view" id="view-tables" hidden></div>
+      <div class="view" id="view-documents" hidden></div>
       <div class="view" id="view-gallery" hidden></div>
       <div class="view" id="view-playbook" hidden></div>
       <div class="view" id="view-import" hidden></div>
@@ -129,6 +135,7 @@
       <button class="btn" data-mview="files">Files</button>
       <button class="btn" data-mview="gallery">Review outputs<span class="reviewCount" hidden></span></button>
       <button class="btn" data-mview="insights">Insights</button>
+      <button class="btn" data-models>AI models</button>
       <button class="btn" data-mview="brain">Shared facts<span class="reviewCount" data-review="facts" hidden></span></button>
       <button class="btn" data-mview="goals">Goals</button>
       <button class="btn" data-mview="evals">Evals</button>
@@ -150,6 +157,7 @@
     <button data-mview="inbox"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<span class="nb" id="mobileInboxN" hidden></span></button>
     <button data-mview="tasks"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Tasks</button>
     <button data-mview="messages"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12v8H8l-3 3v-3H3zM17 9h4v8h-2v3l-3-3h-5v-2"/></svg>Messages<span class="nb" id="mMsg" hidden></span></button>
+    <button data-mview="documents" aria-label="Documents"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h5"/></svg>Docs<span class="nb" data-doc-count hidden></span></button>
     <button data-mview="org"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg>Org</button>
     <button data-mview="more"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More<span class="reviewCount" data-review="all" hidden></span></button>
   </nav>
@@ -172,9 +180,12 @@
 <div id="toasts" aria-live="polite" aria-relevant="additions"></div>
 <script src="/static/plain.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/document-content.js"></script>
+<script src="/static/documents.js"></script>
 <script src="/static/chat.js"></script>
 <script src="/static/import.js"></script>
 <script src="/static/mobile.js"></script>
+<script src="/static/updates.js"></script>
 <script src="/static/notifications.js"></script>
 <script src="/static/notify.js"></script>
 </body>

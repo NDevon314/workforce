@@ -113,6 +113,31 @@ def _config_path(org) -> Path:
     return Path(p) if p else ROOT / "config.yaml"
 
 
+def card_gb(hosts: list, local: dict) -> int | None:
+    """This computer's graphics memory, when it's the only machine that runs Ollama."""
+    known = [m.get("card_gb") for m in local["machines"].values()]
+    return known[0] if len(known) == 1 else None
+
+
+def local_picks(have: set, card: int | None) -> list[dict]:
+    """The recommended local models that fit the card (all of them when the card isn't known)."""
+    from .model_updates import ROOM, fits
+    return [dict(m, size=f"about {m['gb']} GB", fits=f"about {(m['gb'] * 1e9 + ROOM) / local_models.GIB:.0f} GB of graphics memory",
+                 present=_has_model(have, m["model"]))
+            for m in inst.RECOMMENDED_MODELS if not card or fits(m["gb"], card * local_models.GIB)]
+
+
+def too_big(model: str, card: int | None) -> dict | None:
+    """A model in the settings that can't run on this card, judged by the size in its name (4-bit, the usual download)."""
+    from .discover import _size_b
+    from .model_updates import ROOM, fits
+    b = _size_b(model)
+    gb = b * 0.62 if b else 0
+    if not card or not gb or fits(gb, card * local_models.GIB):
+        return None
+    return {"model": model, "need": round((gb * 1e9 + ROOM) / local_models.GIB), "card": card}
+
+
 def _codex_file(cfg: dict) -> Path:
     """The Setup page's GPT switch lives in codex.yaml next to the config, and wins over config.yaml."""
     p = cfg.get("config_path")
@@ -402,8 +427,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         readiness = agent_setup.states(org.cfg)
         return {"os": inst.OS_KEY, "mock": bool(org.cfg.get("mock_mode")),
                 "items": [item_view(org, k, v, readiness) for k, v in inst.catalog(org.cfg).items()],
-                "models": {"hosts": hosts, "recommended": [dict(m, present=_has_model(have, m["model"]))
-                                                          for m in inst.RECOMMENDED_MODELS],
+                "models": {"hosts": hosts, "recommended": local_picks(have, card_gb(hosts, local)),
+                           "too_big": [m for t in tier_models if not t["present"]
+                                       for m in [too_big(t["model"], card_gb(hosts, local))] if m],
                            "tier_models": tier_models, **local},
                 "gpt": await asyncio.to_thread(gpt_view, org.cfg),
                 "jobs": jobs.list()}

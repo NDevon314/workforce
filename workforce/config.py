@@ -38,7 +38,10 @@ DEFAULTS: dict = {
     # brains_use_login: with no API key, the Claude API tiers (executive, manager, senior, junior) run on that same
     # subscription through `claude -p`. brain_*: limits for those calls.
     "claude_code": {"bin": "claude", "permission_mode": "acceptEdits", "max_turns": 80, "extra_args": [],
-                    "use_subscription": True, "lean": True, "brains_use_login": True, "brain_max_concurrent": 3,
+                    "use_subscription": True, "lean": True,
+                    # What engineers may use. Over 264 real runs they used nothing else that mattered. [] = everything.
+                    "tools": ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep", "WebSearch", "WebFetch", "TaskStop"],
+                    "brains_use_login": True, "brain_max_concurrent": 3,
                     "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
     # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
     # its limit, that work runs on GPT until Claude is back.
@@ -206,6 +209,9 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     # Ollama models turned off or uninstalled on the Setup page (models.yaml, next to the config).
     from .local_models import CHOICES_FILE, read_choices
     cfg["ollama"].update(read_choices(candidate.parent / CHOICES_FILE))
+    # Newer model versions the owner switched roles to (model_versions.yaml, next to the config).
+    from .model_updates import FILE, load_choices
+    load_choices(cfg, candidate.parent / FILE)
     cfg["mock_mode"] = bool(mock)
     # Remote access switched on or off from the Setup page overrides config.yaml (saved in ~/.workforce/auth.json).
     from .auth import STORE

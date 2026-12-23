@@ -49,7 +49,7 @@ def test_catalog_lists_official_installers(tmp_path, monkeypatch):
         assert {"ollama", "claude_code", "codex", "openclaw", "hermes"} <= keys
         for i in cat["items"]:
             assert i["command"] and ("https://" in i["command"])
-        assert any(m["model"] == "qwen2.5-coder:7b" for m in cat["models"]["recommended"])
+        assert any(m["model"] == "gemma4:12b" for m in cat["models"]["recommended"])
         assert {t["model"] for t in cat["models"]["tier_models"]} >= {"qwen2.5-coder:14b"}
 
 
@@ -110,11 +110,11 @@ def test_model_download_through_ollama_api(tmp_path, monkeypatch):
         over = {"ollama": {"enabled": True, "url": url, "hosts": [{"name": "main", "url": url, "max_concurrent": 1}]},
                 "comfyui": {"enabled": False}}
         with _client(tmp_path, monkeypatch, mock=False, overrides=over) as c:
-            job = c.post("/api/install/model", json={"model": "qwen2.5-coder:7b"}).json()["job"]
+            job = c.post("/api/install/model", json={"model": "gemma4:12b"}).json()["job"]
             done = _wait_job(c, job["id"])
             assert done["status"] == "done", done
             assert done["progress"] == 100 and "success" in done["log"]
-            assert "qwen2.5-coder:7b" in _FakeOllama.models
+            assert "gemma4:12b" in _FakeOllama.models
             org = c.app.state.org
             # The message is posted after the job finishes and the machines are re-checked, so give it a moment.
             for _ in range(100):
@@ -123,7 +123,7 @@ def test_model_download_through_ollama_api(tmp_path, monkeypatch):
                 time.sleep(0.05)
             assert any("downloaded" in f.text for f in org.feed), [f.text[:120] for f in org.feed]
             cat = c.get("/api/install/catalog").json()
-            assert next(r for r in cat["models"]["recommended"] if r["model"] == "qwen2.5-coder:7b")["present"]
+            assert next(r for r in cat["models"]["recommended"] if r["model"] == "gemma4:12b")["present"]
     finally:
         srv.shutdown()
 

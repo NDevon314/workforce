@@ -4,7 +4,7 @@
   const body = document.body;
   const nav = document.getElementById("mnav");
   if (!nav) return;
-  const VIEWS = ["org", "tasks", "messages", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
+  const VIEWS = ["org", "tasks", "messages", "inbox", "documents", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
 
   function closeDrawer() {
     const lh = document.getElementById("lhist");   // a lesson's history (Playbook): closes when you switch panes

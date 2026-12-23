@@ -1321,3 +1321,12 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 #notices small { display:block; margin-bottom:5px; color:var(--muted); }
 #notices .fresh small { color:var(--blue); }
 #notices section button:hover, #notices section button:focus-visible { background:color-mix(in srgb,var(--blue) 10%,transparent); border-radius:9px; }
+#aiModels { width: min(560px, 94vw); max-height: 88dvh; overflow: auto; }
+#aiModels .aihead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+#aiModels h4 { margin: 18px 0 4px; }
+#aiModels [role=alert] { margin: 8px 0; } #aiModels [role=alert]:empty { display: none; }
+#aiModels small { color: var(--muted); }
+#aiModels .airole { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#aiModels .airole.new { border: 1px solid var(--blue); border-radius: 10px; padding: 12px; margin: 10px 0; }
+#aiModels .aibtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+#aiModels .row { margin-top: 14px; }

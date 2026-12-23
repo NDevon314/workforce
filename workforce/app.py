@@ -25,6 +25,27 @@ def port_free(port: int, host: str = "127.0.0.1") -> bool:
             return False
 
 
+class Server(uvicorn.Server):
+    """uvicorn's server, but one page that is closing just now can't break the shutdown. Closing the window closes the
+    page's live connection; uvicorn then failed on that connection and skipped the rest: stopping the businesses and
+    closing Ollama and ComfyUI."""
+
+    async def shutdown(self, sockets=None) -> None:
+        for c in list(self.server_state.connections):
+            c.shutdown = _forgiving(c, c.shutdown)
+        await super().shutdown(sockets=sockets)
+
+
+def _forgiving(connection, shutdown):
+    def run() -> None:
+        try:
+            shutdown()
+        except Exception:  # noqa: BLE001 - it's on its way out already
+            if (transport := getattr(connection, "transport", None)) is not None:
+                transport.close()
+    return run
+
+
 def wait_ready(url: str, timeout: float = 30.0) -> bool:
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -41,7 +62,7 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
     port = port or free_port(host)
     # Listening on every network (remote access) still opens this computer's own window on 127.0.0.1.
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}"
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+    server = Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            timeout_graceful_shutdown=5))   # a slow request never holds up saving and closing
     app.state.serving = lambda: server.started
     app.state.server = server

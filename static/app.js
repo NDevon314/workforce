@@ -111,6 +111,7 @@ function loadSnapshot(d) {
   showReviewCount(0);
   refreshReviewCount();
   if (window.wfNotify) window.wfNotify.snapshot(d);   // notify.js (absent on a page cached from before it existed)
+  window.wfDocuments?.refresh();
   if (window.wfChat) window.wfChat.snapshot();
   if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
   if (UI.view === "goals" && typeof renderGoals === "function") renderGoals();
@@ -120,8 +121,10 @@ function loadSnapshot(d) {
 }
 function apply(ev) {
   const d = ev.data;
+  if (["artifact", "question", "feed", "directive"].includes(ev.type)) window.wfDocuments?.changed();
   if (window.wfNotify) window.wfNotify.event(ev);
-  if (["feed", "lesson", "chat_unread", "question"].includes(ev.type)) window.refreshNotices?.();
+  if (["feed", "lesson", "chat_unread", "question", "models"].includes(ev.type)) window.refreshNotices?.();
+  if (ev.type === "models") toast(ev.data.text, "report", true);      // the bell has it, and opens the AI models window
   if (window.wfChat && (ev.type === "question" || ev.type === "chat" || ev.type === "chat_unread" || ev.type === "agent")) setTimeout(() => window.wfChat.event(ev), 0);   // chat.js, once S is up to date
   switch (ev.type) {
     case "agent": S.agents[d.id] = d; break;
@@ -458,6 +461,7 @@ const FP_EXT = /\.(?!(?:com|org|net|io|ca|uk|co|dev|shop)$)(?:[a-z][a-z0-9]{1,11
 const FP_URL = /:\/\/|www\.|[?&][\w.-]+=|^\W*(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?[/?#]/iu;
 function pathIn(word, spaces) {
   const p = word.replace(/\\/g, "/").replace(/^\.\//, ""), segs = p.split("/").filter(Boolean), dir = p.endsWith("/"), last = segs[segs.length - 1] || "";
+  if (/^[\p{L}\p{N}_-]+\.(?:md|markdown|rst|pdf|txt)$/iu.test(p)) return p;
   if (!(spaces ? /^(?:[\p{L}\p{N}_.&+~@ ()-]+\/)+[\p{L}\p{N}_.&+~@ ()-]*$/u : /^(?:[\p{L}\p{N}_.&+~@-]+\/)+[\p{L}\p{N}_.&+~@-]*$/u).test(p)) return null;
   if (segs.some((s) => /^[. ]+$/.test(s) || s.toLowerCase() === ".workforce")) return null;
   if (/@|^localhost$|^(?:\d+\.){3}\d+$|^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}$/iu.test(segs[0])) return null;   // an email or a web address
@@ -697,7 +701,7 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("[data-fp]"), b = e.target.closest("[data-fpact]");
   if (!a && !b) return;
   e.preventDefault(); e.stopImmediatePropagation();
-  if (a) openFileMenu(a); else fileAct(b);
+  if (a) window.wfDocuments ? window.wfDocuments.link(a) : openFileMenu(a); else fileAct(b);
 }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#fpMenu")) { e.stopImmediatePropagation(); closeFileMenu(); } }, true);
 for (const t of ["wheel", "touchmove"]) document.addEventListener(t, (e) => { if (!e.target.closest || !e.target.closest("#fpMenu")) closeFileMenu(); }, { passive: true });
@@ -1852,7 +1856,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "messages", "inbox", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "messages", "inbox", "documents", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").hidden = UI.view !== "org";
     const more = $("#moreViews");
     if (more && $("#moreLabel")) {
@@ -1866,6 +1870,7 @@ document.addEventListener("click", (e) => {
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
     else if (UI.view === "inbox") renderInbox();
+    else if (UI.view === "documents") window.wfDocuments.show();
     else if (UI.view === "messages") window.wfChat.show();
     else if (UI.view === "evals") renderEvals();
     else if (UI.view === "tables") renderTables();
@@ -4220,6 +4225,7 @@ function openHit(h) {
   const inp = $("#searchBox"); if (inp) inp.blur();
   if (h.company_id && h.company_id !== UI.company) { UI.pendingHit = h; switchCompany(h.company_id); return; }
   const k = h.kind;
+  if (k === "document") return window.wfDocuments?.open(h.id);
   if (k === "message") return window.wfChat?.open(h.id);
   if (k === "page") {
     if (/^[a-z_]+$/.test(h.id)) goView(h.id);

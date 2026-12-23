@@ -1,13 +1,39 @@
 """Personal model selection. The stored id is a configured route plus an optional Claude model."""
+import re
+
 from .config import GPT, PAID, real_provider, tier_available
 from .compute import _model_match
 
-CLAUDE = {
+CLAUDE = {            # the newest of each line; learn() keeps it up to date (model_updates.py)
     "claude-fable-5-2": ("Claude Fable", "Advanced reasoning. Uses more of your Claude limit."),
-    "claude-opus-5-5": ("Claude Opus", "Strong reasoning for complex work. Uses more of your Claude limit."),
-    "claude-sonnet-5-5": ("Claude Sonnet", "Balanced for everyday work. Uses less than Opus."),
+    "claude-opus-5-6": ("Claude Opus", "Strong reasoning for complex work. Uses more of your Claude limit."),
+    "claude-sonnet-5-6": ("Claude Sonnet", "Balanced for everyday work. Uses less than Opus."),
     "claude-haiku-5-5": ("Claude Haiku", "Fast and light for simpler work."),
 }
+
+
+HINTS = {key.split("-")[1]: value for key, value in CLAUDE.items()}
+CLAUDE_ID = re.compile(r"claude-([a-z]+)-(\d{1,2}(?:-\d{1,2})?)")
+
+
+def learn(models):
+    """The current Claude models, as just read from Claude's own list. Lines Workforce doesn't know stay out."""
+    found = {m[1]: key for key in models if (m := CLAUDE_ID.fullmatch(key)) and m[1] in HINTS}
+    for old in [key for key in CLAUDE if key.split("-")[1] in found]:
+        new = found[old.split("-")[1]]
+        if _version(new) > _version(old):
+            del CLAUDE[old]
+            CLAUDE[new] = HINTS[new.split("-")[1]]
+
+
+def _version(model):
+    m = CLAUDE_ID.fullmatch(model)
+    return tuple(int(x) for x in m[2].split("-")) if m else ()
+
+
+def claude_name(model):
+    m = CLAUDE_ID.fullmatch(model)
+    return f"Claude {m[1].title()} {m[2].replace('-', '.')}" if m else ""
 
 
 def route(cfg, a):
@@ -18,7 +44,7 @@ def route(cfg, a):
 def settings(cfg, a, tier):
     tc = cfg["tiers"].get(tier, {})
     name, _, model = a.model_choice.rpartition(":")
-    if name == tier and model in CLAUDE and real_provider(tc) in PAID:
+    if name == tier and CLAUDE_ID.fullmatch(model) and real_provider(tc) in PAID:
         return {**tc, "model": model}
     return tc
 
@@ -27,7 +53,7 @@ def label(tc):
     kind = real_provider(tc)
     model = str(tc.get("model") or "")
     if kind in PAID:
-        return next((title for key, (title, _) in CLAUDE.items() if key.split("-")[1] in model.lower()), model or "Claude")
+        return claude_name(model) or next((title for key, (title, _) in CLAUDE.items() if key.split("-")[1] in model.lower()), model or "Claude")
     if kind in GPT:
         return "GPT " + model.lower().removeprefix("gpt-").replace("-", " ").title() if model else "GPT"
     if kind == "cli_agent":
@@ -56,8 +82,12 @@ def options(org, a):
         if kind in PAID:
             if "Claude" in seen or (kind == "anthropic" and not cfg.get("mock_mode") and not org.claude_via):
                 continue
-            for model, (title, hint) in CLAUDE.items():
-                add(name + ":" + model, title, hint)
+            mine = a.model_choice.rpartition(":")[2]
+            lines = dict(sorted(CLAUDE.items(), key=lambda x: list(HINTS).index(x[0].split("-")[1])))
+            if CLAUDE_ID.fullmatch(mine) and mine not in lines:       # an earlier version they were given stays theirs
+                lines[mine] = ("", "Earlier version, chosen for this person.")
+            for model, (_, hint) in lines.items():
+                add(name + ":" + model, claude_name(model), hint)
             seen.add("Claude")
             continue
         if kind == "ollama" and not cfg.get("mock_mode"):
