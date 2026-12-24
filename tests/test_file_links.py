@@ -59,8 +59,8 @@ def test_links_are_escaped_and_carry_their_cards_business():
 
 
 def test_inbox_cards_use_their_own_business():
-    card = JS[JS.index("function ibxCard(e)"):JS.index("function inboxHtml(d)")]
-    assert "gallery(e.images, null, true, e.business_id)" in card and "threadHtml(e, e.business_id)" in card
+    card = JS[JS.index("function ibxAsked(e"):JS.index("function inboxHtml(d)")]
+    assert "gallery(checkin ? checkin.extras : e.images, null, true, e.business_id)" in card and "threadHtml(e, e.business_id)" in card
     assert card.count("e.business_id)}") >= 5 and 'target="_blank"' not in card
 
 

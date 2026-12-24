@@ -681,6 +681,58 @@ def open_questions(org) -> list:
     return sorted((q for q in org.questions.values() if q.status == "open" and q.to_id in BOSS), key=lambda q: q.ts)
 
 
+def _choices(org, q, letter: bool, parsed: dict) -> dict:
+    """What a card shows to choose from, the same while the question is open and once it's answered."""
+    return {
+        "checkin_cards": [{"title": item["question"], "found": item["found"], "options": item.get("cards", [])}
+                          for item in q.checkin["items"]] if q.checkin else [],
+        "options": [{**o, "send": send_for(letter, o)} for o in parsed["options"]], "items": [
+            {**it, "found": f["found"]} for it, f in zip(parsed["items"], q.checkin["items"])] if q.checkin else parsed["items"],
+        "multi": parsed["multi"], "ambiguous": parsed["ambiguous"], "images": list(q.images or []),
+        "thread": [{**m, "who": getattr(org.agents.get(m["by"]), "name", "")} for m in q.thread]}
+
+
+_NEEDS_TEXT = re.compile(r"<your [^>]+>|: type your ", re.I)      # an option that's sent with what the boss typed
+
+
+def picked(parsed: dict, answer: str) -> tuple[dict, dict, str]:
+    """Read a sent answer back onto its card: ({item number: key}, {item number: typed text}, what isn't on the card).
+    A question with one set of options uses "" as its item number. Only the exact lines a tap or explain() writes count
+    as a choice. Anything else is the boss's own words: never guessed at, and always in the third part."""
+    if parsed["ambiguous"]:
+        return {}, {}, answer
+    if not parsed["items"]:
+        m = re.match(r"([A-Ha-h])(?:[):]\s*|\s*$)", answer)
+        o = next((o for o in parsed["options"] if o["key"] == m[1].upper()), None) if m else None
+        said = answer[m.end():].strip() if m else ""
+        if o and said in ("", o["label"], plain_label(o["label"])):
+            return {"": o["key"]}, {}, ""
+        return ({"": o["key"]} if o and _NEEDS_TEXT.search(o["label"]) else {}), {}, answer
+    lines, typed = {}, {}
+    for it in parsed["items"]:
+        n, title = it["n"], _short_title(it["title"])
+        for o in it["options"]:
+            lines[f"{n}{o['key']} {title}: {plain_label(o['label'])}"] = (n, o["key"])
+        if not it["options"]:
+            typed[f"{n} {title}: "] = typed[f"{n}: "] = n
+    keys = {it["n"]: {o["key"] for o in it["options"]} for it in parsed["items"]}
+    picks, fills, left = {}, {}, []
+    for line in filter(None, (x.strip() for x in answer.splitlines())):
+        codes = ([lines[line]] if line in lines else
+                 [(int(n), k.upper()) for n, k in re.findall(r"(\d{1,3})\s*([A-Ha-h])\b", line)] if _CODES.fullmatch(line) else [])
+        head = next((h for h in typed if line.startswith(h)), "")
+        if codes and all(k in keys.get(n, ()) for n, k in codes):
+            if any(picks.get(str(n), k) != k for n, k in codes) or len(dict(codes)) < len(set(codes)):
+                return {}, {}, answer        # two answers to one item: show what was said, mark nothing
+            picks.update({str(n): k for n, k in codes})
+        elif head and str(typed[head]) not in fills:
+            fills[str(typed[head])] = line[len(head):].strip()
+        else:
+            left.append(line)
+    blank = ", ".join(str(it["n"]) for it in parsed["items"] if str(it["n"]) not in {**picks, **fills})
+    return picks, fills, "\n".join(x for x in left if not blank or x != f"Not answered: {blank}")
+
+
 def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> dict:
     kind, letter, parsed = read(org, q, handled)
     a = org.agents.get(q.from_id)
@@ -697,17 +749,12 @@ def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> d
         "from": a.title if a else ("Workforce" if q.from_id == "system" else q.from_id),
         "from_name": a.name if a else ("Workforce" if q.from_id == "system" else q.from_id), "from_id": q.from_id,
         "ts": q.ts, "age_s": max(0, int(now - q.ts)), "text": q.text, "kind": kind,
-        "checkin_cards": [{"title": item["question"], "found": item["found"], "options": item.get("cards", [])}
-                          for item in q.checkin["items"]] if q.checkin else [],
-        "options": [{**o, "send": send_for(letter, o)} for o in parsed["options"]], "items": [
-            {**it, "found": f["found"]} for it, f in zip(parsed["items"], q.checkin["items"])] if q.checkin else parsed["items"],
-        "multi": parsed["multi"], "ambiguous": parsed["ambiguous"], "recommended": recommended(parsed), "recommended_answer": plan.get("answer", ""),
+        **_choices(org, q, letter, parsed), "recommended": recommended(parsed), "recommended_answer": plan.get("answer", ""),
         "skip_reason": plan.get("reason", ""), "missing": plan.get("missing", []),
         "bulk_skip": "the asker was fired" if gone else "it was asked again since" if newer else "",
         "can_dismiss": can, "dismiss_effect": effect,
         "ready": bool(plan.get("answer")) and not gone and not newer,    # what "accept all" for a business includes
-        "stale": bool(stale), "stale_reasons": stale, "images": list(q.images or []),
-        "thread": [{**m, "who": getattr(org.agents.get(m["by"]), "name", "")} for m in q.thread],
+        "stale": bool(stale), "stale_reasons": stale,
         "plan_version": sent.get("version", 0), "plan_note": sent.get("note", ""),
     }
 
@@ -772,9 +819,20 @@ def history(orgs, meta, business="", search="", offset=0, limit=30):
             rows.append(dict(id=q.id, business=biz, from_name=name, kind=kind, context=context,
                              text=q.text, answer=answer, note=note, status=q.status, reason=q.withdraw_reason,
                              reply=q.thread[-1]["text"] if q.replied and q.thread else "",
-                             ts=q.ts, closed_ts=q.closed_ts or times.get(q.id)))
+                             ts=q.ts, closed_ts=q.closed_ts or times.get(q.id), of=(org, q)))
     rows.sort(key=lambda row: row["closed_ts"] or row["ts"], reverse=True)
-    return {"count": len(rows), "questions": rows[offset:offset + limit]}
+    page, handled = rows[offset:offset + limit], {}
+    for row in page:         # only what's shown is read again: the card as it was, and what was chosen on it
+        org, q = row.pop("of")
+        if id(org) not in handled:
+            handled[id(org)] = _handled(org)
+        _, letter, parsed = read(org, q, handled[id(org)])
+        picks, fills, left = picked(parsed, row["answer"])
+        row.update(_choices(org, q, letter, parsed), business_id=row["business"]["id"], picks=picks, fills=fills,
+                   answer_left=left.replace(f"{ADDED}: ", ""))
+        if row["reply"]:
+            row["thread"] = row["thread"][:-1]
+    return {"count": len(rows), "questions": page}
 
 
 def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dict:

@@ -711,6 +711,25 @@ def test_ongoing_updates_are_quiet_and_durable(tmp_path):
     run(go())
 
 
+def test_what_a_leader_says_back_about_a_question_is_in_their_messages(tmp_path):
+    async def go():
+        org = await company(tmp_path)
+        lead = next(a for a in org.top_leaders() if not org._is_comms(a.id))
+        q = org.ask(lead.id, "Which tree?\nA) Oak\nB) Elm", to_id="human")
+        org._feed("report", "Digging goes on.", from_id=lead.id, question_id=q.id)
+        assert said(org, lead, "agent") == [], "ordinary updates stay out"
+        org.ask_back(q.id, "Which grows faster?")
+        org.explain_question(q.id, by=lead.id, text="Elm does.")
+        org.answer(q.id, by="human", answer="B: Elm")
+        org.explain_question(q.id, by=lead.id, text="Elm it is. Planting starts Monday.")
+        got = said(org, lead, "agent")
+        assert len(got) == 2 and got[0].endswith("Elm does.") and got[1].endswith("Planting starts Monday.")
+        c = org.chats[lead.id]
+        assert c["msgs"][-1]["question_id"] == q.id and not chat.unanswered(c), "they aren't asked to answer themselves"
+        await org.stop()
+    run(go())
+
+
 def test_onward_brief_worker_and_quiet_update(tmp_path):
     async def go():
         org = await company(tmp_path)

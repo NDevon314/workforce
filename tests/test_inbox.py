@@ -794,6 +794,45 @@ def test_answered_history_api(tmp_path, monkeypatch):
         assert old["note"] == "Use recycled / paper." and old["closed_ts"]
 
 
+def test_an_answered_card_keeps_its_choices_pictures_and_picks(tmp_path):
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        boss = org.top_leaders()[0]
+        (org.root / "kite.png").write_bytes(b"x")
+        one = org.ask(boss.id, "Which kite?\nA) Red (recommended)\nB) Blue", to_id="human", images=["kite.png"])
+        many = org.ask(boss.id, "1. Size?\nA) Small\nB) Large\n2. Colour?\nA) Red\nB) Blue\n3. Shop name (type in)", to_id="human")
+        words = org.ask(boss.id, "Which tail?\nA) Long\nB) Short", to_id="human")
+        org.answer(one.id, by="human", answer="B: Blue")
+        org.answer(many.id, by="human", answer="1B 2A\n3: Windy Days", note="Soon please.")
+        org.answer(words.id, by="human", answer="A long one, but thin")
+        rows = {r["id"]: r for r in decisions.history([org], {})["questions"]}
+        r = rows[one.id]
+        assert r["images"] == ["kite.png"] and [o["key"] for o in r["options"]] == ["A", "B"]
+        assert r["picks"] == {"": "B"} and r["answer_left"] == ""
+        r = rows[many.id]
+        assert r["picks"] == {"1": "B", "2": "A"} and r["fills"] == {"3": "Windy Days"}
+        assert r["answer_left"] == "" and r["note"] == "Soon please."
+        assert rows[words.id]["picks"] == {} and rows[words.id]["answer_left"] == "A long one, but thin"
+        await org.stop()
+    run(go())
+
+
+def test_own_words_are_never_read_as_a_choice_or_lost():
+    q = "1. Size?\nA) Small\nB) Large\n2. Colour?\nA) Red\nB) Blue\n3. Shop name (type in)"
+    many, one = decisions.parse(q), decisions.parse("Which?\nA) Oak (recommended)\nB) Elm")
+    for said in ("1B is too expensive. I want 1A.", "1B 2A if under $30", "Not answered: ask my partner", "Not answered: 9",
+                 "1A 1B", "1A\n1B", "4A", "2B Colour?: Blue, but darker"):
+        assert decisions.picked(many, said) == ({}, {}, said), said
+    assert decisions.picked(many, "1b, 2A\nCall me first") == ({"1": "B", "2": "A"}, {}, "Call me first")
+    assert decisions.picked(many, decisions.explain(q, "1B\n3: Kite: Co")) == ({"1": "B"}, {"3": "Kite: Co"}, "")
+    for said in ("A: too dear, take B", "A tall one", "B, I think", "Zinc"):
+        assert decisions.picked(one, said) == ({}, {}, said), said
+    assert decisions.picked(one, "A: Oak")[0] == decisions.picked(one, "a")[0] == {"": "A"}
+    plan = decisions.parse("Go?\nA) Go\nB) Change it: <your note>\nC) Stop")
+    assert decisions.picked(plan, "B) Change it: smaller") == ({"": "B"}, {}, "B) Change it: smaller")
+
+
 def test_answered_history_keeps_special_questions_and_context(tmp_path):
     from workforce.models import Directive, Question
 

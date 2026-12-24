@@ -159,10 +159,13 @@ def mirror_feed(org, item):
     author = org.agents.get(item.from_id)
     ref = item.directive_id or (q.request_id if q else "") or getattr(author, "current_task_id", None)
     work = org.directives.get(ref) or org.tasks.get(ref)
-    aid = item.from_id if org._is_comms(item.from_id) else getattr(work, "chat_id", "")
+    told = org.questions.get(item.question_id or "") if item.kind == "report" and author else None
+    if told and not (told.thread and told.thread[-1]["by"] == item.from_id and item.text.endswith(told.thread[-1]["text"])):
+        told = None         # only what they say back to the boss about a question: it belongs in their conversation
+    aid = item.from_id if told or org._is_comms(item.from_id) else getattr(work, "chat_id", "")
     if aid:
         mirror(org, aid, f"question:{q.id}" if q else f"feed:{item.id}", q.text if q else item.text,
-               sender=item.from_id, question_id=q.id if q else None, directive_id=item.directive_id)
+               sender=item.from_id, question_id=(q or told).id if q or told else None, directive_id=item.directive_id)
 
 
 def send(org, agent_id: str, text: str) -> dict:

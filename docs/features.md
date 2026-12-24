@@ -427,7 +427,7 @@ answer goes to the business that asked. You don't have to switch.
   differ and becomes a pinned [Brain](#brain) fact. There, codes ("1B") or "go with your picks" typed in the box are
   read as an answer, not a note.
 - **They reply**: once you've answered, the leader who asked replies once, in a few plain sentences: what they took from it and
-  what happens next. It shows in the updates and under **Answered** in the Inbox. If your answer opens a new choice only you
+  what happens next. It shows in the updates, in your **Messages** with them, and under **Answered** in the Inbox. If your answer opens a new choice only you
   can make, they ask it as a new question. After you change a plan, a roadmap or a new business's first questions, the next
   version or the brief is their reply.
 - **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card without a form, and at

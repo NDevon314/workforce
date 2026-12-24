@@ -2904,6 +2904,7 @@ function ibxCheckin(e) {
         <span class="icname">${esc(o.key)} · ${esc(data.choice)}</span>
         ${o.recommended ? '<span class="icpick">Staff pick</span>' : ""}
         <span class="iccost">${esc(data.leads_to)}</span>`;
+      if (e.picks) return `<div class="icoption done${ibxTag(e, it.n, o.key)[0]}">${content}${ibxTag(e, it.n, o.key)[1]}</div>`;
       return e.items.length
         ? `<label class="icoption"><input type="radio" name="ib-${esc(e.business_id)}-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}">${content}</label>`
         : `<button type="button" class="icoption" data-ibopt="${esc(o.key)}">${content}</button>`;
@@ -2914,6 +2915,14 @@ function ibxCheckin(e) {
   }).join("");
   return { html: `<div class="icform">${html}</div>`, extras: (e.images || []).filter(x => !used.has(x)) };
 }
+// An answered question (it has .picks): what was chosen is marked, and nothing on it can be pressed.
+const ibxTag = (e, n, key) => (e.picks[n ?? ""] === key ? [" picked", `<span class="yourpick">Your choice</span>`] : ["", ""]);
+function ibxDone(e) {
+  if (!e.items.length) return !e.options.length ? "" : `<div class="ibradios">${e.options.map((o) => ibxDoneOpt(e, "", o)).join("")}</div>`;
+  return `<div class="ibform">${e.items.map((it) => `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}${it.found ? `<small class="ibfound">${esc(it.found)}</small>` : ""}</span>${it.options.length
+    ? `<span class="ibradios">${it.options.map((o) => ibxDoneOpt(e, it.n, o)).join("")}</span>` : `<span class="ibt">${esc(e.fills[it.n] || "Not answered")}</span>`}</div>`).join("")}</div>`;
+}
+const ibxDoneOpt = (e, n, o) => { const [cls, tag] = ibxTag(e, n, o.key); return `<span class="ibr done${cls}"><b>${esc(o.key)}</b> ${esc(o.label)}${tag}</span>`; };
 function ibxForm(e) {
   const rows = e.items.map((it) => it.options.length
     ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}${it.found ? `<small class="ibfound">${esc(it.found)}</small>` : ""}</span><span class="ibradios">${it.options.map((o) =>
@@ -2925,14 +2934,25 @@ const IBX_LONG = 1500;   // a question written by the rules (prompts.TO_THE_BOSS
 function planHeading(text) {
   return text.replace(/\s+\(dr_[\w-]+\):?\s*$/, "");
 }
-function ibxCard(e) {
-  const plan = e.kind === "plan";
-  const revision = plan && e.plan_version ? { version: e.plan_version, note: e.plan_note } : plan && e.business_id === UI.company
-    ? Object.values(S.directives).find((d) => d.plan?.qid === e.id)?.plan : null;
+function ibxText(e, plan) {
   const head = plan ? planHeading(ibxHead(e)) : ibxHead(e);
   let rest = String(e.text || "").trim().split("\n").slice(1).join("\n").trim();
   // Keep steps, risks, cost and any roadmap. Omit only the repeated button labels.
   if (plan && e.options.length === 3) rest = rest.replace(/\n?A\) Go\r?\nB\) Change it: <your note>\r?\nC\) Stop$/, "");
+  return { head, rest };
+}
+// The question itself, the same while it's open and under Answered.
+function ibxAsked(e, { head, rest }, checkin, revision) {
+  return `<div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
+    ${revisionLabel(revision)}
+    ${!rest ? "" : rest.length <= IBX_LONG && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${gallery(checkin ? checkin.extras : e.images, null, true, e.business_id)}`;
+}
+function ibxCard(e) {
+  const plan = e.kind === "plan";
+  const revision = plan && e.plan_version ? { version: e.plan_version, note: e.plan_note } : plan && e.business_id === UI.company
+    ? Object.values(S.directives).find((d) => d.plan?.qid === e.id)?.plan : null;
+  const { head, rest } = ibxText(e, plan);
   const kind = IBX_KIND[e.kind];
   const checkin = ibxCheckin(e);
   const opts = checkin || e.items.length ? "" : e.options.map((o) => {
@@ -2944,10 +2964,7 @@ function ibxCard(e) {
   return `<div class="q ibq${e.stale ? (e.stale_reasons.every((reason) => /^waiting /i.test(reason)) ? " waiting" : " stale") : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
     ${e.stale ? `<div class="ibstale">${esc(e.stale_reasons.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" · "))}</div>` : ""}
-    <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
-    ${revisionLabel(revision)}
-    ${!rest ? "" : rest.length <= IBX_LONG && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
-    ${checkin ? gallery(checkin.extras, null, true, e.business_id) : gallery(e.images, null, true, e.business_id)}
+    ${ibxAsked(e, { head, rest }, checkin, revision)}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
@@ -2971,12 +2988,15 @@ function historyCard(q) {
   const date = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const status = q.status === "answered" ? "Answered" : q.status === "expired" ? "Expired" : "Withdrawn";
   const text = (title, value) => value ? `<div><strong>${title}</strong><p>${esc(value)}</p></div>` : "";
+  const checkin = ibxCheckin(q);
   return `<article class="decisionRecord">
     <div class="ibhead"><span class="badge">${status}</span><strong>${esc(q.business.name)}</strong>
       <span>${esc(q.kind)}</span><span>${q.closed_ts ? date(q.closed_ts) : "Asked " + date(q.ts)}</span></div>
     <div class="muted">Asked by ${esc(q.from_name)}${q.closed_ts ? " on " + date(q.ts) : ""}</div>
-    <p>${esc(plainText(q.text))}</p>${plainText(q.text) === q.text ? "" : exactDetails(q.text)}
-    ${text("Your answer", q.answer)}${text("Your note", q.note)}${text("Their reply", q.reply)}${text("Reason", q.reason)}
+    ${ibxAsked(q, ibxText(q, q.kind === "Plan"), checkin)}
+    ${q.ambiguous ? "" : checkin ? checkin.html : ibxDone(q)}
+    ${threadHtml(q, q.business_id)}
+    ${text("Your answer", q.answer_left)}${text("Your note", q.note)}${text("Their reply", q.reply)}${text("Reason", q.reason)}
     ${q.context ? `<details><summary>What this was about</summary><p>${esc(q.context)}</p></details>` : ""}
   </article>`;
 }
