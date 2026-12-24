@@ -25,6 +25,8 @@ def exercise(browser, width):
                   options=[{"key": "A", "label": "Oak", "send": "A"}]) for i in range(5)]
     batch[-1]["bulk_skip"] = "Needs your input"
 
+    changes = []
+
     def route(r):
         path = urlparse(r.request.url).path
         if path == "/":
@@ -44,6 +46,10 @@ def exercise(browser, width):
             return r.fulfill(json={"answered": [], "skipped": [
                 {"id": q["id"], "business_id": "demo", "reason": f"Reason <{i}>"}
                 for i, q in enumerate(batch[:4])]})
+        if path == "/api/settings" and r.request.method == "POST":
+            assert r.request.headers["x-company"] == "demo"
+            changes.append(r.request.post_data_json)
+            return r.fulfill(json={"ultra": {"on": changes[-1]["ultra"], "resting": False, "why": ""}})
         if path == "/api/view":
             prefs.update(r.request.post_data_json)
         data = {"/api/playbook": {"shared": [lesson]}, "/api/guardrails": {"default_globs": [], "allow": [], "auto_allow": [], "pending": [], "rules": [], "severities": []}, "/api/companies": prefs, "/api/decisions": {"count": 1, "questions": [question], "businesses": [biz]}}
@@ -57,6 +63,30 @@ def exercise(browser, width):
         print(width, page.locator(nav).all_inner_texts(), page.evaluate("document.body.scrollWidth"))
         assert page.locator(nav).count() == (5 if width < 760 else 4)
         assert page.is_visible("[data-ibexplain]")
+        assert not page.is_visible("#ultraToggle")
+        page.evaluate("() => { UI.company='demo'; S.settings.ultra={on:false}; renderSettings(); }")
+        page.once("dialog", lambda d: d.dismiss())
+        page.click("#ultraToggle")
+        assert not changes
+        page.once("dialog", lambda d: d.accept())
+        page.click("#ultraToggle")
+        page.wait_for_selector('#ultraToggle[aria-pressed="true"]')
+        page.click("[data-mode=advanced]")
+        page.evaluate("""() => {
+          S.settings.ultra = {on:true, resting:true, why:"Close to plan limit <example>"};
+          renderSettings();
+        }""")
+        assert page.inner_text("#ultraToggle") == "Ultra (resting)"
+        assert "<example>" in page.inner_text("#ultraReason")
+        page.evaluate("() => { S.settings.ultra={on:true,resting:false,why:'Local mode'}; renderSettings(); }")
+        assert page.inner_text("#ultraToggle") == "Ultra (inactive)"
+        assert page.inner_text("#ultraReason") == "Local mode"
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        page.click("#ultraToggle")
+        page.wait_for_selector('#ultraToggle[aria-pressed="false"]')
+        assert changes == [{"ultra": True}, {"ultra": False}]
+        assert not page.is_visible("#ultraReason")
+        page.click("[data-mode=simple]")
         page.evaluate("""() => {
           S.compute = [{name:"Sample",kind:"local",up:true}];
           renderSettings(); renderStats();

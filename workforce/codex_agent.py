@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from . import gpt_plan, plain, prompts
+from . import gpt_plan, plain, prompts, ultra
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import scrubbed_env
@@ -107,7 +107,8 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                             f"{datetime.fromtimestamp(back).strftime('%b %d, %H:%M')}.")
 
     notes = rt.take_notes()
-    prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes)
+    prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes, subagents=True)
+    run_tier = ultra.codex_tier(rt.org, tier)
     limit_s = float(cx.get("agent_timeout_s") or 0)
     deadline = time.monotonic() + limit_s if limit_s else None
     rt.set_status(ACTING, f"Working on: {t.title}")
@@ -115,7 +116,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     while True:
         turn = _Turn(rt, tier_name)
         try:
-            await turn.go(command(cfg, tier, status["path"], str(rt.org.root), extra), prompt, deadline)
+            await turn.go(command(cfg, run_tier, status["path"], str(rt.org.root), extra), prompt, deadline)
         except FileNotFoundError:
             return _fail(rt, t, f"Codex ('{status['path']}') is not installed. Install it from Setup.", "Codex is not installed")
         except asyncio.TimeoutError:

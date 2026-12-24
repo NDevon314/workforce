@@ -4,7 +4,7 @@ import os
 import time
 from typing import TYPE_CHECKING
 
-from . import parked
+from . import parked, ultra
 
 if TYPE_CHECKING:
     from .models import Agent
@@ -118,8 +118,23 @@ def _checkin_rule(org: "Org") -> str:
 """
 
 
+ASK_FOR_HELP = """  - Help for a particular worker: hire with assists when the boss asked for it or said yes to it; otherwise ask them
+  first. Don't promote that worker for it."""
+SMALL_TEAM = "  - Smallest team that does the job well. Don't hire people you won't assign work to."
+ULTRA_HELP = """  - Help for a particular worker: hire with assists, without asking the boss first. Don't promote that worker for
+  it."""
+ULTRA_TEAM = """  - ULTRA MODE: the boss accepts a much higher bill for faster, better work, so speed and quality matter more than
+  saving tokens. Split work into every piece that can truly run on its own and hand them all out now. Hire the people
+  for it, assistants for busy workers included, without asking the boss first. Have a second person check anything the
+  boss will see, or others build on, against the brief before you call it done. For an open choice, have two people
+  work out different approaches and compare them. Use research_many for research (max_parallel up to 16). Still: never
+  two people in the same files, no work without a purpose, no repeats, and approvals, plans, roadmaps and check-ins
+  with the boss as usual."""
+
+
 def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
     h = org.cfg["hiring"]
+    help_rule, team_rule = (ULTRA_HELP, ULTRA_TEAM) if ultra.active(org) else (ASK_FOR_HELP, SMALL_TEAM)
     depth = org.depth(a)
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     if boss:
@@ -187,11 +202,10 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
 - Organization design:
   - Reuse an existing team when new work fits its charter; otherwise create a new one.
   - {"Hire a sub-leader (kind='leader') when an area is big or ongoing enough to need its own head; they build their own team." if can_lead else "You are at the deepest leadership level allowed: hire workers only."}
-  - Hire workers (kind='worker') for concrete hands-on tasks. Max {h['max_reports']} direct reports.
-  - Help for a particular worker: hire with assists when the boss asked for it or said yes to it; otherwise ask them
-  first. Don't promote that worker for it.
+  - Hire workers (kind='worker') for concrete hands-on tasks. Max {ultra.max_reports(org)} direct reports.
+{help_rule}
   - Too many direct reports, or related teams that need one head? Use insert_layer. Use move or promote to rebalance.
-  - Smallest team that does the job well. Don't hire people you won't assign work to.
+{team_rule}
   - The org design is yours, not the boss's. Check it every turn: when a kind of work keeps coming back (art,
     marketing, research, engineering, sales) or is a core part of the business, give it a department with its own lead
     without being asked. Never ask the boss how to structure the team; tell them what you changed in your report.
@@ -523,7 +537,7 @@ def lookups(org: "Org", t) -> int:
     """How many searches and pages this task may use. 0 = no limit: only research_only tasks have one."""
     if t is None or not t.research_only or t.fanout or t.fanout_of:
         return 0
-    return max(0, int(org.cfg["limits"].get("research_lookups", 20) or 0))
+    return max(0, int(org.cfg["limits"].get("research_lookups", 20) or 0)) * (2 if ultra.active(org) else 1)
 
 
 def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
@@ -543,11 +557,21 @@ def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
         parts.append(task_note(t))
     if n := lookups(org, t):
         parts.append(f"You have {n} searches and pages in all for this task, so look up what matters most first.")
+    if ultra.active(org):
+        parts.append("Before you finish, check your work once against the task, point by point, and fix what falls short.")
     parts.append("Begin. Use tools; finish with the finish tool.")
     return "\n\n".join(parts)
 
 
-def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
+ULTRA_WORKER = ("## Ultra mode\n"
+                "The boss is paying much more for faster, better work. If you have subagents, use them for parts that can "
+                "run side by side (exploring, separate files, tests), never two on the same file. Before you finish, have "
+                "one fresh subagent review the result against the task, then fix what it finds. Wait for them all before "
+                "you finish. No busywork and nothing done twice.")
+
+
+def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: bool = False) -> str:
+    """subagents: Claude Code or Codex, which can run their own."""
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
@@ -574,6 +598,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}", trigger_text=f"{t.title}\n{t.instructions}")
     if ls:
         parts.append("## Company playbook: relevant lessons\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls))
+    if subagents and ultra.active(org):
+        parts.append(ULTRA_WORKER)
     parts.append("Do the work, verify it (run tests if relevant), and finish with a concise summary of what you changed "
                  "(files), how you verified it, and any open issues. If you could not complete it, start your summary with FAILED:. "
                  + parked.HOW)

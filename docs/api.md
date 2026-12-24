@@ -25,7 +25,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/agents/{id}/budget` | `{tokens, cost_usd?, period?: day/week/month/total}` team budget (them and everyone below); blank tokens and cost removes it |
 | POST | `/api/budget` | same body: the company budget |
 | GET | `/api/agents/{id}/log` | full activity log |
-| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?}`. Answers with the settings, as `settings` in `/api/state` has them: among them `claude_plan` and `gpt_plan`, the two plan meters (`{seen_at, status, windows: {five_hour, seven_day: {pct, resets_at}}}`; `pct` is null when there is no current reading. `gpt_plan` also has `limited_until`, when the plan's limit stops stopping GPT or 0, and `on`, false while GPT is switched off or Codex is signed out) |
+| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, claude_daily_token_budget?, ultra?: true/false}`. Answers with the settings, as `settings` in `/api/state` has them: among them `ultra` (`{on, resting, why}`) and `claude_plan` and `gpt_plan`, the two plan meters (`{seen_at, status, windows: {five_hour, seven_day: {pct, resets_at}}}`; `pct` is null when there is no current reading. `gpt_plan` also has `limited_until`, when the plan's limit stops stopping GPT or 0, and `on`, false while GPT is switched off or Codex is signed out) |
 | GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |
 | GET | `/api/metrics` | agent, department, directive, tier and company metrics |
 | GET | `/api/playbook` · POST `/api/lessons` | the playbook; `{topic, text}` adds a lesson |
@@ -191,9 +191,9 @@ curl -X POST https://your-host/hooks/rt_ab12cd -H "X-Workforce-Token: <token>" -
 - `actor.id` is an agent id, `human` (you) or `system` (automatic, like a context compaction).
 - `action` is one of: `hire`, `fire`, `move`, `promote`, `insert_layer`, `coach`, `tier`, `restart`, `compact`,
   `pause`, `resume`, `retry`, `directive`, `brief`, `directive_closed`, `answer`, `cancel_task`, `reassign_task`,
-  `budget`, `claude_budget`, `brain_mode`, `import_template` (a business started from a template).
-  `budget`, `claude_budget`, `brain_mode`, `brain_add`, `brain_edit`, `brain_approve`, `brain_delete`.
-  `budget`, `claude_budget`, `brain_mode`, `approve_output`, `reject_output`.
+  `budget`, `claude_budget`, `brain_mode`, `ultra`, `import_template` (a business started from a template).
+  `budget`, `claude_budget`, `brain_mode`, `ultra`, `brain_add`, `brain_edit`, `brain_approve`, `brain_delete`.
+  `budget`, `claude_budget`, `brain_mode`, `ultra`, `approve_output`, `reject_output`.
 - `detail` has `before` and `after` where a value changed, and reasons where there is one.
 
 Filters: `agent` matches who acted or who it was done to; `action` takes one action or a comma-separated list;

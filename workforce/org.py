@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
+from . import ultra
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -204,6 +205,8 @@ class Org:
         self.halted = False                  # the boss paused the whole business: nobody runs, nothing is scheduled
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
         self.local_reason: str | None = "config" if self.brain_mode == "local" else ""   # why local mode is on
+        self.ultra = False                   # Ultra mode (ultra.py): many more tokens for faster, better work
+        self.ultra_resting = False           # ...and the feed said it's resting, and hasn't said it's back
         self.gpt_cover_said: dict = {}       # the feed said GPT covers for Claude, and hasn't said Claude is back yet
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
         # GPU machines and the Claude budget are shared when several companies run side by side.
@@ -781,8 +784,8 @@ class Org:
             # Temporary research assistants (role_tag "temp", research.py) sit outside max_reports: they never use up
             # a leader's slots, and research.py caps them at its parallel limit instead.
             if parent and role_tag != "temp" and len([r for r in self.reports(parent.id) if r.role_tag != "temp"]) \
-                    >= h["max_reports"]:
-                raise OrgError(f"{parent.name} already has {h['max_reports']} direct reports. Use insert_layer, or fire someone.")
+                    >= ultra.max_reports(self):
+                raise OrgError(f"{parent.name} already has {ultra.max_reports(self)} direct reports. Use insert_layer, or fire someone.")
             over = self._over_budget(parent_id)
             if over:
                 raise OrgError(f"Hiring frozen: {over.who()} is over its budget.")
@@ -1706,9 +1709,45 @@ class Org:
         self.bus.emit("settings", self.settings())
         self._dirty = True
 
+    def set_ultra(self, on: bool) -> None:
+        on = bool(on)
+        if self.ultra == on:
+            return
+        self.audit("human", "ultra", "company", {"before": self.ultra, "after": on})
+        why = ultra.why_resting(self) if on else ""
+        self.ultra, self.ultra_resting = on, bool(why)
+        if on:
+            msg = ("Ultra mode on: more work side by side, more people, second checks and harder thinking. It uses many "
+                   "more tokens.")
+            if self.local_only:
+                msg += " It does nothing while Local mode is on."
+            elif why:
+                msg += f" It's resting for now: {why}"
+        else:
+            msg = "Ultra mode off: back to the normal way of working."
+        self._feed("system", msg, from_id="system")
+        for top in self.top_leaders():
+            self.notify(top.id, {"kind": "system", "text": msg}, wake=False)
+        self.bus.emit("settings", self.settings())
+        self._dirty = True
+
+    def check_ultra(self) -> None:
+        """Say once when Ultra starts to rest, and once when it's back."""
+        if not self.ultra or self.local_only:
+            return
+        why = ultra.why_resting(self)
+        if bool(why) == self.ultra_resting:
+            return
+        self.ultra_resting = bool(why)
+        self._feed("system", f"Ultra mode is resting: {why} Staff work the normal way until then." if why else
+                   "Ultra mode is back on: staff use the extra effort again.", from_id="system")
+        self.bus.emit("settings", self.settings())
+        self._dirty = True
+
     def settings(self) -> dict:
         from .boss_brief import every as briefings_every
         return {"brain_mode": self.brain_mode, "briefings_every": briefings_every(self), "local_only": self.local_only, "claude_usage": dict(self.claude_usage),
+                "ultra": ultra.status(self),
                 "gpt_usage": dict(self.ledger.gpt_usage),
                 "claude_key_missing": getattr(self, "claude_key_missing", False),
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
@@ -1736,6 +1775,7 @@ class Org:
             if thr and five.get("pct") is not None and five["pct"] >= thr and not o.local_only:
                 o.set_local_only(True, reason=f"Claude plan's 5-hour use reached {five['pct']:.0f}% "
                                               f"(switch-to-local set at {thr:.0f}%)")
+            o.check_ultra()
             o.bus.emit("settings", o.settings())
             o._dirty = True
 
@@ -2801,6 +2841,8 @@ class Org:
             return f"{a.task_steps - a.progress_step} model calls without reporting progress"
         f = float(lim.get("runaway_token_factor") or 0)
         med = self.median_task_tokens() if f else 0
+        if self.whole_agent(a) and ultra.active(self):
+            f *= 3      # subagents and a review take several times the usual tokens
         if med and t.tokens > max(f * med, 50_000):
             return f"{t.tokens // 1000}k tokens so far, {t.tokens / med:.0f}x the median task"
         return ""
@@ -3009,6 +3051,7 @@ class Org:
                                ("roadmap", lambda: roadmaps.tick(self, now)),
                                ("wide research", self._research_tick),
                                ("waiting work", lambda: self.check_waiting_work(now)),
+                               ("Ultra mode", self.check_ultra),
                                ("waiting questions", lambda: self.pass_overdue(now))):
                 try:   # one failing check never stops the watchdog
                     tick()
@@ -3047,7 +3090,7 @@ class Org:
 
     def check_waiting_work(self, now: float | None = None) -> None:
         """Tell a leader when tasks pile up on one worker, so they can ask the boss about an assistant. No model call."""
-        lim, h = self.cfg["limits"], self.cfg["hiring"]
+        lim = self.cfg["limits"]
         most = int(lim.get("assist_hint_tasks", 3) or 0)
         if most <= 0:
             return
@@ -3059,24 +3102,28 @@ class Org:
                        and not a.helps and not self.assistants(a.id) else [])
             for t in waiting:
                 since[t.id] = was.get(t.id) if was.get(t.id, ("",))[0] == a.id else (a.id, now)
-            waiting = [t for t in waiting if now - since[t.id][1] >= float(lim.get("assist_hint_wait_s", 900))]
+            wait = float(lim.get("assist_hint_wait_s", 900)) / (2 if ultra.active(self) else 1)
+            waiting = [t for t in waiting if now - since[t.id][1] >= wait]
             if len(waiting) < most:
                 continue
             waited = min(now - since[t.id][1] for t in waiting)
             lead = self.agents.get(a.parent_id or "")
             if (now - a.assist_told_ts < float(lim.get("assist_hint_again_s", 7 * 86400))
                     or not lead or not lead.alive or lead.kind != "leader" or self._over_budget(lead.id)
-                    or len([r for r in self.reports(lead.id) if r.role_tag != "temp"]) >= h["max_reports"]):
+                    or len([r for r in self.reports(lead.id) if r.role_tag != "temp"]) >= ultra.max_reports(self)):
                 continue
             a.assist_told_ts = now
             self.emit_agent(a)
             titles = ", ".join(f'"{t.title}"' for t in waiting[:5])
             more = f" and {len(waiting) - 5} more" if len(waiting) > 5 else ""
+            what = ("If some are separate pieces, hire an assistant for them now (hire with assists): Ultra mode is on, so "
+                    "don't ask the boss first." if ultra.active(self) else
+                    "If some are separate pieces, ask the boss whether to hire an assistant for them, with "
+                    "report_to_boss (needs_reply=true): say what the assistant would do and that it uses more AI. Hire "
+                    "only on a yes.")
             self.notify(lead.id, {"kind": "system", "ref": a.id, "text":
                 f"Work is piling up on {a.name} ({a.id}): {len(waiting)} tasks have waited for {int(waited // 60)} minutes or more: "
-                f"{titles}{more}. If some are separate pieces, ask the boss whether to hire an assistant for them, with "
-                "report_to_boss (needs_reply=true): say what the assistant would do and that it uses more AI. Hire only on "
-                "a yes. If the tasks must be done one after another, leave it."})
+                f"{titles}{more}. {what} If the tasks must be done one after another, leave it."})
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
     @staticmethod
@@ -3308,6 +3355,7 @@ class Org:
             "artifacts": self.artifacts,
             "chats": self.chats,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
+                         "ultra": self.ultra, "ultra_resting": self.ultra_resting,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
                          "gpt_plan": self.ledger.gpt_plan,
@@ -3378,6 +3426,7 @@ class Org:
             if self.local_reason is None and self.brain_mode == "local":   # saved before reasons were kept
                 last = next((f.text for f in reversed(self.feed) if f.text.startswith("LOCAL mode (")), "")
                 self.local_reason = last[len("LOCAL mode ("):].split("):", 1)[0]
+            self.ultra, self.ultra_resting = bool(st.get("ultra")), bool(st.get("ultra_resting"))
             self.ledger.merge_saved(st.get("claude_usage"))
             self.always_allowed = {(str(t), str(k)) for t, k in st.get("always_allowed") or []}
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):

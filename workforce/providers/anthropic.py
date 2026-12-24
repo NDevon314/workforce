@@ -5,6 +5,7 @@ import os
 
 import anthropic
 
+from .. import ultra
 from .base import Provider, ProviderError, Reply, ToolCall
 
 _client: anthropic.AsyncAnthropic | None = None
@@ -111,7 +112,7 @@ class AnthropicProvider(Provider):
             kwargs["tools"] = tool_specs
         try:
             client = _get_client()
-            async with _get_sem():
+            async with ultra.slot(_get_sem(), int(_settings.get("max_concurrent", 4)), self.rt):
                 resp = await client.messages.create(**kwargs)
         except anthropic.AuthenticationError as e:
             raise ProviderError(f"Claude API key rejected ({_settings['api_key_env']}): {e}") from e

@@ -220,8 +220,10 @@ hiring:
   worker_tiers: [senior, junior, local, coder]   # openclaw/hermes are added automatically if installed
   max_depth: 5                             # CEO = level 0 ... deepest allowed level
   max_reports: 6                           # direct reports per leader
+  ultra_max_reports: 12                    # ...while a business is in Ultra mode
 
 limits:
+  ultra_rest_pct: 90              # Ultra mode rests from this share of the Claude plan's 5-hour or weekly use (0 = never)
   max_steps_per_task: 60          # worker LLM turns before a task fails
   max_steps_per_turn: 25          # leader LLM calls per turn
   done_check_bounces: 2           # a task whose done checks fail goes back to its assignee this many times, then fails

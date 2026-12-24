@@ -354,7 +354,37 @@ function renderGptPlan(st, now = Date.now() / 1000) {
 }
 // Both plan meters again, with no news from the server: a window's reset time or the limit's end may have passed.
 function renderMeters() { if (S.settings) { renderPlan(S.settings); renderGptPlan(S.settings); } }
+const ultraPending = new Set();
+function renderUltra() {
+  const button = $("#ultraToggle"), reason = $("#ultraReason"), state = S.settings?.ultra;
+  const available = !!UI.company && typeof state?.on === "boolean";
+  button.hidden = !available;
+  const on = available && state.on, resting = on && (state.resting || !!state.why);
+  button.disabled = !available || ultraPending.has(UI.company);
+  button.setAttribute("aria-pressed", String(on));
+  button.classList.toggle("resting", !!resting);
+  button.textContent = resting ? (state.resting ? "Ultra (resting)" : "Ultra (inactive)") : on ? "Ultra on" : "Ultra";
+  button.title = on ? "Turn Ultra off for this business" : "Use more AI for parallel work and extra checks";
+  reason.hidden = !resting;
+  reason.textContent = resting ? state.why || "Waiting for more capacity." : "";
+}
+$("#ultraToggle").onclick = async () => {
+  const company = UI.company, state = S.settings?.ultra;
+  if (!company || typeof state?.on !== "boolean" || ultraPending.has(company)) return;
+  const enable = !state.on;
+  if (enable && !confirm(`Turn on Ultra for ${UI.companyMeta?.name || "this business"}? It uses more tokens and may cost more. Budgets and approvals still apply. It stays on until you turn it off.`)) return;
+  ultraPending.add(company);
+  renderUltra();
+  try {
+    const result = await post("/api/settings", { ultra: enable }, company);
+    // An event may already have delivered a newer state while the POST was in flight.
+    if (UI.company === company && S.settings.ultra === state && typeof result?.ultra?.on === "boolean")
+      S.settings.ultra = result.ultra;
+  } catch { /* api reports failures. Keep the last confirmed state. */ }
+  finally { ultraPending.delete(company); renderUltra(); }
+};
 function renderSettings() {
+  renderUltra();
   const st = S.settings, u = st.claude_usage || {}, budget = st.claude_daily_token_budget || 0;
   const tok = u.tokens || 0, pct = budget ? Math.min(100, (tok / budget) * 100) : 0;
   const mode = brainMode();
@@ -2184,6 +2214,7 @@ function switchCompany(id) {
   UI.company = id || null;
   if (id) localStorage.setItem("wf.company", id); else localStorage.removeItem("wf.company");
   Object.assign(S, freshState());
+  renderUltra();
   Object.assign(UI, { sel: null, openTask: null, filesPath: ".", filePreview: null, fileMode: null, playbook: null,
                       seenFeed: new Set(), logRendered: { id: null, n: 0 }, ready: false, collapsed: new Set() });
   UI.auditAgent = ""; UI.auditAction = ""; UI.gal = { status: "", agent: "", task: "", images: false };

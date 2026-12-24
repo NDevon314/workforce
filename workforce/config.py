@@ -111,9 +111,11 @@ DEFAULTS: dict = {
         "worker_tiers": ["senior", "junior", "local", "coder"],
         "max_depth": 5,
         "max_reports": 6,
+        "ultra_max_reports": 12,   # ...while a business is in Ultra mode
         "personal_names": False,   # False: staff are named by their job title ("Copywriter 2"), not "Zoe"
     },
     "limits": {
+        "ultra_rest_pct": 90,             # Ultra mode rests from this share of the Claude plan's 5-hour or weekly use (0 = never)
         "max_steps_per_task": 60,
         "max_steps_per_turn": 25,
         "done_check_bounces": 2,          # a task whose done checks fail goes back to its assignee this many times, then fails

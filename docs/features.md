@@ -1308,6 +1308,10 @@ In Local mode a paid tier uses the first fallback that's installed. Leader tiers
 `manager` and `local_lead`; the rest are worker tiers. You can change all of this in `config.yaml`. See
 [Brains and tokens](brains-and-tokens.md).
 
+## Ultra mode
+
+Ultra is a switch for one business that spends many more tokens for faster and better work: more pieces run side by side, leaders hire more people without asking first, work gets a second check, and engineers use subagents and think harder. It rests while your Claude plan's 5-hour or weekly use is at 90% or more, or the company budget is used up, and does nothing in Local mode. Approvals, plans, check-ins, budgets and each person's model stay as they are.
+
 ## Behind the scenes
 
 These work without a button.

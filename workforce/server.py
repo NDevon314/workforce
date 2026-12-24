@@ -86,6 +86,7 @@ class BudgetIn(BaseModel):
 class SettingsIn(BaseModel):
     local_only: bool | None = None
     brain_mode: str | None = None
+    ultra: bool | None = None
     claude_daily_token_budget: int | None = None
     claude_plan_local_pct: float | None = None
 
@@ -528,6 +529,8 @@ def create_app(cfg: dict) -> FastAPI:
             guard(lambda: org.set_local_only(body.local_only, reason="Set by the boss"))
         if body.brain_mode is not None:
             guard(lambda: org.set_brain_mode(body.brain_mode, reason="Set by the boss"))
+        if body.ultra is not None:
+            org.set_ultra(body.ultra)
         return org.settings()
 
     @app.get("/api/recommend")

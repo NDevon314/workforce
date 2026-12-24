@@ -34,6 +34,7 @@ import re
 import time
 from typing import TYPE_CHECKING
 
+from . import ultra
 from .config import METERED, PAID, cloud_ready, real_provider, resolve_local, tier_available
 from .models import IDLE, OrgError, Task, new_id
 
@@ -150,11 +151,12 @@ def choose_tier(org: "Org", leader: "Agent", requested: str | None = None) -> tu
 
 
 def parallel_cap(org: "Org", tier: str, requested=None, items: int = MAX_ITEMS) -> int:
+    boost = 2 if ultra.active(org) else 1
     try:
-        n = int(requested) if requested not in (None, "") else DEFAULT_PARALLEL
+        n = int(requested) if requested not in (None, "") else DEFAULT_PARALLEL * boost
     except (TypeError, ValueError):
         raise OrgError("max_parallel must be a whole number.")
-    n = max(1, min(n, MAX_PARALLEL))
+    n = max(1, min(n, MAX_PARALLEL * boost))
     if is_local(org, tier):
         n = min(n, LOCAL_PARALLEL)
     return max(1, min(n, items))
@@ -186,7 +188,7 @@ def _hire_temps(org: "Org", leader_id: str, tier: str, n: int) -> tuple[list["Ag
     max_reports leaves them out (see the module notes). At most MAX_PARALLEL alive per leader."""
     out, err = [], ""
     have = sum(1 for a in org.reports(leader_id) if a.role_tag == TEMP_TAG)
-    n = min(max(0, n), MAX_PARALLEL - have)
+    n = min(max(0, n), MAX_PARALLEL * (2 if ultra.active(org) else 1) - have)
     for _ in range(n):
         try:
             out.append(org.hire(kind="worker", tier=tier, title=TEMP_TITLE, by=leader_id, parent_id=leader_id,

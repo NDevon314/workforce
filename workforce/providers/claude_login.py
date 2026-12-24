@@ -25,7 +25,7 @@ import tempfile
 import time
 import uuid
 
-from .. import infra
+from .. import infra, ultra
 from .base import Provider, ProviderError, Reply, ToolCall
 
 IS_WINDOWS = os.name == "nt"
@@ -249,7 +249,8 @@ class ClaudeLoginProvider(Provider):
             stdin = json.dumps({"type": "user", "message": {"role": "user", "content": to_blocks(messages)}},
                                ensure_ascii=False) + "\n"
             cwd = str(getattr(getattr(self.rt, "org", None), "root", "") or tempfile.gettempdir())
-            async with _get_sem(int(self.cc.get("brain_max_concurrent", 3))):
+            most = int(self.cc.get("brain_max_concurrent", 3))
+            async with ultra.slot(_get_sem(most), most, self.rt):
                 out, err, rc = await self._run(self._cmd(path, prompt_file, tools), stdin, cwd)
         finally:
             try:

@@ -1477,3 +1477,7 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 #batchResult summary { cursor:pointer; font-weight:600; }
 #batchResult li { margin-top:10px; }
 #batchResult li button { text-align:left; white-space:normal; }
+
+#ultraToggle[aria-pressed=true] { background:#b9a4ff; border-color:#d1c4ff; color:#191133; font-weight:700; }
+#ultraToggle.resting { background:#f5cf81; border-color:#ffe2aa; color:#321f04; }
+#ultraReason { max-width:min(32ch,100%); font-size:12px; color:#f5cf81; overflow-wrap:anywhere; }

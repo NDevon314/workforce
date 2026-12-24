@@ -13,7 +13,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, gpt_backup, hermes_run, local_models, model_picker, plain, prompts, research
+from . import codex_agent, gpt_backup, hermes_run, local_models, model_picker, plain, prompts, research, ultra
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -547,7 +547,7 @@ class LeaderRuntime(BaseRuntime):
         else:
             system = prompts.leader_system(self.org, a, events)
             messages = [{"role": "user", "content": prompts.briefing(self.org, a, events)}]
-        max_steps = int(self.cfg["limits"]["max_steps_per_turn"])
+        max_steps = ultra.more(self.org, int(self.cfg["limits"]["max_steps_per_turn"]))
         held = 0
         for step in range(max_steps):
             await self.checkpoint(messages)
@@ -795,7 +795,7 @@ class WorkerRuntime(BaseRuntime):
         a.progress = 0
         system = prompts.worker_system(self.org, a)
         messages: list[dict] = [{"role": "user", "content": prompts.worker_task_message(self.org, a, t)}]
-        max_steps = int(self.cfg["limits"]["max_steps_per_task"])
+        max_steps = ultra.more(self.org, int(self.cfg["limits"]["max_steps_per_task"]))
         nudges = 0
         self.compact_reason, self._loop_task_id = None, t.id
         self._looked = self._failed_looks = 0
@@ -874,7 +874,8 @@ class WorkerRuntime(BaseRuntime):
         cc = self.cfg["claude_code"]
         tier = model_picker.settings(self.cfg, a, tier_name)
         notes = self.take_notes()
-        prompt = prompts.claude_code_prompt(self.org, a, t, notes)
+        prompt = prompts.claude_code_prompt(self.org, a, t, notes, subagents=True)
+        boost = ultra.active(self.org)
         # On Windows, long multi-line prompts don't survive cmd.exe quoting, so pipe the prompt in instead.
         prompt_arg = [] if IS_WINDOWS else [prompt]
         cmd = [resolve_bin(cc.get("bin", "claude")), "-p", *prompt_arg, "--output-format", "stream-json", "--verbose",
@@ -890,7 +891,9 @@ class WorkerRuntime(BaseRuntime):
             # ...and ignore .claude/settings.json in the workspace: an agent could add hooks there that run commands
             cmd += ["--setting-sources", "user"]
         if cc.get("max_turns"):
-            cmd += ["--max-turns", str(cc["max_turns"])]
+            cmd += ["--max-turns", str(ultra.more(self.org, int(cc["max_turns"])))]
+        if boost:
+            cmd += ultra.claude_effort(cc, tier)
         cmd += list(cc.get("extra_args") or [])
         run_cwd = str(self.org.root)
         from .importer import resume_marker
@@ -919,8 +922,8 @@ class WorkerRuntime(BaseRuntime):
             cmd, env = claude_login.lean(cmd, env)
             # Every tool's description is sent before the work starts: all of them take 46,000 tokens a run, these 13,000.
             if cc.get("tools"):
-                cmd += ["--tools", ",".join(dict.fromkeys(
-                    str(x).split("(")[0].strip() for x in [*cc["tools"], *allowed]))]      # and any the owner allowed by name
+                cmd += ["--tools", ",".join(dict.fromkeys(      # and any the owner allowed by name; subagents in Ultra
+                    str(x).split("(")[0].strip() for x in [*cc["tools"], *allowed, *(["Agent"] if boost else [])]))]
             # Nothing goes back to a finished run, and other apps (Codex) list each saved one as a session of yours.
             cmd.append("--no-session-persistence")
         on_sub = bool(cc.get("use_subscription", True)) or not env.get(
@@ -947,8 +950,9 @@ class WorkerRuntime(BaseRuntime):
         # Charge increments immediately for budget enforcement, then fill gaps from the run total.
         seen_usage: dict[str, tuple[int, int]] = {}
         charged_in = charged_out = 0
+        charged_cost = 0.0
 
-        def account(usage, message_id=None, *, final=False):
+        def account(usage, message_id=None, *, final=False, sub=False):
             nonlocal charged_in, charged_out
             tin = sum(int(usage.get(k) or 0) for k in
                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
@@ -961,7 +965,7 @@ class WorkerRuntime(BaseRuntime):
                 self.add_usage(inc_in, inc_out, tier=tier_name, subscription=on_sub)
                 charged_in += inc_in
                 charged_out += inc_out
-            if not final and tin > prev_in:
+            if not final and not sub and tin > prev_in:     # a subagent's context isn't theirs
                 self.org.note_model_call(a, tin, tier_name)
 
         result_text, ok = None, False
@@ -981,7 +985,7 @@ class WorkerRuntime(BaseRuntime):
                 self.org.log(a, "system", f"Claude Code session started (model {ev.get('model', '?')})")
             elif etype == "assistant":
                 msg = ev.get("message") or {}
-                account(msg.get("usage") or {}, msg.get("id"))
+                account(msg.get("usage") or {}, msg.get("id"), sub=bool(ev.get("parent_tool_use_id")))
                 for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text"):
                         self.org.log(a, "thought", block["text"])
@@ -1000,11 +1004,19 @@ class WorkerRuntime(BaseRuntime):
                 self.org.note_plan(ev["rate_limit_info"])
             elif etype == "result":
                 self._finished = True   # the work is done: a budget stop now must not throw it away and redo it
-                account(ev.get("usage") or {}, final=True)
+                usage = ev.get("usage") or {}
+                if boost and ev.get("modelUsage"):      # per model, subagents included: they must count too
+                    usage = {k: max(int(usage.get(k) or 0), sum(int(m.get(v) or 0) for m in ev["modelUsage"].values()))
+                             for k, v in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
+                                          ("cache_read_input_tokens", "cacheReadInputTokens"),
+                                          ("cache_creation_input_tokens", "cacheCreationInputTokens"))}
+                account(usage, final=True)
                 result_text = ev.get("result") or ""
                 ok = ev.get("subtype") == "success" and not ev.get("is_error")
-                if ev.get("total_cost_usd"):
-                    self.add_usage(0, 0, cost=float(ev["total_cost_usd"]), tier=tier_name)
+                # With subagents a run can give several results, each with the cost so far.
+                if (cost := float(ev.get("total_cost_usd") or 0)) > charged_cost:
+                    self.add_usage(0, 0, cost=cost - charged_cost, tier=tier_name)
+                    charged_cost = cost
             self.org.emit_agent(a)
         rc = await proc.wait()
         self.attach_process(None)
