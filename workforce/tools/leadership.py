@@ -35,7 +35,8 @@ def _org_err(fn):
       {"kind": S("'leader' or 'worker'", enum=["leader", "worker"]),
        "title": S("Job title, e.g. 'VP Marketing', 'Art Director', 'Backend Engineer', 'Copywriter'."),
        "description": S("Leaders: the department charter (mission, scope, workspace folder). Workers: what they specialize in."),
-       "tier": S("Tier name from the tier table.")},
+       "tier": S("Tier name from the tier table."),
+       "assists": S("Id of your worker this hire is an assistant to. They sit under that worker; you still hand out the work.")},
       ["kind", "title", "description"])
 @_org_err
 async def hire(rt, args):
@@ -46,10 +47,15 @@ async def hire(rt, args):
             raise ToolError(f"{report.name} (id={report.id}) is already your {report.title}. "
                             "Use team_status and assign_task instead of hiring the same role again. If two really must work at "
                             "the same time, give the new one a title that says what they do differently.")
+    mate = rt.org.live(args["assists"]) if args.get("assists") else None
+    if mate and mate.kind != "worker":
+        raise ToolError(f"{mate.name} is a leader. assists takes a worker's id; leave it out to hire a direct report.")
     a = rt.org.hire(kind=args["kind"], tier=args.get("tier"), title=args["title"], specialty=args["description"],
-                    parent_id=rt.agent.id, by=rt.agent.id)
-    return (f"Hired {a.name} (id={a.id}) as {a.title} [{a.kind}, tier {a.tier}, {a.provider}:{a.model}]. "
-            f"They're idle until you assign_task.")
+                    parent_id=mate.id if mate else rt.agent.id, by=rt.agent.id)
+    then = ("They're idle until you assign_task." if a.parent_id == rt.agent.id else
+            f"Their leader, {rt.org.name_of(a.parent_id)}, hands out their work.")
+    return (f"Hired {a.name} (id={a.id}) as {a.title} [{a.kind}, tier {a.tier}, {a.provider}:{a.model}]"
+            + (f", assistant to {mate.name}" if mate else "") + f". {then}")
 
 
 @tool("assign_task",
@@ -316,7 +322,7 @@ async def insert_layer(rt, args):
 
 
 @tool("move", "Restructure: move someone (and their whole team) under a different leader in your organization.",
-      {"agent_id": S("Who to move."), "new_manager_id": S("Their new leader (must be in your organization, or you).")},
+      {"agent_id": S("Who to move."), "new_manager_id": S("Their new leader (in your organization, or you), or a worker of yours: they become that worker's assistant.")},
       ["agent_id", "new_manager_id"])
 @_org_err
 async def move(rt, args):
@@ -324,7 +330,8 @@ async def move(rt, args):
     return "Moved."
 
 
-@tool("promote", "Promote one of your idle workers to a leader so they can build their own team.",
+@tool("promote", "Promote one of your idle workers to a leader so they can build their own team. They stop doing hands-on "
+      "work; giving a worker an assistant needs no promotion.",
       {"agent_id": S("Worker id (must be idle)."), "title": S("New title."), "tier": S("Leader tier. Default: first leader tier.")},
       ["agent_id", "title"])
 @_org_err

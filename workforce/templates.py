@@ -112,7 +112,7 @@ def build(org, company_name: str = "") -> dict:
     key = lambda ref: keys.get(ref) or ("human" if ref in (None, "", "human") else "system")  # noqa: E731
     agents = [{"key": keys[a.id], "name": a.name, "title": a.title, "kind": a.kind, "tier": a.tier,
                "specialty": a.specialty, "role_tag": a.role_tag, "guidance": a.guidance, "notebook": a.notebook,
-               "parent": keys.get(a.parent_id), "token_budget": a.token_budget, "budget_cost_usd": a.budget_cost_usd,
+               "parent": keys.get(a.parent_id), "assists": keys.get(a.helps), "token_budget": a.token_budget, "budget_cost_usd": a.budget_cost_usd,
                "budget_period": a.budget_period} for a in staff]
     routines = [{"title": r.title, "brief": r.brief, "assignee": keys[r.assignee_id], "schedule": r.schedule,
                  "enabled": r.enabled, "created_by": key(r.created_by)}
@@ -349,6 +349,14 @@ def plan(company: dict, cfg: dict) -> dict:
                             parent_id=parent_id, status=PAUSED, activity=IMPORTED_NOTE, hired_by="human",
                             token_budget=budget if budget and budget > 0 else None, budget_cost_usd=cost,
                             budget_period=period if period in PERIODS else "total"))
+    # Assistants: only of a worker under the same leader, who isn't an assistant too.
+    wants = {ids[k]: ids.get(str(a.get("assists") or "")) for a in raw if ids.get(k := str(a.get("key") or ""))}
+    made = {a.id: a for a in agents}
+    for a in agents:
+        mate = made.get(wants.get(a.id))
+        if (mate and mate is not a and a.kind == mate.kind == "worker" and mate.parent_id == a.parent_id
+                and not wants.get(mate.id)):
+            a.helps = mate.id
     # A parent loop (a reports to b reports to a) can't be drawn: cut it at the top level.
     by_id = {a.id: a for a in agents}
     for a in agents:

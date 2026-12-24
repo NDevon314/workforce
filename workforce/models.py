@@ -63,6 +63,7 @@ class Agent:
     role_tag: str = ""        # "comms" for the Chief of Staff
     guidance: str = ""        # coaching notes from management, injected into their prompt
     parent_id: str | None = None
+    helps: str = ""           # workers: id of the worker they assist; parent_id stays the leader they share
     effective_tier: str | None = None    # set when running on a local fallback (local-only mode)
     status: str = IDLE
     stuck: bool = False
@@ -103,6 +104,7 @@ class Agent:
     boss_wrote_ts: float = 0.0           # when the human boss last wrote to them or answered them (Org.report_line)
     notes: list[str] = field(default_factory=list)   # workers: messages they read at their next step (saved, so none is lost)
     stalls: int = 0                      # leaders: turns in a row that left an open directive with nothing moving
+    assist_told_ts: float = 0.0          # when their leader was told work piles up for them (Org.check_waiting_work)
     token_budget: int | None = None      # cap on tokens their whole team (them and everyone below) uses per period
     budget_cost_usd: float | None = None # optional dollar cap (only an API key costs dollars)
     budget_period: str = "total"         # day | week | month | total

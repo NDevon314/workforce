@@ -473,6 +473,23 @@ class Org:
                     stack.append(x.id)
         return out
 
+    def assistants(self, agent_id: str) -> list[Agent]:
+        """The workers who assist this one (Agent.helps). They share that worker's leader."""
+        return [a for a in self.agents.values() if a.alive and a.helps == agent_id]
+
+    def _check_assist(self, mate: Agent, kind: str, role_tag: str, agent_id: str = "") -> None:
+        """May this person become mate's assistant? agent_id: theirs, unless they're only being hired."""
+        if mate.id == agent_id:
+            raise OrgError(f"{mate.name} can't be their own assistant.")
+        if kind != "worker":
+            raise OrgError(f"Only a worker can be an assistant, so a leader can't go under {mate.name}, who is a worker.")
+        if "temp" in (role_tag, mate.role_tag):
+            raise OrgError("Temporary research staff can't be or have assistants.")
+        if mate.helps:
+            raise OrgError(f"{mate.name} is an assistant themselves, so they can't have one.")
+        if agent_id and self.assistants(agent_id):
+            raise OrgError(f"{self.agents[agent_id].name} has an assistant, so they can't become one.")
+
     def render_subtree(self, agent_id: str, indent: int = 0) -> str:
         kids = self.reports(agent_id)
         if not kids and indent == 0:
@@ -483,6 +500,8 @@ class Org:
             t = self.tasks.get(k.current_task_id or "") if k.kind == "worker" else None
             open_assign = [x for x in self.tasks.values() if x.assignee_id == k.id and x.open]
             bits = [f"{'  ' * indent}- {k.name} ({k.id}) {k.title} [{k.kind}, {k.tier}] status={k.status}"]
+            if k.helps and (mate := self.agents.get(k.helps)):
+                bits.append(f"assists {mate.name} ({mate.id})")
             if k.role_tag == "temp":
                 bits.append("temporary, for wide research: let go by itself when it's done")
             if k.stuck and k.stuck_infra:
@@ -736,8 +755,14 @@ class Org:
                 raise OrgError(f"Tier '{tier}' needs OpenAI's Codex, installed and signed in with ChatGPT (Setup page).")
         agent_initiated = by not in ("human", "system")
         parent = self.live(parent_id) if parent_id else None
-        if parent and parent.kind != "leader":
-            raise OrgError(f"{parent.name} is a worker and can't have reports (promote them first).")
+        mate = None
+        if parent and parent.kind != "leader":      # under a worker: as their assistant, on their leader's team
+            mate = parent
+            self._check_assist(mate, kind, role_tag)
+            if agent_initiated and enforce:
+                self._authorize(by, mate.id)
+            parent_id = mate.parent_id
+            parent = self.live(parent_id) if parent_id else None
         if agent_initiated and enforce:
             allowed = (h["leader_tiers"] + [h["top_tier"]]) if kind == "leader" else h["worker_tiers"]
             if tier not in allowed:
@@ -757,7 +782,7 @@ class Org:
                 raise OrgError(f"Hiring frozen: {over.who()} is over its budget.")
         a = Agent(id=new_id("ag"), name=self._pick_name(name, title[:60]), kind=kind, title=title[:60], tier=tier,
                   provider=tcfg["provider"], model=str(tcfg.get("model", "")), specialty=specialty,
-                  parent_id=parent_id, hired_by=by, replaces=replaces, role_tag=role_tag)
+                  parent_id=parent_id, hired_by=by, replaces=replaces, role_tag=role_tag, helps=mate.id if mate else "")
         self.agents[a.id] = a
         self.log(a, "system", f"Hired by {self.name_of(by)} as {a.title} ({kind}, tier {tier}, {a.provider}:{a.model}). "
                               f"{('Charter: ' if kind == 'leader' else 'Specialty: ') + specialty}")
@@ -766,10 +791,14 @@ class Org:
         budgets.hold_if_stopped(self, a)
         self.emit_agent(a)
         if not quiet:
-            self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier})"
-                             + (f" under {parent.name}" if parent else " at the top level") + ".", from_id=by)
+            where = (f" under {mate.name}, as their assistant" if mate
+                     else f" under {parent.name}" if parent else " at the top level")
+            self._feed("hr", f"{self.name_of(by)} hired {a.name} as {a.title} ({tier}){where}.", from_id=by)
+        if mate and parent and agent_initiated and enforce and by != parent.id:
+            self.notify(parent.id, {"kind": "system", "text": f"{self.name_of(by)} hired {a.name} ({a.title}) onto your "
+                                                              f"team, as {mate.name}'s assistant."}, wake=False)
         self.audit(by, "hire", a.id, {"kind": kind, "title": a.title, "tier": tier, "parent_id": parent_id,
-                                      "replaces": replaces})
+                                      "replaces": replaces, **({"assists": mate.id} if mate else {})})
         return a
 
     # ------------------------------------------------------------------ tasks
@@ -1032,6 +1061,12 @@ class Org:
             self.notify(t.assigned_by, {
                 "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
                 "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
+        if ok and a and a.helps and not t.fanout_of and (mate := self.agents.get(a.helps)) and mate.alive:
+            # A worker's note waits for their next step: it starts no task and interrupts nothing.
+            said = " ".join(result.split())
+            self.notify(mate.id, {"kind": "fyi", "ref": t.id, "from": a.id, "text":
+                f"FYI, nothing to do: your assistant {a.name} finished {t.id} \"{t.title}\". Their report: "
+                + (said[:400] + "…" if len(said) > 400 else said)}, wake=False)
         if ok:
             checkins.after_task(self, t)      # enough finished since the boss last chose something?
         # Their own chat gets the result. Work passed down inside the team doesn't: its leader reports on it in plain words.
@@ -1339,8 +1374,9 @@ class Org:
 
         repl = None
         if replace:
+            mate = self.agents.get(a.helps)      # an assistant's replacement assists the same person
             repl = self.hire(kind=a.kind, tier=new_tier or a.tier, title=a.title, specialty=a.specialty,
-                             parent_id=a.parent_id, by=by, replaces=a.id, enforce=False, role_tag=a.role_tag)
+                             parent_id=mate.id if mate and mate.alive else a.parent_id, by=by, replaces=a.id, enforce=False, role_tag=a.role_tag)
             repl.notebook = a.notebook
             repl.boss_wrote_ts = a.boss_wrote_ts
             repl.guidance = pip.strip_block(a.guidance)    # their own coaching notes, not their improvement plan
@@ -1374,6 +1410,12 @@ class Org:
             sub.parent_id = heir
             self.log(sub, "system", f"Now reporting to {self.name_of(heir)} ({a.name} was fired).")
             self.emit_agent(sub)
+        helpers = self.assistants(a.id)
+        for x in helpers:
+            x.helps = repl.id if repl else ""
+            self.log(x, "system", f"Now assisting {repl.name} ({a.name} was fired)." if repl else
+                                  f"No longer an assistant ({a.name} was fired).")
+            self.emit_agent(x)
         if not repl:   # their budget goes with them: nobody stays paused by it, and its question to the boss closes
             budgets.owner_gone(self, a)
         for t in self.tasks.values():
@@ -1421,6 +1463,11 @@ class Org:
                 msg += f" Their open tasks are now UNASSIGNED: {', '.join(t.id for t in loose)}. Use reassign_task."
             if team:
                 msg += f" Their {len(team)} report(s) now report to {self.name_of(heir)}."
+        if helpers:
+            names = ", ".join(x.name for x in helpers)
+            msg += (f" {names} now assist{'s' if len(helpers) == 1 else ''} {repl.name}." if repl else
+                    f" {names} {'is' if len(helpers) == 1 else 'are'} no longer anyone's assistant and "
+                    f"report{'s' if len(helpers) == 1 else ''} to {self.name_of(heir)} as before.")
         if a.parent_id and a.parent_id != by and not quiet:
             self.notify(a.parent_id, {"kind": "alert", "ref": a.id, "text": msg})
         elif a.parent_id is None or by == "human":
@@ -1439,6 +1486,9 @@ class Org:
         if not over:
             raise OrgError("Name at least one person to put under the new leader.")
         people = [self.live(i) for i in over]
+        for p in list(people):       # assistants go with the person they assist
+            people += [x for x in self.assistants(p.id) if x.id not in [q.id for q in people]]
+        over = [p.id for p in people]
         parents = {p.parent_id for p in people}
         if len(parents) != 1:
             raise OrgError("Everyone in 'over' must currently share the same boss.")
@@ -1455,6 +1505,8 @@ class Org:
                         name=name, enforce=False)
         for p in people:
             p.parent_id = new.id
+            if p.helps not in over:      # moved away from the person they assisted
+                p.helps = ""
             self.log(p, "system", f"Now reporting to {new.name} ({new.title}).")
             self.emit_agent(p)
         moved = [t for t in self.tasks.values() if t.open and t.assignee_id in over and t.assigned_by == parent_id
@@ -1484,8 +1536,13 @@ class Org:
     def move(self, agent_id: str, new_parent_id: str | None, *, by: str) -> None:
         a = self.live(agent_id)
         newp = self.live(new_parent_id) if new_parent_id else None
-        if newp and newp.kind != "leader":
-            raise OrgError(f"{newp.name} is a worker; promote them first.")
+        mate = None
+        if newp and newp.kind != "leader":      # under a worker: as their assistant, on their leader's team
+            mate = newp
+            self._check_assist(mate, a.kind, a.role_tag, a.id)
+            if by not in ("human", "system"):
+                self._authorize(by, mate.id)
+            newp = self.live(mate.parent_id) if mate.parent_id else None
         if newp and (newp.id == a.id or self.is_above(a.id, newp.id)):
             raise OrgError("Can't move someone under their own team.")
         if by not in ("human", "system"):
@@ -1496,16 +1553,34 @@ class Org:
                 self._authorize(by, newp.id)
             if self.depth(newp) + 1 + self.subtree_height(a.id) >= self.cfg["hiring"]["max_depth"]:
                 raise OrgError("That would exceed the max org depth.")
-        old = a.parent_id
+        old, was = a.parent_id, self.agents.get(a.helps)
         a.parent_id = newp.id if newp else None
-        self.log(a, "system", f"Moved to report to {self.name_of(a.parent_id)}.")
+        a.helps = mate.id if mate else ""
+        self.log(a, "system", f"Moved to report to {self.name_of(a.parent_id)}"
+                              + (f", as {mate.name}'s assistant" if mate else "") + ".")
         self.emit_agent(a)
+        helpers = self.assistants(a.id) if old != a.parent_id else []      # they go with the person they assist
+        for x in helpers:
+            x.parent_id = a.parent_id
+            self.log(x, "system", f"Moved to report to {self.name_of(x.parent_id)}, with {a.name}.")
+            self.emit_agent(x)
+        role = (f" They're now {mate.name}'s assistant." if mate else
+                f" They no longer assist {was.name}." if was else "")
+        with_them = f" {', '.join(x.name for x in helpers)} went with them, as their assistant." if helpers else ""
         if newp and newp.id != by:
-            self.notify(newp.id, {"kind": "system", "text": f"{a.name} ({a.title}) has been moved onto your team by {self.name_of(by)}."})
-        if old and old != by and old in self.agents and self.agents[old].alive:
-            self.notify(old, {"kind": "system", "text": f"{a.name} was moved off your team to {self.name_of(a.parent_id)}."}, wake=False)
-        self._feed("hr", f"{self.name_of(by)} moved {a.name} under {self.name_of(a.parent_id) if newp else 'the top level'}.", from_id=by)
-        self.audit(by, "move", a.id, {"before": old, "after": a.parent_id})
+            if old != newp.id:
+                self.notify(newp.id, {"kind": "system", "text": f"{a.name} ({a.title}) has been moved onto your team by "
+                                                                f"{self.name_of(by)}.{role}{with_them}"})
+            elif role:
+                self.notify(newp.id, {"kind": "system", "text": f"{self.name_of(by)} moved {a.name}.{role}"}, wake=False)
+        if old != a.parent_id and old and old != by and old in self.agents and self.agents[old].alive:
+            self.notify(old, {"kind": "system", "text": f"{a.name} was moved off your team to {self.name_of(a.parent_id)}."
+                                                        + with_them}, wake=False)
+        boss = self.name_of(a.parent_id) if newp else "the top level"
+        line = (f"{self.name_of(by)} moved {a.name} under {mate.name}, as their assistant." if mate else
+                f"{self.name_of(by)} moved {a.name} under {boss}.{role}")
+        self._feed("hr", line + with_them, from_id=by)
+        self.audit(by, "move", a.id, {"before": old, "after": a.parent_id, **({"assists": mate.id} if mate else {})})
 
     def promote(self, agent_id: str, *, by: str, title: str, tier: str | None = None) -> Agent:
         a = self.live(agent_id)
@@ -1524,14 +1599,28 @@ class Org:
         if rt:
             rt.stop()
         before = {"kind": a.kind, "title": a.title, "tier": a.tier}
-        a.kind, a.title, a.tier = "leader", title, tier
+        helpers = self.assistants(a.id)
+        a.kind, a.title, a.tier, a.helps = "leader", title, tier, ""
         a.provider = self.cfg["tiers"][tier]["provider"]
         a.model = str(self.cfg["tiers"][tier].get("model", ""))
         a.status = IDLE
         self.log(a, "system", f"Promoted by {self.name_of(by)} to {title} (tier {tier}).")
         self._spawn(a)
         self.emit_agent(a)
-        self._feed("hr", f"{self.name_of(by)} promoted {a.name} to {title}.", from_id=by)
+        for x in helpers:       # a leader has no assistants: theirs become ordinary reports
+            x.parent_id, x.helps = a.id, ""
+            self.log(x, "system", f"Now reporting to {a.name} ({title}).")
+            self.emit_agent(x)
+        now_reports = ""
+        if helpers:
+            names = ", ".join(x.name for x in helpers)
+            now_reports = f" {names} now report{'s' if len(helpers) == 1 else ''} to them."
+            self.notify(a.id, {"kind": "system", "text": f"{names}, who assisted you, now report"
+                                                         f"{'s' if len(helpers) == 1 else ''} to you."}, wake=False)
+            if a.parent_id and by != a.parent_id:
+                self.notify(a.parent_id, {"kind": "system", "text":
+                    f"{self.name_of(by)} promoted {a.name} to {title}.{now_reports}"}, wake=False)
+        self._feed("hr", f"{self.name_of(by)} promoted {a.name} to {title}.{now_reports}", from_id=by)
         self.audit(by, "promote", a.id, {"before": before, "after": {"kind": "leader", "title": title, "tier": tier}})
         return a
 
@@ -2909,6 +2998,7 @@ class Org:
             for name, tick in (("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
                                ("roadmap", lambda: roadmaps.tick(self, now)),
                                ("wide research", self._research_tick),
+                               ("waiting work", lambda: self.check_waiting_work(now)),
                                ("waiting questions", lambda: self.pass_overdue(now))):
                 try:   # one failing check never stops the watchdog
                     tick()
@@ -2933,6 +3023,50 @@ class Org:
             seen.add(key)
             self._feed("alert", f"Watchdog: the {what} check failed ({type(e).__name__}: {e}); everything else carries on.",
                        from_id="system")
+
+    # ------------------------------------------------------------------ work piling up on one worker
+    def _waiting_work(self, a: Agent) -> list[Task]:
+        """The queued tasks an assistant could help with: none while paused or held up by a service, and not the ones
+        that wait for the boss."""
+        rt = self.runtimes.get(a.id)
+        if self.halted or not rt or rt.paused or a.stuck_infra:
+            return []
+        queued = [t for i in a.queue if (t := self.tasks.get(i)) and t.status == "queued" and t.assignee_id == a.id]
+        return [t for t in queued if not t.waiting_for and not roadmaps.holds_start(self, t)
+                and (t.research_only or not plans.waiting(self, self.directives.get(t.directive_id or "")))]
+
+    def check_waiting_work(self, now: float | None = None) -> None:
+        """Tell a leader when tasks pile up on one worker, so they can ask the boss about an assistant. No model call."""
+        lim, h = self.cfg["limits"], self.cfg["hiring"]
+        most = int(lim.get("assist_hint_tasks", 3) or 0)
+        if most <= 0:
+            return
+        now = now or time.time()
+        was, since = self.__dict__.get("_piled_since", {}), {}     # task id -> waiting for that worker since (not saved)
+        self._piled_since = since
+        for a in list(self.agents.values()):
+            waiting = (self._waiting_work(a) if a.alive and a.kind == "worker" and a.role_tag != "temp"
+                       and not a.helps and not self.assistants(a.id) else [])
+            for t in waiting:
+                since[t.id] = was.get(t.id) if was.get(t.id, ("",))[0] == a.id else (a.id, now)
+            waiting = [t for t in waiting if now - since[t.id][1] >= float(lim.get("assist_hint_wait_s", 900))]
+            if len(waiting) < most:
+                continue
+            waited = min(now - since[t.id][1] for t in waiting)
+            lead = self.agents.get(a.parent_id or "")
+            if (now - a.assist_told_ts < float(lim.get("assist_hint_again_s", 7 * 86400))
+                    or not lead or not lead.alive or lead.kind != "leader" or self._over_budget(lead.id)
+                    or len([r for r in self.reports(lead.id) if r.role_tag != "temp"]) >= h["max_reports"]):
+                continue
+            a.assist_told_ts = now
+            self.emit_agent(a)
+            titles = ", ".join(f'"{t.title}"' for t in waiting[:5])
+            more = f" and {len(waiting) - 5} more" if len(waiting) > 5 else ""
+            self.notify(lead.id, {"kind": "system", "ref": a.id, "text":
+                f"Work is piling up on {a.name} ({a.id}): {len(waiting)} tasks have waited for {int(waited // 60)} minutes or more: "
+                f"{titles}{more}. If some are separate pieces, ask the boss whether to hire an assistant for them, with "
+                "report_to_boss (needs_reply=true): say what the assistant would do and that it uses more AI. Hire only on "
+                "a yes. If the tasks must be done one after another, leave it."})
 
     # ------------------------------------------------------------------ stalls: open directives nobody is moving
     @staticmethod

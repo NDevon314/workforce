@@ -34,7 +34,7 @@ CATEGORY_LABELS = {
 # Arguments that identify "the same action" for "approve always". Other tools: every argument except free text.
 KEY_ARGS = {
     "run_command": ("command", "cwd"),
-    "hire": ("kind", "title", "tier"),
+    "hire": ("kind", "title", "tier", "assists"),
     "insert_layer": ("title", "tier", "over"),
     "fire": ("agent_id", "replace", "new_tier"),
     "set_tier": ("agent_id", "tier"),

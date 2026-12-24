@@ -264,6 +264,10 @@ limits:
   auto_replace_after_pip: false   # true = a failed plan fires and replaces them on a stronger tier automatically
   auto_recover: true              # a worker's failed task gets one automatic fix (a retry, or a stronger tier) first
   auto_recover_max: 1             # automatic retries per task
+  # Work piling up on one worker: their leader is told, and asks you before hiring them an assistant.
+  assist_hint_tasks: 3            # this many tasks waiting for them (0 = off)
+  assist_hint_wait_s: 900         # ...without a break for this long
+  assist_hint_again_s: 604800     # at most this often per worker (7 days)
 
 tools:
   allow_shell: true               # workers may run shell commands inside the workspace

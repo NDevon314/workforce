@@ -188,6 +188,8 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
   - Reuse an existing team when new work fits its charter; otherwise create a new one.
   - {"Hire a sub-leader (kind='leader') when an area is big or ongoing enough to need its own head; they build their own team." if can_lead else "You are at the deepest leadership level allowed: hire workers only."}
   - Hire workers (kind='worker') for concrete hands-on tasks. Max {h['max_reports']} direct reports.
+  - Help for a particular worker: hire with assists when the boss asked for it or said yes to it; otherwise ask them
+  first. Don't promote that worker for it.
   - Too many direct reports, or related teams that need one head? Use insert_layer. Use move or promote to rebalance.
   - Smallest team that does the job well. Don't hire people you won't assign work to.
   - The org design is yours, not the boss's. Check it every turn: when a kind of work keeps coming back (art,
@@ -419,10 +421,24 @@ def approval_note(org: "Org") -> str:
     return APPROVAL_NOTE.format(what=", ".join(what)) if what else ""
 
 
+def _assist_lines(org: "Org", a: "Agent", hand_over: str) -> list[str]:
+    """What a worker is told about who they assist, or who assists them."""
+    lines = []
+    mate = org.agents.get(a.helps) if a.helps else None
+    if mate and mate.alive:
+        lines.append(f"- You are the assistant of {mate.name} ({mate.title}). Your manager still gives you your tasks. On how "
+                     f"the work is done, {mate.name}'s approach wins. Don't edit files {mate.name} is working on unless your "
+                     "brief says so.")
+    if helpers := org.assistants(a.id):
+        names = ", ".join(f"{x.name} ({x.title})" for x in helpers)
+        lines.append(f"- Assisting you: {names}. To hand something over to them, say so {hand_over}.")
+    return lines
+
+
 def worker_system(org: "Org", a: "Agent") -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     t = org.cfg["tiers"].get(a.tier, {})
-    extras = []
+    extras = _assist_lines(org, a, "in your report or with ask_manager")
     if org.cfg["ollama"].get("enabled") and t.get("real_provider", t.get("provider")) != "ollama":
         extras.append("- For bulk drafting, rewrites or many variations, consider ask_local_model (free, local), then check and edit its output.")
     if org.cfg.get("web", {}).get("enabled", True):
@@ -532,6 +548,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
         *([_brain_block(org).strip()] if _brain_block(org) else []),
         f"# Task {t.id}: {t.title}", t.instructions,
     ]
+    if assist := _assist_lines(org, a, "in your final summary"):
+        parts.append("## Working together\n" + "\n".join(assist))
     if stale_task_note(org, t):
         parts.append(stale_task_note(org, t))
     if t.handoff_notes:

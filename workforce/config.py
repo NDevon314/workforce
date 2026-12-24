@@ -171,6 +171,10 @@ DEFAULTS: dict = {
         # Automatic recovery (recovery.py): a worker's failed task is retried once (or on a stronger tier) before the leader hears.
         "auto_recover": True,
         "auto_recover_max": 1,            # automatic retries per task
+        # Work piling up: the leader is told, and asks you before hiring the worker an assistant.
+        "assist_hint_tasks": 3,           # ...when this many tasks wait for one worker (0 = off)
+        "assist_hint_wait_s": 900,        # ...without a break for this long
+        "assist_hint_again_s": 604800,    # ...at most this often per worker (7 days)
     },
     # require_approval: tool names or categories (shell, delete, web_post, hire, fire, spend) that wait for the boss's yes.
     "tools": {"allow_shell": True, "shell_timeout_s": 180, "require_approval": []},

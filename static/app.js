@@ -1016,6 +1016,8 @@ ${goals.length ? "Goals:\n" + goals.map((g) => "• " + esc(g)).join("\n") : ""}
 }
 
 // ---------------------------------------------------------------- render: org chart
+// The worker this person assists, when they're on the chart beside them (same leader).
+const mateOf = (a) => { const m = a.helps ? S.agents[a.helps] : null; return m && alive(m) && m.parent_id === a.parent_id ? m : null; };
 function card(a) {
   const t = S.tasks[a.current_task_id] || (a.kind === "leader" ? Object.values(S.tasks).find((x) => x.assignee_id === a.id && ["in_progress", "queued", "blocked"].includes(x.status)) : null);
   const n = kids(a.id).filter((k) => k.role_tag !== "temp").length;
@@ -1029,6 +1031,7 @@ function card(a) {
     <div class="r1"><span class="dot" title="${a.status}"></span>${comms ? `<span class="cicon" title="Chief of Staff: your communications office">📣</span>` : ""}<span class="nm">${esc(a.name)}</span>
       ${pipBadge(a)}${tierChip(a)}</div>
     <div class="ttl" title="${esc(a.specialty)}">${esc(titled(a) ? (a.specialty || a.title).split(/[.\n]/)[0].slice(0, 70) : a.title)}${a.kind === "leader" ? " · " + n + " report" + (n === 1 ? "" : "s") : ""}</div>
+    ${mateOf(a) ? `<div class="assists" title="assists ${esc(mateOf(a).name)}">assists ${esc(mateOf(a).name)}</div>` : ""}
     <div class="act">${esc(a.status === "paused" ? "⏸ Paused" : plainText(a.activity))}</div>
     ${t ? `<div class="tk">▸ ${esc(t.title)}</div>` : ""}
     ${temps.length ? `<div class="tk temps" title="Temporary staff for wide research, let go when it's done">🔎 ${temps.map((k) => `<span data-agent="${esc(k.id)}">${esc(k.name)}</span>`).join(", ")}</div>` : ""}
@@ -1054,14 +1057,19 @@ function deptName(title) {
 const deptSize = (id) => kids(id).filter((k) => k.role_tag !== "temp").reduce((n, k) => n + 1 + deptSize(k.id), 0);
 const deptBox = (name, what, n, inside) => `<section class="dept"><h4>${esc(name)} <span>${what} · ${n} ${n === 1 ? "person" : "people"}</span></h4>${inside}</section>`;
 function branch(a) {
+  // Assistants hang under the worker they help, not beside them under the leader.
+  if (a.kind !== "leader") {
+    const helpers = UI.hideWorkers ? [] : Object.values(S.agents).filter((x) => alive(x) && mateOf(x) === a).sort((x, y) => x.hired_ts - y.hired_ts);
+    return `<li>${card(a)}${helpers.length ? `<ul>${helpers.map(branch).join("")}</ul>` : ""}</li>`;
+  }
   let ks = kids(a.id).filter((k) => k.role_tag !== "temp");   // shown as one line on the leader's card
   if (UI.hideWorkers) ks = ks.filter((k) => k.kind === "leader");
   // Each leader below the top runs a department (or a team inside one). Workers right under the top are the core team.
   const core = a.parent_id || a.kind !== "leader" ? [] : ks.filter((k) => k.kind !== "leader");
-  const rows = ks.filter((k) => !core.includes(k)).map(branch);
-  if (core.length) rows.push(`<li>${deptBox("Core team", `reports to ${esc(a.name)}`, core.length, `<ul>${core.map(branch).join("")}</ul>`)}</li>`);
+  const rows = ks.filter((k) => !core.includes(k) && !mateOf(k)).map(branch);
+  if (core.length) rows.push(`<li>${deptBox("Core team", `reports to ${esc(a.name)}`, core.length, `<ul>${core.filter((k) => !mateOf(k)).map(branch).join("")}</ul>`)}</li>`);
   const inner = !UI.collapsed.has(a.id) && rows.length ? `<ul>${rows.join("")}</ul>` : "";
-  if (a.kind !== "leader" || !a.parent_id) return `<li>${card(a)}${inner}</li>`;
+  if (!a.parent_id) return `<li>${card(a)}${inner}</li>`;
   return `<li>${deptBox(deptName(a.title), S.agents[a.parent_id]?.parent_id ? "team" : "department", 1 + deptSize(a.id), card(a) + inner)}</li>`;
 }
 function renderOrg() {
@@ -1072,7 +1080,7 @@ function renderOrg() {
   const fired = formerStaff().sort((a, b) => b.fired_ts - a.fired_ts);
   const banner = unassigned.length ? `<div class="banner">⚠ ${unassigned.length} unassigned task(s) waiting for a manager to reassign: ${unassigned.map((t) => esc(t.title)).join(", ")}</div>` : "";
   const html = banner + legend() + (tops.length ? (() => {
-      const staff = tops.filter((a) => a.role_tag === "comms"), rest = tops.filter((a) => a.role_tag !== "comms");
+      const staff = tops.filter((a) => a.role_tag === "comms"), rest = tops.filter((a) => a.role_tag !== "comms" && !mateOf(a));
       const tree = rest.length ? `<ul class="tree">${rest.map(branch).join("")}</ul>` : "";
       return `<div class="orgfit" id="orgFit">${staff.length ? `<div class="toprow"><div class="staffcol">${staff.map(card).join("")}<div class="stafflink">→ briefs the CEO</div></div>${tree}</div>` : tree}</div>`;
     })() : `<div class="empty">No one hired yet.</div>`) +
@@ -1654,7 +1662,7 @@ function renderDrawer() {
       <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
   const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
       ${pipBadge(a)}${tierChip(a)}<button class="x" data-act="close">×</button></div>
-      <div style="color:var(--muted)">${esc(titled(a) ? a.kind : a.title + " · " + a.kind)}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}</div>
+      <div style="color:var(--muted)">${esc(titled(a) ? a.kind : a.title + " · " + a.kind)}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}${mateOf(a) ? " · assists " + esc(mateOf(a).name) : ""}</div>
       ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ ${esc(a.stuck_plain || "Stuck: " + a.stuck_reason)}</div>` : ""}
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
       ${actions}</div>`;
@@ -1779,6 +1787,10 @@ function act(kind) {
   const a = S.agents[UI.sel]; if (!a) return;
   const id = a.id;
   const allLeaders = leaders().filter((l) => l.id !== id);
+  // Workers someone can be put under, as their assistant: not temporary staff, and not an assistant themselves.
+  const asMate = (list) => list.filter((w) => alive(w) && w.id !== id && w.kind === "worker" && w.role_tag !== "temp" && !mateOf(w))
+    .map((w) => ({ value: w.id, label: `${who(w)} (as their assistant)` }));
+  const canAssist = a.kind === "worker" && a.role_tag !== "temp" && !Object.values(S.agents).some((x) => alive(x) && x.helps === id);
   const A = {
     close: () => { UI.sel = null; render(); },
     pause: () => post(`/api/agents/${id}/pause`),
@@ -1798,10 +1810,12 @@ function act(kind) {
     hire: () => form({ title: `Hire under ${a.name}`, submit: "Hire", fields: [
       { name: "kind", type: "select", label: "Kind", value: "worker", options: [{ value: "worker", label: "Worker (hands-on)" }, { value: "leader", label: "Leader (builds their own team)" }] },
       { name: "title", label: "Title", placeholder: "e.g. Illustrator, Head of QA" },
+      ...(asMate(kids(id)).length ? [{ name: "under", type: "select", label: "Works under", value: id,
+        options: [{ value: id, label: who(a) }, ...asMate(kids(id))] }] : []),
       { name: "tier", type: "select", label: "Tier", options: [...tierOptions("worker"), ...tierOptions("leader")] },
       { name: "specialty", type: "textarea", label: "Specialty / charter" },
       { name: "first_task", type: "textarea", label: "First task (optional)", placeholder: "Leave blank and their boss assigns work." }],
-      onSubmit: (v) => post("/api/hire", { ...v, parent_id: id }) }),
+      onSubmit: ({ under, ...v }) => post("/api/hire", { ...v, parent_id: under || id }) }),
     layer: () => form({ title: `Insert a new leader under ${a.name}, over some of their team`, submit: "Create layer", fields: [
       { name: "over", type: "checks", label: "Move these direct reports under the new leader", options: kids(id).map((k) => ({ value: k.id, label: who(k) })) },
       { name: "title", label: "New leader's title", placeholder: "e.g. VP Product" },
@@ -1809,7 +1823,7 @@ function act(kind) {
       { name: "specialty", type: "textarea", label: "Charter" }],
       onSubmit: (v) => post("/api/insert_layer", v) }),
     move: () => form({ title: `Move ${a.name} (and their team)`, submit: "Move", fields: [
-      { name: "new_parent_id", type: "select", label: "New boss", options: [{ value: "", label: "(top level: report to you)" }, ...allLeaders.map((l) => ({ value: l.id, label: who(l) }))] }],
+      { name: "new_parent_id", type: "select", label: "New boss", options: [{ value: "", label: "(top level: report to you)" }, ...allLeaders.map((l) => ({ value: l.id, label: who(l) })), ...(canAssist ? asMate(Object.values(S.agents)) : [])] }],
       onSubmit: (v) => post(`/api/agents/${id}/move`, v) }),
     promote: () => form({ title: `Promote ${a.name} to leader`, submit: "Promote", fields: [
       { name: "title", label: "New title", value: "Lead " + a.title }, { name: "tier", type: "select", label: "Leader tier", options: tierOptions("leader") }],
@@ -4044,7 +4058,8 @@ function auditSummary(e) {
   const x = e.detail || {};
   if (e.action === "tier") return esc(displayModel(x.before) + " to " + displayModel(x.after));
   if (e.action === "model") return esc(x.before + " to " + x.after);
-  if (x.reason || x.title || x.answer) return esc(plainText(String(x.reason || x.title || x.answer)).slice(0, 180));
+  if (x.reason || x.title || x.answer) return esc(plainText(String(x.reason || x.title || x.answer)).slice(0, 180)
+    + (x.assists ? " · assistant to " + nameOf(x.assists) : ""));
   if (typeof x.before === "object" || typeof x.after === "object") return "Settings updated";
   return auditDetail(e);
 }
@@ -4064,7 +4079,7 @@ function auditDetail(e) {
   if ("before" in x && "after" in x) {
     const b = e.action === "move" || e.action === "reassign_task" ? who(x.before) : cut(x.before ?? "—");
     const a = e.action === "move" || e.action === "reassign_task" ? who(x.after) : cut(x.after ?? "—");
-    return `${esc(b || "(none)")} → ${esc(a || "(none)")}${x.reason ? " · " + esc(cut(x.reason)) : ""}`;
+    return `${esc(b || "(none)")} → ${esc(a || "(none)")}${x.reason ? " · " + esc(cut(x.reason)) : ""}${x.assists ? esc(" · assistant to " + nameOf(x.assists)) : ""}`;
   }
   const bits = [];
   if (x.reason) bits.push(cut(x.reason));

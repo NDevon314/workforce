@@ -216,6 +216,12 @@ starting research, so they stop re-asking and re-researching.
 Each leader below the top has a box named after what they run ("Head of Marketing" runs **Marketing**), with their staff
 inside. Workers who report straight to the top leader are the **Core team**.
 
+A worker can have an **assistant**, another worker who helps them without either becoming a manager: ask your leader for
+one, or pick **<name> (as their assistant)** when you hire or move someone. The assistant is drawn under the person they
+help, marked **assists <name>**, and still gets their tasks from the same leader, who hears when they finish.
+When 3 or more tasks have waited 15 minutes for one worker, their leader is told and asks you before hiring an assistant
+(`limits.assist_hint_tasks`, 0 = off).
+
 **Toolbar** (Org chart tab):
 - **Colour by**: what the card's colour stripe shows. Each mode has a legend above the chart:
   - **Status** (default): blue thinking, green acting, amber waiting, purple blocked, grey idle, red error or stuck.
