@@ -416,6 +416,8 @@ def on_answer(org, q) -> bool:
     kind, note = verdict(q.answer)
     leader = d.plan.get("by") or d.to_id
     d.plan["answered_ts"] = time.time()
+    if d.status == "open":
+        q.outcome = kind
     from . import roadmaps
     roadmaps.plan_answered(org, q.id, kind)      # also when the directive closed meanwhile: they did answer
     if d.status != "open":

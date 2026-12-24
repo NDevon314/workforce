@@ -1273,6 +1273,7 @@ def on_answer(org, q) -> bool:
     if rec["ok"] and _KEEP_OLD.fullmatch(q.answer):
         kind = "stop"
     leader, d, was_ok = leader_of(org, rec), _link(org, rec), rec["ok"]
+    q.outcome = "keep" if kind == "stop" and was_ok else kind
     org.audit("human", "roadmap_answer", rel, {"question_id": q.id, "verdict": kind, "note": note})
     if kind == "go":
         _go(org, rel, rec)

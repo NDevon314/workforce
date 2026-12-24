@@ -1464,3 +1464,9 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 #versionList [aria-pressed=true] { border-color:var(--blue); }
 #versionPreview pre { white-space:pre-wrap; max-height:32dvh; overflow:auto; }
 #versionPreview img { max-width:100%; }
+#answerReceipt:not([hidden]) { display:flex; flex:1 1 100%; align-items:center; gap:10px; order:9; padding:6px 10px; background:var(--panel2); border-left:3px solid var(--green); border-radius:6px; }
+#answerReceipt span { flex:1; overflow-wrap:anywhere; }
+#answerReceipt button { flex:none; }
+#answerRecord { width:min(640px,94vw); max-height:84dvh; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
+#answerRecord::backdrop { background:#0009; }
+#answerRecord form { position:sticky; top:0; text-align:right; margin-bottom:8px; }

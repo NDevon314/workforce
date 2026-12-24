@@ -2178,6 +2178,8 @@ function switchCompany(id) {
   if (id && id === UI.company) { closeCoMenu(); return; }
   $("#fileHistory").close();
   $("#needsList").close();
+  $("#answerReceipt").hidden = true;
+  $("#answerRecord").close();
   $("#reviewNeeds").hidden = true;
   UI.company = id || null;
   if (id) localStorage.setItem("wf.company", id); else localStorage.removeItem("wf.company");
@@ -3478,6 +3480,31 @@ function planFeedback(answer) {
 
 // The same decision can be open in the Inbox and in a question panel.
 const pendingAnswers = new Set();
+// Only the server knows whether a reply actually approved the work.
+function showAnswerReceipt(result, business, id, name) {
+  const bar = $("#answerReceipt"), dialog = $("#answerRecord"), content = $("#answerContent");
+  const message = result?.receipt || "Answer sent.";
+  $("span", bar).textContent = name ? name + " · " + message : message;
+  bar.hidden = false;
+  $("#dismissReceipt").onclick = () => { bar.hidden = true; };
+  $("#viewAnswer").onclick = async () => {
+    const request = new AbortController();
+    dialog.onclose = () => { request.abort(); content.replaceChildren(); };
+    content.textContent = "Loading your answer…";
+    dialog.showModal();
+    try {
+      const params = new URLSearchParams({ business, qid: id });
+      const page = await api("GET", "/api/decisions/history?" + params, undefined, business);
+      if (request.signal.aborted) return;
+      const row = page.questions.find(q => q.id === id && q.business_id === business);
+      if (row) content.innerHTML = historyCard(row);
+      else content.textContent = "This answer is no longer available in history.";
+    } catch {
+      if (!request.signal.aborted) content.textContent = "Could not load your answer. Close and try again.";
+    }
+  };
+}
+
 async function submitAnswer(business, id, send) {
   const key = JSON.stringify([business, id]);
   if (pendingAnswers.has(key)) return;
@@ -3525,8 +3552,9 @@ async function answerQuestion(id, answer, note = "") {
         throw new Error("Notes unavailable");
       }
     }
-    await post(`/api/questions/${id}/answer`, { answer, note }, company);
-    toast(feedback || "Answer sent.", "report");
+    const name = UI.companyMeta?.name;
+    const result = await post(`/api/questions/${id}/answer`, { answer, note }, company);
+    if (company === UI.company) showAnswerReceipt(result, company, id, name);
   });
 }
 
@@ -3536,10 +3564,10 @@ async function ibxAnswer(e, answer, note = "") {
   const feedback = e.kind === "plan" ? planFeedback(answer) : "";
   if (feedback === null) return;
   return submitAnswer(e.business_id, e.id, async () => {
-    await post("/api/decisions/answer", { id: e.id, business: e.business_id, answer, note });
+    const result = await post("/api/decisions/answer", { id: e.id, business: e.business_id, answer, note });
     const box = note && ibxCardEl(e)?.querySelector("[data-ibtext]");
     if (box) box.value = "";
-    toast(feedback || `Answered: ${ibxShort(answer.replace(/\n/g, " / "), 80)}${note ? ", with your note" : ""}`, "report");
+    showAnswerReceipt(result, e.business_id, e.id, e.business.name);
   });
 }
 document.addEventListener("click", (ev) => {

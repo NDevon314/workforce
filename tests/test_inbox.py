@@ -743,7 +743,9 @@ def test_api_routes(tmp_path, monkeypatch):
         assert c.post("/api/decisions/answer", json={"id": q3.id, "answer": "  "}).status_code == 400
         assert c.post("/api/decisions/answer", json={"id": q3.id, "answer": "x", "business": first}).status_code == 404
         assert c.post("/api/decisions/answer", json={"id": q3.id, "answer": "B: 56cm"}).json() == \
-            {"ok": True, "business_id": bike}
+            {"ok": True, "business_id": bike, "receipt": f"Your answer went to {o2.comms_agent().name}."}
+        old = c.get("/api/decisions/history", params={"business": bike, "qid": q3.id}).json()
+        assert [x["id"] for x in old["questions"]] == [q3.id] and old["count"] == 1
         assert (q3.status, q3.answer, q3.answered_by) == ("answered", "B: 56cm", "human")
         assert c.post("/api/decisions/answer", json={"id": q3.id, "answer": "A"}).status_code == 400, "already answered"
         assert c.post("/api/decisions/dismiss", json={"id": q4.id}, headers=evil).status_code == 403

@@ -48,6 +48,11 @@
     <button class="btn" id="quitBtn" title="Save everything and close Workforce">⏻ Quit</button>
     <button class="btn sbtn" id="searchBtn" aria-label="Search" title="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg></button>
     <span class="conn" id="conn">● offline</span>
+    <div id="answerReceipt" hidden>
+      <span role="status"></span>
+      <button class="linkbtn" id="viewAnswer">View answer</button>
+      <button class="linkbtn" id="dismissReceipt" aria-label="Dismiss confirmation">Dismiss</button>
+    </div>
   </header>
   <div id="pausedBar" role="status" hidden></div>
   <main>
@@ -189,6 +194,10 @@
   <h2 id="historyTitle">Earlier versions</h2>
   <div id="versionList"></div>
   <div id="versionPreview" aria-live="polite"></div>
+</dialog>
+<dialog id="answerRecord" aria-label="Your answer">
+  <form method="dialog"><button class="btn small">Close</button></form>
+  <div id="answerContent" aria-live="polite"></div>
 </dialog>
 <dialog id="needsList" aria-labelledby="needsTitle">
   <form method="dialog"><button class="btn small">Close</button></form>

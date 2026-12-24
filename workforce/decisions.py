@@ -784,7 +784,32 @@ def _old_history(org, ids):
     return times, notes
 
 
-def history(orgs, meta, business="", search="", offset=0, limit=30):
+def receipt(org, q) -> str:
+    """One line for the boss on what their answer did, from what Workforce recorded, never guessed from their words."""
+    what = "Plan" if q.plan_for else "Roadmap"
+    d = org.directives.get(q.plan_for) if q.plan_for else None
+    to = org.agents.get((d.plan or {}).get("by") or d.to_id if d else q.checkin.get("reading") or q.from_id)
+    who = to.name if to and to.alive else ""
+    state = org.roadmaps["files"].get(q.roadmap_for, {}).get("state") if q.roadmap_for else ""
+    if q.outcome == "go" and q.roadmap_for and state != "approved":
+        return "You approved the version on the card. The file has changed since, so the newer version comes to you too."
+    if q.outcome == "go":
+        said = f"{what} approved." + (f" {who} hands out the work." if who else "")
+    elif q.outcome == "change":
+        said = f"{what} sent back" + (f" to {who}" if who else "") + " for changes. You'll see the new version before work follows it."
+    elif q.outcome == "stop":
+        said = f"{what} stopped. No work goes out for it."
+    elif q.outcome == "keep":
+        said = ("You kept the old roadmap. The file is in use, so Workforce puts the old version back as soon as it can."
+                if state == "restoring" else "You kept the old roadmap. The change is dropped.")
+    elif q.checkin and not q.checkin.get("reading"):
+        return "Your choice is saved. The people it affects will build on it."
+    else:
+        said = f"Your answer went to {who}." if who else "Your answer is saved."
+    return said + (" They'll read it once this business is resumed." if who and org.halted and q.outcome != "stop" else "")
+
+
+def history(orgs, meta, business="", search="", offset=0, limit=30, qid=""):
     """Read-only. Include the complete stored wording, even where a feed excerpt has rolled off."""
     rows = []
     needle = search.strip().casefold()
@@ -792,7 +817,8 @@ def history(orgs, meta, business="", search="", offset=0, limit=30):
         biz = business_of(org, meta.get(org.company_id))
         if business and biz["id"] != business:
             continue
-        closed = [q for q in org.questions.values() if q.to_id in BOSS and q.status in ("answered", "cancelled", "expired")]
+        closed = [q for q in org.questions.values() if q.to_id in BOSS and q.status in ("answered", "cancelled", "expired")
+                  and (not qid or q.id == qid)]
         times, notes = _old_history(org, {q.id for q in closed if not q.closed_ts})
         requests = {}
         for f in org.feed:

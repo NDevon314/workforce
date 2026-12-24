@@ -308,7 +308,7 @@ def test_the_panels_buttons_send_what_is_typed_with_them(tmp_path, monkeypatch):
         q = plans.submit(org, ceo.id, d.id, steps=STEPS)
         assert c.post(f"/api/questions/{q.id}/answer", json={"answer": "A", "note": "x" * 2001}).status_code == 400
         assert q.status == "open"
-        assert c.post(f"/api/questions/{q.id}/answer", json={"answer": "A", "note": "but keep it under $50"}).json() == {"ok": True}
+        assert c.post(f"/api/questions/{q.id}/answer", json={"answer": "A", "note": "but keep it under $50"}).json()["receipt"].startswith("Plan approved.")
         assert d.plan_state == "approved" and any("keep it under $50" in e["text"] for e in ceo.inbox if e["kind"] == "boss_note")
         assert c.post(f"/api/questions/{q.id}/answer", json={"answer": "A"}).status_code == 400
 

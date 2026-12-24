@@ -500,3 +500,18 @@ def test_the_leader_and_the_boss_hear_what_happened_to_the_remark(tmp_path):
         await _call(org, ceo, "assign_task", _assign(worker, d))
         await org.stop()
     run(go())
+
+
+@pytest.mark.parametrize("answer, says", [
+    ("A) Go", "Plan approved. {ceo} hands out the work."),
+    ("A) Go, but use blue", "Plan sent back to {ceo} for changes. You'll see the new version before work follows it."),
+    ("C) Stop", "Plan stopped. No work goes out for it.")])
+def test_the_receipt_says_how_the_answer_was_taken(tmp_path, answer, says):
+    async def go():
+        org, ceo, _, _ = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS})
+        q = org.answer(d.plan["qid"], by="human", answer=answer)
+        assert decisions.receipt(org, q) == says.format(ceo=ceo.name)
+        await org.stop()
+    run(go())

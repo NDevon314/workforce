@@ -584,11 +584,11 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/questions/{qid}/answer")
     async def answer(qid: str, body: AnswerIn):
-        from .decisions import FILL_MAX
+        from .decisions import FILL_MAX, receipt
         if len(body.note) > FILL_MAX:
             raise HTTPException(400, f"Your note is too long: keep it under {FILL_MAX} characters.")
         guard(lambda: org.answer(qid, by="human", answer=body.answer, note=body.note))
-        return {"ok": True}
+        return {"ok": True, "receipt": receipt(org, org.questions[qid])}
 
     @app.post("/api/tasks/{task_id}/cancel")
     async def cancel(task_id: str, body: TextIn):

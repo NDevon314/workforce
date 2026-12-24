@@ -47,7 +47,7 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/install/model/uninstall` | `{model, host?, confirm?}`: without `confirm` only returns `ask`, what uninstalling it means; with `confirm: true` deletes it (409 while it's in use or downloading) |
 | GET | `/api/agents/models` | the installed Ollama models Hermes can run on: `current`, `fix` (what's wrong with how Hermes runs on it, or empty), and `models`, each with `on` (false: turned off) and `note` |
 | POST | `/api/agents/setup` | `{key?, force?, model?}` sets up `openclaw` or `hermes` (no key: both) on the local Ollama; `force` again, and `model` (Hermes only) on that installed model |
-| POST | `/api/questions/{id}/answer` | `{answer, note?}` (`note`: what you wrote next to your choice, up to 2,000 characters, 400 beyond; it goes with the answer) |
+| POST | `/api/questions/{id}/answer` | `{answer, note?}` (`note`: what you wrote next to your choice, up to 2,000 characters, 400 beyond; it goes with the answer). Returns `receipt`: one line on what the answer did |
 | GET | `/api/decisions` | open questions to you in every business (see [Decision inbox](#decision-inbox)) |
 | POST | `/api/decisions/accept_recommended` · `/answer` · `/dismiss` | answer with the recommended option, answer one, or withdraw one |
 | GET | `/api/push/status?device_id=` | Whether real push works on this PC (`available`), the public VAPID key, devices saved |
@@ -272,7 +272,7 @@ These cover every running business and ignore `X-Company`. (`/api/inbox` is the 
   recommendation. It returns `{answered: [{id, business_id, answer, kind}], skipped: [{id,
   business_id, reason, missing}]}`. `missing` lists `{n, title, type}`, with type `text` (type it in) or `choice` (no
   recommended option).
-- `POST /api/decisions/answer` `{id, answer, note?, business?}` (`note`: what you wrote next to your choices, up to 2,000 characters, sent with the answer) and `POST /api/decisions/dismiss` `{id, business?, reason?, note?}` (`note`: what was typed on the card, up to 2,000 characters, 400 beyond; passed on like a note with an answer).
+- `POST /api/decisions/answer` `{id, answer, note?, business?}` (`note`: what you wrote next to your choices, up to 2,000 characters, sent with the answer; returns `receipt`, one line on what the answer did) and `POST /api/decisions/dismiss` `{id, business?, reason?, note?}` (`note`: what was typed on the card, up to 2,000 characters, 400 beyond; passed on like a note with an answer).
 - `POST /api/decisions/ask_back` `{id, text?, business?}` asks about a question without answering it. An empty `text` means
   "Explain this in plain words". It returns `{ok, business_id, asked, paused}`: who explains it, and whether they're paused.
 - An answer of codes to a `multi` question, by any route, is stored spelled out ("1A Currency: USD") and saved in

@@ -566,6 +566,8 @@ def test_a_locked_file_keeps_the_answer_and_is_put_back_later(tmp_path, monkeypa
         q = _card(org)
         org.answer(q.id, by="human", answer="C")
         assert q.status == "answered" and "locked" in org.feed[-1].text
+        from workforce.decisions import receipt
+        assert receipt(org, q).endswith("Workforce puts the old version back as soon as it can.")
         assert "don't build from it" in [e for e in ceo.inbox if e["kind"] == "plan"][-1]["text"]
         n = len(org.feed)
         _tick(org)
@@ -1588,5 +1590,38 @@ def test_the_same_line_added_once_more_is_new(tmp_path):
         rows = [(str(r["now"]), bool(r.get("seen"))) for r in _card(org).roadmap_changes[0]["rows"]]
         assert sorted(seen for text, seen in rows if "server" in text) == [False, True]
         assert [seen for text, seen in rows if "designer" in text] == [False]
+        await org.stop()
+    run(go())
+
+
+def test_the_receipt_for_keeping_the_old_roadmap(tmp_path):
+    async def go():
+        from workforce.decisions import receipt
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("A word puzzle", to_id=ceo.id)
+        _draft(org, ceo, w, d)
+        roadmaps.after_turn(org, ceo)
+        q = org.answer(_card(org).id, by="human", answer="A")
+        assert receipt(org, q).startswith("Roadmap approved.")
+        _draft(org, ceo, w, d, MAP.replace("- [ ] Player", "- [ ] Sell mugs too\n- [ ] Player"))
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        q = org.answer(_card(org).id, by="human", answer="C) Keep the old one")
+        assert receipt(org, q) == "You kept the old roadmap. The change is dropped."
+        await org.stop()
+    run(go())
+
+
+def test_the_receipt_when_the_file_changed_before_the_go(tmp_path):
+    async def go():
+        from workforce.decisions import receipt
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("A word puzzle", to_id=ceo.id)
+        _draft(org, ceo, w, d)
+        roadmaps.after_turn(org, ceo)
+        card = _card(org)
+        _write(org, BIGGER, REL)
+        q = org.answer(card.id, by="human", answer="A")
+        assert org.roadmaps["files"][REL]["state"] != "approved"
+        assert receipt(org, q).startswith("You approved the version on the card. The file has changed since")
         await org.stop()
     run(go())

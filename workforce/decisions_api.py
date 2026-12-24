@@ -72,8 +72,8 @@ def decisions_router(companies, same_site) -> APIRouter:
 
     @r.get("/api/decisions/history")
     async def history(business: str = "", search: str = "", offset: int = Query(0, ge=0),
-                      limit: int = Query(30, ge=1, le=100)):
-        return decisions.history(orgs(), companies.meta, business, search, offset, limit)
+                      limit: int = Query(30, ge=1, le=100), qid: str = ""):
+        return decisions.history(orgs(), companies.meta, business, search, offset, limit, qid)
 
     @r.post("/api/decisions/answer", dependencies=[Depends(same_site)])
     async def answer(body: AnswerIn):
@@ -87,7 +87,7 @@ def decisions_router(companies, same_site) -> APIRouter:
             org.answer(q.id, by="human", answer=text, note=body.note)
         except OrgError as e:
             raise HTTPException(400, str(e))
-        return {"ok": True, "business_id": org.company_id}
+        return {"ok": True, "business_id": org.company_id, "receipt": decisions.receipt(org, q)}
 
     @r.post("/api/decisions/ask_back", dependencies=[Depends(same_site)])
     async def ask_back(body: AskBackIn):

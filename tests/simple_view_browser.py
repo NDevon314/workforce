@@ -1,6 +1,6 @@
 """Optional Playwright smoke test. Uses local assets and invented responses only."""
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -27,6 +27,14 @@ def exercise(browser, width):
             return r.fulfill(path=STATIC / "index.html")
         if path.startswith("/static/") and (STATIC / Path(path).name).is_file():
             return r.fulfill(path=STATIC / Path(path).name)
+        if path in ("/api/questions/q/answer", "/api/decisions/answer"):
+            return r.fulfill(json={"ok": True, "receipt": "Sent to Rae <test>"})
+        if path == "/api/decisions/history":
+            params = parse_qs(urlparse(r.request.url).query)
+            assert params["business"] == ["demo"] and params["qid"] == ["q"]
+            item = dict(question, status="answered", options=[], answer_left="Exact answer")
+            other = dict(item, business_id="other", answer_left="Different business")
+            return r.fulfill(json={"questions": [other, item], "count": 2})
         if path == "/api/view":
             prefs.update(r.request.post_data_json)
         data = {"/api/playbook": {"shared": [lesson]}, "/api/guardrails": {"default_globs": [], "allow": [], "auto_allow": [], "pending": [], "rules": [], "severities": []}, "/api/companies": prefs, "/api/decisions": {"count": 1, "questions": [question], "businesses": [biz]}}
@@ -87,6 +95,20 @@ def exercise(browser, width):
         assert page.is_visible("[data-bf=f]")
         page.click("#viewBack")
         assert page.input_value("[data-ibtext]") == "Draft"
+        page.evaluate("() => ibxAnswer(UI.ibx.questions[0], 'A')")
+        assert "Example · Sent to Rae <test>" in page.inner_text("#answerReceipt")
+        assert "Draft" not in page.inner_text("#answerReceipt")
+        page.click("#viewAnswer")
+        page.wait_for_selector("#answerContent article")
+        record = page.inner_text("#answerContent")
+        assert "Exact answer" in record and "Different business" not in record
+        page.keyboard.press("Escape")
+        page.click("#dismissReceipt")
+        assert not page.is_visible("#answerReceipt")
+        page.evaluate("() => { UI.company='demo'; return answerQuestion('q', 'A'); }")
+        assert "Sent to Rae <test>" in page.inner_text("#answerReceipt")
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        page.click("#dismissReceipt")
         page.click("[data-mview=tasks]:visible, [data-view=tasks]:visible")
         assert page.is_visible(".blk") and not page.is_visible(".taskMeta")
         assert not page.is_visible(".routines")
