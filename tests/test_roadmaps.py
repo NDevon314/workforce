@@ -1317,3 +1317,74 @@ def test_ordinary_ticks_and_dates_stay_quiet():
         assert not diff(a, b), (a, b)
     for a, b in (("Print in March 20 copies", "Print in March 90 copies"), ("Packs of 10/20/50", "Packs of 10/20/90")):
         assert diff(a, b), (a, b)
+
+
+def test_approved_work_goes_on_while_a_change_to_the_roadmap_waits(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        _write(org, MAP.replace("one hint pack", "three hint packs"))
+        roadmaps.scan(org)
+        say = lambda line, title="Build it": org.assign(by=ceo.id, assignee_id=w.id, title=title, directive_id=d.id,
+                                                        instructions=f"Do it.\nApproved roadmap: {line}")
+        with pytest.raises(Exception, match="Call send_roadmap"):       # the boss has no card yet
+            say("- [ ] Player drags letters")
+        out = await _call(org, ceo, "send_roadmap", {"path": REL, "first": "a", "next": "b", "choices": "c", "changes": "More hints."})
+        assert "Approved roadmap: " in out and "Approved roadmap: " in roadmaps.note(org, ceo)
+        with pytest.raises(Exception, match="Approved roadmap: "):
+            _assign(org, ceo, w, d)
+        for line in ("Scope: one playable round, three hint packs.", "Scope: one playable round, one hint pack.", "Player", "A shop with coins",
+                     "## Milestone 2: Vertical slice", "Milestone 2: Vertical slice", "- [ ] Player drags letters"):
+            with pytest.raises(Exception, match="waits for the boss's Go"):
+                say(line)
+        with pytest.raises(Exception, match="waits for the boss's Go"):
+            say("One polished area with a bonus round.", title="Build three hint packs")
+        with pytest.raises(Exception, match="mentions what only the change has .packs, three"):
+            say("One polished area with a bonus round.\nLeave the three packs out.")
+        with pytest.raises(Exception, match="isn't one from an unchanged section"):      # one good quote doesn't carry a second item
+            say("One polished area with a bonus round.\nApproved roadmap: Scope: one playable round, three hint packs.")
+        assert say('"One polished area with a bonus round."').open and say("- Storefront costs $100 per game.").open
+        org.answer(_card(org).id, by="human", answer="B more fun")
+        with pytest.raises(Exception, match="wants changes"):
+            say("- [ ] Player drags letters")
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("before, after", [
+    ("| Feature | In | Out |\n| --- | --- | --- |\n| Build bonus levels | yes | no |", "| Feature | Out | In |\n| --- | --- | --- |\n| Build bonus levels | yes | no |"),
+    ("## In\n### Extras\nBuild bonus levels now", "## Out\n### Extras\nBuild bonus levels now"),
+    ("## Limits\nOnly for Android.\n### Package\nBuild bonus levels now", "## Limits\nOnly for iOS.\n### Package\nBuild bonus levels now"),
+    ("## One\nBuild bonus levels now\n## Two\nBuild a small shop", "## Two\nBuild a small shop\n## One\nBuild bonus levels now")])
+def test_a_line_whose_meaning_the_change_moved_isnt_approved_work(tmp_path, before, after):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _draft(org, ceo, w, d, MAP + "\n" + before + "\n" if before.startswith("#") else MAP.replace("## Progress", before + "\n\n## Progress"))
+        roadmaps.after_turn(org, ceo)
+        org.answer(_card(org).id, by="human", answer="A")
+        now = (org.root / REL).read_text(encoding="utf-8")
+        _draft(org, ceo, w, d, now.replace(before, after) + "\n")
+        roadmaps.after_turn(org, ceo)
+        assert _card(org)
+        with pytest.raises(Exception, match="waits for the boss's Go"):
+            org.assign(by=ceo.id, assignee_id=w.id, title="Go on", directive_id=d.id,
+                       instructions="Do it.\nApproved roadmap: " + next(x for x in before.splitlines() if "bonus" in x))
+        await org.stop()
+    run(go())
+
+
+def test_a_rule_under_the_title_holds_for_every_section():
+    from types import SimpleNamespace as NS
+    text = "# Roadmap: app\nRevised {}.\n{}\n## Package\nBuild the release package for the target platform.\n"
+    def may(monkey, *new):
+        kept = {"ok": text.format("for design v2.5", "Only build for Android."), "sent": text.format(*new)}
+        monkey.setattr(roadmaps, "_kept", lambda org, rel, kind: kept[kind])
+        return roadmaps._agreed(NS(questions={"q": NS(status="open")}), REL, {"ok": True, "state": "pending", "qid": "q"},
+                                "Go on.\nApproved roadmap: Build the release package for the target platform.")[0]
+    with pytest.MonkeyPatch.context() as monkey:
+        assert may(monkey, "for design v2.6", "Only build for Android.")
+        for now in (("for design v2.5", "Only build for iOS."), ("for design v2.5, iOS only", "Only build for Android."),
+                    ("for design v2.5", "Only build for Android.\nVersion 1 ships on iOS only.")):
+            assert not may(monkey, *now)

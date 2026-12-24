@@ -23,6 +23,8 @@ was already under way carries on.
 - Held: new work from agents for the same boss directive, or that names the file, unless it's research_only. For a roadmap
   that has no approved version that includes work already queued but never started. A routine waits when it names it. The
   boss's own assignments, also handed down by a leader, and their other directives go through.
+- While a change to an approved roadmap waits, work the boss already approved goes on: the assignment quotes its line, from
+  a section that's the same in the approved version and the one on the card (_agreed).
 - A) Go approves the version on the card. B) sends the note back; the new version goes to the boss by itself. C) stops the
   work (a first roadmap: queued tasks that name the file, and its directive when it's surely its own; after that nothing
   that names the file goes out), or puts the approved version back in the file with its ticks and progress (a change).
@@ -57,6 +59,9 @@ EXTS = {".md", ".markdown", ".txt", ".rst", ".html", ".htm"}
 DIRS_OFF = SKIP_DIRS | {"archive", "archived", "old", "backup", "backups", "templates", "examples", "vendor",
                         "third_party", "addons", "site-packages"}
 WAITING = ("new", "pending", "changes")
+_QUOTED = r"(?im)^\W*approved roadmap:(.+)$"
+STILL = ("Work the boss approved before, from a section this change doesn't touch, can go out now: put a line in its instructions that says "
+         "'Approved roadmap: ' and then quotes the roadmap's line for it, word for word, and don't mention what the change adds.")
 
 
 def _err(msg: str) -> Exception:
@@ -704,6 +709,47 @@ def _holds(org, rel: str, rec: dict, d, text: str = "") -> bool:
     return not (rec.get("sure") and mine is not None) and root.ts <= rec["since"]
 
 
+def _parts(text: str) -> dict[tuple, list[str]]:
+    """The roadmap by section: {the headings above it: its lines, the heading first}."""
+    out, path, rows = {}, [], []
+    def end():
+        lines = [" ".join(ws) for ws in _lines("\n".join(rows))]
+        out[tuple(h for _, h in path)] = out.get(tuple(h for _, h in path), []) + lines
+    for ln in text.splitlines():
+        if head := re.match(r"(#+)\s", ln):
+            end()
+            path = [x for x in path if x[0] < len(head[1])] + [(len(head[1]), " ".join(sum(_lines(ln), [])))]
+            rows = []
+        rows.append(ln)
+    end()
+    return out
+
+
+def _agreed(org, rel: str, rec: dict, text: str) -> tuple[bool, str]:
+    """(may it go out, why not). A change waits for the boss, and each line this work quotes is from a section that the change
+    leaves exactly as they approved it, with what stands right under each heading above it (under the file's title, a
+    "Written …" or "Revised …" line may name another document version, like v2.6 for v2.5). Not when it also uses words only the change has: then it's about the change."""
+    quotes = re.findall(_QUOTED, text)
+    if not quotes or not rec["ok"] or state(org, rec) != "pending":
+        return False, ""
+    ok, sent = (_kept(org, rel, kind) for kind in ("ok", "sent"))
+    old, new = _parts(ok), _parts(sent)
+    if [k for k in old if k in new] != [k for k in new if k in old]:      # sections swapped places: what comes first changed
+        return False, "The change moves whole sections, so nothing on it can go out yet. "
+    words = lambda t: {w for ws in _lines(t) for w in ws}
+    if fresh := (words(sent) - words(ok)) & words(re.sub(_QUOTED, "", text)):
+        return False, f"This assignment mentions what only the change has ({', '.join(sorted(fresh)[:5])}): leave that out, also as a don't. "
+    title = len({k[0] for k in old if k}) == 1
+    body = lambda rows, k: [re.sub(r"\b(v|version) [\d.]+", r"\1", x) if title and len(k) == 1 and x.startswith(("written ", "revised "))
+                            else x for x in rows.get(k, [])]
+    same = lambda k: all(body(new, k[:n]) == body(old, k[:n]) for n in range(min(1, len(k)), len(k) + 1))
+    for quote in quotes:
+        line = " ".join(next(iter(_lines(quote.strip().strip("\"'\u201c\u201d"))), []))
+        if len(line.split()) < 3 or not any(line in rows[1 if k else 0:] and same(k) for k, rows in old.items()):
+            return False, f"The line it quotes isn't one from an unchanged section, word for word: {quote.strip()[:120]} "
+    return True, ""
+
+
 def gate(org, by: str, d, research_only: bool, parent=None, text: str = "") -> None:
     """Org.assign's check for work from an agent. parent: the assignment it's part of."""
     if by in ("human", "system") or not on(org):
@@ -716,11 +762,15 @@ def gate(org, by: str, d, research_only: bool, parent=None, text: str = "") -> N
     for rel, rec in waiting(org):
         if not _holds(org, rel, rec, d, text) or rec["ok"] and part_of < rec.get("left", rec["since"]):
             continue
+        fine, but = _agreed(org, rel, rec, text)
+        if fine:
+            continue
         st = state(org, rec)
         why = (f"{rel} is a roadmap that waits for the boss's Go ({rec['qid']})." if st == "pending" else
                f"The boss wants changes to the roadmap {rel}: {rec.get('note') or '(no note)'}." if st == "changes" else
                _todo(org, rel, rec))
-        raise _err(f"{why} New building work for it can't go out before their Go. Research, and drafting or fixing the "
+        raise _err(f"{why} New building work for it can't go out before their Go. "
+                   + but + (STILL + " " if rec["ok"] and st == "pending" else "") + "Research, and drafting or fixing the "
                    "roadmap itself, can go out now with research_only=true. If this is for another directive, give its "
                    "directive_id; if it's for a task the boss gave you, give its for_task_id.")
     for rel, rec in _files(org).items():
@@ -875,6 +925,7 @@ def submit(org, by: str, path: str, first: str = "", then: str = "", choices: st
         return f"The boss put {rel} aside for now; Workforce asks them again later."
     q = send(org, rel)
     return (f"Sent to the boss ({q.id}). New building work for it goes out after their Go, which arrives as an event."
+            + (f" {STILL}" if rec["ok"] else "")
             if q else "Saved; Workforce sends it to the boss.")
 
 
@@ -1149,7 +1200,7 @@ def note(org, a) -> str:
     for rel, rec in waiting(org):
         if leader_of(org, rec) is a:
             st = state(org, rec)
-            rows.append("- " + (f"{rel} waits for the boss's Go ({rec['qid']})." if st == "pending" else
+            rows.append("- " + (f"{rel} waits for the boss's Go ({rec['qid']})." + (f" {STILL}" if rec["ok"] else "") if st == "pending" else
                                 f"{rel}: the boss wants changes: {(rec.get('note') or 'simplify it')[:300]}" if st == "changes"
                                 else _todo(org, rel, rec)))
     return "## Roadmaps the boss hasn't approved (no new building work for them yet)\n" + "\n".join(rows) if rows else ""
