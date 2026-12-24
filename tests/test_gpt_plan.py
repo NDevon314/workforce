@@ -688,3 +688,9 @@ def test_a_percentage_is_gone_once_its_reset_time_has_passed_without_news_from_t
     m = _meters({"claude_via": "login", "claude_plan": claude})["#planMeter"]
     assert "Plan 5h <b>95%</b>" in m["innerHTML"] and "alert" in m["className"]
     assert "setInterval(renderMeters, 60000)" in JS, "drawn again every minute, or the clock is never looked at"
+
+
+def test_cache_tooltip_names_the_recorded_day():
+    usage = {"day": "2025-01-02", "tokens": 120, "cached_input_tokens": 80}
+    title = _meters({"gpt_plan": {"on": True}, "gpt_usage": usage})["#gptPlanMeter"]["title"]
+    assert "2025-01-02" in title and "80 cached" in title and "120 tokens" in title

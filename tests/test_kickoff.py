@@ -23,7 +23,7 @@ STEPS = ["Designer: one-page concept in design/", "Engineer: a playable round in
 
 async def _org(tmp_path, kickoff_next=True, load=False, **limits):
     cfg = make_cfg(tmp_path)
-    cfg["limits"].update(limits)
+    cfg["limits"].update({"kickoff_questions": True, "check_in_every": 0, **limits})
     org = Org(cfg)
     await org.start(load=load)
     ceo, cos = org.top_leaders()[0], org.comms_agent()
@@ -157,7 +157,9 @@ def test_own_words_and_half_an_answer(tmp_path):
 
 def test_the_form_starts_the_kickoff_and_can_skip_it(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with TestClient(create_app(make_cfg(tmp_path))) as c:
+    cfg = make_cfg(tmp_path)
+    cfg["limits"].update(kickoff_questions=True, check_in_every=0)
+    with TestClient(create_app(cfg)) as c:
         orgs = c.app.state.companies.orgs
 
         def directive(cid, text):
@@ -287,7 +289,9 @@ def test_straight_to_the_ceo_the_ceo_asks_and_plans(tmp_path):
 
 def test_the_demo_runs_from_the_questions_to_the_work(tmp_path):
     async def go():
-        org = Org(make_cfg(tmp_path))
+        cfg = make_cfg(tmp_path)
+        cfg["limits"].update(kickoff_questions=True, check_in_every=0)
+        org = Org(cfg)
         await org.start(load=False)
         org.kickoff_next = True
         org.directive(SHORT)

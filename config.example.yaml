@@ -239,7 +239,9 @@ limits:
   plan_min_chars: 400
   roadmap_approval: true          # the team sends you its roadmap, and every real change to it, for your Go; new
                                   # building work waits for it. Roadmaps a business already has count as approved.
-  kickoff_questions: true         # a new business asks you a few quick questions before it starts on your first request
+  check_in_every: 12              # staff research, then bring you 2-4 real options to choose from: at the start of a new
+                                  # business, and again after about this many finished tasks. 0 = off
+  kickoff_questions: false        # a new business also asks you a few quick questions before any research
   # Context watch, by share of the brain's own window. 0 turns a check off.
   ctx_warn_pct: 70                # a worker this full is listed in the Chief of Staff's context watch
   ctx_restart_pct: 85             # Workforce compacts a worker's context itself at this share

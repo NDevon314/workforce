@@ -11,7 +11,7 @@ boss one short set of multiple-choice questions (what comes first, how big, what
   does dismissing the card. A question that was withdrawn, expired or lost has to be asked again.
 - The answers go into the Brain and onto every brief written from the directive. Then the usual plan approval follows,
   however short the directive was (plans.initial_state), unless limits.plan_approval is off.
-- limits.kickoff_questions: false turns all of it off.
+- Off unless limits.kickoff_questions is true: staff research first and then bring real options (checkins.py).
 
 The state lives on the Directive (kickoff: {state, qid, items, answer}), so it survives a restart.
 """
@@ -44,7 +44,7 @@ def starts(org, by: str) -> bool:
     if by != "human" or not org.kickoff_next:
         return False
     org.kickoff_next = False
-    return bool(org.cfg["limits"].get("kickoff_questions", True))
+    return bool(org.cfg["limits"].get("kickoff_questions", False))
 
 
 def state(org, d) -> str:
@@ -125,9 +125,10 @@ def gate(org, by: str, d) -> None:
     """Refuse an agent's brief, plan or task until the boss has answered the kickoff questions."""
     if by in ("human", "system"):
         return
+    from . import checkins
     if not waiting(org, org.directives.get(getattr(d, "origin_id", "") or "") or d):
         none, d = d is None, open_one(org)
-        if none and d is None and org.kickoff_next and org.cfg["limits"].get("kickoff_questions", True):
+        if none and d is None and org.kickoff_next and (org.cfg["limits"].get("kickoff_questions", False) or checkins.on(org)):
             raise _err("This is a new business and the boss hasn't said what to do yet. Nothing goes out before their "
                        "first directive. End your turn.")
     root = org.directives.get(getattr(d, "origin_id", "") or "") or d
@@ -275,6 +276,10 @@ def _codes(q, text: str) -> tuple[dict[int, str], bool] | None:
     with your picks" words. None for anything else."""
     from .plans import _words
     chosen = {int(n): c.strip().upper() for n, c in CODE.findall(text or "")}
+    if getattr(q, "checkin", None):            # real choices: only words that surely mean "your picks" count
+        said = set(_words(CODE.sub(" ", text or "")))
+        if "?" in (text or "") or said & {"skip", "but"} or said & {"others", "rest"} and not (chosen and said & {"pick", "picks"}):
+            return None
     rest, count, size = CODE.sub(" ", text or ""), q.text.count("\nA) "), _sizes(q.text)
     words = set(_words(rest))
     if words & {"pick", "picks"}:
@@ -303,7 +308,7 @@ def _sizes(text: str) -> dict[int, int]:
 def fill(q, answer: str) -> str:
     """"Go with your picks" on a kickoff question, or "1B, your picks for the rest": a choice for every question, as
     codes, the recommended one where the boss named none. Anything else is unchanged."""
-    got = _codes(q, answer) if getattr(q, "kickoff_for", "") else None
+    got = _codes(q, answer) if q.kickoff_for or getattr(q, "checkin", None) else None
     if got and got[1]:
         return " ".join(f"{i}{got[0].get(i, 'A')}" for i in range(1, q.text.count("\nA) ") + 1))
     return answer
@@ -314,7 +319,7 @@ def note_as_answer(q, answer: str, note: str) -> tuple[str, str]:
     your picks" or type codes: a note that is only that is an answer, not words that override one. Its codes replace
     the same-numbered ones in the answer, the rest of the answer stays, and the note is gone. A note with any other
     words in it stays a note."""
-    got = _codes(q, note) if getattr(q, "kickoff_for", "") and (note or "").strip() else None
+    got = _codes(q, note) if (q.kickoff_for or getattr(q, "checkin", None)) and (note or "").strip() else None
     if not got or not (got[0] or got[1]):
         return answer, note
     chosen, mine = got[0], _codes(q, answer)
@@ -370,7 +375,7 @@ def _chunks(text: str, size: int, most: int = 10) -> list[str]:
 
 def _finish(org, d, answer: str, said: bool) -> None:
     """The questions are over. said: the boss answered, rather than dismissing the card."""
-    from . import brain, decisions
+    from . import brain, checkins, decisions
     mark = decisions.ADDED + ":"
     notes = [ln.strip()[len(mark):].strip() for ln in answer.splitlines() if ln.strip().startswith(mark)]
     notes = [n for n in notes if n]
@@ -422,6 +427,7 @@ def _finish(org, d, answer: str, said: bool) -> None:
         return _release(org)
     then = (f"Now write the brief and send it with forward_directive (origin_directive_id={d.id}); Workforce adds these "
             "answers to it." if leader.role_tag == "comms" else
+            f"The boss chooses the direction next. {checkins.HOW}" if checkins.first_due(org, d) else
             "Now submit_plan, then wait for the boss's Go." if d.plan_state == "needed" else "Now hand out the work.")
     org.notify(leader.id, {"kind": "kickoff", "ref": d.id, "text":
         (f"The boss answered the kickoff questions for {d.id}. " if said else

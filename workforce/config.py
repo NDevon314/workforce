@@ -134,7 +134,9 @@ DEFAULTS: dict = {
         "plan_approval": "big",           # off | big | always: the leader's plan needs the boss's Go before work goes out
         "plan_min_chars": 400,            # "big": a directive from the boss longer than this (or ticked "Plan first")
         "roadmap_approval": True,         # a roadmap, and each real change to it, needs the boss's Go (roadmaps.py)
-        "kickoff_questions": True,        # a new business asks the boss a few questions before it starts (kickoff.py)
+        "check_in_every": 12,             # finished tasks between check-ins, where staff bring the boss options to choose from; a new
+                                          # business starts with one, after its research (checkins.py). 0 = off
+        "kickoff_questions": False,       # a new business also asks the boss a few questions before any research (kickoff.py)
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
         "budget_counts_local": False,     # team/company budgets count only paid (Claude) tokens; true counts local too
         "spill_to_claude_queue": 2,       # Auto mode: when this many local model requests are waiting, new local work

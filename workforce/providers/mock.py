@@ -23,6 +23,18 @@ KICKOFF = [{"topic": t, "question": q, "options": o} for t, q, o in (
     ("money", "How much may we spend?", ["Nothing for now", "Ask each time"]),
     ("customers", "Who is it for?", ["Everyone", "A niche"]),
     ("look", "How should it feel?", ["Plain and friendly", "Bold and playful"]))]
+# Demo check-ins: options a team might bring for any small product, one set per check-in.
+CHECKINS = [[{"topic": t, "question": q, "found": f, "options": [{"choice": c, "leads_to": l} for c, l in o]} for t, q, f, o in s] for s in (
+    (("direction", "Which version do we make first?", "Demo research: people buy the simple one first and come back for extras.",
+      (("A simple one", "Ready soonest, with fewer extras"), ("One with all the extras", "Stands out more, takes about twice as long"),
+       ("Two small samples", "You can compare them, but neither is finished"))),
+     ("audience", "Who is it for?", "Demo research: beginners ask for clear steps, regulars ask for more choice.",
+      (("Beginners", "Plain steps and one good default"), ("Regulars", "More choice, harder to start with")))),
+    (("look", "Which look should it have?", "Demo research: warm colours were picked more often in both groups we compared.",
+      (("Warm and hand-made", "Friendly, takes longer to draw"), ("Clean and bold", "Easy to read small, less personal"))),),
+    (("next", "What do we build next?", "Demo research: the first version works, and the two things people miss most are these.",
+      (("A second model", "Something new to show, two more parts to test"), ("A better guide", "Fewer questions from buyers, nothing new to see"),
+       ("Gift wrapping", "Small extra income, adds a step to every order"))),))]
 EXPLANATION = ("In plain words: this decides how the work carries on, and it waits until you choose. The recommended option is "
                "the simplest one, and it's easy to change later.")
 
@@ -121,12 +133,15 @@ class MockProvider(Provider):
 
         if st["phase"] == "plan":
             calls = []
-            from .. import kickoff, plans
+            from .. import checkins, kickoff, plans
             for ev in self.rt.current_events:
                 k = ev.get("kind")
                 d = org.directives.get(ev.get("ref") or "") if k in ("directive", "kickoff", "plan") else None
                 if kickoff.waiting(org, d):
                     calls.append(("ask_kickoff", {"questions": KICKOFF}))
+                elif d is not None and checkins.first_due(org, d) and k != "plan":
+                    if not checkins.with_boss(org, d):
+                        calls += self._research_first(d)
                 elif d is not None and plans.state(org, d) in ("needed", "changes") and d.status == "open":
                     calls.append(("submit_plan", {"directive_id": d.id, "steps": [
                         f"{a.title}: split \"{d.text[:50]}\" into parallel tracks, one per department",
@@ -137,6 +152,13 @@ class MockProvider(Provider):
                     st["work"].append({"kind": "directive", "ref": d.id, "text": d.text})
                 elif k in ("directive", "kickoff", "assignment"):
                     st["work"].append(ev)
+                elif k == "checkin" and (q := org.questions.get(ev.get("ref") or "")) and q.checkin:
+                    if q.checkin.get("reading") == a.id:
+                        calls.append(("settle_check_in", {"question_id": q.id, "decided": [{"choice": 1, "decided": q.checkin["words"][:200]}]}))
+                    for x in [x for x in org.directives.values() if x.to_id == a.id and x.status == "open" and not plans.waiting(org, x)]:
+                        st["work"].append({"kind": "directive", "ref": x.id, "text": x.text})
+                elif k in ("checkin", "task_done") and (c := self._check_in(ev)):
+                    calls.append(c)
                 elif k == "alert" and ev.get("ref"):
                     tgt = org.agents.get(ev["ref"])
                     if tgt and tgt.alive and tgt.stuck and org.is_above(a.id, tgt.id):
@@ -182,6 +204,7 @@ class MockProvider(Provider):
         if st["phase"] == "wrap":
             st["phase"] = "end"
             calls = []
+            from .. import checkins
             for t in [t for t in org.tasks.values() if t.assignee_id == a.id and t.open]:
                 subs = [s for s in org.tasks.values() if s.parent_task_id == t.id]
                 if subs and all(not s.open for s in subs):
@@ -191,7 +214,12 @@ class MockProvider(Provider):
                                   "\n".join(f"- {s.title}: {s.result[:160]}" for s in subs)}))
             for d in [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]:
                 dts = [t for t in org.tasks.values() if t.directive_id == d.id and t.assigned_by == a.id]
-                if dts and all(not t.open for t in dts):
+                root = checkins._root(org, d)
+                if checkins.with_boss(org, d) or checkins.first_due(org, d):
+                    continue
+                if root.checkin.get("first") and dts and all(not t.open for t in dts) and (c := self._check_in({"kind": "round"})):
+                    calls.append(c)
+                elif dts and all(not t.open for t in dts):
                     calls.append(("report_to_boss", {"directive_id": d.id, "close_directive": True, "message":
                                   f"Delivered \"{d.text[:80]}\". " + " ".join(f"{t.title}: {'done' if t.status == 'done' else t.status}."
                                                                              for t in dts)}))
@@ -209,6 +237,30 @@ class MockProvider(Provider):
 
         open_n = len([t for t in org.tasks.values() if t.assigned_by == a.id and t.open])
         return "", [("end_turn", {"summary": f"Waiting on {open_n} open task(s)." if open_n else "All clear."})]
+
+    def _research_first(self, d) -> list:
+        """A new business: somebody looks into it before the boss gets the options."""
+        org, a = self.rt.org, self.rt.agent
+        who = next((r for r in org.reports(a.id) if r.kind == "worker"), None)
+        if who is None:
+            who = org.hire(kind="worker", tier=self.cfg["hiring"]["worker_tiers"][0], title="Researcher", specialty="Finds out what matters.",
+                           parent_id=a.id, by=a.id)
+        return [("assign_task", {"agent_id": who.id, "title": "Find out what people want", "directive_id": d.id, "research_only": True,
+                                 "instructions": f"What would the boss need to know to choose a direction for: {d.text[:300]}"})]
+
+    def _check_in(self, ev):
+        """The next demo check-in, once there's finished work to base it on."""
+        from .. import checkins
+        org, a = self.rt.org, self.rt.agent
+        for d in [x for x in org.directives.values() if x.to_id == a.id and x.status == "open"]:
+            root = checkins._root(org, d)
+            done = [t.id for t in org.tasks.values() if t.status == "done" and t.directive_id == d.id]
+            n = int(root.checkin.get("decided") or 0)
+            if done and root.checkin.get("first") and not checkins.with_boss(org, d) and n < len(CHECKINS) and (
+                    checkins.first_due(org, d) or checkins.due(org, root) or ev.get("kind") == "round"):
+                return "check_in", {"choices": CHECKINS[n], "based_on": done[-2:], "directive_id": d.id,
+                                    "news": "Demo: the research is done." if not n else "Demo: the last parts are finished."}
+        return None
 
     def _plan_text(self, st):
         return "Planning: " + "; ".join(w.get("text", "")[:80].replace("\n", " ") for w in st["work"])

@@ -26,7 +26,7 @@ MODES = ("off", "big", "always")
 PLAN_HEAD = "Plan for"
 MIN_STEPS, MAX_STEPS = 3, 8
 MAX_STEP = 160
-MAX_RESEARCH = 2                 # research tasks open at once for a directive whose plan isn't approved yet
+MAX_RESEARCH = 3                 # research tasks open at once for a directive whose plan isn't approved yet
 WAITING = ("needed", "pending", "changes")   # no work goes out in these states
 NOTE_MAX = 2000                              # characters of the boss's note on a plan
 ADDED_LATER = "The boss added later, in their own words"
@@ -178,9 +178,14 @@ def gate(org, d, research_only: bool) -> None:
     if research_only:
         open_research = sum(1 for t in org.tasks.values() if t.open and t.directive_id == d.id and t.research_only)
         if open_research >= MAX_RESEARCH:
-            raise _err(f"{open_research} research tasks for {d.id} are already open. Wait for them, then submit_plan.")
+            raise _err(f"{open_research} research tasks for {d.id} are already open. Wait for their results first.")
         return
+    from . import checkins
     tail = " Only read-only research (research_only=true) can go out meanwhile."
+    if checkins.first_due(org, d):
+        if checkins.with_boss(org, d):
+            raise _err(f"The boss is choosing the direction for {d.id}. Wait for their answer: it arrives as an event.{tail}")
+        raise _err(f"The boss chooses the direction for {d.id} before anything is built. {checkins.HOW}{tail}")
     if st == "pending":
         raise _err(f"Your plan for {d.id} is waiting for the boss ({d.plan.get('qid')}). Wait for their Go before "
                    f"handing out work: you'll get their answer as an event.{tail}")
@@ -194,8 +199,8 @@ def gate(org, d, research_only: bool) -> None:
 # ------------------------------------------------------------------ prompt lines (kept short: local models)
 def directive_note(org, d) -> str:
     """One line for a leader's briefing under an open directive, or ""."""
-    from . import kickoff
-    if line := kickoff.note(org, d):
+    from . import checkins, kickoff
+    if line := kickoff.note(org, d) or checkins.note(org, d):
         return line
     st = state(org, d)
     if st == "needed":
@@ -270,6 +275,9 @@ def submit(org, by: str, directive_id: str = "", steps=None, risks: str = "", co
         raise _err(f"The boss already approved your plan for {d.id}. Go ahead and assign the work.")
     if st not in WAITING:
         raise _err(f"Directive {d.id} doesn't need a plan. Go ahead and assign the work.")
+    from . import checkins
+    if checkins.first_due(org, d) and not d.plan_first:
+        raise _err(f"The boss chooses the direction of a new business first. {checkins.HOW}")
     clean = clean_steps(steps)
     risks = redact(" ".join(str(risks or "").split()))[:300]
     cost = redact(" ".join(str(cost_estimate or "").split()))[:120]

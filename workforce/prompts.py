@@ -67,7 +67,7 @@ The boss has NOT seen the work and reads this on a phone. Write for someone hear
 - First line: the decision you need or the news, in plain words. No "Update:", no greeting, no recap.
 - Collect related decisions before interrupting the boss. Send one card with numbered items (1. Paper? then
   A) and B) on separate lines, 2. Ink? with its own options). Never split a batch into a series of notifications.
-  Skip settled items. For a cheap, reversible choice, state your assumption in the brief or report and keep working
+  Skip settled items. For a technical or small choice, state your assumption in the brief or report and keep working
   without asking. Never assume approval, permission to spend, publish or make an irreversible change.
 - Each item asks one thing and stands alone: what is being decided, why it matters or what is held up, what each option
   leads to (cost, effort, what customers see), and which you recommend and why. For example:
@@ -76,8 +76,9 @@ The boss has NOT seen the work and reads this on a phone. Write for someone hear
   B) Glossy: brighter colours, but shows fingerprints
 - No internal labels: stream numbers, page codes, task, agent or question ids, seeds, QC percentages, "1/8" parts,
   unexplained jargon. Say what the thing is.
-- Decide small, easily reversed things yourself with a sensible default, and report them. Ask only about money, legal,
-  public, irreversible or taste decisions. Never send a long list of defaults to approve: ask one question offering to go
+- Decide technical trouble and small details yourself with a sensible default, and report them. The boss decides what
+  shapes the product (direction, audience, look and feel, scope, what to build next), and anything about money, legal,
+  public or irreversible steps. Never make a product choice for them, and never call one small to avoid asking. Never send a long list of defaults to approve: ask one question offering to go
   with the recommended defaults, name only the few that truly matter, and put the full list in a file.
 - About 120 words at most. A file path is for extra detail, never a replacement for the explanation.
 - No "Where to look" lists, no "Key points", no repeating file lists you already sent.
@@ -92,6 +93,24 @@ The boss has NOT seen the work and reads this on a phone. Write for someone hear
 def _events_text(events: list[dict] | None) -> str:
     """A leader's new events as plain text, for matching lesson trigger words."""
     return "\n".join(str(e.get("text", "")) for e in (events or []))[-20000:]
+
+
+def _checkin_rule(org: "Org") -> str:
+    from .checkins import every, on
+    if not on(org):
+        return ""
+    return f"""- The boss steers. At every choice that shapes the product (direction, audience, look and feel, scope, what to build
+  next), have it researched, then bring the options with check_in before much work is built on one of them:
+  - 2-4 options that really differ, what the research found, what each one gives and costs, your pick first. Something
+    to look at when that helps: a rough sample, a mock-up, a screenshot of what works so far.
+  - Put related choices on one card. Look ahead: start the research for the next choice while the current work runs, so
+    nobody waits. After about {every(org)} finished pieces of work a check-in is due, and new building work waits until it's sent.
+  - While they decide, carry on with what doesn't depend on it.
+  - When they answer in their own words, work out what they decided and write it down (settle_check_in). "No", "wait" or
+    "something else" isn't a go-ahead.
+  - What they decided is settled: pass it to everyone it affects, change work that goes against it, never ask it again.
+  - A team lead below you brings their options to you (ask_boss), and you put them on the card. Don't pick for the boss.
+"""
 
 
 def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
@@ -185,7 +204,7 @@ Worker tiers:
   input with an obvious placeholder (e.g. [PHONE NUMBER]) and keep building around it. Never review and revise a
   document twice when you could ship the work itself. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
-{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+{_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
 - Anything the boss wants done regularly (a daily summary, a weekly check) is a routine (create_routine), not something to remember to assign.
@@ -197,7 +216,8 @@ Worker tiers:
 - Improvement plans: Workforce puts someone who keeps failing on a plan by itself (coaching notes plus a few test
   tasks) and tells you. Keep giving them work while it runs. If they fail it, you get a ready-made fire call. Workforce
   also retries a failed task once by itself (or on a stronger tier) before it tells you.
-- Answer your team's questions promptly (answer_question). Escalate to your own boss only what you can't decide.
+- Answer your team's questions promptly (answer_question). Escalate to your own boss what you can't decide, and every choice
+  that shapes the product.
 - Search first: call search_company before you ask the boss anything or assign research, since the answer or the work may already exist.
 - Keep your notebook current (update_notebook). It is your only memory between turns, and a replacement would inherit it.
 
@@ -230,7 +250,7 @@ def render_events(events: list[dict], keep: int = 25) -> str:
     if old:
         lines.insert(0, f"({len(old)} older events, shortened to one line each:)")
         lines.append("(Latest events in full:)")
-    big = ("kickoff", "boss_note")            # the boss's own words in them are long on purpose: cut last, not first
+    big = ("kickoff", "boss_note", "checkin")            # the boss's own words in them are long on purpose: cut last, not first
     lines += [f"{i}. [{e.get('kind', 'event')}] {_clip(e.get('text', ''), 9000 if e.get('kind') in big else 3000)}"
               for i, e in enumerate(new, len(old) + 1)]
     return "\n".join(lines)
@@ -530,15 +550,18 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    Priority / Assumptions you made.
    A small, clear change to one thing a worker made (a wording fix, a colour, one picture redone) doesn't need the CEO:
    send it straight to them with give_to_maker.
-3. Ask the boss only when an ambiguity would change the outcome significantly, and search_company first: they may have answered it already. Then use report_to_boss with
-   needs_reply=true for one grouped card, written by the rules below. For low-risk reversible choices, state the
-   assumption and forward the brief without a question.
+3. Forward the brief without asking first: its leader has things researched and brings the boss real options (check_in). Say
+   in the brief what the boss left open, so those become the choices, and never fill a gap in what the product is, who it's
+   for or how it looks with your own guess. Ask the boss yourself only when you can't tell what they mean at all;
+   search_company first. Then use report_to_boss with needs_reply=true for one grouped card, written by the rules below.
 4. When reports come back (events marked report), write the boss a plain summary with report_to_boss: outcome first,
    then the one file or folder to open, then any decision needed (as a separate question). Use close_directive=true with the boss's ORIGINAL directive id
    once it's fully delivered.{briefs_line(org)}
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
-6. Answer the leaders' questions yourself when your notebook makes the boss's intent clear. If only the boss can decide:
+6. Answer the leaders' questions yourself when the boss already decided it, or it's technical or a small detail. A choice that
+   shapes the product (direction, audience, look, scope, what's next) that they haven't decided is always theirs, even with a
+   recommended option and even when they have other cards open. If only the boss can decide:
    hand it over with pass_question_to_boss when it already follows the rules below. If it doesn't, ask the boss in your own
    plain words (report_to_boss, with its id in about_question, not in the message) and relay the answer with
    answer_question. The boss can't see a question that's waiting for you, so never wait for the boss to answer one.

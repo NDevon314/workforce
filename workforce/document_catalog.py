@@ -189,7 +189,7 @@ def catalog(org) -> list[dict]:
                 add(next(iter(links)), approved_at=q.closed_ts or q.ts)
         if q.status == "open" and not q.roadmap_for and (request or q.plan_for):
             flags = decisions.flags(q)
-            if (q.plan_for or q.kickoff_for or q.gated_tool or q.fixed or len(links) != 1
+            if (q.plan_for or q.kickoff_for or q.checkin or q.gated_tool or q.fixed or len(links) != 1
                     or flags["multi"] or flags["ambiguous"] or flags["choices"]):
                 card_only.add(q.id)
         for rel in links:

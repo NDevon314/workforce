@@ -261,7 +261,7 @@ def test_private_columns_masked_for_workers_and_kept_out_of_feed_audit_and_searc
         for secret in (SECRET_EMAIL, "ann2.secret", "bo@x.org"):
             assert not any(secret in f.text for f in org.feed), "never in the feed"
             assert secret not in (org.meta / "audit.jsonl").read_text(encoding="utf-8"), "never in the audit log"
-            assert secret not in (org.meta / "events.jsonl").read_text(encoding="utf-8"), "never in dashboard events"
+            assert secret not in (org.meta / "events-recent.jsonl").read_text(encoding="utf-8"), "never in dashboard events"
         assert any("made a table: orders" in f.text for f in org.feed)
         edits = [e for e in _audit(org) if e["action"] == "table_row_edit"]
         assert edits and edits[0]["detail"]["after"]["email"] == tables.MASK and edits[0]["entity"]["name"] == "orders"
@@ -656,7 +656,7 @@ def test_tool_call_logs_mask_private_values(tmp_path):
         assert "Dee" in logs and tables.MASK in logs
         org.save_state()
         assert "ann.new.secret" not in (org.meta / "state.json").read_text(encoding="utf-8")
-        assert "ann.new.secret" not in (org.meta / "events.jsonl").read_text(encoding="utf-8")
+        assert "ann.new.secret" not in (org.meta / "events-recent.jsonl").read_text(encoding="utf-8")
         assert r1 and r2
         await org.stop()
     run(go())

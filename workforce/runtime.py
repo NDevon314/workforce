@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -12,7 +13,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, gpt_backup, hermes_run, local_models, model_picker, plain, prompts
+from . import codex_agent, gpt_backup, hermes_run, local_models, model_picker, plain, prompts, research
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
 LOOKING = ("read_", "search_", "list_", "view_", "team_status", "company_overview", "recommend_",
            "table_list", "table_query")   # tools that only look
+UNSEEN_RETRIES = 2      # times in a row an ending is held back because a call sent along with it failed
 NOT_REPEATED = ("ERROR: The boss said no", "ERROR: The boss didn't answer", "ERROR: unknown tool")   # repeating is pointless
 BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish"}
 
@@ -213,9 +215,9 @@ class BaseRuntime:
         self.org.touch(self.agent)
 
     def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None,
-                  subscription: bool = False) -> None:
+                  subscription: bool = False, cached: int = 0) -> None:
         self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier), subscription=subscription,
-                           gpt=real_provider(self.cfg["tiers"].get(tier or "", {})) in GPT)
+                           gpt=real_provider(self.cfg["tiers"].get(tier or "", {})) in GPT, cached=cached)
 
     def attach_process(self, proc) -> None:
         self._proc = proc
@@ -252,6 +254,7 @@ class BaseRuntime:
         """The tools offered to the model this step. Some are left out while they can't be used, to keep small
         prompts small: submit_plan until a plan can be needed, ask_kickoff except at the start of a business, the table
         tools until the business has a table."""
+        from . import checkins
         from .kickoff import offered as kickoff_due
         from .plans import offered
         from .roadmaps import on as roadmaps_on
@@ -260,6 +263,8 @@ class BaseRuntime:
         return [t.spec() for t in self.tools.values()
                 if (t.name != "submit_plan" or offered(self.org, self.agent))
                 and (t.name != "ask_kickoff" or kickoff_due(self.org, self.agent))
+                and (t.name != "check_in" or checkins.on(self.org))
+                and (t.name != "settle_check_in" or checkins.can_settle(self.org, self.agent.id))
                 and (t.name != "send_roadmap" or roadmaps_on(self.org))
                 and ("needs_tables" not in t.tags or has_tables)]
 
@@ -274,7 +279,7 @@ class BaseRuntime:
                 reply = await self.provider_for(use).chat(system, messages, specs)
                 self.agent.steps += 1
                 self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use,
-                               subscription=reply.subscription)
+                               subscription=reply.subscription, cached=reply.cached_input_tokens)
                 self.org.note_model_call(self.agent, reply.tokens_in, use)
                 if reply.plan:
                     self.org.note_plan(reply.plan)
@@ -295,7 +300,7 @@ class BaseRuntime:
             self.org.log(self.agent, "system", f"{tier} is unavailable; running this step on local fallback {fb}.")
             reply = await self.provider_for(fb).chat(system, messages, specs)
             self.agent.steps += 1
-            self.add_usage(reply.tokens_in, reply.tokens_out, tier=fb)
+            self.add_usage(reply.tokens_in, reply.tokens_out, tier=fb, cached=reply.cached_input_tokens)
             self.org.note_model_call(self.agent, reply.tokens_in, fb)
             return reply
         raise last_err  # type: ignore[misc]
@@ -397,6 +402,28 @@ class BaseRuntime:
     async def _main(self) -> None:  # pragma: no cover
         raise NotImplementedError
 
+    def _unseen(self, calls, results, held: int) -> bool:
+        """The agent ended its turn or task in the same step as a call that failed, so it never saw the failure and its
+        ending may claim something that didn't happen. Hold the ending back, so it reads the results first."""
+        failed: dict = {}
+        for c, r in zip(calls, results):
+            args = c.args if isinstance(c.args, dict) else {}
+            same = (c.name, next((str(args[k]) for k in ("agent_id", "task_id", "path", "question_id", "directive_id") if args.get(k)), ""))
+            if r.get("is_error") and not c.name.startswith(LOOKING):
+                failed[same] = c.name
+            else:
+                failed.pop(same, None)      # it worked on the second try
+        if not failed or held >= UNSEEN_RETRIES:
+            return False
+        failed = list(failed.values())
+        for c, r in zip(calls, results):
+            if c.name in ("finish", "end_turn"):
+                r.update(is_error=True, content=f"ERROR: Not ended: {', '.join(dict.fromkeys(failed))} failed in this same step, so what you "
+                                                "wrote may not be true. Read the results above, fix that (what worked is done, don't repeat it), "
+                                                "correct anything you told others, then end again.")
+        self.org.log(self.agent, "system", f"Not ended yet: {', '.join(dict.fromkeys(failed))} failed in the same step.")
+        return True
+
 
 class LeaderRuntime(BaseRuntime):
     """Event-driven: wakes on inbox events, runs a bounded turn from a fresh briefing, then sleeps."""
@@ -495,6 +522,7 @@ class LeaderRuntime(BaseRuntime):
             system = prompts.leader_system(self.org, a, events)
             messages = [{"role": "user", "content": prompts.briefing(self.org, a, events)}]
         max_steps = int(self.cfg["limits"]["max_steps_per_turn"])
+        held = 0
         for step in range(max_steps):
             await self.checkpoint(messages)
             self.set_status(THINKING, plain.reading(e.get("kind") for e in events) if step == 0 else None)
@@ -517,6 +545,10 @@ class LeaderRuntime(BaseRuntime):
                     continue
                 break
             results = [await self.exec_tool(c) for c in reply.tool_calls]
+            if self._end_turn is not None and step + 1 < max_steps and self._unseen(reply.tool_calls, results, held):
+                self._end_turn, held = None, held + 1
+            else:
+                held = 0
             # A refused call didn't happen: a report that was sent back isn't a report (after_turn).
             self.turn_tools += [c.name for c, r in zip(reply.tool_calls, results) if not r.get("is_error")]
             for c, r in zip(reply.tool_calls, results):     # in order: a refusal followed by a success of that tool is over
@@ -625,7 +657,7 @@ class WorkerRuntime(BaseRuntime):
             except Exception as e:     # the worker's own brain is out: the local one writes it
                 err = err or e
                 continue
-            self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use, subscription=reply.subscription)
+            self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use, subscription=reply.subscription, cached=reply.cached_input_tokens)
             return (reply.text or "").strip()[:5000 if big else 3000]
         # A summary is a bonus: the handoff notes go in regardless.
         self.org.log(self.agent, "note", f"Couldn't write a context summary ({type(err).__name__}); using handoff notes only.")
@@ -748,6 +780,8 @@ class WorkerRuntime(BaseRuntime):
 
     async def _tool_loop_steps(self, t: "Task", system: str, messages: list[dict], max_steps: int, nudges: int) -> None:
         a = self.agent
+        held, ended = 0, ""       # ended: the result of a finish that was held back
+        worked: list[str] = []    # this run's tool calls that did something, for a run that ends without finish
         for step in range(max_steps):
             if self.compact_reason:
                 messages = await self._compact(t, messages)
@@ -766,12 +800,21 @@ class WorkerRuntime(BaseRuntime):
             if not reply.tool_calls:
                 nudges += 1
                 if nudges >= 3 or (nudges >= 2 and not self.provider.supports_tools_well):
-                    self.org.log(a, "system", "Model answered in plain text; taking its reply as the result.")
-                    self.org.complete(t.id, by=a.id, result=reply.text or "(no result)", ok=bool(reply.text))
+                    if ended:       # it had finished, and has now read what failed: its leader gets both
+                        self.org.complete(t.id, by=a.id, result=f"{ended}\n\n{reply.text}".strip(), ok=True)
+                        return
+                    self._end_in_plain_text(t, reply.text, worked)
                     return
-                messages.append({"role": "user", "content": "Use your tools to do the work. When finished, call the finish tool with your summary."})
+                messages.append({"role": "user", "content": "That reply had no tool call, so nothing happened. Use your tools "
+                                 f"to do the work. When finished, call the finish tool with your summary. {self.provider.how_to_call}"})
                 continue
             results = [await self.exec_tool(c) for c in reply.tool_calls]
+            if self._finish is not None and self._finish[1] and step + 1 < max_steps and self._unseen(reply.tool_calls, results, held):
+                ended, self._finish, held = self._finish[0], None, held + 1
+            else:
+                held = 0
+            worked += [describe_call(c.name, c.args) for c, r in zip(reply.tool_calls, results)
+                       if not r.get("is_error") and not c.name.startswith(LOOKING) and c.name not in BENIGN_REPEATS]
             messages.append({"role": "tool", "results": results})
             if self._finish is not None:
                 result, ok = self._finish
@@ -783,6 +826,21 @@ class WorkerRuntime(BaseRuntime):
             self.org.flag_stuck(a, f"Hit the {max_steps}-step cap on {t.id}")
 
 
+
+    def _end_in_plain_text(self, t: "Task", text: str, worked: list[str]) -> None:
+        """A worker stopped without calling finish. Its words alone don't show the work was done, so it counts only when
+        the task's done checks can tell (complete() runs them), or when the words are themselves what was asked for:
+        a wide research row's answer."""
+        a = self.agent
+        if t.done_checks or t.fanout_of and research.answers_row(self.org, t, text):
+            self.org.log(a, "system", "Model answered in plain text; taking its reply as the result.")
+            self.org.complete(t.id, by=a.id, result=text or "(no result)", ok=True)
+            return
+        self.org.log(a, "system", "Model answered in plain text without finishing; not counting the task as done.")
+        did = ", ".join(worked[-8:]) or "none"
+        self.org.complete(t.id, by=a.id, ok=False, result=(
+            "Not finished properly: they answered in plain text instead of calling the finish tool, so nothing shows the "
+            f"work is done. Tool calls that worked: {did}.\n\nTheir last reply:\n{text or '(empty)'}"))
 
     async def _run_claude_code(self, t: "Task", tier_name: str) -> None:
         a = self.agent
@@ -1104,9 +1162,31 @@ class WorkerRuntime(BaseRuntime):
                 pass
             self.org.log(a, "thought", result[:2000])
         ok = rc == 0 and bool(result.strip())
+        if not ok and spec.get("output") == "json" and only_cleanup_failed(raw_out, err_lines):
+            ok = True     # it gave its whole answer, then couldn't delete its own scratch file; done checks decide as usual
+            self.org.log(a, "system", f"{cmd[0]} exited with code {rc} after its answer: only its own cleanup failed.")
         if not ok and err_lines:    # keep the error (e.g. Ollama unreachable), so it isn't blamed on the agent
             result = (result + "\n" if result else "") + "stderr:\n" + "\n".join(err_lines[-15:])
         self.org.complete(t.id, by=a.id, result=(result or f"{cmd[0]} exited with code {rc} and no output.")[-8000:], ok=ok)
+
+
+# OpenClaw deleting its own scratch database while Windows still holds it open.
+_CLEANUP_FAILED = re.compile(r"Agent exec cleanup failed: EBUSY\b.*\bunlink\b")
+_HARMLESS = re.compile(r"\W*(?:$|(?:loading|info|debug)\b)", re.I)      # anything else beside it may be the real reason
+_ERRORISH = re.compile(r"\b[45]\d\d\b|limit|quota|invalid|error\b|exception|fail|fatal|refused|denied|timed? ?out|unreachable|abort|panic", re.I)
+
+
+def only_cleanup_failed(out: str, err_lines: list[str]) -> bool:
+    """A command-line agent's JSON output holds a final answer, and the one thing it says went wrong is that cleanup."""
+    try:
+        said = json.loads(out)
+    except json.JSONDecodeError:
+        return False
+    if isinstance(said, dict) and (said.get("error") or said.get("isError") or said.get("ok") is False):
+        return False
+    other = [x for x in err_lines if not _CLEANUP_FAILED.search(x)]
+    return bool(extract_text(said).strip()) and len(other) < len(err_lines) and all(
+        _HARMLESS.match(x) and not _ERRORISH.search(x) for x in other)
 
 
 def extract_text(obj) -> str:

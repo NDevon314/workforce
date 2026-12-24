@@ -122,7 +122,8 @@ def test_work_is_refused_while_the_plan_waits(tmp_path):
         r = await _call(org, ceo, "assign_task", _assign(worker, d, title="Research", research_only=True))
         t = next(t for t in org.tasks.values() if t.directive_id == d.id)
         assert t.id in r and t.research_only and t.instructions.startswith("Research only")
-        await _call(org, ceo, "assign_task", _assign(worker, d, research_only=True))
+        for _ in range(plans.MAX_RESEARCH - 1):
+            await _call(org, ceo, "assign_task", _assign(worker, d, research_only=True))
         with pytest.raises(ToolError, match="research tasks"):
             await _call(org, ceo, "assign_task", _assign(worker, d, research_only=True))
         # The boss can still give work out directly.

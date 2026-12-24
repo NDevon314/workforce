@@ -92,7 +92,7 @@ def test_questions_to_the_boss_are_short_and_plain(tmp_path):
         org, ceo, zoe = await _org(tmp_path)
         for system in (prompts.comms_system(org, zoe), prompts.leader_system(org, ceo)):
             assert "First line: the decision you need or the news" in system and "A) " in system
-            assert "stands alone" in system and "No internal labels" in system and "Decide small" in system
+            assert "stands alone" in system and "No internal labels" in system and "Decide technical trouble and small details yourself" in system
         long = "Update: " + "lots of background and context " * 45 + "\nA) one\nB) two"
         with pytest.raises(ToolError, match="Rewrite it in about 120 words"):
             await _call(org, zoe, "report_to_boss", {"message": long, "needs_reply": True})

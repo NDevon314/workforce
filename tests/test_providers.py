@@ -13,6 +13,9 @@ from workforce.models import FIRED
 from workforce.org import Org
 from workforce.providers import anthropic as anth
 from workforce.providers import ollama as oll
+from workforce.providers.base import Provider, Reply, ToolCall
+from workforce.providers.claude_login import ClaudeLoginProvider
+from workforce.providers.codex_login import CodexLoginProvider
 from workforce.providers.ollama import parse_text_tool_calls, to_ollama
 from workforce.tools.media import render_workflow
 
@@ -293,3 +296,83 @@ def test_claude_code_workers_may_run_shell_commands_when_shell_is_allowed(tmp_pa
     assert claude_code_allowed_tools(cfg) == []
     cfg["claude_code"]["allowed_tools"] = ["Bash(python:*)"]
     assert claude_code_allowed_tools(cfg) == ["Bash(python:*)"]
+
+
+def test_tool_calls_written_one_after_another_are_read():
+    write = '{"name": "write_file", "arguments": {"path": "a.md", "content": "a } {"}}'
+    done = '{"name": "finish", "arguments": {"result": "r"}}'
+    offered = {"write_file", "finish"}
+    for text in (write + "\n" + done, write + done, f"{write},\n{done}", f"```json\n{write}\n{done}\n```"):
+        assert [c.name for c in parse_text_tool_calls(text, offered)] == ["write_file", "finish"], text
+    # not clearly calls: a tool nobody offered, words around them, data that isn't a call
+    assert parse_text_tool_calls(write + '\n{"name": "rm_rf", "arguments": {}}', offered) == []
+    assert parse_text_tool_calls(write + "\nThen I would call " + done, offered) == []
+    assert parse_text_tool_calls('{"price": "$4"}\n' + done, offered) == []
+
+
+class Says(Provider):
+    """A brain that plays back replies: a string is plain text, a list is tool calls. The last one repeats."""
+    name = "says"
+    supports_tools_well = False    # like a local model: two replies with no call end the run
+
+    def __init__(self, *replies):
+        super().__init__({"model": "says"})
+        self.replies = list(replies)
+        self.heard: list[str] = []
+
+    async def chat(self, system, messages, tools):
+        self.heard.append(str(messages[-1].get("content") or ""))
+        r = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(r, str):
+            return Reply(text=r)
+        return Reply(tool_calls=[ToolCall(f"c{len(self.heard)}", n, a) for n, a in r])
+
+
+def _plain_worker(tmp_path, brain, checks=None, **limits):
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["limits"].update(limits)
+        org = Org(cfg)
+        await org.start(load=False)
+        w = org.hire(kind="worker", tier="local", title="Drafter", specialty="",
+                     parent_id=org.top_leaders()[0].id, by="human")
+        org.runtimes[w.id]._providers["local"] = brain
+        t = org.assign(by="human", assignee_id=w.id, title="Menu", instructions="Write menu.md", done_checks=checks)
+        assert await wait_for(lambda: not t.open)
+        await org.stop()
+        return t
+    return run(go())
+
+
+def test_a_plain_text_answer_is_not_finished_work(tmp_path):
+    brain = Says("I have written the menu to menu.md.")
+    t = _plain_worker(tmp_path, brain, auto_recover=False)
+    assert t.status == "failed"
+    assert "answered in plain text" in t.result and "I have written the menu to menu.md." in t.result
+    assert "Tool calls that worked: none" in t.result
+    assert "call the finish tool" in brain.heard[1] and brain.how_to_call in brain.heard[1]
+
+
+def test_a_plain_text_answer_says_what_was_done_and_gets_one_more_try(tmp_path):
+    brain = Says([("write_file", {"path": "menu.md", "content": "soup"})], "Done.", "Done.",
+                 [("finish", {"result": "menu.md written"})])
+    t = _plain_worker(tmp_path, brain)
+    assert t.status == "done" and t.result == "menu.md written" and t.recovery[0]["kind"] == "format"
+    assert "write_file(menu.md)" in t.handoff_notes
+
+
+def test_a_plain_text_answer_counts_when_the_done_checks_pass(tmp_path):
+    brain = Says([("write_file", {"path": "menu.md", "content": "soup"})], "Done.")
+    t = _plain_worker(tmp_path, brain, checks=[{"exists": "menu.md"}])
+    assert t.status == "done" and t.result == "Done."
+
+
+def test_a_plain_text_answer_is_sent_back_when_the_done_checks_fail(tmp_path):
+    t = _plain_worker(tmp_path, Says("Done."), checks=[{"exists": "menu.md"}], auto_recover=False)
+    assert t.status == "failed" and t.bounces == 2 and "menu.md" in t.result
+
+
+def test_each_provider_says_how_to_make_a_call():
+    assert '"name": "finish"' in oll.OllamaProvider.how_to_call
+    assert "StructuredOutput" in ClaudeLoginProvider.how_to_call
+    assert "tool_calls" in CodexLoginProvider.how_to_call

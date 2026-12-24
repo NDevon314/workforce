@@ -98,8 +98,11 @@ The alert goes to its direct leader's inbox (for a top-level agent: to you, and 
 
 ## Plan approval
 
-A new business's first directive also waits for your answers to a few questions (`workforce/kickoff.py`, see
-[Kickoff questions](features.md#kickoff-questions)), and then counts as big however short it is.
+A new business's first directive counts as big however short it is. It waits for a [check-in](features.md#check-ins)
+(`workforce/checkins.py`) instead of a plan: `check_in` needs finished research behind it, only research goes out before the
+answer, and a choice clears `plan_state`. Plain picks are read by the program. An answer in the boss's own words goes whole to the
+leader who asked, who calls `settle_check_in` or brings other options. Later ones are counted per request in `Org.complete` and enforced in `Org.assign`.
+With `limits.kickoff_questions: true` it also asks a few questions before any research (`workforce/kickoff.py`).
 
 A big directive gets a plan you approve before any work goes out. See [Plan approval](features.md#plan-approval) for
 what you see.
@@ -634,7 +637,7 @@ Business records (orders, leads, a page manifest) live in tables instead of mark
   it; leaders see it. Private values are never written to the feed, the audit log (`(private)` stands in), the agents'
   activity logs (a `table_add_row` or `table_update_row` call is logged with private fields masked, and with every
   field masked when the table or a column can't be found, and a leader's
-  table results are logged masked too, so they don't reach `state.json` or handoff notes), `events.jsonl` (dashboard
+  table results are logged masked too, so they don't reach `state.json` or handoff notes), `events-recent.jsonl` (dashboard
   events name the table and its row count, nothing else) or company search, which reads only the other columns. A
   row's name in the audit log comes from its first non-private value. Claude Code workers started in the workspace get
   `--disallowedTools Read(./.workforce/**),Edit(./.workforce/**),Write(./.workforce/**)`, so their file tools can't

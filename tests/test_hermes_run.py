@@ -292,3 +292,52 @@ def test_model_preparation_failure_holds_and_retries_without_penalty(tmp_path, h
         finally:
             await org.stop()
     run(go())
+
+
+# OpenClaw can give its whole answer and then exit with an error because it couldn't delete its own scratch file.
+CLAW = r'''#!/usr/bin/env python3
+import json, sys
+sys.stdin.read()
+said = json.load(open(__file__ + ".said"))
+if said["out"]:
+    print(said["out"])
+for line in said["err"]:
+    print(line, file=sys.stderr)
+sys.exit(1)
+'''
+CLEANUP = ("Agent exec cleanup failed: EBUSY: resource busy or locked, unlink "
+           "'/tmp/agent-exec/openclaw-agent.sqlite'")
+ANSWER = json.dumps({"payloads": [{"text": "Menu written to menu.md"}]})
+
+
+@pytest.mark.parametrize("out,err,checks,status", [
+    (ANSWER, ["loading the model", CLEANUP], None, "done"),
+    (ANSWER, [CLEANUP], [{"exists": "no-such-menu.md"}], "failed"),       # done checks still decide
+    (ANSWER, [CLEANUP, "Error: the model stopped answering"], None, "failed"),
+    (ANSWER, ["Error: the model stopped answering"], None, "failed"),
+    (ANSWER, ["HTTP 429 Too Many Requests", CLEANUP], None, "blocked"),
+    (ANSWER, ["info: quota exceeded", CLEANUP], None, "failed"),
+    (ANSWER, ["no credentials for this model", CLEANUP], None, "failed"),       # an unknown line may be the reason
+    ("", [CLEANUP], None, "failed"),                                      # no answer
+    ("half a line, not the JSON answer", [CLEANUP], None, "failed"),
+    (json.dumps({"isError": True, "payloads": [{"text": "It broke"}]}), [CLEANUP], None, "failed"),
+])
+def test_openclaws_failed_cleanup_doesnt_lose_its_finished_work(tmp_path, out, err, checks, status):
+    async def go():
+        cfg = make_cfg(tmp_path, mock=False)
+        cfg["limits"].update(auto_recover=False, done_check_bounces=0)
+        cfg["cli_agents"]["openclaw"]["bin"] = fake_program(tmp_path / "openclaw", CLAW)
+        script = tmp_path / ("openclaw.py.said" if os.name == "nt" else "openclaw.said")
+        script.write_text(json.dumps({"out": out, "err": err}))
+        cfg["detected_agents"] = {"openclaw": "x", "hermes": None}
+        org = Org(cfg)
+        org.runtimes.clear()
+        cook = org.hire(kind="worker", tier="openclaw", title="Cook", specialty="", parent_id=None, by="human")
+        rt = org.runtimes[cook.id]
+        t = org.assign(by="human", assignee_id=cook.id, title="Menu", instructions="Write it", done_checks=checks)
+        await rt._run_cli_agent_once(t, "openclaw")
+        assert t.status == status, t.result
+        if status == "done":
+            assert t.result == "Menu written to menu.md"
+        await org.stop()
+    run(go())

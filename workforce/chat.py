@@ -476,7 +476,7 @@ async def _call(org, a, tier: str, system: str, messages: list[dict]):
     kind, tokens = real_provider(org.cfg["tiers"][tier]), reply.tokens_in + reply.tokens_out
     a.tokens_in, a.tokens_out, a.cost_usd = a.tokens_in + reply.tokens_in, a.tokens_out + reply.tokens_out, a.cost_usd + reply.cost_usd
     # Like any other step of theirs, but not added to the task they happen to be on.
-    org._plan_usage(reply.tokens_in, reply.tokens_out, reply.cost_usd, kind in METERED, reply.subscription, kind in GPT)
+    org._plan_usage(reply.tokens_in, reply.tokens_out, reply.cost_usd, kind in METERED, reply.subscription, kind in GPT, reply.cached_input_tokens)
     budgets.note_usage(org, a, tokens, reply.cost_usd, kind in METERED)
     if reply.plan:
         org.note_plan(reply.plan)

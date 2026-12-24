@@ -65,6 +65,7 @@ def html_to_text(html: str) -> tuple[str, str]:
     except Exception:
         pass
     text = re.sub(r"[ \t\r\f\v]+", " ", "".join(p.out))
+    text = re.sub(r"(?m)^ ?(?:-|#{1,6}) ?$", "", text)      # list items and headings with nothing in them: menus are full of these
     text = re.sub(r"\n\s*\n+", "\n\n", text).strip()
     return p.title.strip(), text
 

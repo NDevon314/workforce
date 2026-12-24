@@ -10,7 +10,7 @@ import pytest
 from conftest import make_cfg, run, wait_for
 
 from workforce import artifacts
-from workforce.models import Agent, Directive
+from workforce.models import Agent, Directive, Question, Task
 from workforce.org import Org
 from workforce.providers.base import Provider, ProviderError, Reply, ToolCall
 from workforce.tools import ToolError
@@ -84,8 +84,8 @@ def test_a_refused_report_is_not_a_report(tmp_path):
         org, ceo, comms, lead, brain = await _setup(tmp_path, [asks], stall_retries=2)
         brain.replies.append([("report_to_boss", {"message": "Docs are done.", "close_directive": True})])
         d = org.directive("Write the docs.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
-        assert await wait_for(lambda: d.status == "closed"), "it was woken again and reported properly"
-        assert sum("SYSTEM CHECK" in m for m in brain.seen) == 1
+        assert await wait_for(lambda: d.status == "closed"), "it read the refusal before its turn ended, and reported properly"
+        assert not any("SYSTEM CHECK" in m for m in brain.seen)
         await org.stop()
     run(go())
 
@@ -175,7 +175,7 @@ def test_a_refused_action_is_named_when_the_leader_is_woken(tmp_path):
         refused = [("read_file", {"path": "no/such/file.md"}),                      # only looking: not worth repeating
                    ("assign_task", {"agent_id": "ag_nobody", "title": "Fix two lines", "instructions": "x"}),
                    ("end_turn", {"summary": "Assigned the fix; waiting for it."})]
-        org, ceo, comms, lead, brain = await _setup(tmp_path, [refused, refused, refused], stall_retries=2)
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [refused] * 9, stall_retries=2)     # three tries a turn: it reads the refusal
         d = org.directive("Finish the candle catalogue.", to_id=lead.id, by=comms.id, origin_id="dr_boss")
         assert await wait_for(lambda: lead.times_stuck >= 1)
         woken = [m for m in brain.seen if "SYSTEM CHECK" in m]
@@ -622,3 +622,72 @@ def test_the_boss_reads_a_stuck_alert_in_plain_words(tmp_path, reason, says):
         assert not lead.stuck_plain
         await org.stop()
     run(go())
+
+
+def _quiet_company(tmp_path, n):
+    """A CEO with `n` directives nobody is working on, and another team that has a task and a question open."""
+    org = Org(make_cfg(tmp_path))
+    org.cfg["limits"].update(directive_idle_after_s=300, directive_stale_after_s=0)
+    def agent(i, kind, parent=None):
+        org.agents[i] = Agent(id=i, name=i, kind=kind, title=i, tier="local", provider="mock", model="m",
+                              parent_id=parent)
+        return org.agents[i]
+    agent("ag_ceo", "leader")
+    for k in range(n):
+        agent(f"ag_lead{k}", "leader", "ag_ceo")
+        org.directives[f"dr_{k}"] = Directive(f"dr_{k}", f"Request {k}", f"ag_lead{k}", ts=100.0 + k)
+    agent("ag_other", "leader", "ag_ceo")
+    agent("ag_hand", "worker", "ag_other")
+    org.directives["dr_busy"] = Directive("dr_busy", "Paint the shop", "ag_other", ts=50.0)
+    org.tasks["tk_paint"] = Task("tk_paint", "Paint", "Paint it", "ag_other", assignee_id="ag_hand",
+                                 directive_id="dr_busy", status="in_progress")
+    org.questions["q_colour"] = Question("q_colour", "ag_other", "human", "Which colour?")
+    return org
+
+
+def _nudged(org):
+    """What was woken since the last look; their owners take a turn and nothing changes."""
+    out = [ev["ref"] for a in org.agents.values() for ev in a.inbox]
+    for a in org.agents.values():
+        a.inbox.clear()
+    return out
+
+
+def test_work_elsewhere_doesnt_hide_a_finished_request(tmp_path):
+    org = _quiet_company(tmp_path, 1)
+    t0 = 10_000.0
+    org.check_idle_directives(t0)
+    org.check_idle_directives(t0 + 301)
+    assert _nudged(org) == ["dr_0"], "the other team's task and question are theirs"
+    org.check_idle_directives(t0 + 400)
+    org.check_idle_directives(t0 + 701)
+    assert [f.directive_id for f in org.feed if f.kind == "alert"] == ["dr_0"]
+
+
+def test_a_request_is_idle_only_once_its_own_work_has_been_quiet_a_while(tmp_path):
+    org = _quiet_company(tmp_path, 1)
+    t0 = 10_000.0
+    org.check_idle_directives(t0)
+    org.tasks["tk_paint"].status = "done"
+    org.questions["q_colour"].status = "answered"
+    org.check_idle_directives(t0 + 301)
+    assert _nudged(org) == ["dr_0"], "dr_busy went quiet only now"
+    org.directives["dr_0"].status = "closed"
+    org.check_idle_directives(t0 + 500)
+    assert not _nudged(org)
+    org.check_idle_directives(t0 + 602)
+    assert _nudged(org) == ["dr_busy"]
+
+
+def test_many_idle_requests_wake_one_per_interval_and_each_is_chased(tmp_path):
+    org = _quiet_company(tmp_path, 6)
+    t0 = 10_000.0
+    woken = []
+    for step in range(0, 20 * 300, 30):        # the watchdog looks often
+        org.check_idle_directives(t0 + step)
+        got = _nudged(org)
+        assert len(got) <= 1
+        woken += [(step, ref) for ref in got]
+    assert sorted(ref for _, ref in woken) == [f"dr_{k}" for k in range(6)], "each woken once"
+    assert all(b[0] - a[0] >= 300 for a, b in zip(woken, woken[1:]))
+    assert sorted(f.directive_id for f in org.feed if f.kind == "alert") == [f"dr_{k}" for k in range(6)]

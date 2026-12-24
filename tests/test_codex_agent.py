@@ -126,6 +126,7 @@ def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkey
         assert readings == [(org, False)], "a finished run is when the ChatGPT plan meter is due a new reading"
         assert (w.tokens_in, w.tokens_out, t.tokens) == (900, 50, 950)
         assert org.claude_usage["tokens"] == used, "GPT tokens aren't Claude's plan use"
+        assert org.settings()["gpt_usage"]["cached_input_tokens"] == 800
         assert org.settings()["gpt_usage"]["tokens"] == 950
         tools = " ".join(_logs(org, w, "tool"))
         assert "pytest -q" in tools and "add app.py" in tools and "2 passed" in " ".join(_logs(org, w, "result"))

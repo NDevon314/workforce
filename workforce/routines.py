@@ -156,7 +156,7 @@ def create(org, *, by: str, title: str, brief: str, assignee_id: str, schedule: 
     sched = normalize(schedule)
     a = _check_assignee(org, by, assignee_id)
     if by not in ("human", "system"):     # a routine's tasks are work like any other: no way around a hold
-        from . import kickoff, plans
+        from . import checkins, kickoff, plans
         if directive_id and directive_id not in org.directives:
             raise OrgError(f"No directive {directive_id}")
         parent, did = org.link_for(by, None, directive_id or None)
@@ -164,6 +164,7 @@ def create(org, *, by: str, title: str, brief: str, assignee_id: str, schedule: 
         if d or not org._from_boss(org.tasks.get(parent or "")):      # as in Org.assign
             kickoff.gate(org, by, d)
         plans.gate_assign(org, by, d, False, org.tasks.get(parent or ""))
+        checkins.gate(org, by, d, False, org.tasks.get(parent or ""))
     dup = next((r for r in org.routines.values() if r.enabled and r.assignee_id == a.id
                 and r.title.lower() == title.lower()), None)
     if dup:

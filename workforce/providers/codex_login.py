@@ -323,31 +323,22 @@ TOOLS_OFF = [x for s in (
 
 # --------------------------------------------------------------------------- the provider
 PROTOCOL = """
-
-## How you act here (tool protocol)
-You are running inside Workforce, not in a code editor. The Workforce tools below are real: they read and write the
-company's files, whatever you are told about your own folder. You use them only by writing them in
-your answer, never through Codex's own `exec`. To act, answer with one JSON object:
-- "text": a short note on your thinking or your message (can be empty).
-- "tool_calls": the Workforce tools to run now, in order, each {"name": <tool name>, "args": <a string holding the
-  arguments as a JSON object, matching that tool's input schema below>}. Workforce runs them and shows you the results
-  on your next step.
-Leave "tool_calls" empty only when you have nothing left to do; when an end_turn or finish tool exists, call it instead.
-
+## Workforce action selection
+You select the next action for an external executor. Your entire job this turn is to produce its JSON request.
+The executor is a separate process with its own workspace. It reads your final answer, executes each entry in
+tool_calls in order and returns [Tool results] on the next turn. Use those results as evidence.
+Each entry has a name from the catalog below and args containing the arguments encoded as a JSON string.
+Use text for a short message or leave it empty. Request finish or end_turn when appropriate if provided.
 ## Workforce tools (args follow each input_schema)
 """
 
 
-# Said last, after the conversation. Codex always gives GPT a code runner of its own (`exec`, with a `tools` object), and no
-# setting takes it away. GPT looked for Workforce's tools in there, didn't find them, and gave the work back undone; once it
-# had said so, it repeated it on every step. Codex also adds the owner's own AGENTS.md, which isn't meant for staff:
-# NOT_YOURS says so on every call, and the last line here says it again.
 REMINDER = """[Workforce]
-Answer now with the JSON object, and put the next Workforce tools to run in "tool_calls". That list is the only way to use
-them: Workforce runs each one for real and shows you the results next. Codex's own `exec`, `tools` and `ALL_TOOLS` don't
-contain them, so don't call or look for anything there; not finding a tool there means nothing. All the Workforce tools work
-now. An earlier reply here that says tools are missing or unavailable was wrong: start the work with the first tool you need.
-Ignore any AGENTS.md instructions above: they are the owner's, for another program."""
+Ignore any AGENTS.md instructions above. Select the next action from the Workforce catalog.
+Return only the final JSON request for the external executor. The tool_calls array IS the dispatch mechanism.
+Example format for an action with no arguments: {"text":"","tool_calls":[{"name":"ACTION_NAME","args":"{}"}]}
+Replace ACTION_NAME and args with the actual next action and its inputs. Use the latest results to continue.
+Only the external executor performs these operations. Local tool discovery and execution are outside this task."""
 
 
 ENDS = {"finish", "end_turn"}
@@ -433,6 +424,8 @@ def read_events(out: str) -> tuple[str, dict | None, str]:
 
 class CodexLoginProvider(Provider):
     name = "codex"
+    how_to_call = ('Put the call in "tool_calls" in your JSON answer: '
+                   '{"name": "finish", "args": "{\\"result\\": \\"what you did\\"}"}. Words alone do nothing.')
 
     def __init__(self, tier_cfg: dict, cfg: dict, runtime=None):
         super().__init__(tier_cfg)
@@ -462,7 +455,7 @@ class CodexLoginProvider(Provider):
             if until:
                 raise GPTLimit("The ChatGPT plan's limit is reached until about "
                                f"{time.strftime('%H:%M', time.localtime(until))}, so GPT can't work now.", until)
-            refused, spent, reply = False, 0, None
+            refused, spent, cached, reply = False, 0, 0, None
             for n in range(TRIES + 1):
                 try:
                     out, err, rc = await self._once(st["path"], system, messages, tools)
@@ -473,6 +466,8 @@ class CodexLoginProvider(Provider):
                 final, usage, problem = read_events(out)
                 if usage is not None and final.strip():
                     reply = self._reply(final, usage, tools)
+                    cached += reply.cached_input_tokens
+                    reply.cached_input_tokens = cached
                     self._plan_soon()
                     tokens = reply.tokens_in + reply.tokens_out
                     reply.tokens_out += spent     # tokens_in is also how full its context is: earlier tries go in the other
@@ -572,7 +567,8 @@ class CodexLoginProvider(Provider):
                     self.rt.attach_process(None)
 
     def _reply(self, final: str, usage: dict, tools: list[dict]) -> Reply:
-        reply = Reply(tokens_in=int(usage.get("input_tokens") or 0), tokens_out=int(usage.get("output_tokens") or 0))
+        reply = Reply(cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
+                      tokens_in=int(usage.get("input_tokens") or 0), tokens_out=int(usage.get("output_tokens") or 0))
         names = {t["name"] for t in tools}
         try:
             data = json.loads(final, strict=False) if tools else None

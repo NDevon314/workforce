@@ -72,7 +72,7 @@ python -m workforce
 | `--remote` | Let your phone and other devices connect (they must sign in). Same as the Setup toggle. |
 | `--host`, `--port` | Change where the dashboard is served. |
 
-State is saved to `<workspace>/.workforce/state.json` (plus `events.jsonl`). A restart resumes where the company left off: interrupted worker tasks are re-queued with handoff notes.
+State is saved to `<workspace>/.workforce/state.json` (plus `events-recent.jsonl`, a history of dashboard events that is capped in size). A restart resumes where the company left off: interrupted worker tasks are re-queued with handoff notes.
 
 ## Stopping Workforce
 

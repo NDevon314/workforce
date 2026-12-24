@@ -126,6 +126,7 @@ def test_a_gpt_leader_takes_a_turn_and_claude_is_not_charged(tmp_path, monkeypat
         call = first["schema"]["properties"]["tool_calls"]["items"]
         assert call["properties"]["args"] == {"type": "string"} and "end_turn" in call["properties"]["name"]["enum"]
         n = len(_calls(tmp_path))
+        assert org.settings()["gpt_usage"]["cached_input_tokens"] == 80 * n
         assert ceo.tokens_in + ceo.tokens_out == 120 * n == org.settings()["gpt_usage"]["tokens"]
         assert org.claude_usage["tokens"] == 0 and org.ledger.sub_log == []    # not Claude's budget, not its plan meter
         from workforce import budgets
@@ -178,9 +179,14 @@ def test_gpt_is_asked_again_when_it_says_it_has_no_tools(tmp_path, monkeypatch, 
         reply = await _chat(cfg, tools=tools)
         calls = _calls(tmp_path)
         assert len(calls) == 3 and [c.name for c in reply.tool_calls] == ["update_notebook"]
+        assert reply.cached_input_tokens == 240
         assert (reply.tokens_in, reply.tokens_out) == (100, 260), "every try counts, and the context isn't three times as full"
         assert calls[0]["schema"]["properties"]["tool_calls"]["minItems"] == 1
-        assert calls[0]["prompt"].rstrip().endswith("for another program.")
+        prompt = calls[0]["prompt"]
+        example = next(line for line in prompt.splitlines() if line.startswith("Example format for an action"))
+        request = json.loads(example[example.index("{"):])
+        assert json.loads(request["tool_calls"][0]["args"]) == {}
+        assert "external executor" in prompt and "ALL_TOOLS" not in prompt
         monkeypatch.setenv("FAKE_CODEX_MODE", "notools99")       # it never comes round: its answer stands
         reply = await _chat(cfg, tools=tools)
         assert len(_calls(tmp_path)) == 6 and [c.name for c in reply.tool_calls] == ["finish"]

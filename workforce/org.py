@@ -10,9 +10,9 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, model_picker, pip, plain,
+from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, model_picker, pip, plain,
                plans, recovery, roadmaps)
-from .bus import EventBus
+from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
 from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, WAITING, Agent, Directive, FeedItem, LogEntry,
@@ -183,9 +183,9 @@ class Org:
         self.root.mkdir(parents=True, exist_ok=True)
         self.meta = self.root / ".workforce"
         self.meta.mkdir(exist_ok=True)
-        self.bus = bus or EventBus(self.meta / "events.jsonl")
+        self.bus = bus or EventBus(self.meta / LOG_NAME)
         if self.bus.logfile is None:
-            self.bus.logfile = self.meta / "events.jsonl"
+            self.bus.logfile = self.meta / LOG_NAME
         self.agents: dict[str, Agent] = {}
         self.runtimes: dict = {}
         self.tasks: dict[str, Task] = {}
@@ -520,32 +520,35 @@ class Org:
         self.emit_agent(a)
 
     def add_usage(self, a: Agent, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
-                  subscription: bool = False, gpt: bool = False) -> None:
+                  subscription: bool = False, gpt: bool = False, cached: int = 0) -> None:
         a.tokens_in += tin
         a.tokens_out += tout
         a.cost_usd += cost
         cur_task = self.tasks.get(a.current_task_id or "")
         if cur_task:
             cur_task.tokens += tin + tout
-        self._plan_usage(tin, tout, cost, paid, subscription, gpt)
+        self._plan_usage(tin, tout, cost, paid, subscription, gpt, cached)
         # team and company budgets: warn at 80%, pause the team and ask the boss at 100%
         budgets.note_usage(self, a, tin + tout, cost, paid)
 
     def add_claude_usage(self, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
-                         subscription: bool = False, gpt: bool = False) -> None:
+                         subscription: bool = False, gpt: bool = False, cached: int = 0) -> None:
         """A model call made for nobody in particular (an eval run): Claude's daily use, the subscription log and the
         company budget, but no agent's or team's counts."""
-        self._plan_usage(tin, tout, cost, paid, subscription, gpt)
+        self._plan_usage(tin, tout, cost, paid, subscription, gpt, cached)
         budgets.note_company_usage(self, tin + tout, cost, paid)
 
-    def _plan_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool, gpt: bool) -> None:
+    def _plan_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool, gpt: bool, cached: int = 0) -> None:
         """GPT's tokens never touch Claude's daily budget or plan meter; team and company budgets count both."""
         if not gpt:
             return self._claude_usage(tin, tout, cost, paid, subscription)
         today = time.strftime("%Y-%m-%d")
         if self.ledger.gpt_usage["day"] != today:
             self.ledger.gpt_usage = {"day": today, "tokens": 0}
-        self.ledger.gpt_usage["tokens"] += tin + tout
+        # Cached input is already included in gross token budgets.
+        usage = self.ledger.gpt_usage
+        usage["tokens"] += tin + tout
+        usage["cached_input_tokens"] = usage.get("cached_input_tokens", 0) + max(0, min(cached, tin + tout))
         for o in self.ledger.orgs:
             o.bus.emit("settings", o.settings())
 
@@ -784,12 +787,15 @@ class Org:
         for_d = self.directives.get(directive_id or "")
         if not (for_d is None and self._from_boss(parent)):
             kickoff.gate(self, by, for_d)    # a new business: the boss answers a few questions first
+        if not straight:
+            checkins.gate(self, by, for_d, research_only, parent)   # a check-in that's due: the boss chooses before more is built
         plans.gate_assign(self, by, for_d, research_only, parent)   # a big directive's plan waits for the boss's Go first
         roadmaps.gate(self, by, for_d, research_only, parent, f"{title}\n{instructions}")   # ...and so does a roadmap they haven't approved
-        held = plans.waiting(self, for_d) or for_d is None and bool(plans.above(self, by))
+        held = plans.waiting(self, for_d) or for_d is None and bool(plans.above(self, by)) or checkins.first_due(self, for_d)
         if research_only and held and not instructions.startswith("Research only"):
-            instructions = ("Research only: read, search and report back what you find. Build, buy, send or publish "
-                            "nothing yet; the plan for this work is still waiting for the boss.\n\n" + instructions)
+            instructions = ("Research only: read, search and report back what you find, with sources. Rough samples that show "
+                            "an option are fine. Keep it short: about 10 searches and pages, the few facts that would change the "
+                            "choice, then finish. Deeper research comes after the boss has chosen. Build, buy, send or publish nothing yet: the boss chooses first.\n\n" + instructions)
         t = Task(new_id("tk"), title[:120], instructions, assigned_by=by, parent_task_id=parent_task_id,
                  directive_id=directive_id, done_checks=checks, research_only=research_only)
         source = self.tasks.get(parent_task_id or "") or self.directives.get(directive_id or "")
@@ -1016,6 +1022,8 @@ class Org:
             self.notify(t.assigned_by, {
                 "kind": "task_done" if ok else "task_failed", "ref": t.id, "from": t.assignee_id or "system",
                 "text": f"{who} {'completed' if ok else 'FAILED'} {t.id} \"{t.title}\":\n{result}{note}"})
+        if ok:
+            checkins.after_task(self, t)      # enough finished since the boss last chose something?
         # Their own chat gets the result. Work passed down inside the team doesn't: its leader reports on it in plain words.
         if t.chat_id and t.chat_id == t.assignee_id and by != "human":
             from .chat import mirror
@@ -1341,7 +1349,8 @@ class Org:
                     if not kickoff.held(self, d):       # a held one is announced when the questions are answered
                         self.notify(d.to_id, {"kind": "directive", "ref": d.id, "text":
                                               f"Directive {d.id} from the boss ({a.name} left before passing it on):\n{d.text}"
-                                              + ("\nPlan first: submit_plan, then wait for the boss's Go before assigning work."
+                                              + (f"\nThe boss chooses the direction before anything is built. {checkins.HOW}" if checkins.first_due(self, d)
+                                                 else "\nPlan first: submit_plan, then wait for the boss's Go before assigning work."
                                                  if d.plan_state == "needed" else "")})
                 self.bus.emit("directive", d.to_dict())
         team = self.reports(a.id)
@@ -1712,10 +1721,17 @@ class Org:
         d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"))
         if origin_id and origin_id in self.directives:
             d.chat_id = self.directives[origin_id].chat_id
+        opens = by == "human" and self.kickoff_next      # the first request of a new business
         d.kickoff = {"state": "ask"} if kickoff.starts(self, by) else {}
+        if opens and not d.kickoff and checkins.on(self):      # options from research, before anything is built
+            if kickoff._small_talk(text):
+                self.kickoff_next = True                       # a "hi" isn't it
+                opens = False
+        if opens and checkins.on(self):
+            d.checkin = {"first": True}
         held = kickoff.open_one(self) if by == "human" and not d.kickoff else None    # the first request still waits
         d.plan_state = plans.initial_state(self, said or text, by, d.plan_first, self.directives.get(origin_id or ""),
-                                           to_comms=target.role_tag == "comms", first=bool(d.kickoff or held))
+                                           to_comms=target.role_tag == "comms", first=bool(d.kickoff or held or d.checkin))
         self.directives[d.id] = d
         self.bus.emit("directive", d.to_dict())
         self.audit(by, "directive" if by == "human" else "brief", d.id,
@@ -1735,6 +1751,9 @@ class Org:
             msg = f"{prefix}Directive {d.id} from the boss:\n{text}"
         if d.kickoff:
             msg = f"Directive {d.id} from the boss:\n{text}\n{kickoff.ASK}"
+        elif checkins.first_due(self, d):
+            msg += ("\nThe boss chooses the direction before anything is built. Send the brief now; its leader does the research "
+                    "and brings them the options." if target.role_tag == "comms" else f"\nThe boss chooses the direction before anything is built. {checkins.HOW}")
         elif d.plan_state == "needed":
             msg += "\nPlan first: submit_plan, then wait for the boss's Go before assigning work."
         if held:
@@ -1819,7 +1838,7 @@ class Org:
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
             images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "",
             fixed: bool = False, about: list | None = None, kickoff_for: str = "",
-            roadmap_for: str = "") -> Question:
+            roadmap_for: str = "", checkin: dict | None = None) -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
@@ -1828,7 +1847,7 @@ class Org:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
                      plan_for=plan_for, fixed=fixed, about=list(about or []), kickoff_for=kickoff_for,
-                     roadmap_for=roadmap_for)
+                     roadmap_for=roadmap_for, checkin=dict(checkin or {}))
         if origin := (plan_for or kickoff_for):
             q.request_id = origin
         elif task := self.tasks.get(a.current_task_id or ""):
@@ -1885,6 +1904,8 @@ class Org:
             if eval_answer(self, q):   # A) Add / B) Don't on a leader's proposed eval case
                 return q
             if kickoff.on_answer(self, q):   # a new business's first questions
+                return q
+            if checkins.on_answer(self, q):   # the options the boss chose from
                 return q
             if plans.on_answer(self, q):   # A) Go / B) Change it / C) Stop on a leader's plan
                 return q
@@ -2203,6 +2224,7 @@ class Org:
         d = self.directives.get(directive_id or "")
         if close and d:
             kickoff.check_close(self, by, d)
+            checkins.check_close(self, by, d)
         if reader and not (d and d.origin_id):      # their own boss. Somebody else's directive isn't theirs to close
             shown = f"\nImages attached: {', '.join(imgs)}" if imgs else ""
             self.notify(reader.id, {"kind": "report", "from": by, "text": f"Report from {a.name} ({a.title}):\n{text}{shown}"})
@@ -2247,6 +2269,7 @@ class Org:
             self._dirty = True
             self.audit(by, "directive_closed", d.id, {"origin_id": d.origin_id})
             kickoff.on_close(self, d)
+            checkins.on_close(self, d)
 
     # ------------------------------------------------------------------ self-improvement
     def _retro(self, a: Agent, d: Directive) -> None:
@@ -2835,7 +2858,7 @@ class Org:
     def directive_moving(self, d: Directive) -> bool:
         """Is anything still happening for this directive? Open tasks in the owner's team, briefs out with other
         leaders, a question waiting for an answer, or someone in the team busy."""
-        if plans.pending(self, d) or kickoff.held(self, d) or roadmaps.with_boss(self, d):
+        if plans.pending(self, d) or kickoff.held(self, d) or roadmaps.with_boss(self, d) or checkins.held(self, d):
             return True   # waiting on the boss's answer to its plan, roadmap or kickoff questions: that's the boss's move, not a stall
         owner = d.to_id
         below = {x.id for x in self.subtree(owner)}
@@ -2866,7 +2889,7 @@ class Org:
         return "the boss with report_to_boss"
 
     def stall_note(self, a: Agent, d: Directive) -> str:
-        plan = kickoff.stall_note(self, d) or plans.stall_note(self, a, d)
+        plan = kickoff.stall_note(self, d) or checkins.stall_note(self, d) or plans.stall_note(self, a, d)
         if plan:
             return plan + self._refused_note(a)
         return (f"SYSTEM CHECK: your team's tasks are all done and your directive {d.id} is still open: review the "
@@ -2895,7 +2918,7 @@ class Org:
         if not a.alive:
             return
         roadmaps.after_turn(self, a)
-        asked = {"report_to_boss", "ask_boss", "submit_plan", "ask_kickoff", "send_roadmap"} & set(tools_used)
+        asked = {"report_to_boss", "ask_boss", "submit_plan", "ask_kickoff", "check_in", "settle_check_in", "send_roadmap"} & set(tools_used)
         stalled = [] if asked else self.stalled_directives(a)
         if not stalled and not empty:
             a.stalls = 0
@@ -2932,8 +2955,8 @@ class Org:
         self.flag_stuck(a, why)
 
     def check_idle_directives(self, now: float | None = None) -> None:
-        """Org-wide: open directives, but no open tasks, no open questions and nobody busy for
-        limits.directive_idle_after_s. Wake the owner of the oldest such directive once, then post one alert."""
+        """Open directives with nothing moving (directive_moving, per directive) for limits.directive_idle_after_s. Wake
+        the owner of the oldest such directive once, then post one alert; one of either per that interval."""
         after = float(self.cfg["limits"].get("directive_idle_after_s", 300) or 0)
         if not after:
             return
@@ -2941,23 +2964,24 @@ class Org:
         live = [d for d in self.directives.values() if d.status == "open" and d.to_id in self.agents
                 and self.agents[d.to_id].alive and self.agents[d.to_id].status != PAUSED and not self._stale(d, now)
                 and not plans.pending(self, d) and not roadmaps.with_boss(self, d) and not kickoff.held(self, d)]   # waiting for the boss's Go isn't idle
-        busy = (any(t.open for t in self.tasks.values()) or any(q.status == "open" for q in self.questions.values())
-                or any(a.alive and (a.status in (*ACTIVE_STATES, BLOCKED) or self._busy_inbox(a))
-                       for a in self.agents.values()))
-        if not live or busy:
-            self._idle_since = None
-            return
-        if getattr(self, "_idle_since", None) is None:
+        quiet = self.__dict__.setdefault("_idle_quiet", {})     # directive id -> since when nothing has moved on it
+        if getattr(self, "_idle_since", None) is None:     # when one was last chased; None after a start or a pause
             self._idle_since = now
-            return
-        if now - self._idle_since < after:
-            return
-        # the oldest open directive with no open briefs below it: the leader that actually holds the work
-        leaves = [d for d in live if not any(b.status == "open" and b.origin_id == d.id for b in self.directives.values())]
-        d = min(leaves or live, key=lambda x: x.ts)
+            quiet.clear()
+        asked = {q.request_id for q in self.questions.values() if q.status == "open"}   # asked by someone outside the team
+        idle = [d for d in live if not (d.id in asked or self.directive_moving(d) or self._busy_inbox(self.agents[d.to_id])
+                                        or self.agents[d.to_id].status in (*ACTIVE_STATES, BLOCKED))]
+        for gone in set(quiet) - {d.id for d in idle}:
+            del quiet[gone]
+        for d in idle:
+            quiet.setdefault(d.id, now)
         handled = self.__dict__.setdefault("_idle_handled", {})
+        due = [d for d in idle if now - quiet[d.id] >= after and handled.get(d.id, 0) < 2]
+        if not due or now - self._idle_since < after:
+            return
+        d = min(due, key=lambda x: x.ts)
         stage = handled.get(d.id, 0)
-        self._idle_since = now
+        self._idle_since = quiet[d.id] = now
         owner = self.agents[d.to_id]
         if stage == 0:
             handled[d.id] = 1
@@ -2982,7 +3006,8 @@ class Org:
         top = next((a for a in self.top_leaders() if a.alive and a.role_tag != "comms"), None)
         if (not top or top.status != IDLE and top.status != WAITING or self._busy_inbox(top) or top.status == PAUSED
                 or any(d.status == "open" for d in self.directives.values())
-                or self.kickoff_next and lim.get("kickoff_questions", True)):     # a new business waits for its first request
+                or self.kickoff_next and (lim.get("kickoff_questions", False) or checkins.on(self))
+                or any(q.checkin and q.status == "open" for q in self.questions.values())):     # a new business waits for its first request
             self._capacity_idle_since = None
             return
         idle = [a for a in self.agents.values() if a.alive and a.role_tag != "comms" and a.status == IDLE and not a.queue
@@ -3009,10 +3034,13 @@ class Org:
         self.log(top, "system", f"{len(idle)} people idle for {int((now - since) / 60)} min with no directive: waking the top leader.")
         self.notify(top.id, {"kind": "nudge", "text": (
             f"SYSTEM CHECK: {len(idle)} people on your team have had nothing to do for {int((now - since) / 60)}+ minutes "
-            f"({names}), and the boss has no open directive. Don't wait: pick the next most valuable steps toward a "
+            f"({names}), and the boss has no open directive. " + (
+            f"Bring them what to do next, as options. {checkins.HOW} Until they choose, only finish what they already chose; "
+            "start nothing new." if checkins.on(self) else
+            "Don't wait: pick the next most valuable steps toward a "
             "finished, sellable product from your plan and assign them now, in parallel, to the idle people who fit. "
             "Build real things (no new plans or reviews of documents), spend no money and sign up for nothing. If truly "
-            "nothing can move without the boss, ask ONE short question naming exactly what is blocked." + goal_s)})
+            "nothing can move without the boss, ask ONE short question naming exactly what is blocked.") + goal_s)})
 
     # ------------------------------------------------------------------ persistence
     async def _saver(self) -> None:

@@ -35,7 +35,7 @@ def test_agents_cannot_see_or_write_keys(tmp_path, monkeypatch):
         org.record_lesson(w.id, "x", f"the key is {FAKE}")
         org.save_state()
         assert FAKE not in (org.root / ".workforce" / "state.json").read_text()
-        assert FAKE not in (org.root / ".workforce" / "events.jsonl").read_text()
+        assert FAKE not in (org.root / ".workforce" / "events-recent.jsonl").read_text()
         assert FAKE not in (org.root / "PLAYBOOK.md").read_text()
         await org.stop()
     run(go())

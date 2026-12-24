@@ -13,8 +13,11 @@ was already under way carries on.
   Workforce sends the card with a summary taken from the file. While the directive's plan still waits for the boss,
   the roadmap goes on the plan's own card (for_plan) and one Go covers both.
 - What counts as a change (changed): the words, compared with the version the boss approved, never with a later one, so
-  small edits can't add up. Dates, times, ticks, status words, small spelling fixes and anything under a Progress, Status,
-  Changelog or Sources heading don't. After "Change it", any difference is the new version.
+  small edits can't add up. Dates, times, ticks, status words, small spelling fixes, a "done" note with its date
+  and link at the end of a line, a dated line of status words, anything under a Progress, Status, Changelog or Sources
+  heading, and a "Where we are" section of status words only don't. Neither does a new line that says, word for word, a
+  sentence the boss has said since they approved it (_said).
+  After "Change it", any difference is the new version.
 - A file is the same roadmap when the approved one moved, or it's a newer version in the same folder (_start). A rewrite of
   one that waits replaces it, and so does another file for the same directive once the boss says Go to it (_go).
 - Held: new work from agents for the same boss directive, or that names the file, unless it's research_only. For a roadmap
@@ -208,6 +211,22 @@ IGNORE = {"done", "complete", "completed", "finished", "started", "ongoing", "un
 # A heading made of nothing but these, and at least one of the first, starts a log. Numbers and dates in it don't matter.
 _LOG = set("progress status changelog history update updates source sources reference references".split())
 _LOG_TOO = set("log note notes report so far current overall weekly project last updated as of to date tracker week".split())
+# A heading that may sum up where things are. It can just as well hold plans, so it's skipped only when every line is status.
+_SUM = re.compile(r"(?i)^(#+).*\b(?:where (?:we are|things are|things stand|it stands|we stand)|done so far|current state)\b")
+_STATUS_WORDS = _ON_TRACK | set("built passed shipped delivered not yet nothing today update result results see".split())
+# A progress note written onto a line: "(done 3 June, see notes/x.md)", "- passed". Only the word, a date and links: with
+# anything more, it's read like any other words.
+_MARK = r"(?:done|completed|finished|shipped|delivered|passed)\b"
+_LINK = (r"(?:\[(?:see|the|test|build|report|notes?|results?|proof|evidence|log|screenshot| )*\]\([^()\s]+\)"
+         r"|https?://[^\s()]+|[\w./\\-]+\.(?:md|txt|html?|pdf|png|jpe?g|csv|json|log)\b)")
+_SEE = r"(?:see|report|results?|proof|evidence)\b"
+_WHEN = rf"(?:[\s,;:]*(?:on\s+)?(?:{_DATE.pattern}))?"
+_LINKS = rf"(?:[\s,;:]*(?:{_SEE}[\s:]*)?{_LINK})"
+_NOTE = re.compile(rf"\s*\(\s*(?:\u2705\s*)?(?:{_MARK}{_WHEN}{_LINKS}*|(?:{_SEE}[\s:]*)?{_LINK})\s*\)"
+                   rf"|\s+(?:-|\u2013|\u2014|\u2192|\u2705|\u2714\ufe0f?|\u2713)\s*(?:\u2705\s*)?{_MARK}{_WHEN}{_LINKS}*"
+                   rf"[\s.]*$", re.I)
+_DATED = re.compile(r"^\W*(?:not )?(?:done|completed|shipped|status|progress|results?|update)\b[^:\n]{0,40}:", re.I)
+_QUESTION = re.compile(r"(?i)\?\W*$|^\W*(?:should|shall|could|can|would|will|may|might|does|is|are|what|why|how|when|which)\b")
 _WORD = re.compile(r"\d+(?:[.,]\d+)*%?|[$€£¥]|[^\W\d_]+(?:'[^\W\d_]+)?(?:\+\+|#|\+(?![^\W_]))?")
 
 
@@ -232,13 +251,39 @@ def _on_track(cell: str) -> bool:
     return all(w in _ON_TRACK or w in IGNORE for w in words)
 
 
+def _pure(ln: str) -> bool:
+    """Nothing but status words, dates and links."""
+    ln = _STATUS.sub(" ", _DATE.sub(" ", re.sub(_LINK, " ", ln)).lower())
+    return all(w in _STATUS_WORDS or w in IGNORE for w in _WORD.findall(ln))
+
+
+def _unnoted(ln: str) -> str:
+    """The line without the progress written onto it. "" when all of it is a dated progress note."""
+    ln = _NOTE.sub("", ln)
+    return "" if _DATED.match(ln) and _DATE.search(ln) and _pure(ln) else ln
+
+
+def _unsummed(lines: list[str]) -> list[str]:
+    """Without the "Where we are" sections that only hold status."""
+    out, i = [], 0
+    while i < len(lines):
+        head, j = _SUM.match(lines[i]), i + 1
+        if head:
+            while j < len(lines) and not ((m := re.match(r"#+", lines[j])) and len(m[0]) <= len(head[1])):
+                j += 1
+        if not head or not all(_pure(_unnoted(x)) for x in lines[i + 1:j]):
+            out += lines[i:j]
+        i = j
+    return out
+
+
 def _lines(text: str) -> list[list[str]]:
     """The words that matter, line by line."""
     text = re.sub(r"~~(?=\S)(.+?)~~", r" struckout \1 ", _plain(text))
     text = re.sub("[\u2717\u2718\u274c\u2716\u2612\U0001f6ab]", " crossedout ", text)
     out, skip = [], 0
-    for ln in text.splitlines():
-        ln, head = _DATE.sub(" ", ln.replace("[-]", " struckout ")), re.match(r"#+", ln)
+    for ln in _unsummed(text.splitlines()):
+        ln, head = _DATE.sub(" ", _unnoted(ln).replace("[-]", " struckout ")), re.match(r"#+", ln)
         if skip and head and len(head[0]) <= skip:
             skip = 0
         skip = skip or _log_head(ln)
@@ -267,8 +312,8 @@ def _typo(a: str, b: str) -> bool:
     return len(off) == 2 and off[1] - off[0] == 1 and a[off[0]] == b[off[1]] and a[off[1]] == b[off[0]]
 
 
-def changed(old: str, new: str) -> bool:
-    """Is the new text a change in substance? When unsure, it is."""
+def changed(old: str, new: str, said: list[list[str]] = ()) -> bool:
+    """Is the new text a change in substance? When unsure, it is. said: what the boss has said, which may be added."""
     a, b = _lines(old), _lines(new)
     if a == b:
         return False
@@ -277,6 +322,8 @@ def changed(old: str, new: str) -> bool:
     ka, kb = [" ".join(x) for x in a], [" ".join(x) for x in b]
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ka, kb, autojunk=False).get_opcodes():
         wa, wb = [w for x in a[i1:i2] for w in x], [w for x in b[j1:j2] for w in x]
+        if op == "insert" and all(x in said for x in b[j1:j2]):
+            continue
         if op != "equal" and (len(wa) != len(wb) or not all(x == y or _typo(x, y) for x, y in zip(wa, wb))):
             return True
     return False
@@ -389,6 +436,20 @@ def _drop_card(org, rec: dict, why: str) -> None:
     q = org.questions.get(rec.get("qid") or "")
     if q and q.status == "open" and q.roadmap_for:       # never the plan's own card
         org.withdraw_question(q.id, by="system", reason=why)
+
+
+def _said(org, rel: str) -> list[list[str]]:
+    """What the boss has said since they approved this file, sentence by sentence: their answers and requests. Never a
+    question, and nothing too short to mean much by itself."""
+    try:
+        since = _copy(org, rel, "ok").stat().st_mtime
+    except OSError:
+        return []
+    texts = [f"{q.answer}\n{q.owner_note}" for q in org.questions.values()
+             if q.answered_by == "human" and (q.closed_ts or 0) >= since]
+    texts += [d.text for d in org.directives.values() if d.from_id == "human" and d.ts >= since]
+    said = [x for t in texts for x in re.split(r"(?<=[.!?;])\s+|\n", t) if not _QUESTION.search(x.strip())]
+    return [ln for x in said for ln in _lines(x) if len(ln) >= 3]
 
 
 # ------------------------------------------------------------------ whose work it is
@@ -562,6 +623,10 @@ def _judge(org, rel: str, raw: bytes, at: float, task=None) -> None:
             org._dirty = True
             _release(org)
         return
+    if rec["ok"] and not asked and not changed(ok, text, _said(org, rel)):     # only adds what the boss has said
+        _drop_card(org, rec, f"{rel} only adds what you said")
+        _approve(org, rel, rec, raw)
+        return
     sent = _kept(org, rel, "sent") if st not in ("new", "approved") else ""
     if sent and (_same(sent, text) if st == "changes" else not changed(sent, text)):
         return           # still the version the boss has, or turned down
@@ -684,12 +749,12 @@ def summary(text: str) -> dict:
             "choices": _line("; ".join(_line(x, 110) for x in list(dict.fromkeys(picks))[:2]), 230)}
 
 
-def what_changed(old: str, new: str) -> list[str]:
+def what_changed(old: str, new: str, said: list[list[str]] = ()) -> list[str]:
     a, b = ([x for x in _plain(t).splitlines() if x.strip()] for t in (old, new))
     out, close = [], len(a) + len(b) <= MAX_LINES
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if close else ():
         was, now = a[i1:i2], b[j1:j2]
-        if op == "equal" or not changed("\n".join(was), "\n".join(now)):
+        if op == "equal" or not changed("\n".join(was), "\n".join(now), said):
             continue
         if len(was) == len(now):
             out += [f"\"{_line(x, 70)}\" is now \"{_line(y, 70)}\"" for x, y in zip(was, now) if changed(x, y)]
@@ -704,7 +769,8 @@ def what_changed(old: str, new: str) -> list[str]:
 
 def _body(org, rel: str, rec: dict, text: str) -> list[str]:
     said, auto = rec.get("words") or {}, summary(text)
-    rows = [("Changed", said.get("changed") or "; ".join(what_changed(_kept(org, rel, "ok"), text)))] if rec["ok"] else []
+    boss = _said(org, rel) if rec["ok"] else []
+    rows = [("Changed", said.get("changed") or "; ".join(what_changed(_kept(org, rel, "ok"), text, boss)))] if rec["ok"] else []
     rows += [("Built first", said.get("first") or auto["first"]), ("After that", said.get("next") or auto["next"]),
              ("Key choices", said.get("choices") or auto["choices"])]
     return [f"- {k}: {redact(_line(v, 420 if k == 'Changed' else 250))}" for k, v in rows if v]

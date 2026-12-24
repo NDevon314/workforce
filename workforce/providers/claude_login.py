@@ -206,6 +206,8 @@ def _failed(text: str, plan: dict | None) -> ProviderError:
 
 class ClaudeLoginProvider(Provider):
     name = "claude_login"
+    how_to_call = ('Answer with StructuredOutput and put the call in its "tool_calls" list: '
+                   '{"name": "finish", "args": {"result": "what you did"}}. Words alone do nothing.')
 
     def __init__(self, tier_cfg: dict, cfg: dict, runtime=None):
         super().__init__(tier_cfg)
@@ -328,7 +330,7 @@ class ClaudeLoginProvider(Provider):
                 data = json.loads(result.get("result") or "")
             except (TypeError, ValueError):
                 data = None
-        if isinstance(data, dict):
+        if isinstance(data, dict) and ("text" in data or "tool_calls" in data):   # else: JSON of its own, read as text
             reply.text = str(data.get("text") or "").strip()
             names = {t["name"] for t in tools}
             for c in data.get("tool_calls") or []:

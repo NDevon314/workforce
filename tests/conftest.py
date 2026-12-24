@@ -1,7 +1,11 @@
 import asyncio
 import os
+import re
+import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,6 +20,83 @@ from workforce.providers import claude_login, codex_login  # noqa: E402
 
 REAL_CLAUDE_STATUS = claude_login.status_for
 REAL_CODEX_STATUS, REAL_WHICH = codex_login.status_for, codex_login.which
+
+
+# --------------------------------------------------------------------------- never the computer's real programs
+# Installed once, when the tests are loaded, and never taken off: work a test leaves running in the background must
+# not reach the real programs either. A test that fakes Popen or run itself never gets here.
+REAL_PROGRAMS = {"ollama", "ollama app", "comfyui", "stabilitymatrix", "openclaw", "hermes"}
+refused_starts: list[str] = []
+_started_here: set[int] = set()
+_real_popen_init = subprocess.Popen.__init__
+
+
+def _in_temp(path) -> bool:
+    """Stand-in programs and folders that tests make are all under the temp folder."""
+    try:
+        return Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _program(word: str) -> str:
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat", ".app"):
+        name = name.removesuffix(ext)
+    return name
+
+
+def forbidden(args, env=None, cwd=None, shell=False) -> bool:
+    """Would this command start or stop a real Ollama, ComfyUI or local agent on this computer?"""
+    if isinstance(args, (str, bytes, os.PathLike)):
+        text = os.fsdecode(args)
+        argv = [w.strip('"') for w in re.findall(r'"[^"]*"|\S+', text)] if shell or " /" in text else [text]
+    else:
+        argv = [os.fsdecode(a) for a in args]
+    if not argv:
+        return False
+    first = _program(argv[0])
+    if first == "cmd" and len(argv) > 2 and argv[1].lower() == "/c":
+        argv = argv[2:]
+        first = _program(argv[0])
+        if argv[0].lower().endswith(".bat") and first.startswith("run_"):      # ComfyUI portable
+            return not _in_temp(argv[0])
+    rest = [a.lower() for a in argv[1:]]
+    if first == "taskkill":
+        if "/pid" in rest:                  # only what the tests started themselves
+            pid = (rest[rest.index("/pid") + 1:] or [""])[0]
+            return not (pid.isdigit() and int(pid) in _started_here)
+        return any("ollama" in a or "comfy" in a for a in rest)
+    if first in ("pkill", "killall", "osascript", "open"):
+        return any("ollama" in a or "comfy" in a for a in rest)
+    if "main.py" in [_program(a) for a in argv[1:]] and cwd and (Path(cwd) / "comfy").is_dir():
+        return not _in_temp(cwd)
+    if first not in REAL_PROGRAMS or rest == ["--version"]:     # asking the version starts nothing
+        return False
+    found = argv[0] if os.path.dirname(argv[0]) else shutil.which(argv[0], path=(env or os.environ).get("PATH"))
+    return not (found and _in_temp(found))
+
+
+def _guarded_popen_init(self, args, *a, **kw):
+    # Popen(args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, ...)
+    arg = lambda name, i: kw.get(name, a[i] if len(a) > i else None)   # noqa: E731
+    if forbidden(args, env=arg("env", 9), cwd=arg("cwd", 8), shell=arg("shell", 7)):
+        refused_starts.append(str(args))
+        raise FileNotFoundError("Tests never start or stop the real program (see tests/conftest.py).")
+    _real_popen_init(self, args, *a, **kw)
+    _started_here.add(self.pid)
+
+
+subprocess.Popen.__init__ = _guarded_popen_init
+
+
+@pytest.fixture(autouse=True)
+def _real_programs_left_alone():
+    """Fails the test that tried (or the next one, for work left running in the background)."""
+    yield
+    tried, refused_starts[:] = list(refused_starts), []
+    if tried:
+        pytest.fail(f"Tried to start or stop a real program: {tried}", pytrace=False)
 
 
 @pytest.fixture(autouse=True)

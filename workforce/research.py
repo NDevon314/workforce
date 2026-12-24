@@ -497,6 +497,13 @@ def parse_row(text: str, columns: list[str]) -> dict:
             "status": "ok"}
 
 
+def answers_row(org: "Org", child: Task, text: str) -> bool:
+    """A row's answer written as plain text instead of a finish call: is it the JSON the row asks for?"""
+    parent = org.tasks.get(child.fanout_of)
+    obj = _json_object(text)
+    return bool(parent and obj) and bool({_norm_key(k) for k in obj} & {_norm_key(c) for c in parent.fanout["columns"]})
+
+
 def row_for(child: Task, columns: list[str]) -> dict:
     if child.status == "done":
         row = parse_row(child.result, columns)

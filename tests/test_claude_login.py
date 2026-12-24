@@ -199,6 +199,12 @@ def test_reply_parsing_and_errors():
     # no structured output: tool calls written as JSON in the text still work
     plain = {"type": "result", "subtype": "success", "result": '```json\n{"name": "finish", "arguments": {"result": "y"}}\n```'}
     assert [c.args for c in p._parse(json.dumps(plain), "", 0, tools).tool_calls] == [{"result": "y"}]
+    # ...also one bare call, or several one after another; other JSON stays as the reply's text
+    bare = '{"name": "finish", "args": {"result": "y"}}'
+    for said, n in ((bare, 1), (bare + "\n" + bare, 2)):
+        assert len(p._parse(json.dumps({**plain, "result": said}), "", 0, tools).tool_calls) == n
+    row = '{"price": "$4"}'
+    assert p._parse(json.dumps({**plain, "result": row}), "", 0, tools).text == row
     with pytest.raises(ProviderError, match="not on your plan"):
         p._parse(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
                              "result": "Opus is not on your plan"}), "", 1, tools)

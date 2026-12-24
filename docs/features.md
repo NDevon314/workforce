@@ -12,6 +12,7 @@ written the way the dashboard shows them. For the mechanics behind them, see [Ho
 - [Right panel](#right-panel)
 - [Briefings](#briefings)
 - [Questions panel](#questions-panel)
+- [Check-ins](#check-ins)
 - [Kickoff questions](#kickoff-questions)
 - [Plan approval](#plan-approval)
 - [Roadmap approval](#roadmap-approval)
@@ -441,9 +442,28 @@ answer goes to the business that asked. You don't have to switch.
 Accepting, dismissing and asking back are in the [Audit](#audit) log (`inbox_accept`, `inbox_dismiss`, `ask_back`), next to the usual `answer`.
 This isn't the [Email inbox](#email-inbox), which turns incoming mail into tasks.
 
+## Check-ins
+
+Staff look into things first, then bring you real options, and you choose. That happens at the choices that shape the
+product: direction, audience, look and feel, scope, and what to build next.
+
+- **What you get**: one card with 1 to 4 choices. Each says what the research found and has 2 to 4 options that differ, what
+  each one gives and costs, and the one they recommend. Pictures are attached when they help.
+- **Answering**: tap a choice, type codes ("1B 2A"), mix options in your own words, or say "go with your picks". A plain pick
+  counts at once. Your own words win over any option: the leader who asked reads them, writes down what you decided, and you
+  see how they understood it in **Updates**, so you can correct them. "No", "wait" or "show me something else" never starts work.
+- **A new business** starts with one. Until you choose, only research goes out. Your answer is the go-ahead, so there's no
+  separate [plan](#plan-approval) to approve unless you ticked **Plan first**, or set `limits.plan_approval: always`.
+- **After that**, one is due after about `limits.check_in_every` finished tasks (12) for a request. New building work for it then
+  waits until the check-in is sent, but not for your answer: whatever doesn't depend on it carries on.
+- **What you chose** goes into the [Brain](#brain), to whoever asked, and to the other leaders on that request. The same question
+  isn't asked again. What you leave open goes with their pick for now.
+- **Turning it off**: tick **Skip the options, just start** for one business, or set `limits.check_in_every: 0`.
+
 ## Kickoff questions
 
-A new business asks you a few quick questions before it does anything, so it doesn't start building on a guess.
+Off unless you set `limits.kickoff_questions: true`. A new business then asks you a few quick questions before it does any
+research, and the first [check-in](#check-ins) comes after that.
 
 - **When**: on your first directive to a business made with **+ New business**, whether you type it in the form or send
   it later. Businesses you already had, templates and imported sessions don't ask.
@@ -458,10 +478,9 @@ A new business asks you a few quick questions before it does anything, so it doe
   you ask for meanwhile, which then gets a plan too. Tasks you hand out yourself go ahead. If the question is withdrawn
   or lost, it's asked again.
 - **Your answers** go into the [Brain](#brain) and onto the brief the CEO gets, so nobody asks again. Then the CEO
-  sends you a [plan](#plan-approval) and waits for your Go, even if your request was one line. With
-  `limits.plan_approval: off` there's no plan and work starts after your answers.
-- **Turning it off**: tick **Skip the questions, just start** in the form for one business, or set
-  `limits.kickoff_questions: false` in `config.yaml` for all new ones.
+  has things researched and brings you a check-in. With `limits.check_in_every: 0` they send a [plan](#plan-approval) instead and
+  wait for your Go.
+- **For one business**: tick **Skip the options, just start** in the form, and it asks nothing.
 
 ## Plan approval
 
@@ -1173,8 +1192,8 @@ Click the business name at the top left.
 
 - Every business is listed with "N working", "N stuck", "N ?" (questions) and its staff count. Click one to switch.
 - **+ New business**: a separate company with its own CEO, Chief of Staff, staff and folder. The optional "What should
-  it do?" goes to its Chief of Staff as its first directive. It asks you a few
-  [kickoff questions](#kickoff-questions) before any work starts.
+  it do?" goes to its Chief of Staff as its first directive. Its staff look into
+  it first and bring you [options to choose from](#check-ins) before anything is built.
 - **New business from template…**: pick a template `.zip` and, if you like, a name. You get a new business with the
   template's staff, titles, tiers, coaching notes, notebooks, team budgets, routines and playbook. With no name it's
   called "<name> (copy)". Everyone starts **paused**, so nothing runs or spends tokens until you press **Resume** on

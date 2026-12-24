@@ -697,7 +697,8 @@ def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> d
         "from": a.title if a else ("Workforce" if q.from_id == "system" else q.from_id),
         "from_name": a.name if a else ("Workforce" if q.from_id == "system" else q.from_id), "from_id": q.from_id,
         "ts": q.ts, "age_s": max(0, int(now - q.ts)), "text": q.text, "kind": kind,
-        "options": [{**o, "send": send_for(letter, o)} for o in parsed["options"]], "items": parsed["items"],
+        "options": [{**o, "send": send_for(letter, o)} for o in parsed["options"]], "items": [
+            {**it, "found": f["found"]} for it, f in zip(parsed["items"], q.checkin["items"])] if q.checkin else parsed["items"],
         "multi": parsed["multi"], "ambiguous": parsed["ambiguous"], "recommended": recommended(parsed), "recommended_answer": plan.get("answer", ""),
         "skip_reason": plan.get("reason", ""), "missing": plan.get("missing", []),
         "bulk_skip": "the asker was fired" if gone else "it was asked again since" if newer else "",
@@ -751,7 +752,7 @@ def history(orgs, meta, business="", search="", offset=0, limit=30):
                 times.setdefault(f.question_id, f.ts)
         for q in closed:
             a = org.agents.get(q.from_id)
-            kind = ("Plan" if q.plan_for else "Roadmap" if q.roadmap_for else "First questions" if q.kickoff_for
+            kind = ("Plan" if q.plan_for else "Roadmap" if q.roadmap_for else "First questions" if q.kickoff_for else "Check-in" if q.checkin
                     else "Approval" if q.approval or q.gated_tool else "Question")
             d = org.directives.get(q.plan_for or q.kickoff_for or q.request_id or requests.get(q.id))
             context = d.text if d else q.roadmap_for or q.gated_tool
@@ -850,6 +851,8 @@ def dismiss_effect(org, q, kind: str, handled: dict) -> tuple[bool, str]:
         return True, "It comes back in an hour. No new building work for it goes out until you answer."
     if q.kickoff_for:
         return True, "They start with their recommended choices."
+    if q.checkin:
+        return True, "They go with their recommended choices for now."
     return True, {"plan": "The leader is asked to revise the plan or drop it. No work goes out until you say Go.",
                   "goal": "It counts as \"Don't add it\".", "eval": "It counts as \"Don't add it\".",
                   "exception": "The words stay blocked."}.get(kind, "The asker is told to use their judgment.")
@@ -858,7 +861,7 @@ def dismiss_effect(org, q, kind: str, handled: dict) -> tuple[bool, str]:
 def dismiss(org, qid: str, reason: str = "", note: str = "") -> None:
     """Take a question off the boss's list without an answer, and make sure the work behind it moves on: a proposal
     counts as declined, an email draft is withdrawn, and the asker is told. note: what was in the card's text box."""
-    from . import evals, goals, guardrails, inbox as mail, kickoff, roadmaps
+    from . import checkins, evals, goals, guardrails, inbox as mail, kickoff, roadmaps
     from .org import OrgError
     q = org.questions.get(qid)
     if q is None:
@@ -870,7 +873,7 @@ def dismiss(org, qid: str, reason: str = "", note: str = "") -> None:
     can, effect = dismiss_effect(org, q, kind, handled)
     if not can:
         raise OrgError(effect)
-    if q.kickoff_for and (got := kickoff._codes(q, note)) and (got[0] or got[1]):
+    if (q.kickoff_for or q.checkin) and (got := kickoff._codes(q, note)) and (got[0] or got[1]):
         org.answer(qid, by="human", answer=note)     # codes or "go with your picks" in the box are the answer, as on Send
         return
     blocked = q.future is not None and not q.future.done()      # withdraw_question wakes a worker waiting on it
@@ -891,6 +894,8 @@ def dismiss(org, qid: str, reason: str = "", note: str = "") -> None:
     elif q.roadmap_for:
         roadmaps.dismissed(org, q)
     elif q.kickoff_for and kickoff.on_answer(org, q, dismissed=True, notes=notes):
+        notes = []
+    elif q.checkin and checkins.on_answer(org, q, dismissed=True, notes=notes):
         notes = []
     elif not blocked and q.from_id in org.agents:
         org.notify(q.from_id, {"kind": "withdrawn", "ref": qid, "text":

@@ -818,6 +818,7 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .ibrow { display: grid; grid-template-columns: 26px minmax(120px, 200px) 1fr; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid #ffffff0d; }
 .ibrow .ibn { font-weight: 700; color: var(--muted); text-align: right; }
 .ibrow .ibt { line-height: 1.35; word-break: break-word; }
+.ibfound { display: block; margin-top: 4px; color: var(--muted); font-size: 12.5px; }
 .ibradios { display: flex; flex-wrap: wrap; gap: 6px; }
 .ibr { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--line2); border-radius: 99px; cursor: pointer; font-size: 12.5px; }
 .ibr input { width: auto; margin: 0; }

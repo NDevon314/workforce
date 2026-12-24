@@ -7,9 +7,10 @@ import json
 import pytest
 from conftest import make_cfg, run, wait_for
 
-from workforce import prompts, research
+from workforce import plans, prompts, research
 from workforce.models import OrgError
 from workforce.org import Org
+from workforce.providers.base import Reply
 from workforce.providers.mock import MockProvider
 from workforce.tools import ToolError
 
@@ -372,9 +373,9 @@ def test_research_while_the_plan_waits_is_read_only_capped_and_hires_no_one(tmp_
         mine = [org.hire(kind="worker", tier="junior", title=f"Analyst {i}", specialty="", parent_id=ceo.id, by="human")
                 for i in range(3)]
         t = research.start(org, ceo.id, "Q", ITEMS[:6], max_parallel=6, directive_id=d.id)
-        assert t.fanout["max_parallel"] == 2 and t.fanout["temps"] == [] and t.fanout["no_temps"]
+        assert t.fanout["max_parallel"] == plans.MAX_RESEARCH and t.fanout["temps"] == [] and t.fanout["no_temps"]
         assert not [a for a in org.agents.values() if a.role_tag == "temp"]
-        assert set(t.fanout["workers"]) <= {a.id for a in mine} and len(_active(org, t)) == 2
+        assert set(t.fanout["workers"]) <= {a.id for a in mine} and len(_active(org, t)) == min(len(mine), plans.MAX_RESEARCH)
         kids = _kids(org, t)
         assert all(c.research_only and c.instructions.startswith("Research only:") for c in kids)
         org.cancel_task(t.id, by=ceo.id, reason="x")
@@ -472,5 +473,26 @@ def test_tick_survives_a_temp_that_cant_be_let_go(tmp_path, monkeypatch):
         monkeypatch.setattr(research, "_dismiss", lambda *a: (_ for _ in ()).throw(RuntimeError("no")))
         research.tick(org)                                                 # doesn't raise
         assert any("letting temporary research staff go" in f.text for f in org.feed)
+        await org.stop()
+    run(go())
+
+
+def test_a_row_answered_in_plain_text_counts_only_when_it_holds_the_answer(tmp_path, monkeypatch):
+    """A small model may write its row instead of calling finish: the row is the answer. Other words aren't."""
+    said = {"Alpha": '{"price": "$4", "turnaround": "2 days", "sources": ["https://a.example"]}',
+            "Beta": "Let me look that up."}
+
+    async def chat(self, system, messages, tools):
+        item = next(i for i in said if f"THIS item only: {i}" in messages[0]["content"])
+        return Reply(text=said[item])
+
+    async def go():
+        monkeypatch.setattr(MockProvider, "chat", chat)
+        org, ceo = await _org(tmp_path)
+        t = research.start(org, ceo.id, "Price and turnaround", list(said), columns=["price", "turnaround"])
+        assert await wait_for(lambda: not t.open)
+        rows = {c.fanout_item: c for c in research.children(org, t)}
+        assert rows["Alpha"].status == "done" and rows["Beta"].status == "failed"
+        assert "| Alpha | $4 |" in (org.root / t.fanout["path"]).read_text(encoding="utf-8")
         await org.stop()
     run(go())

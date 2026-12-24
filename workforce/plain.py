@@ -72,7 +72,8 @@ _LINES = {
     "agent": "Getting help with part of the work", "skill": "Looking up how to do this",
     "toolsearch": "Looking up how to do this",
     "report_to_boss": "Writing to you", "submit_plan": "Sending you a plan", "send_roadmap": "Sending you the roadmap",
-    "ask_kickoff": "Preparing the first questions for you", "ask_boss": "Asking their boss a question",
+    "ask_kickoff": "Preparing the first questions for you", "check_in": "Preparing options for you to choose from",
+    "settle_check_in": "Writing down what you decided", "ask_boss": "Asking their boss a question",
     "ask_manager": "Asking their manager a question", "answer_question": "Answering a question from the team",
     "pass_question_to_boss": "Passing a question on to you", "explain_question": "Explaining a question to you",
     "withdraw_question": "Taking back a question", "forward_directive": "Passing your request on to the team",
@@ -112,7 +113,7 @@ _READING = {"directive": "your request", "kickoff": "your answers", "boss_note":
             "brief": "a brief", "report": "a report", "question": "a question", "ask_back": "a question",
             "alert": "a problem on the team", "task_failed": "a task that failed", "task_blocked": "a task that's held up",
             "task_done": "finished work", "outcome": "finished work", "assignment": "new work", "plan": "a plan",
-            "message": "a message", "nudge": "what to do next", "retro": "how the work went",
+            "message": "a message", "nudge": "what to do next", "checkin": "what you should decide next", "retro": "how the work went",
             "review": "how the team is doing"}
 
 

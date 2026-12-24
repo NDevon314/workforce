@@ -598,7 +598,7 @@ def _charge(org, reply, tier: str) -> None:
     (no agent is charged: evals belong to nobody)."""
     paid = _is_paid(org.cfg, tier)
     org.add_claude_usage(reply.tokens_in, reply.tokens_out, reply.cost_usd, paid=paid, subscription=reply.subscription,
-                         gpt=_is_gpt(org.cfg, tier))
+                         gpt=_is_gpt(org.cfg, tier), cached=reply.cached_input_tokens)
     if getattr(reply, "plan", None):
         org.note_plan(reply.plan)
 

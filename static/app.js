@@ -336,6 +336,7 @@ function renderGptPlan(st, now = Date.now() / 1000) {
       (p7 != null ? ` <span class="pm-x">· week ${p7}%</span>` : "")) +
     (p5 != null ? `<span class="mbar"><i style="width:${p5}%"></i></span>` : "");
   el.title = [
+    st.gpt_usage?.tokens ? `Workforce on ${st.gpt_usage.day} recorded ${st.gpt_usage.tokens.toLocaleString()} tokens including ${(st.gpt_usage.cached_input_tokens || 0).toLocaleString()} cached input tokens.` : "",
     "Your ChatGPT plan's usage limits, as Codex last reported them.",
     "The % is your account's Codex use: Workforce's GPT staff and anything else you run in Codex.",
     five.pct != null ? `5-hour window: ${five.pct}% used, resets ${dayHhmm(five.resets_at)}.` : "5-hour window: no current reading.",
@@ -2108,8 +2109,8 @@ $("#coMenu").addEventListener("click", async (e) => {
       { type: "info", text: "A separate company with its own CEO, Chief of Staff, staff and files. All your businesses share your GPUs and Claude budget." },
       { name: "name", label: "Business name (required)", placeholder: "e.g. Bike Shop" },
       { name: "brief", type: "textarea", label: "What should your team do first? (optional)", placeholder: "Create a website where customers can book bike repairs." },
-      { type: "info", text: "Add a goal to get a few questions in your Inbox and a plan to review. Leave it blank to create the business without starting work." },
-      { name: "skip_questions", type: "checkbox", label: "Skip the questions, just start" }],
+      { type: "info", text: "Say what you want in a sentence. Staff look into it first, then bring you options to choose from. Leave it blank to create the business without starting work." },
+      { name: "skip_questions", type: "checkbox", label: "Skip the options, just start" }],
     onSubmit: async (v) => { const c = await post("/api/companies", v); await refreshCompanies(); switchCompany(c.id); toast(`Started ${c.name}.`, "report"); } });
   else if (t.dataset.coact === "export") form({ title: `Export "${cur.name}" as a template`, submit: "Download .zip", fields: [
       { type: "info", text: "A .zip with the org chart (titles, tiers, specialties, coaching notes, notebooks), routines, team budgets and the playbook. No tasks, history, token counts or keys: anything that looks like a key is replaced with [REDACTED]." },
@@ -2795,7 +2796,7 @@ const ibxHead = (e) => String(e.text || "").trim().split("\n").find((l) => l.tri
 const ibxNeedsText = (o) => /<your [^>]+>|: type your /i.test(o.label);
 function ibxForm(e) {
   const rows = e.items.map((it) => it.options.length
-    ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><span class="ibradios">${it.options.map((o) =>
+    ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}${it.found ? `<small class="ibfound">${esc(it.found)}</small>` : ""}</span><span class="ibradios">${it.options.map((o) =>
         `<label class="ibr${o.recommended ? " rec" : ""}"><input type="radio" name="ib-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.key)}</b> ${esc(o.label)}</label>`).join("")}</span></div>`
     : `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><input type="text" data-ibfill="${esc(it.n)}" placeholder="Type it in" maxlength="2000"></div>`).join("");
   return `<div class="ibform">${rows}</div>`;

@@ -307,7 +307,7 @@ def all_tables(org) -> list[dict]:
 
 
 def _emit(org, t: dict | None, slug: str = "") -> None:
-    """Tell the dashboard a table changed. Names and counts only: never a cell (no private value reaches events.jsonl)."""
+    """Tell the dashboard a table changed. Names and counts only: never a cell (no private value reaches the event log)."""
     org.bus.emit("tables", {"table": t["slug"] if t else slug, "rows": len(t["rows"]) if t else 0,
                             "count": count(org)})
 

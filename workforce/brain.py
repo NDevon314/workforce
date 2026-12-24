@@ -162,8 +162,8 @@ def gap_due(org, now: float | None = None) -> bool:
         return False
     if not any(d.from_id == "human" for d in org.directives.values()):
         return False   # the boss hasn't started using this business yet
-    if any(d.kickoff for d in org.directives.values()):
-        return False   # the kickoff questions cover it
+    if any(d.kickoff or d.checkin for d in org.directives.values()):
+        return False   # the kickoff questions or the first check-ins cover it
     asked = _gap_questions(org)
     if any(q.status in ("open", "answered") for q in asked):
         return False   # waiting on one, or the boss already answered: never ask again

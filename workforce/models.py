@@ -194,6 +194,7 @@ class Question:
     approval: bool = False                         # asks the boss to approve image work, or a gated action
     gated_tool: str = ""                           # set when a tool call waits on this approval (tools.require_approval)
     plan_for: str = ""                             # a leader's plan for this directive, waiting for Go (plans.py)
+    checkin: dict = field(default_factory=dict)    # options from staff to choose from: {directive, items} (checkins.py)
     kickoff_for: str = ""                          # a new business's kickoff questions for this directive (kickoff.py)
     roadmap_for: str = ""                          # the roadmap file this asks the boss to approve (roadmaps.py)
     fixed: bool = False                            # Workforce wrote the options (a proposal, an email draft): one choice
@@ -245,6 +246,7 @@ class Directive:
     plan_state: str = ""
     plan: dict = field(default_factory=dict)   # {steps, risks, cost_estimate, by, ts, version, qid, note, answered_ts}
     kickoff: dict = field(default_factory=dict)   # a new business's first directive: {state, qid, items, answer} (kickoff.py)
+    checkin: dict = field(default_factory=dict)   # when the boss last chose something for it: {first, ts, told, qid, decided} (checkins.py)
     chat_id: str = ""  # originating staff conversation, saved across restarts
 
     def to_dict(self) -> dict:

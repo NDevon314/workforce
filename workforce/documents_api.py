@@ -69,7 +69,7 @@ def _detail(org, path):
 
 
 def _card_only(q, row):
-    return bool(q and (q.plan_for or q.kickoff_for or q.gated_tool or
+    return bool(q and (q.plan_for or q.kickoff_for or q.checkin or q.gated_tool or
                        (not q.roadmap_for and (q.fixed or row.get("card_only") or len(q.images) > 1
                                                or q.pairs or not q.approval))))
 

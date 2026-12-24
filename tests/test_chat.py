@@ -387,7 +387,7 @@ def test_secrets_are_hidden_and_long_conversations_are_trimmed(tmp_path, monkeyp
         assert await wait_for(lambda: said(org, w, "agent"))
         org.save_state()
         assert key not in json.dumps(org.chats) and key not in (org.meta / "state.json").read_text(encoding="utf-8")
-        assert key not in (org.meta / "events.jsonl").read_text(encoding="utf-8")
+        assert key not in (org.meta / "events-recent.jsonl").read_text(encoding="utf-8")
         for i in range(chat.MAX_KEPT + 20):
             chat.add(org, w, "agent", f"m{i}")
         assert len(org.chats[w.id]["msgs"]) == chat.MAX_KEPT and said(org, w)[-1] == f"m{chat.MAX_KEPT + 19}"

@@ -1218,3 +1218,68 @@ def test_stop_cancels_the_waiting_build_also_when_something_else_was_going_on(tm
         assert build.status == "cancelled" and d.status == "open"
         await org.stop()
     run(go())
+
+
+def test_recording_progress_is_not_a_change():
+    item, head = "- [ ] Player drags letters\n", "## Milestone 1: Prototype\n"
+    for text in (
+            MAP.replace(item, "- [x] Player drags letters (done 2026-12-20, see [report](notes/drag.md))\n"),
+            MAP.replace(item, "- [x] Player drags letters \u2014 done: notes/drag.md\n"),
+            MAP.replace(item, "- [x] Player drags letters (see notes/drag.md)\n"),
+            MAP.replace(head, head + "Status today (2026-12-20): built, not passed.\n"),
+            MAP.replace(head, head + "- Done 2026-12-20: see notes/drag.md\n"),
+            MAP.replace("## Progress", "## Where we are\n- Built, not passed yet.\n\n## Progress")):
+        assert not roadmaps.changed(MAP, text), text
+    for text in (
+            MAP.replace(item, "- [ ] Player drags letters (and words)\n"),
+            MAP.replace(item, "- [x] Player drags letters (done, but no sound)\n"),
+            MAP.replace(item, "- [ ] Player drags letters - finished art for ten levels\n"),
+            MAP.replace(head, head + "Status (2026-12-20): hint pack cut.\n"),
+            MAP.replace(head, head + "Done: ten rounds playable.\n"),
+            MAP.replace(head, head + "Status 2026-12-20: engine is now Unity, budget is $5000\n"),
+            MAP.replace(head, head + "Update 2026-12-20: hint pack no longer planned\n"),
+            MAP.replace(item, "- [ ] Player drags letters (done; next also build 40 levels and a shop for $500)\n"),
+            MAP.replace(item, "- [ ] Player drags letters - done in Unity with online multiplayer\n"),
+            MAP.replace(item, "- [ ] Player drags letters (see notes/x.md: now 40 levels)\n"),
+            MAP.replace("## Progress", "## Where we are\nMilestone 2 now is an online shop for $500\n\n## Progress")):
+        assert roadmaps.changed(MAP, text), text
+
+
+def test_writing_in_what_the_boss_said_is_not_asked_again(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        org.directive("Use a paper look for the letters. No online scores.", to_id=ceo.id)
+        head = "## Milestone 2: Vertical slice\n"
+        wrote = MAP.replace(head, head + "- Use a paper look for the letters.\n")
+        _draft(org, ceo, w, d, wrote)
+        roadmaps.after_turn(org, ceo)
+        assert not _cards(org) and org.roadmaps["files"][REL]["state"] == "approved"
+        assert _assign(org, ceo, w, d).open
+        _draft(org, ceo, w, d, wrote.replace(head, head + "- Online scores.\n- A daily puzzle.\n"))
+        roadmaps.after_turn(org, ceo)
+        said = _card(org).text.split("\n")[1]
+        assert "Online scores" in said and "daily puzzle" in said and "paper" not in said
+        await org.stop()
+    run(go())
+
+
+def test_what_the_boss_said_counts_only_word_for_word():
+    def said(text):
+        return [ln for ln in roadmaps._lines(text) if len(ln) >= 3]
+    for boss, wrote in (("3 levels free and 10 paid", "10 free and 3 paid"), ("Phaser, not Unity", "Unity, not Phaser"),
+                        ("Avoid online scores", "Add online scores"), ("Avoid online scores", "Online scores")):
+        assert roadmaps.changed("# Roadmap\n", f"# Roadmap\n{wrote}\n", said(boss)), wrote
+    assert not roadmaps.changed("# Roadmap\n", "# Roadmap\n- Phaser, not Unity.\n", said("Phaser, not Unity"))
+
+
+def test_a_boss_question_is_never_written_into_the_plan(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        org.directive("Could we show online scores? Show a daily puzzle.", to_id=ceo.id)
+        assert roadmaps._said(org, REL) == [["show", "daily", "puzzle"]]
+        await org.stop()
+    run(go())

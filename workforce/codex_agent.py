@@ -226,7 +226,8 @@ class _Turn:
             self.done = rt._finished = True   # the work is done: a budget stop now must not throw it away and redo it
             self.close_by = time.monotonic() + CLOSE_S
             u = ev.get("usage") or {}         # the whole turn's total (cached input included), not one call's context
-            rt.add_usage(int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0), tier=self.tier)
+            rt.add_usage(int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0), tier=self.tier,
+                         cached=int(u.get("cached_input_tokens") or 0))
             rt.org.note_model_call(a, 0, self.tier)
         elif kind == "turn.failed":
             self.error = str((ev.get("error") or {}).get("message") or "the turn failed")

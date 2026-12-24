@@ -33,11 +33,13 @@ def parse_text_tool_calls(text: str, tool_names: set[str]) -> list[ToolCall]:
     calls: list[ToolCall] = []
     candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S) or [text.strip()]
     for raw in candidates:
-        try:
-            obj = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
+        found = _json_values(raw)
+        if not found:
             continue
-        for item in obj if isinstance(obj, list) else [obj]:
+        several = len(found) > 1     # written one after another: take them only when every one is a call
+        mine: list[ToolCall] = []
+        items = [i for obj in found for i in (obj if isinstance(obj, list) else [obj])]
+        for item in items:
             if not isinstance(item, dict):
                 continue
             name = item.get("name") or item.get("tool") or (item.get("function") or {}).get("name")
@@ -48,13 +50,31 @@ def parse_text_tool_calls(text: str, tool_names: set[str]) -> list[ToolCall]:
                 except json.JSONDecodeError:
                     args = {}
             if name in tool_names and isinstance(args, dict):
-                calls.append(ToolCall(f"call_{uuid.uuid4().hex[:8]}", name, args))
+                mine.append(ToolCall(f"call_{uuid.uuid4().hex[:8]}", name, args))
+        if not several or len(mine) == len(items):
+            calls += mine
     return calls
+
+
+def _json_values(text: str) -> list:
+    """The JSON values that make up the whole text, one after another; [] when anything else is in it."""
+    out, i, decoder = [], 0, json.JSONDecoder()
+    text = text.strip()
+    while i < len(text):
+        try:
+            value, i = decoder.raw_decode(text, i)
+        except (json.JSONDecodeError, TypeError):
+            return []
+        out.append(value)
+        i = re.compile(r"[\s,;]*").match(text, i).end()
+    return out
 
 
 class OllamaProvider(Provider):
     name = "ollama"
     supports_tools_well = False
+    how_to_call = ("Use a real tool call. If you can only write text, write just the call as JSON and nothing else: "
+                   '{"name": "finish", "arguments": {"result": "what you did"}}')
 
     def __init__(self, tier_cfg: dict, ollama_cfg: dict, runtime=None):
         super().__init__(tier_cfg)

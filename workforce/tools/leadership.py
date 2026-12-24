@@ -163,6 +163,61 @@ async def ask_kickoff(rt, args):
             "End your turn now.")
 
 
+@tool("check_in",
+      "Bring the boss the choices that shape the product, as real options from research, so they can steer: direction, "
+      "audience, look and feel, scope, what to build next. One call for all related choices. Do the research first. Decide "
+      "technical details and small things yourself: they don't belong here. Work that doesn't depend on the answer carries on.",
+      {"choices": {"type": "array", "description": "1-4 choices.", "items": {"type": "object", "properties": {
+          "topic": {"type": "string", "enum": ["direction", "audience", "look", "scope", "next", "money", "other"]},
+          "question": {"type": "string", "description": "Under 15 plain words, e.g. 'Which kind of planter do we make first?'"},
+          "found": {"type": "string", "description": "What the research found that matters for this choice: facts and numbers, one or two "
+                                                     "sentences."},
+          "options": {"type": "array", "description": "2-4 options that really differ (never yes/no), the one you recommend FIRST. "
+                                                      "No letters or numbers.", "items": {"type": "object", "properties": {
+              "choice": {"type": "string", "description": "A few words."},
+              "leads_to": {"type": "string", "description": "What the boss gets, and what it costs or gives up. One line."},
+              "image": {"type": "string", "description": "Optional: workspace path of a picture of this option."}},
+              "required": ["choice", "leads_to"]}}},
+          "required": ["topic", "question", "found", "options"]}},
+       "based_on": A("Where the facts come from: ids of finished tasks, or workspace files."),
+       "news": S("One or two plain sentences: what's done, or what this is about."),
+       "meanwhile": S("What carries on while they decide. One short line."),
+       "images": A("Other pictures to show with it (workspace paths)."),
+       "stands": {"type": "array", "items": {"type": "integer"}, "description": "Only when you bring other options after a mixed answer: "
+                  "the numbers of their earlier picks that still count."},
+       "directive_id": S("The directive (auto-filled).")}, ["choices", "based_on", "news"])
+@_org_err
+async def check_in(rt, args):
+    from .. import checkins
+    q = checkins.ask(rt.org, rt.agent.id, args.get("choices"), news=args.get("news") or "", based_on=args.get("based_on"),
+                     meanwhile=args.get("meanwhile") or "", directive_id=args.get("directive_id") or "", images=args.get("images"),
+                     stands=args.get("stands"))
+    d = rt.org.directives.get(q.checkin["directive"])
+    return (f"The boss has your options ({q.id}). Their answer arrives as an event. " + (
+        "Nothing but research goes out before that: end your turn." if d is not None and checkins.first_due(rt.org, d) else
+        "Hold what depends on it and carry on with the rest now."))
+
+
+@tool("settle_check_in",
+      "The boss answered a check-in in their own words, and those words decide something: write down what. It goes to everyone, and "
+      "the boss sees how you understood it. If they said no or wait, use hold=true. If they want other options, check_in again instead. "
+      "Call it again if the boss says you misunderstood.",
+      {"question_id": S("The check-in."),
+       "decided": {"type": "array", "items": {"type": "object", "properties": {
+           "choice": {"type": "integer", "description": "The number of the question it settles, or 0 for anything else they said."},
+           "decided": {"type": "string", "description": "What they decided, in one plain line, close to their own words."}},
+           "required": ["choice", "decided"]}},
+       "hold": B("True when they said no, stop or wait: nothing starts, and they'll come back to it.")}, ["question_id"])
+@_org_err
+async def settle_check_in(rt, args):
+    from .. import checkins
+    said = checkins.settle(rt.org, rt.agent.id, args.get("question_id") or "", args.get("decided"), hold=args.get("hold") is True)
+    if not said:
+        return "Noted: nothing starts on it until the boss comes back to it. When they do, settle_check_in or check_in again. End your turn."
+    return ("Written down, and the boss can see it:\n" + said + "\nChange or cancel work that goes against it, then go on: what your "
+            "briefing says is next can go out now.")
+
+
 @tool("reassign_task", "Move a task you assigned (open or failed) to another direct report. Work-so-far notes go with it.",
       {"task_id": S("Task id."), "agent_id": S("New assignee (direct report).")}, ["task_id", "agent_id"])
 @_org_err
@@ -275,13 +330,13 @@ async def send_message(rt, args):
 
 
 def _ordinary_card(q):
-    return not (q.approval or q.fixed or q.gated_tool or q.images or q.pairs or q.plan_for or q.kickoff_for or q.roadmap_for)
+    return not (q.approval or q.fixed or q.gated_tool or q.images or q.pairs or q.plan_for or q.kickoff_for or q.checkin or q.roadmap_for)
 
 
 def _earlier_answer(org, current, asker):
     """A private pointer for the asker. Never resolve, withdraw or approve a question here."""
     def topic(q):
-        if (q.approval or q.gated_tool or q.plan_for or q.kickoff_for or q.roadmap_for or q.fixed
+        if (q.approval or q.gated_tool or q.plan_for or q.kickoff_for or q.checkin or q.roadmap_for or q.fixed
                 or q.to_id != "human" or q.images or q.pairs):
             return set()
         text = q.text.casefold()
@@ -347,6 +402,9 @@ async def ask_boss(rt, args):
                 "allow-list; you'll get their answer as an event.")
     images, pairs, approval, visual = carry_pictures(rt, args, args["question"])
     comms = rt.org.comms_agent()
+    if not approval:
+        from .. import checkins
+        checkins.check_card(rt.org, rt.agent.id, args["question"], reason=args.get("separate_reason"))
     if not rt.agent.parent_id and (not comms or comms.id == rt.agent.id) and not (approval or images or pairs or visual):
         _check_boss_question(rt, args["question"], args.get("replaces"), separate=args.get("separate_reason"))
     q = rt.org.ask(rt.agent.id, args["question"], blocking=False, images=images, pairs=pairs, approval=approval)
@@ -444,6 +502,9 @@ async def report_to_boss(rt, args):
     about = id_list(args.get("about_question")) or [      # a question that replaces others is still about the same thing
         x for old in (rt.org.questions.get(i) for i in id_list(args.get("replaces")))
         if old and old.from_id == rt.agent.id for x in old.about]
+    if args.get("needs_reply") and not approval:
+        from .. import checkins
+        checkins.check_card(rt.org, rt.agent.id, args["message"], args.get("directive_id") or "", args.get("separate_reason"))
     reader = rt.org.report_line(rt.agent.id, args.get("directive_id"), question=bool(args.get("needs_reply")))
     if not reader and args.get("needs_reply") and not (images or pairs or approval or visual):
         _check_boss_question(rt, args["message"], args.get("replaces"), separate=args.get("separate_reason"))

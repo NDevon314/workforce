@@ -43,7 +43,8 @@ async def withdraw_question(rt, args):
        "success": B("false if you could not complete the task. Default true."),
        "lesson": S("Optional: one reusable lesson for the company playbook (a pitfall, a better approach).")}, ["result"])
 async def finish(rt, args):
-    if args.get("lesson"):
+    if args.get("lesson") and args["lesson"] != getattr(rt, "last_lesson", None):     # a finish can come twice (runtime._unseen)
+        rt.last_lesson = args["lesson"]
         rt.org.record_lesson(rt.agent.id, rt.agent.title, args["lesson"])
     rt.finish_task(args["result"], bool(args.get("success", True)))
     return "Task reported."
