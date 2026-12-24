@@ -2,7 +2,8 @@
 
 Each business is a full company with its own staff, tasks, notebooks, playbook and workspace folder. They share
 this computer's GPU machines (one queue, so they don't overload a graphics card), the Claude daily budget,
-the installed agents and the configuration. Archiving a business stops its staff and keeps its files.
+the installed agents and the configuration. Archiving a business stops its staff and keeps its files. An archived one can
+be deleted for good, with its files.
 """
 from __future__ import annotations
 
@@ -11,7 +12,9 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
+import uuid
 from pathlib import Path
 
 from .compute import ComputePool
@@ -29,6 +32,15 @@ class CompanyError(Exception):
 def slugify(name: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return (s or "business")[:40]
+
+
+def _unlock(fn, path, _err) -> None:
+    """Deleting a read-only file, like git's, fails on Windows: allow it and try once more. What still won't go stays."""
+    try:
+        os.chmod(path, 0o700)
+        fn(path)
+    except OSError:
+        pass
 
 
 class Companies:
@@ -72,12 +84,15 @@ class Companies:
                 data = json.loads(self.registry.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 data = {}
+        self.deleting = [str(x) for x in data.get("deleting") or []]       # folders of deleted businesses, still to be removed
+        self.no_default = bool(data.get("no_default"))       # the boss deleted the configured workspace's business
         self.last_open = str(data.get("last_open") or "")    # the business the boss looked at last, on any device
         for m in data.get("companies", []):
             if m.get("id") and m.get("workspace"):
                 self.meta[m["id"]] = m
         # The configured workspace is always one of the businesses (the first one, for existing users).
-        if not any(self._abs(m["workspace"]) == self.default_root for m in self.meta.values()):
+        running = any(not m.get("archived") for m in self.meta.values())
+        if not (self.no_default and running) and not any(self._abs(m["workspace"]) == self.default_root for m in self.meta.values()):
             cid = self._unique_id(slugify(self.default_root.name))
             name = "Demo company" if self.cfg.get("mock_mode") else "My company"
             self.meta = {cid: {"id": cid, "name": name, "workspace": self._rel(self.default_root),
@@ -87,7 +102,8 @@ class Companies:
     def _save_registry(self) -> None:
         self.base.mkdir(parents=True, exist_ok=True)
         tmp = self.registry.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": 1, "last_open": self.last_open, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"version": 1, "last_open": self.last_open, "no_default": self.no_default,
+                                   "deleting": self.deleting, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
         os.replace(tmp, self.registry)
 
     def _unique_id(self, base: str) -> str:
@@ -109,6 +125,7 @@ class Companies:
     # ------------------------------------------------------------------ lifecycle
     async def start(self, load: bool = True) -> None:
         """load=False (the --fresh option) starts only the configured workspace afresh; other businesses keep their state."""
+        await asyncio.to_thread(self._finish_deleting)
         for cid in list(self.orgs):
             is_default = self._abs(self.meta[cid]["workspace"]) == self.default_root
             await self._start_one(cid, load or not is_default)
@@ -297,6 +314,70 @@ class Companies:
         for other in self.active_orgs():
             other.bus.emit("companies", {"list": self.list()})
         return self.summary(cid)
+
+    def _own_folder(self, cid: str) -> bool:
+        """Does this folder belong to this business alone? Only then may deleting the business delete it: a real folder right
+        in the businesses' folder (not a link or junction to another place), with no other business in or around it."""
+        ws = Path(self.meta[cid]["workspace"])
+        folder = self._abs(self.meta[cid]["workspace"])
+        paths = [ws if ws.is_absolute() else self.base / ws] + ([Path(self.cfg["workspace_root"])] if folder == self.default_root else [])
+        others = [self._abs(x["workspace"]) for c, x in self.meta.items() if c != cid]
+        return (folder.is_dir() and folder.parent == self.base
+                and all(os.path.normcase(os.path.abspath(p)) == os.path.normcase(folder) for p in paths)
+                and not any(o == folder or folder in o.parents or o in folder.parents for o in others))
+
+    def _finish_deleting(self) -> None:
+        """Remove the folders of deleted businesses. One that was in the way, or a stop halfway, is tried again at the next start."""
+        left = []
+        for name in self.deleting:
+            gone = self.base / name
+            used = [self._abs(m["workspace"]) for m in self.meta.values()]      # an edited or restored list may point here again
+            if (re.fullmatch(r"\.deleted-[0-9a-f]{32}", name) and gone.is_dir() and gone.resolve() == gone
+                    and not any(u == gone or gone in u.parents or u in gone.parents for u in used)):
+                shutil.rmtree(gone, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _unlock})
+                left += [name] * gone.exists()
+        if left != self.deleting:
+            self.deleting = left
+            self._save_registry()
+
+    async def delete(self, cid: str, name: str) -> dict:
+        """Delete an archived business and its files for good. name: typed by the boss, so a wrong click deletes nothing."""
+        async with self._pausing:
+            m = self.meta.get(cid)
+            if not m:
+                raise CompanyError(f"No business with id '{cid}'.")
+            if not m.get("archived") or cid in self.orgs:
+                raise CompanyError("Archive this business before you delete it.")
+            if " ".join((name or "").split()).lower() != " ".join(m["name"].split()).lower():
+                raise CompanyError(f"That isn't its name, so nothing was deleted. Type {m['name']} to delete it.")
+            folder, own = self._abs(m["workspace"]), self._own_folder(cid)
+            gone = f".deleted-{uuid.uuid4().hex}" if own else ""
+            before, was = dict(self.meta), (self.no_default, self.last_open, self.deleting)
+            del self.meta[cid]
+            self.no_default = self.no_default or folder == self.default_root
+            self.last_open = "" if self.last_open == cid else self.last_open
+            self.deleting = [*self.deleting, gone] if gone else self.deleting
+
+            def undo() -> None:
+                self.meta, (self.no_default, self.last_open, self.deleting) = before, was
+            # The list first: stopped at any point, the files are still whole or they're ones the boss confirmed.
+            try:
+                self._save_registry()
+            except OSError as e:
+                undo()
+                raise CompanyError(f"Nothing was deleted: the list of businesses couldn't be saved ({e}).") from e
+            if gone:
+                try:
+                    folder.rename(self.base / gone)      # all or nothing: when a file is open elsewhere, everything stays
+                except OSError as e:
+                    undo()
+                    self._save_registry()
+                    raise CompanyError(f"Nothing was deleted: a file in {folder} is open in another program. Close it and try again.") from e
+            for other in self.active_orgs():
+                other.bus.emit("companies", {"list": self.list()})
+            await asyncio.to_thread(self._finish_deleting)
+            left = self.base / gone if gone in self.deleting else folder if not own and folder.exists() else None
+            return {"ok": True, "name": m["name"], "kept": str(left) if left else ""}
 
     async def restore(self, cid: str) -> dict:
         async with self._pausing:

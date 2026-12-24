@@ -949,7 +949,6 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 @media (max-width: 760px) {
   #view-gallery { padding: 10px; }
   .galbar select { flex: 1 1 40%; max-width: none; }
-  .galbar #galApproveAll { flex: 1 1 100%; min-height: 44px; }
   .agrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .aacts .btn { min-height: 46px; }
   .lb-acts { max-width: calc(100vw - 130px); bottom: max(16px, env(safe-area-inset-bottom)); }

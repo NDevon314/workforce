@@ -1,4 +1,6 @@
 """Several businesses in one Workforce: separate staff and files, shared GPUs and Claude budget, archive/restore."""
+import os
+import subprocess
 import time
 
 from fastapi.testclient import TestClient
@@ -178,3 +180,111 @@ def test_workforce_reopens_on_the_business_open_last(tmp_path, monkeypatch):
         assert c.get("/api/companies").json()["last_open"] == second
         c.post(f"/api/companies/{second}/archive")
         assert c.get("/api/companies").json()["last_open"] == "", "an archived business isn't opened"
+
+
+def test_delete_an_archived_business_for_good(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        first = c.get("/api/companies").json()["current"]
+        for name in ("Plum Shop", "Kite Shop"):
+            c.post("/api/companies", json={"name": name})
+        co = c.app.state.companies
+        plum, kite = co.orgs["plum-shop"].root, co.orgs["kite-shop"].root
+        gone = lambda cid, name: c.post(f"/api/companies/{cid}/delete", json={"name": name})
+        assert gone("plum-shop", "Plum Shop").status_code == 400 and plum.exists(), "a running one is archived first"
+        c.post("/api/companies/plum-shop/archive")
+        r = gone("plum-shop", "Kite Shop")
+        assert r.status_code == 400 and "nothing was deleted" in r.json()["detail"] and plum.exists()
+        locked = plum / "locked.txt"
+        locked.write_text("x")
+        locked.chmod(0o400)
+        assert gone("plum-shop", " plum shop ").json() == {"ok": True, "name": "Plum Shop", "kept": ""}
+        assert not plum.exists() and not list(co.base.glob(".deleted-*")) and kite.exists()
+        assert gone("plum-shop", "Plum Shop").status_code == 400
+        # The configured workspace's own business stays deleted after a restart.
+        c.post(f"/api/companies/{first}/archive")
+        assert gone(first, co.meta[first]["name"]).json()["ok"]
+    with TestClient(create_app(cfg)) as c2:
+        assert [x["id"] for x in c2.get("/api/companies").json()["companies"]] == ["kite-shop"]
+        assert not co.default_root.exists()
+
+
+def test_deleting_leaves_a_folder_the_boss_chose_and_one_that_is_in_use(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    mine = tmp_path / "elsewhere" / "my-code"
+    mine.mkdir(parents=True)
+    (mine / "work.txt").write_text("mine")
+    with client as c:
+        co = c.app.state.companies
+        for name in ("Mine", "Busy"):
+            c.post("/api/companies", json={"name": name})
+            c.post(f"/api/companies/{name.lower()}/archive")
+        co.meta["mine"]["workspace"] = str(mine)
+        r = c.post("/api/companies/mine/delete", json={"name": "Mine"}).json()
+        assert r["kept"] == str(mine) and (mine / "work.txt").read_text() == "mine" and "mine" not in co.meta
+        busy = co._abs(co.meta["busy"]["workspace"])
+        monkeypatch.setattr(type(busy), "rename", lambda *a: (_ for _ in ()).throw(PermissionError("in use")))
+        r = c.post("/api/companies/busy/delete", json={"name": "Busy"})
+        assert r.status_code == 400 and "Nothing was deleted" in r.json()["detail"] and busy.exists() and "busy" in co.meta
+
+
+def _link(alias, target):
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(target)], check=True, capture_output=True)
+    else:
+        alias.symlink_to(target, target_is_directory=True)
+
+
+def test_deleting_never_follows_a_link_or_touches_a_folder_around_another_business(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        co = c.app.state.companies
+        for name in ("One", "Two", "Three"):
+            c.post("/api/companies", json={"name": name})
+            c.post(f"/api/companies/{name.lower()}/archive")
+        other = co.base / "not-a-business"
+        other.mkdir()
+        (other / "proof.txt").write_text("keep")
+        _link(co.base / "alias", other)
+        co.meta["one"]["workspace"] = "alias"
+        assert c.post("/api/companies/one/delete", json={"name": "One"}).json()["kept"]
+        assert (other / "proof.txt").read_text() == "keep"
+        # Another business around this one, and one inside it.
+        two = co._abs(co.meta["two"]["workspace"])
+        co.meta["three"]["workspace"] = "."
+        assert c.post("/api/companies/two/delete", json={"name": "Two"}).json()["kept"] == str(two) and two.exists()
+        co.meta["three"]["workspace"] = "not-a-business/inner"
+        co.meta["four"] = {**co.meta["three"], "id": "four", "name": "Four", "workspace": "not-a-business"}
+        assert c.post("/api/companies/four/delete", json={"name": "Four"}).json()["kept"] == str(other) and other.exists()
+
+
+def test_a_delete_that_stops_halfway_loses_nothing_and_is_finished_later(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        co = c.app.state.companies
+        for name in ("One", "Two"):
+            c.post("/api/companies", json={"name": name})
+            c.post(f"/api/companies/{name.lower()}/archive")
+        one, save = co._abs(co.meta["one"]["workspace"]), co._save_registry
+        monkeypatch.setattr(co, "_save_registry", lambda: (_ for _ in ()).throw(OSError("disk full")))
+        r = c.post("/api/companies/one/delete", json={"name": "One"})
+        assert r.status_code == 400 and "Nothing was deleted" in r.json()["detail"] and one.exists() and "one" in co.meta and not co.deleting
+        monkeypatch.setattr(co, "_save_registry", save)
+        monkeypatch.setattr("workforce.companies.shutil.rmtree", lambda *a, **k: None)       # Workforce stops before the files are gone
+        assert ".deleted-" in c.post("/api/companies/one/delete", json={"name": "One"}).json()["kept"] and not one.exists()
+        monkeypatch.undo()
+        (co.base / ".deleted-notes").mkdir()
+        # A list that was edited or put back can name a folder that's a business's again: never removed.
+        for n, inside in (("a", ""), ("b", "/inner")):
+            used = co.base / f".deleted-{n * 32}"
+            (co.base / f"{used.name}{inside}").mkdir(parents=True)
+            (used / "proof.txt").write_text("keep")
+            co.deleting = [*co.deleting, used.name]
+            co.meta[n] = {**co.meta["two"], "id": n, "name": n, "workspace": used.name + inside}
+        co._save_registry()
+    cfg2, client2 = _app(tmp_path, monkeypatch)
+    with client2 as c2:
+        base = c2.app.state.companies.base
+        assert sorted(p.name for p in base.glob(".deleted-*")) == [f".deleted-{'a' * 32}", f".deleted-{'b' * 32}", ".deleted-notes"]
+        assert len(list(base.glob(".deleted-*/proof.txt"))) == 2
+        assert {x["name"] for x in c2.get("/api/companies").json()["companies"]} == {"Demo company", "Two", "a", "b"}

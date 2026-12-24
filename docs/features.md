@@ -990,7 +990,7 @@ whose name starts with `listing`, and any `.html` page. PDFs are checked too whe
   for files written by Claude Code workers or shell commands, against a snapshot taken when the task started. If
   another worker was busy at the same time (or another task's output claims the file), Workforce can't tell who wrote
   it, so it tells the leader instead of sending the task back.
-- **Gallery**: an output with findings shows ⚠ and a list of them. **Approve** and **Approve all shown** ask
+- **Gallery**: an output with findings shows ⚠ and a list of them. **Approve** asks
   "Approve anyway?".
 
 **Your controls:**
@@ -1015,38 +1015,35 @@ Changes are in the [Audit](#audit) log: `guardrail_add`, `guardrail_edit`, `guar
 `guardrail_defaults`, `guardrail_allow`, `guardrail_unallow`.
 ## Gallery
 
-Everything your team made, newest first. **Nothing here waits for you**: approving, commenting and rejecting are all
+Everything your team made, newest first. **Nothing here waits for you**: approving and asking for changes are
 optional, and the team carries on either way. Every file an agent creates or overwrites with
 Workforce's tools shows up here: pictures from ComfyUI, pages, PDFs, documents. (Files you upload yourself don't.)
 
 - **Pictures** show as thumbnails. Tap one to open the picture viewer: swipe (or ←/→) between pictures, and
-  **Approve** or **Reject** right there. After a decision it moves on to the next picture. On a keyboard, **A**
-  approves and **R** rejects.
+  **Approve**, **Ask for changes** or **Set aside** right there. On a keyboard, **A** approves.
 - **Pages, PDFs and documents** show an icon. Tap it to preview: a PDF opens in a new tab; a page opens in a safe
-  frame (its scripts don't run); a document shows its text. The preview has **Approve** and **Reject** too.
-- **Filters**: status (To review, Approved, Rejected), who made it, which task, and **Images only**.
-- **Approve all shown** approves every output on screen that is still waiting for review.
+  frame (its scripts don't run); a document shows its text. The preview has the same buttons.
+- **Filters**: status (No answer from you, Changes requested, Set aside, Approved), who made it, which task, and **Images only**.
 - **⚠** marks an output with [guardrail](#guardrails) findings (a trademark, a claim, personal data, a placeholder).
   The tile and the preview list them, and Approve asks "Approve anyway?" first.
-- Each tile has **Approve** and **Reject**.
+- Each tile has one button: **Ask for changes**.
 
 **Approve** marks it approved. The leader of whoever made it sees "Boss approved: art/x.png" in their next briefing,
 and treats it as final.
 
-**Comment** says something without rejecting it. Your words go straight to whoever made the file: a change request is
+**Ask for changes** takes a sentence. Your words go straight to whoever made the file: a change request is
 done and saved as a new version, a question is answered in their result. The comment stays on the output, also on later
-versions, and the output leaves **To review** until a new version is saved.
+versions, and the output shows **Changes requested** until a new version is saved.
 
 **Set aside** is for options you didn't pick. Nobody redoes them, nothing is deleted, and you can put them back. When you
 approve a picture that was one of several options in a question, you're offered to set the others aside in the same go.
 
-**Reject** asks for a short reason. Then:
-- whoever made it gets the work back with your reason and the file's path. If they're still on the task that made it,
+Who gets it:
+- whoever made it gets the work back with your words and the file's path. If they're still on the task that made it,
   the note is added to that task. Otherwise they get a new follow-up task, linked to the original one.
 - if they've been fired, it goes to whoever replaced them, or else to their leader.
-- the feed shows "Rejected art/x.png: ..." and the leader's briefing lists it.
 
-When the file is written again, it's back to **To review**. Only the latest version of each file is listed, and only
+When the file is written again, your earlier answer on it is cleared. Only the latest version of each file is listed, and only
 the last 2,000 outputs are kept. The list is saved with the business, so it survives a restart.
 
 ## Playbook
@@ -1210,7 +1207,7 @@ Click the business name at the top left.
   `.env` or `secrets.env`) are left out.
 - **⏸ Pause** / **▶ Unpause**, next to each business: stops or restarts everyone in it. A paused business is marked
   "paused" and stays that way after a restart.
-- **Archive** stops its staff and keeps its files; **Restore** brings it back from the *Archived* list.
+- **Archive** stops its staff and keeps its files; **Restore** brings it back from the *Archived* list, and **Delete** there removes it and its files for good.
 
 All businesses keep running while you look at another, and share your GPUs, the Claude daily budget, installed agents
 and settings. See [Running several businesses](how-it-works.md#running-several-businesses).

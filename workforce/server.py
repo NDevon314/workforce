@@ -359,6 +359,13 @@ def create_app(cfg: dict) -> FastAPI:
         except CompanyError as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/api/companies/{cid}/delete", dependencies=[Depends(same_site)])
+    async def delete_company(cid: str, body: NameIn):
+        try:
+            return await companies.delete(cid, body.name)
+        except CompanyError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/api/companies/{cid}/restore", dependencies=[Depends(same_site)])
     async def restore_company(cid: str):
         try:

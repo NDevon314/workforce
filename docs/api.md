@@ -141,7 +141,7 @@ path, a drive letter), a link, more than 20,000 entries, more than 200 MB unpack
 The reply is the new business, plus `imported: {agents, routines, lessons, files}`.
 | GET | `/api/artifacts?status=&agent=&task=&kind=&limit=` | outputs for the Gallery, newest first (see below) |
 | POST | `/api/artifacts/approve` | `{paths: [...], aside?: [...]}`: `aside` sets the options you didn't pick aside in the same go |
-| POST | `/api/artifacts/aside` | `{paths: [...], undo?}`: out of "To review", with no redo; `undo: true` puts them back |
+| POST | `/api/artifacts/aside` | `{paths: [...], undo?}`: out of "No answer from you", with no redo; `undo: true` puts them back |
 | POST | `/api/artifacts/comment` | `{path, text}`: sends your words (2,000 characters at most) to whoever made it, without rejecting it |
 | POST | `/api/artifacts/reject` | `{path, reason}`: sends the work back with the reason |
 | GET | `/api/guardrails` | the business's guardrail rules, allowed words and open exception questions (see below) |

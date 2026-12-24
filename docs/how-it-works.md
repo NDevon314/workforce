@@ -413,6 +413,8 @@ The business menu at the top left (next to the Workforce logo) switches between 
 - Workforce opens on the business you had open last.
 - **Rename** and **Archive** are in the same menu. Archiving stops a business's staff and keeps its files and memory;
   restore it from the menu's *Archived* list any time.
+- **Delete** is next to an archived business. It removes the business and its files for good, after you type its name. A
+  workspace folder you chose somewhere else stays where it is; only the business leaves the list.
 - Businesses are listed in `workspaces/companies.json`. Your original workspace is the first business.
 
 Inside one business, **+ New division** still adds another top-level leader (a division with its own head).
