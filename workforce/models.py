@@ -145,6 +145,8 @@ class Task:
     infra: str = ""           # why it failed or is blocked, when that's infrastructure: "Ollama being unreachable"
     infra_service: str = ""   # ollama | comfyui | gpu | claude | service
     blocked_ts: float = 0.0
+    waiting_for: str = ""     # parked (parked.py): "blocked" until these task or question ids, or what's written, arrive
+    reminded: bool = False    # the one reminder about a parked task has gone out
     retries: int = 0          # automatic retries after infrastructure came back
     tokens: int = 0           # tokens spent on it
     restarts: int = 0         # times its worker was restarted with a fresh context

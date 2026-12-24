@@ -176,7 +176,7 @@ def gate(org, d, research_only: bool) -> None:
         return
     st = state(org, d)
     if research_only:
-        open_research = sum(1 for t in org.tasks.values() if t.open and t.directive_id == d.id and t.research_only)
+        open_research = sum(1 for t in org.tasks.values() if t.open and not t.waiting_for and t.directive_id == d.id and t.research_only)
         if open_research >= MAX_RESEARCH:
             raise _err(f"{open_research} research tasks for {d.id} are already open. Wait for their results first.")
         return

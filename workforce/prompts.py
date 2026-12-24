@@ -4,6 +4,8 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+from . import parked
+
 if TYPE_CHECKING:
     from .models import Agent
     from .org import Org
@@ -392,6 +394,7 @@ def _delegated_line(org: "Org", t) -> str:
         return (f"- {t.id} \"{t.title}\" → wide research, {done}/{total} items done" + (f", {failed} failed" if failed else "")
                 + f" [{t.status}] (one event with the table when it's finished)")
     return (f"- {t.id} \"{t.title}\" → {org.name_of(t.assignee_id) if t.assignee_id else 'UNASSIGNED'} [{t.status}]"
+            + (f" (parked, waiting for {t.waiting_for})" if t.status == "blocked" and t.waiting_for else "")
             + (f" (for {t.parent_task_id})" if t.parent_task_id else ""))
 
 
@@ -445,6 +448,7 @@ Rules:
 - Check your work (re-read files; run tests or commands if relevant) before finishing.
 - When done, call finish with a concise summary: files produced, key decisions, open issues.
   If you can't complete the task, call finish with success=false and explain what blocked you.
+  If it only has to wait (for the boss, another task, or you were told to pause), call finish with waiting_for instead.
 - Messages from your manager or the boss can arrive mid-task. Follow them.
 - If you learn something reusable (a pitfall, a better approach), pass it as `lesson` when you finish.
 {chr(10).join(extras)}{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty + ' ' + _current_task_text(org, a), _task_trigger_text(org, a))}"""
@@ -538,7 +542,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     if ls:
         parts.append("## Company playbook: relevant lessons\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls))
     parts.append("Do the work, verify it (run tests if relevant), and finish with a concise summary of what you changed "
-                 "(files), how you verified it, and any open issues. If you could not complete it, start your summary with FAILED:.")
+                 "(files), how you verified it, and any open issues. If you could not complete it, start your summary with FAILED:. "
+                 + parked.HOW)
     return "\n\n".join(parts)
 
 

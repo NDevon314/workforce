@@ -10,8 +10,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, model_picker, pip, plain,
-               plans, recovery, roadmaps)
+from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, model_picker, parked, pip,
+               plain, plans, recovery, roadmaps)
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -876,6 +876,7 @@ class Org:
 
     def _deliver(self, t: Task, a: Agent) -> None:
         t.assignee_id = a.id
+        t.waiting_for = ""
         t.attempts.append(a.id)
         t.updated_ts = time.time()
         if a.kind == "worker":
@@ -949,6 +950,9 @@ class Org:
             raise OrgError(f"Task {task_id} is already {t.status}.")
         if by not in ("human", "system") and t.assignee_id != by:
             raise OrgError(f"Task {task_id} isn't assigned to you.")
+        if by == t.assignee_id and not (t.fanout or t.fanout_of) and (w := parked.waits(result)):
+            return parked.park(self, t, result, w)     # neither done nor failed: no checks, recovery or counts
+        t.waiting_for = ""
         why = None if ok or t.fanout else infra.cause(result)   # a wide research parent's summary is never an outage
         if ok and by == t.assignee_id:
             failed = []
@@ -1144,6 +1148,10 @@ class Org:
         for t in list(self.tasks.values()):
             if t.status != "blocked":
                 continue
+            if t.waiting_for:
+                if parked.check(self, t, now):
+                    done.append(t)
+                continue
             a = self.agents.get(t.assignee_id or "")
             gpt = t.infra_service == "claude" and gpt_backup.picks_up(
                 self, a, t.run_tier or model_picker.route(self.cfg, a) if a else "", t.id, t.result, t.blocked_ts, now)
@@ -1179,7 +1187,7 @@ class Org:
                 own = True
         for tid in a.task_history[-5:]:
             t = self.tasks.get(tid)
-            if t and t.assignee_id == a.id and t.status in ("failed", "blocked") and now - t.updated_ts < 7200:
+            if t and t.assignee_id == a.id and t.status in ("failed", "blocked") and not t.waiting_for and now - t.updated_ts < 7200:
                 if t.infra:
                     causes.append(t.infra)
                 else:
@@ -1235,7 +1243,8 @@ class Org:
             raise OrgError(f"No task {task_id}")
         if t.status in ("done", "cancelled"):
             raise OrgError(f"Task {task_id} is {t.status}; assign a new task instead.")
-        if by not in ("human", "system") and t.assigned_by != by:
+        if by not in ("human", "system") and t.assigned_by != by and not (     # the leader reminded about a parked one
+                t.status == "blocked" and t.waiting_for and t.assignee_id and self.is_above(by, t.assignee_id)):
             raise OrgError("You can only reassign tasks you assigned.")
         if t.fanout:
             raise OrgError(f"{task_id} is a wide research: it hands out its own items. Cancel it and start a new one instead.")
@@ -1243,10 +1252,11 @@ class Org:
         if by not in ("human", "system"):
             self._authorize(by, new.id, direct=True)
         old = self.agents.get(t.assignee_id or "")
-        if old and old.id == new.id and t.open:
+        if old and old.id == new.id and t.open and not t.waiting_for:     # parked: the same person can go on
             raise OrgError(f"{new.name} already has this task.")
         if old:
-            t.handoff_notes = self._handoff(old, reason="task reassigned") + ("\n\n" + t.handoff_notes if t.handoff_notes else "")
+            t.handoff_notes = "\n\n".join(x for x in (parked.note(t), self._handoff(old, reason="task reassigned"),
+                                                        t.handoff_notes) if x)
             if t.result and t.status == "failed":
                 t.handoff_notes += f"\n\nPrevious attempt failed with:\n{quoted(t.result, 1500)}"
             if old.alive:
@@ -1257,7 +1267,7 @@ class Org:
                     rt = self.runtimes.get(old.id)
                     if rt:
                         rt.abort_task(t.id)
-                elif old.kind == "leader" and t.open:
+                elif old.kind == "leader" and t.open and old.id != new.id:
                     self.notify(old.id, {"kind": "message", "text": f"Assignment {t.id} \"{t.title}\" was moved to {new.name}."}, wake=False)
                 self.emit_agent(old)
         t.result, t.run_tier = "", ""      # a stronger tier picked by automatic recovery was for the old assignee
@@ -1374,7 +1384,8 @@ class Org:
             for ev in unread:
                 self.notify(heir, ev)
         for t in own_work:
-            t.handoff_notes = handoff
+            t.handoff_notes = "\n\n".join(x for x in (parked.note(t), handoff) if x)
+            t.waiting_for = ""     # it's in the notes now; whoever gets it starts over
             if repl:
                 self._deliver(t, repl)
             elif self._is_comms(t.assigned_by):
@@ -2863,7 +2874,7 @@ class Org:
         owner = d.to_id
         below = {x.id for x in self.subtree(owner)}
         team = below | {owner}
-        if any(t.open and (t.directive_id == d.id or t.assigned_by in team or t.assignee_id in below)
+        if any(t.open and not parked.stalled(t) and (t.directive_id == d.id or t.assigned_by in team or t.assignee_id in below)
                for t in self.tasks.values()):
             return True
         # A brief belongs to one request, but may say it takes another along ("merge with dr_..."): both are under way.
@@ -2890,12 +2901,14 @@ class Org:
 
     def stall_note(self, a: Agent, d: Directive) -> str:
         plan = kickoff.stall_note(self, d) or checkins.stall_note(self, d) or plans.stall_note(self, a, d)
+        left = parked.naming(self, d)
         if plan:
-            return plan + self._refused_note(a)
-        return (f"SYSTEM CHECK: your team's tasks are all done and your directive {d.id} is still open: review the "
+            return plan + left + self._refused_note(a)
+        team = "your team has nothing moving" if left else "your team's tasks are all done"
+        return (f"SYSTEM CHECK: {team} and your directive {d.id} is still open: review the "
                 f"results and report to {self._report_target(a, d)} (close_directive=true if it's delivered), or "
                 f"assign the next tasks. Don't end your turn without one of those.\nDirective {d.id}: {plans.clip_text(d.text, 600)}"
-                + self._refused_note(a))
+                + left + self._refused_note(a))
 
     def _refused(self, a: Agent) -> list[tuple[str, str]]:
         return [(n, e.removeprefix("ERROR:").strip()) for n, e in self.__dict__.get("_turn_refused", {}).get(a.id) or []][-3:]

@@ -1180,6 +1180,7 @@ function renderTasks() {
       <div class="tcard ${t.status}" data-task="${t.id}"><button type="button" class="tt" aria-expanded="${UI.openTask === t.id}">${esc(plainText(t.title))} ${fanoutChip(t)}</button>
       <div class="tm">${st.length > 1 ? `<span class="badge">${esc(t.status)}</span> ` : ""}${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
+      ${t.status === "blocked" && t.waiting_for ? `<div class="tm blk">Parked, waiting for ${esc(t.waiting_for)}</div>` : ""}
       ${doneChecks(t, UI.openTask === t.id)}
       ${UI.openTask === t.id ? `<div class="tx">${taskBody(t)}</div>${taskChain(t)}${fanoutDetail(t)}
         ${["pending", "queued", "in_progress", "blocked"].includes(t.status) ? `<div><button class="btn small danger" data-cancel="${t.id}">Cancel task</button></div>` : ""}` : ""}

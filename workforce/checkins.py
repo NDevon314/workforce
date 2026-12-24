@@ -25,6 +25,7 @@ import re
 import time
 from pathlib import Path
 
+from . import parked
 from .secrets import redact
 
 MAX_CHOICES = 4
@@ -166,10 +167,11 @@ def _enough(org, by: str, d) -> None:
         return
     last = org.questions.get(root.checkin.get("qid") or "")       # they turned the last options down: new research is fine
     ts = [t for t in org.tasks.values() if t.research_only and not t.fanout_of and t.created_ts > (last.ts if last else 0)
-          and (t.open or t.status == "done") and _root(org, org.directives.get(t.directive_id or "")) is root]
+          and (t.status == "done" or t.open and (not t.waiting_for or parked.report(t)))     # parked with nothing: no research
+          and _root(org, org.directives.get(t.directive_id or "")) is root]
     if len(ts) < FIRST_RESEARCH:
         return
-    left = [t.id for t in ts if t.open and t.assignee_id != by]
+    left = [t.id for t in ts if t.open and not t.waiting_for and t.assignee_id != by]
     if by not in [a.id for a in _holds(org, root)]:
         raise _err(f"There's enough research for the boss's first choice ({len(ts)} tasks). Report what you have now: "
                    f"{org.name_of(getattr(_asker(org, root), 'id', ''))} brings the boss the options.")
@@ -397,7 +399,7 @@ def _evidence(org, based_on, by: str) -> list[str]:
         x = str(x or "").strip()
         t = org.tasks.get(x)
         if t is not None:
-            if t.status != "done":
+            if t.status != "done" and not (t.research_only and parked.report(t)):
                 raise _err(f"{t.id} isn't finished ({t.status}), so its findings can't be used yet.")
             tasks.append(t.id)
             continue
@@ -488,7 +490,7 @@ def ask(org, by: str, choices, news: str = "", based_on=None, meanwhile: str = "
                 checkin={"directive": root.id if root else "", "items": items})
     for x in reading(org):                   # other options instead of what they turned down
         if x.checkin.get("directive") == q.checkin["directive"]:
-            x.checkin.update(reading="", hold=False, settled={str(n): c for n, c in kept.items()})
+            x.checkin.update(reading="", hold=False, replaced=True, settled={str(n): c for n, c in kept.items()})
             _remember(org, root, x, kept, "human")
     if root is not None:
         q.request_id = root.id
@@ -589,7 +591,7 @@ def _decided(org, q, facts: dict[int, str], by: str, read: str = "") -> None:
     items, root = q.checkin["items"], org.directives.get(q.checkin.get("directive") or "")
     opening = root is not None and first_due(org, root)
     again = bool(q.checkin.get("read_by"))        # putting a misreading right: the count to the next check-in goes on
-    q.checkin.update(reading="", hold=False, read_by=read, settled={str(n): said for n, said in facts.items() if n}, also=facts.get(0, ""))
+    q.checkin.update(reading="", hold=False, at=time.time(), read_by=read, settled={str(n): said for n, said in facts.items() if n}, also=facts.get(0, ""))
     plan_too = []
     if root is not None:
         if not again:

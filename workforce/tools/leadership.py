@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from .. import parked
 from .approval import replaces
 from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
                    withdraw_replaced)
@@ -247,13 +248,17 @@ async def restart_agent(rt, args):
 @tool("complete_task",
       "Report one of YOUR OWN assignments as finished to whoever assigned it. Only do this once your team's work "
       "is reviewed and meets the brief. Summarize deliverables (file paths) and open issues.",
-      {"task_id": S("Your assignment's id."), "result": S("Summary of results."), "success": B("false if it failed. Default true.")},
+      {"task_id": S("Your assignment's id."), "result": S("Summary of results."), "success": B("false if it failed. Default true."),
+       "waiting_for": S("Only if it must wait (not done, not failed): task or question ids, or what must happen.")},
       ["task_id", "result"])
 @_org_err
 async def complete_task(rt, args):
     # Done checks (and recovery) first: open subtasks are only cancelled once the task has really closed. When a check
     # sends it back, the team's work carries on.
-    t = rt.org.complete(args["task_id"], by=rt.agent.id, result=args["result"], ok=bool(args.get("success", True)))
+    result = parked.mark(args["result"], args.get("waiting_for"))
+    t = rt.org.complete(args["task_id"], by=rt.agent.id, result=result, ok=bool(args.get("success", True)))
+    if t.waiting_for:
+        return f"Parked {t.id}: it stays yours and comes back when {t.waiting_for} arrives."
     warn = ""
     if t.status in ("done", "failed"):
         open_subs = [s for s in rt.org.tasks.values() if s.parent_task_id == t.id and s.open]
