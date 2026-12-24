@@ -1388,3 +1388,104 @@ def test_a_rule_under_the_title_holds_for_every_section():
         for now in (("for design v2.5", "Only build for iOS."), ("for design v2.5, iOS only", "Only build for Android."),
                     ("for design v2.5", "Only build for Android.\nVersion 1 ships on iOS only.")):
             assert not may(monkey, *now)
+
+
+def _ops(diff):
+    return [(r["op"], r["section"], " ".join(t for t, d in r["was"] if d), " ".join(t for t, d in r["now"] if d)) for r in diff["rows"]]
+
+
+def test_the_changes_are_listed_one_by_one_with_the_different_words_marked():
+    new = MAP.replace("one hint pack", "three hint packs").replace("- [ ] 500 words load in a second\n", "") \
+        .replace("One polished area", "- Weekly puzzle by email\n\nOne polished area").replace("- [ ] Player", "- [x] Player") \
+        .replace("Nothing yet.", "The engine is chosen and the first screen works.")
+    diff = roadmaps.changes(MAP, new)
+    assert _ops(diff) == [("changed", "Milestone 1: Prototype", "one hint pack.", "three hint packs."),
+                          ("gone", "Milestone 1: Prototype", "", ""), ("new", "Milestone 2: Vertical slice", "", "")], \
+        "a tick and the progress log aren't changes"
+    assert diff["rows"][1]["was"] == [["500 words load in a second", False]] and not diff["more"] and not diff["long"]
+
+
+def test_a_difference_far_into_a_long_line_is_still_shown():
+    line = "Scope: " + "a calm puzzle for the evening with friends and family at home " * 12
+    diff = roadmaps.changes("# Roadmap\n" + line + "for $5.\n", "# Roadmap\n" + line + "for $900.\n")
+    (row,) = diff["rows"] or [None]
+    assert row["was"][-1] == ["$5.", True] and row["now"][-1] == ["$900.", True] and len(row["was"][0][0]) < 160
+    (said,) = roadmaps.what_changed(diff)
+    assert "$5." in said and "$900." in said and len(said) < 260
+
+
+def test_moved_wrapped_struck_and_secret_lines():
+    base = "# Roadmap\n\n## First\n- Build the kite frame\n- Sew the long tail\n- Paint the paper sail\n\nWe sell to families who\nfly kites at the beach.\n"
+    assert roadmaps.changes(base, base.replace("families who\nfly", "families\nwho fly"))["rows"] == [], "only wrapped elsewhere"
+    swapped = base.replace("- Build the kite frame\n", "").replace("- Paint the paper sail\n", "- Paint the paper sail\n- Build the kite frame\n")
+    assert [r["op"] for r in roadmaps.changes(base, swapped)["rows"]] == ["moved"]
+    struck = roadmaps.changes(base, base.replace("Sew the long tail", "~~Sew the long tail~~"))["rows"]
+    assert len(struck) == 1 and "crossed out" in str(struck[0]["now"])
+    key = "sk-ant-api03-" + "Ab3" * 30
+    assert key not in str(roadmaps.changes(base, base + f"\n- Use the key {key}\n"))
+
+
+def test_many_changes_are_counted_and_a_huge_file_says_so():
+    more = MAP + "\n".join(f"- Puzzle pack {i} about {w}" for i, w in enumerate(["birds", "trains", "soup"] * 20)) + "\n"
+    diff = roadmaps.changes(MAP.replace("## Progress\nNothing yet.\n", ""), more.replace("## Progress\nNothing yet.\n", ""))
+    assert len(diff["rows"]) == roadmaps.MAX_ROWS and diff["more"] == 60 - roadmaps.MAX_ROWS
+    huge = roadmaps.changes(MAP, MAP + "- one more line\n" * roadmaps.MAX_LINES)
+    assert huge == {"rows": [], "more": 0, "long": True} and roadmaps.what_changed(huge)
+
+
+def test_the_card_carries_its_changes_through_a_restart_an_edit_and_the_answer(tmp_path):
+    async def main():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        _draft(org, ceo, w, d, MAP.replace("one hint pack", "three hint packs"))
+        await _call(org, ceo, "send_roadmap", {"path": REL, "first": "A round", "next": "Bonus", "key_choices": "Phaser",
+                                               "changes": "Players ran out of hints."})
+        q = _card(org)
+        (diff,) = q.to_dict()["roadmap_changes"]
+        assert diff["path"] == REL and diff["why"] == "Players ran out of hints." and _ops(diff)[0][3] == "three hint packs."
+
+        q.roadmap_changes = []       # a card from before this
+        roadmaps.begin(org)
+        assert q.roadmap_changes == [diff]
+        (row,) = decisions.inbox([org])["questions"]
+        assert row["roadmap_for"] == REL and row["roadmap_changes"] == [diff]
+
+        (org.root / REL).write_text(MAP.replace("one hint pack", "nine hint packs"), encoding="utf-8")
+        roadmaps.boss_wrote(org, REL)
+        assert _ops(q.roadmap_changes[0])[0][3] == "nine hint packs.", "the boss's own edit is what a Go approves now"
+        org.answer(q.id, by="human", answer="A) Go")
+        assert decisions.history([org], {})["questions"][0]["roadmap_changes"][0]["rows"]
+        await org.stop()
+    run(main())
+
+
+def test_a_plans_card_lists_what_its_roadmap_changes(tmp_path):
+    async def main():
+        org, ceo, w = await _org(tmp_path)
+        _approved(org, ceo, w, org.directive("We make phone games.", to_id=ceo.id))
+        d = org.directive("Plan the second game with a bigger budget.", to_id=ceo.id, plan=True)
+        _draft(org, ceo, w, d, MAP.replace("$100 per game", "$250 per game"))
+        await _call(org, ceo, "submit_plan", {"directive_id": d.id, "steps": STEPS})
+        q = org.questions[d.plan["qid"]]
+        assert q.plan_for == d.id and _ops(q.roadmap_changes[0])[0][2:] == ("$100", "$250")
+        await org.stop()
+    run(main())
+
+
+def _seen(old, new):
+    text = lambda parts: " ".join(t for t, _ in parts)
+    return [(r["op"], text(r["was"]), text(r["now"])) for r in roadmaps.changes(old, new)["rows"]]
+
+
+def test_reordered_repeated_table_and_empty_lines_are_all_listed():
+    assert _seen("1. Launch\n2. Test\n- Buy ads", "2. Launch\n1. Test\n- Stop ads") == \
+        [("changed", "1. Launch", "2. Launch"), ("changed", "2. Test", "1. Test"), ("changed", "Buy ads", "Stop ads")]
+    assert _seen("1. Launch\n2. Test\n- Buy ads", "3. Launch\n2. Test\n- Stop ads") == \
+        [("changed", "1. Launch", "3. Launch"), ("changed", "Buy ads", "Stop ads")]
+    twice = _seen("- Buy ads\n- Buy ads\n- Test release\n- Test shipping", "- Test release\n- Test shipping\n- Buy ads")
+    assert sorted(op for op, *_ in twice) == ["gone", "moved"]
+    head = "| Item | Now | Later |\n|---|---|---|\n"
+    assert _seen(head + "| Ads | $50 | |\n", head + "| Ads | | $75 |\n") == \
+        [("changed", "Ads \u00b7 Now: $50 \u00b7 Later: (empty)", "Ads \u00b7 Now: (empty) \u00b7 Later: $75")]
+    assert len(_seen("- Start", "- Start\n- ``")) == 1

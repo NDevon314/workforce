@@ -779,6 +779,35 @@ function revisionLabel(plan) {
   if (!(plan?.version > 1)) return "";
   return `<div class="revision"><strong>Revised plan &middot; Version ${esc(plan.version)}</strong>${plan.note ? `<div>You requested &ldquo;${esc(plan.note)}&rdquo;</div>` : ""}</div>`;
 }
+// What a roadmap change changes, one by one, for the card that asks for a Go (roadmaps.changes on the server).
+const RM_OPS = { changed: "Changed", new: "Added", gone: "Removed", moved: "Moved" }, RM_FIRST = 8;
+function roadmapChanges(q, biz) {
+  const words = (parts, tag) => parts.map(([t, diff]) => diff ? `<${tag}>${esc(t)}</${tag}>` : esc(t)).join(" ");
+  const row = (r) => `<li class="rmc ${esc(r.op)}"><span class="rmop">${esc(RM_OPS[r.op] || r.op)}</span>${r.op === "changed"
+    ? `<div class="rmwas"><b>Before</b> ${words(r.was, "del")}</div><div class="rmnow"><b>After</b> ${words(r.now, "ins")}</div>`
+    : `<div class="${r.op === "gone" ? "rmwas" : "rmnow"}">${r.head ? "<b>Section:</b> " : ""}${words(r.now.length ? r.now : r.was, "span")}</div>`}</li>`;
+  const list = (rows) => {
+    let section = null;
+    return rows.map((r) => {
+      const head = r.section && r.section !== section && !r.head ? `<li class="rmsec">${esc(r.section)}</li>` : "";
+      section = r.section;
+      return head + row(r);
+    }).join("");
+  };
+  return (q.roadmap_changes || []).map((c) => {
+    const n = c.rows.length + c.more, first = c.rows.slice(0, RM_FIRST), later = c.rows.slice(RM_FIRST);
+    const open = `<a href="#" data-fp="${esc(c.path)}" data-fpco="${esc(biz || UI.company)}">${esc(c.path)}</a>`;
+    return `<div class="rmdiff">${c.why ? `<div class="rmwhy"><b>Why:</b> ${linkPaths(c.why, biz)}</div>` : ""}
+      <h4>${c.long ? "What changes" : `${n} change${n === 1 ? "" : "s"} to the version you approved`}</h4>
+      ${c.long ? `<p>The file is too long to compare here. Open ${open} to read it.</p>` : `<ul>${list(first)}</ul>`}
+      ${later.length ? `<details><summary>Show ${later.length} more</summary><ul>${list(later)}</ul></details>` : ""}
+      ${c.more ? `<p>${c.more} more in ${open}.</p>` : ""}
+      ${c.long ? "" : `<p class="muted">Dates, ticks, progress notes and small spelling fixes aren't listed.</p>`}</div>`;
+  }).join("");
+}
+// The rest of a roadmap change's text, once its changes are listed: what the whole roadmap says, without the button labels.
+const roadmapRest = (rest) => rest.replace(/^- Changed: .*\n?/, "").replace(/\n?A\) Go\r?\nB\) Change it: <your note>\r?\nC\) [^\n]*$/, "").trim();
+const roadmapLabel = (q, key) => ({ A: q.roadmap_changes?.length ? "Approve these changes" : "Approve roadmap", B: "Request changes", C: q.roadmap_changes?.length ? "Keep the old version" : "Stop this work" })[key];
 function planCard(q) {
   const d = S.directives[q.plan_for] || {}, cur = d.plan && d.plan.qid === q.id ? d.plan : null;
   // The steps come from the directive; an older card (or one seen before the directive arrived) reads its own text.
@@ -789,6 +818,7 @@ function planCard(q) {
     <div class="qfirst">${linkPaths(planHeading(head))}</div>
     ${revisionLabel(cur)}
     ${planBlock({ steps, risks: cur ? cur.risks : "", cost_estimate: cur ? cur.cost_estimate : "", roadmap: cur && cur.roadmap })}
+    ${roadmapChanges(q)}
     <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">Approve plan</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">Request changes</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">Stop request</button></div>
     ${threadHtml(q)}
     ${answerRow(q, "What should change? Or ask about it…")}</div>`;
@@ -796,16 +826,18 @@ function planCard(q) {
 function qCard(q) {
   if (q.plan_for) return planCard(q);
   const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
-  const head = lines[i] || "", rest = lines.slice(i + 1).join("\n").trim();
+  const diff = q.roadmap_for ? roadmapChanges(q) : "", head = lines[i] || "";
+  const rest = diff ? "" : lines.slice(i + 1).join("\n").trim();
   const long = rest.split("\n").length > 24 || rest.length > 1500;
   const qr = quickReplies(q);
   return `<div class="q" data-qid="${q.id}">
     <div class="qh"><b class="who">${esc(nameOf(q.from_id))}</b><span class="muted"><span data-ago="${q.ts}">${ago(q.ts)}</span> ago</span>${exactDetails(q.id)}</div>
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""))}</div>
     ${rest ? `<div class="qbody md${long ? " clamp" : ""}">${md(rest)}</div>${long ? `<button class="linkbtn" data-more="${q.id}">Show more</button>` : ""}` : ""}
+    ${diff ? diff + `<details class="ibmore"><summary>The whole roadmap in short</summary><div class="qbody md">${md(roadmapRest(lines.slice(i + 1).join("\n").trim()))}</div></details>` : ""}
     ${(q.images || []).length ? `${q.approval ? `<div class="qappr">Look at ${q.images.length > 1 ? "these" : "this"} before you answer</div>` : ""}${gallery(q.images, q.pairs, q.approval)}` : ""}
     ${q.multi && q.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : q.multi ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
-    ${qr.length ? `<div class="qr">${qr.map((o) => q.roadmap_for && /<your note>/.test(o.text) ? `<button class="btn small" data-planchange="${q.id}" title="Type what to change">B · Change it…</button>` : `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(o.text)}</button>`).join("")}</div>` : ""}
+    ${qr.length ? `<div class="qr">${qr.map((o) => q.roadmap_for && /<your note>/.test(o.text) ? `<button class="btn small" data-planchange="${q.id}" title="Type what to change">Request changes</button>` : `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(q.roadmap_for && roadmapLabel(q, o.send[0]) || o.text)}</button>`).join("")}</div>` : ""}
     ${threadHtml(q)}
     ${answerRow(q, "Your answer, or a question back…")}</div>`;
 }
@@ -816,7 +848,7 @@ function renderQuestions() {
   $("#qsec").hidden = !qs.length;
   $("#qcount").innerHTML = `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
   renderQPanel(qs);
-  const key = qs.map((q) => q.id + threadKey(q) + (S.directives[q.plan_for]?.plan?.version || "")).join(",");
+  const key = qs.map((q) => q.id + threadKey(q) + (S.directives[q.plan_for]?.plan?.version || "") + (q.roadmap_changes?.length ? JSON.stringify(q.roadmap_changes).length : "")).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
   drawCards(el, qs.map(qCard).join(""));
@@ -2941,11 +2973,14 @@ function ibxText(e, plan) {
   if (plan && e.options.length === 3) rest = rest.replace(/\n?A\) Go\r?\nB\) Change it: <your note>\r?\nC\) Stop$/, "");
   return { head, rest };
 }
+// A card about a changed roadmap alone. On a plan's card the changes come after the plan.
+const ibxRoadmap = (e) => /^The roadmap changed: /.test(e.text || "") && (e.roadmap_changes || []).length > 0;
 // The question itself, the same while it's open and under Answered.
 function ibxAsked(e, { head, rest }, checkin, revision) {
   return `<div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
     ${revisionLabel(revision)}
-    ${!rest ? "" : rest.length <= IBX_LONG && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${ibxRoadmap(e) ? `${roadmapChanges(e, e.business_id)}<details class="ibmore"><summary>The whole roadmap in short</summary><div class="qbody md">${md(roadmapRest(rest), e.business_id)}</div></details>` : !rest ? "" : rest.length <= IBX_LONG && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${ibxRoadmap(e) ? "" : roadmapChanges(e, e.business_id)}
     ${gallery(checkin ? checkin.extras : e.images, null, true, e.business_id)}`;
 }
 function ibxCard(e) {
@@ -2957,7 +2992,7 @@ function ibxCard(e) {
   const checkin = ibxCheckin(e);
   const opts = checkin || e.items.length ? "" : e.options.map((o) => {
     const action = plan && ({ A: "Approve plan", B: "Request changes", C: "Stop request" })[o.key];
-    const label = action || `${o.key} \u00b7 ${ibxShort(o.label, 160)}`;
+    const label = action || e.roadmap_for && roadmapLabel(e, o.key) || `${o.key} \u00b7 ${ibxShort(o.label, 160)}`;
     const primary = plan ? o.key === "A" : o.recommended;
     return `<button class="btn ${primary ? "primary" : ""}" data-ibopt="${esc(o.key)}" title="${esc(label)}">${esc(label)}</button>`;
   }).join("");

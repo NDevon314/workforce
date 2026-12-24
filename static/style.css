@@ -1368,3 +1368,22 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .ibr.done { border-radius: 10px; white-space: normal; }
 .yourpick { font-size: 12px; font-weight: 700; background: var(--green); color: #06281a; border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 .decisionRecord .qfirst { font-weight: 700; font-size: 16px; line-height: 1.4; }
+
+/* What a roadmap change changes, on its approval card */
+.rmdiff { margin: 8px 0; overflow-wrap: anywhere; line-height: 1.5; }
+.rmdiff h4 { margin: 10px 0 6px; font-size: 14px; }
+.rmdiff p { margin: 8px 0 0; }
+.rmdiff ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.rmdiff details { margin-top: 8px; }
+.rmdiff summary { cursor: pointer; color: var(--blue); margin-bottom: 8px; }
+.rmwhy { background: #21364e; color: #cfe5ff; padding: 9px 12px; border-radius: 8px; }
+.rmsec { font-weight: 700; color: var(--muted); margin-top: 4px; }
+.rmc { background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 8px; padding: 8px 10px; }
+.rmc.new { border-left-color: var(--green); }
+.rmc.gone { border-left-color: var(--red); }
+.rmc.moved { border-left-color: var(--blue); }
+.rmop { display: block; font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; }
+.rmwas { color: var(--muted); }
+.rmwas + .rmnow { margin-top: 5px; }
+.rmdiff del { background: #f0525233; color: #ffc9c9; border-radius: 3px; padding: 0 2px; }
+.rmdiff ins { background: #2fbf7133; color: #b9f3d3; border-radius: 3px; padding: 0 2px; text-decoration: none; }

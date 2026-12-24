@@ -61,6 +61,10 @@ products, prices, customers, rules) or a lesson to the [Playbook](#playbook) (ho
 The **Messages** tab is for talking with one person at a time. Pick someone on the left and write. Enter sends;
 Shift+Enter starts a new line.
 
+What you say on a question's card, in the Inbox or in the panel on the right, is also in your conversation with whoever
+asked: your answers, and what you ask back. So their reply never stands there alone. It's a copy: it was delivered already, so it
+doesn't start another reply.
+
 - **They answer right there**, usually within a few seconds, idle or busy. The answer is a short extra call to their own
   brain, so someone in the middle of a task answers without stopping it. They know their current task, their list, what
   they finished lately, the [Brain](#brain) and your conversation so far.
@@ -532,13 +536,16 @@ already under way carries on.
   `BUSINESS_PLAN.md`, `roadmap_v2.md`), at most two folders deep, or any file a leader sends you as one. A plan for a
   single task never asks.
 - **The card** in **Questions for you** says what gets built first, what comes next and the key choices (tools, money),
-  and links the file. For a change it says what changed.
-  - **A · Go**: the work goes out.
-  - **B · Change it…**: type what to change. The team rewrites the file and the new version comes to you by itself.
-  - **C · Stop this work**: nothing that names the file goes out any more. The directive it's for closes too. When
+  and links the file. For a change it says why, then lists every change to the version you approved, under the heading it
+  belongs to: **Before** and **After** with the different words marked, or **Added**, **Removed** or **Moved**. Dates, ticks,
+  progress notes and small spelling fixes aren't listed. The same list is on a plan's card that a changed roadmap goes with,
+  and under **Inbox → Answered**.
+  - **Approve roadmap** (**Approve these changes**): the work goes out.
+  - **Request changes**: type what to change. The team rewrites the file and the new version comes to you by itself.
+  - **Stop this work**: nothing that names the file goes out any more. The directive it's for closes too. When
     Workforce can't tell which one that is, you approved another roadmap for it, or you asked for the card yourself, it
     closes none and tells you which are still open; queued work that came from it is still cancelled. On a change it's **Keep the
-    old one**: the version you approved goes back into the file, with the ticks and progress it had before the change.
+    old version**: the version you approved goes back into the file, with the ticks and progress it had before the change.
     The leader gets what was added since. If the file is locked, Workforce tells you and keeps trying.
 - **However it's written**: Workforce reads the files themselves, so it doesn't matter whether Claude Code, Codex or
   another tool wrote it. If the leader doesn't describe the roadmap, Workforce sends the card with a summary taken from

@@ -96,7 +96,7 @@ def since_handed(c: dict, fresh: list[dict]) -> list[dict]:
     take = {m["id"] for m in fresh}
     last = max((i for i, m in enumerate(c["msgs"]) if m["id"] in take), default=-1)     # nothing newer than what's given now
     for m in reversed(c["msgs"][-HISTORY:last + 1]):
-        if m["by"] == "boss" and m["id"] not in take:
+        if m["by"] == "boss" and m["id"] not in take and not m.get("source"):      # not an answer copied from a card
             if m.get("handed") or m.get("carded"):
                 break
             if not m.get("refused"):            # one that was refused is left for its own button, not in the way of the rest
@@ -166,6 +166,36 @@ def mirror_feed(org, item):
     if aid:
         mirror(org, aid, f"question:{q.id}" if q else f"feed:{item.id}", q.text if q else item.text,
                sender=item.from_id, question_id=(q or told).id if q or told else None, directive_id=item.directive_id)
+
+
+def _about(q) -> str:
+    return "On \"" + next((ln.strip().lstrip("# ") for ln in q.text.splitlines() if ln.strip()), "")[:160] + "\":"
+
+
+def mirror_ask(org, q, a, text: str) -> None:
+    """What the boss asked back on a card, in their conversation with whoever explains it: the explanation comes there too."""
+    emit(org, a, [add(org, a, "boss", f"{_about(q)}\n{text}", source=f"ask:{q.id}", answered=True, question_id=q.id)])
+
+
+def mirror_answer(org, q) -> None:
+    """The boss answered a question on its card: their answer goes in their conversation with whoever asked, and in the one
+    that shows the question. It's delivered already, so nobody answers it and no work is made from it."""
+    parsed = decisions.read(org, q)[2]
+    label = {o["key"]: decisions.plain_label(o["label"]) for o in parsed["options"]} if not parsed["items"] else {}
+    said = q.answer.strip()
+    first, _, rest = said.partition("\n")
+    if label.get(key := first.strip().upper()):
+        said = f"{key}) {label[key]}" + (f"\n{rest}" if rest else "")          # a bare "A" says nothing later on
+    if q.owner_note.strip() and decisions.ADDED not in said and q.owner_note.strip() not in said:
+        said += "\n" + q.owner_note.strip()
+    said = said.replace(f"{decisions.ADDED}: ", "")
+    for aid, a in org.agents.items():
+        msgs = org.chats.get(aid, {}).get("msgs", [])
+        if aid != q.from_id and not any(m.get("source") == f"question:{q.id}" for m in msgs):
+            continue
+        if said and not any(m.get("answered_question") == q.id for m in msgs):      # typed in this chat: it's there
+            emit(org, a, [add(org, a, "boss", f"{_about(q)}\n{said}", source=f"answer:{q.id}", answered=True,
+                              answered_question=q.id)])
 
 
 def send(org, agent_id: str, text: str) -> dict:
@@ -293,6 +323,8 @@ def give_as_work(org, agent_id: str, msg_id: str) -> None:
     m = next((m for m in (org.chats.get(a.id) or {"msgs": []})["msgs"] if m["id"] == msg_id and m["by"] == "boss"), None)
     if not m:
         raise OrgError("That message isn't in this conversation.")
+    if m.get("source"):
+        raise OrgError("That's a copy of what you said on a question's card: they have it already.")
     if m.get("handed"):
         raise OrgError("That message was handed over as work already.")
     asked = asked_just_before(org.chats[a.id], m)
@@ -372,12 +404,14 @@ def _chat_answer(org, a, calls, fresh):
     if not fresh or q.ts > fresh[0]["ts"] or words.endswith("?") or (
             len(questions) > 1 and any(SHORT.fullmatch(x.strip()) for x in words.splitlines())):
         return WHICH, None
+    for m in fresh:
+        m["answered_question"] = q.id           # first: the answer is in this chat already (mirror_answer)
     try:
         org.answer(q.id, by="human", answer=words)
     except OrgError:
+        for m in fresh:
+            m.pop("answered_question")
         return "Please open the question to finish answering it.", None
-    for m in fresh:
-        m["answered_question"] = q.id
     return "", q
 
 

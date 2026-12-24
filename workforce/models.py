@@ -199,6 +199,7 @@ class Question:
     checkin: dict = field(default_factory=dict)    # options from staff to choose from: {directive, items} (checkins.py)
     kickoff_for: str = ""                          # a new business's kickoff questions for this directive (kickoff.py)
     roadmap_for: str = ""                          # the roadmap file this asks the boss to approve (roadmaps.py)
+    roadmap_changes: list = field(default_factory=list)   # what it changes, one by one: [roadmaps._diff]
     fixed: bool = False                            # Workforce wrote the options (a proposal, an email draft): one choice
     recorded: bool = False                         # the boss's answer is saved in docs/boss-decisions/ (decisions.py)
     about: list = field(default_factory=list)      # ids of the questions this one asks the boss about (about_question)

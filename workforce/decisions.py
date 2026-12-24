@@ -689,6 +689,7 @@ def _choices(org, q, letter: bool, parsed: dict) -> dict:
         "options": [{**o, "send": send_for(letter, o)} for o in parsed["options"]], "items": [
             {**it, "found": f["found"]} for it, f in zip(parsed["items"], q.checkin["items"])] if q.checkin else parsed["items"],
         "multi": parsed["multi"], "ambiguous": parsed["ambiguous"], "images": list(q.images or []),
+        "roadmap_for": q.roadmap_for, "roadmap_changes": q.roadmap_changes,
         "thread": [{**m, "who": getattr(org.agents.get(m["by"]), "name", "")} for m in q.thread]}
 
 

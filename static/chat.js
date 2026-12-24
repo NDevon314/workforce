@@ -90,7 +90,7 @@
       : q.status === "answered" ? "Answered" : "Closed";
   }
   const bubble = (m) => `<div class="mt${m.by === "agent" ? " md" : ""}">${m.by === "agent" ? md(m.text) : esc(m.text)}</div>
-    <div class="mm">${when(m.ts)} · <button class="linkbtn" data-mcopy="${esc(m.id)}">Copy</button>${m.by === "agent" && m.question_id ? ` <span data-mstatus="${esc(m.question_id)}">${questionLink(m.question_id)}</span>` : ""}${m.by === "boss" && !m.handed && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
+    <div class="mm">${when(m.ts)} · <button class="linkbtn" data-mcopy="${esc(m.id)}">Copy</button>${m.by === "agent" && m.question_id ? ` <span data-mstatus="${esc(m.question_id)}">${questionLink(m.question_id)}</span>` : ""}${m.by === "boss" && !m.handed && !m.source && alive(S.agents[C.open]) ? ` · <button class="linkbtn" data-mwork="${esc(m.id)}" title="Put this on their list. If you are answering their question, your earlier request goes with it.">Give as work</button>` : ""}</div>`;
   // Add or update messages in place. Nothing already on the page is redrawn unless it changed.
   // all: msgs is the whole conversation, so what's on the page but not in it came in after it was fetched.
   function put(msgs, jump, all) {

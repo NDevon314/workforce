@@ -1850,7 +1850,7 @@ class Org:
     def ask(self, from_id: str, text: str, to_id: str | None = None, blocking: bool = False,
             images=None, pairs=None, approval: bool = False, gated_tool: str = "", plan_for: str = "",
             fixed: bool = False, about: list | None = None, kickoff_for: str = "",
-            roadmap_for: str = "", checkin: dict | None = None) -> Question:
+            roadmap_for: str = "", checkin: dict | None = None, roadmap_changes: list | None = None) -> Question:
         a = self.live(from_id)
         comms = self.comms_agent()
         to = to_id or a.parent_id or (comms.id if comms and comms.id != from_id else "human")
@@ -1859,7 +1859,7 @@ class Org:
             raise OrgError("This asks to approve image work: attach the images (images: [paths]) so they can be seen.")
         q = Question(new_id("q"), from_id, to, text, images=imgs, pairs=prs, approval=approval, gated_tool=gated_tool,
                      plan_for=plan_for, fixed=fixed, about=list(about or []), kickoff_for=kickoff_for,
-                     roadmap_for=roadmap_for, checkin=dict(checkin or {}))
+                     roadmap_for=roadmap_for, checkin=dict(checkin or {}), roadmap_changes=list(roadmap_changes or []))
         if origin := (plan_for or kickoff_for):
             q.request_id = origin
         elif task := self.tasks.get(a.current_task_id or ""):
@@ -1902,6 +1902,11 @@ class Org:
         self.bus.emit("question", q.to_dict())
         self._dirty = True
         if by == "human":
+            try:
+                from .chat import mirror_answer
+                mirror_answer(self, q)
+            except Exception as e:      # a copy for reading: it never stops the answer
+                self.log_watchdog_error("chat", e)
             self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
             from .brain import GAP_HEAD, on_answer
             if q.to_id == "human" and q.text.startswith(GAP_HEAD):
@@ -2009,6 +2014,11 @@ class Org:
         a.boss_wrote_ts = time.time()
         if text not in q.asked_back():
             self._add_to_thread(q, "human", text, self.ASK_MAX)
+            try:
+                from .chat import mirror_ask
+                mirror_ask(self, q, a, text)
+            except Exception as e:
+                self.log_watchdog_error("chat", e)
             self.audit("human", "ask_back", q.id, {"asked_by": q.from_id, "question": q.text[:300], "text": text[:2000]})
         whose = "your question" if a.id == q.from_id else f"{self.name_of(q.from_id)}'s question"
         self._drop_ask_back(q)

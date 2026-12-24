@@ -722,6 +722,7 @@ def test_what_a_leader_says_back_about_a_question_is_in_their_messages(tmp_path)
         org.explain_question(q.id, by=lead.id, text="Elm does.")
         org.answer(q.id, by="human", answer="B: Elm")
         org.explain_question(q.id, by=lead.id, text="Elm it is. Planting starts Monday.")
+        assert said(org, lead, "boss")[0] == 'On "Which tree?":\nWhich grows faster?', "what the boss asked back is there too"
         got = said(org, lead, "agent")
         assert len(got) == 2 and got[0].endswith("Elm does.") and got[1].endswith("Planting starts Monday.")
         c = org.chats[lead.id]
@@ -875,5 +876,39 @@ def test_chat_prompt_and_report_scope(tmp_path):
             org.report_to_boss(a.id, "Long question " * 100, needs_reply=True)
         facts = chat.system_prompt(org, a).split("## What is true")[1].split("## How to answer")[0]
         assert len(facts) < 12200
+        await org.stop()
+    run(go())
+
+
+def test_an_answer_given_on_a_card_is_in_the_conversation_with_whoever_asked(tmp_path):
+    async def go():
+        org = await company(tmp_path)
+        lead = next(a for a in org.top_leaders() if not org._is_comms(a.id))
+        chat.add(org, lead, "boss", "Please also paint the fence.", answered=True)      # asked for, not handed over yet
+        q = org.ask(lead.id, "Which tree?\nA) Oak (recommended)\nB) Elm", to_id="human")
+        org.answer(q.id, by="human", answer="A", note="Plant it far from the pond.")
+        org.explain_question(q.id, by=lead.id, text="Oak it is.")
+        c = org.chats[lead.id]
+        mine, reply = c["msgs"][-2:]
+        assert mine["by"] == "boss" and mine["text"].startswith('On "Which tree?":\nA') and "Oak" in mine["text"]
+        assert mine["text"].count("far from the pond") == 1 and reply["text"].endswith("Oak it is.")
+        assert not chat.unanswered(c), "it's delivered: nobody answers it again"
+        other = org.ask(lead.id, "Which path?", to_id="human")
+        org.ask_back(other.id, "How wide is it?")
+        for copy in (mine, c["msgs"][-1]):
+            with pytest.raises(OrgError, match="copy of what you said"):
+                chat.give_as_work(org, lead.id, copy["id"])
+        new = chat.add(org, lead, "boss", "Yes, go.")
+        assert [m["text"] for m in chat.since_handed(c, [new])] == ["Please also paint the fence.", "Yes, go."]
+
+        several = org.ask(lead.id, "1. Size\nA) Small\nB) Large\n2. Colour\nA) Red\nB) Blue", to_id="human")
+        org.answer(several.id, by="human", answer="1B 2A")
+        assert "Large" in c["msgs"][-1]["text"] and "Red" in c["msgs"][-1]["text"]
+
+        typed = org.ask(lead.id, "Which pot?", to_id="human")
+        fresh = chat.add(org, lead, "boss", "The clay one.")
+        call = type("Call", (), {"args": {"question_id": typed.id}})
+        assert chat._chat_answer(org, lead, [call], [fresh])[1] is typed
+        assert sum("clay one" in m["text"] for m in c["msgs"]) == 1, "typed in the chat: not shown twice"
         await org.stop()
     run(go())

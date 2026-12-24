@@ -292,9 +292,9 @@ def submit(org, by: str, directive_id: str = "", steps=None, risks: str = "", co
     if cost:
         lines.append(f"Cost: {cost}")
     from . import roadmaps
-    with_it = roadmaps.for_plan(org, d)      # a roadmap they haven't approved yet: one card, one Go
+    with_it, diffs = roadmaps.for_plan(org, d)      # a roadmap they haven't approved yet: one card, one Go
     lines += with_it + OPTIONS
-    q = org.ask(by, "\n".join(lines), to_id="human", plan_for=d.id)
+    q = org.ask(by, "\n".join(lines), to_id="human", plan_for=d.id, roadmap_changes=diffs)
     roadmaps.plan_sent(org, d, q.id)
     version = int((d.plan or {}).get("version") or 0) + 1
     d.plan = {"steps": clean, "roadmap": with_it, "risks": risks, "cost_estimate": cost, "by": by, "ts": time.time(),

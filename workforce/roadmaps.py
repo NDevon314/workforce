@@ -54,6 +54,7 @@ REASK_S = 3600            # after the boss dismissed the card
 NUDGE_S, NUDGES = 1800, 3  # the boss asked for changes and nobody is making them
 MAX_LINES = 6000          # both versions together; longer ones count as changed when any word differs
 MAX_LINE = 170
+MAX_ROWS, MAX_PART = 40, 600     # what a change's card shows: how many changes, and characters of one
 MIN_TEXT = 40             # characters; less is an empty start
 EXTS = {".md", ".markdown", ".txt", ".rst", ".html", ".htm"}
 DIRS_OFF = SKIP_DIRS | {"archive", "archived", "old", "backup", "backups", "templates", "examples", "vendor",
@@ -94,6 +95,10 @@ def begin(org) -> None:
         for rel, p in _find(org):
             if _read(p):
                 _approve(org, rel, _new(org, rel), _bytes(p))
+    for rel, rec in _files(org).items() if on(org) else ():     # cards from before they showed the changes one by one
+        q = org.questions.get(rec.get("qid") or "")
+        if rec["state"] == "pending" and rec["ok"] and q and q.status == "open" and q.roadmap_for == rel and not q.roadmap_changes:
+            q.roadmap_changes = [_diff(org, rel, rec, _kept(org, rel, "sent"))]
 
 
 # ------------------------------------------------------------------ which files
@@ -835,31 +840,174 @@ def summary(text: str) -> dict:
             "choices": _line("; ".join(_line(x, 110) for x in list(dict.fromkeys(picks))[:2]), 230)}
 
 
-def what_changed(old: str, new: str, said: list[list[str]] = ()) -> list[str]:
-    a, b = ([x for x in _plain(t).splitlines() if x.strip()] for t in (old, new))
-    out, close = [], len(a) + len(b) <= MAX_LINES
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if close else ():
-        was, now = a[i1:i2], b[j1:j2]
-        if op == "equal" or not changed("\n".join(was), "\n".join(now), said):
-            continue
-        if len(was) == len(now):
-            out += [f"\"{_line(x, 70)}\" is now \"{_line(y, 70)}\"" for x, y in zip(was, now) if changed(x, y)]
+def _units(text: str, logs: bool = False) -> list[tuple]:
+    """The roadmap piece by piece, as (the heading it's under, its text, is it a heading, a table row's column names, its
+    number when its list isn't numbered in order): a heading, a bullet, a table row or a paragraph, whose wrapped lines are joined. Progress logs are only in it with logs: a change there never asks."""
+    out, section, skip, more, cols, lists = [], "", 0, False, (), {}
+    runs = []
+    for ln in _plain(text).splitlines() if logs else _unsummed(_plain(text).splitlines()):
+        head = re.match(r"\s*(#+)\s", ln)
+        if skip and head and len(head[1]) <= skip:
+            skip = 0
+        table, num = ln.lstrip().startswith("|"), re.match(r"(\s*)(\d+)[.)]\s", ln)
+        if not table:
+            cols = ()
+        elif out and not cols and re.fullmatch(r"[\s|:-]*-[\s|:-]*", ln):
+            cols = _cells(out[-1][1])
+        skip = 0 if logs else skip or _log_head(ln.strip())
+        if skip or not ln.strip() or re.fullmatch(r"[\s|:=*_-]+", ln):
+            more = False
+        elif head:
+            section, more, lists = _shown(ln), False, {}
+            out.append((section, ln.strip(), True, (), 0))
+        elif more and not re.match(r"\s*(?:[-*+]\s|\d+[.)]\s|\||\*\*|[^.:]{1,40}:\s)", ln):
+            out[-1] = (section, f"{out[-1][1]} {ln.strip()}", *out[-1][2:])
         else:
-            less, more = {str(_lines(x)) for x in was}, {str(_lines(x)) for x in now}
-            out += [f"new: {_line(x, 110)}" for x in now if _lines(x) and str(_lines(x)) not in less]
-            out += [f"gone: {_line(x, 110)}" for x in was if _lines(x) and str(_lines(x)) not in more]
-    if not out:      # a new date, say, which the boss asked for
-        out = [f"\"{_line(x, 110)}\"" for x in b if x not in set(a)]
-    return out[:4] + ([f"and {len(out) - 4} more"] if len(out) > 4 else [])
+            if num:
+                at = len(num[1])
+                lists = {k: v for k, v in lists.items() if k <= at}
+                lists.setdefault(at, []).append((len(out), int(num[2])))
+                runs += [lists[at]] if len(lists[at]) == 1 else []
+            elif re.match(r"(?![-*+]\s)\S", ln):
+                lists = {}
+            out.append((section, ln.strip(), False, cols, 0))
+            more = not table
+    for run in runs:
+        if run != sorted(run, key=lambda x: x[1]):
+            for i, n in run:
+                out[i] = (*out[i][:4], n)
+    return out
 
 
-def _body(org, rel: str, rec: dict, text: str) -> list[str]:
+def _cells(row: str) -> tuple:
+    return tuple(c.strip() for c in re.sub(r"^\||\|$", "", row.strip()).split("|"))
+
+
+def _shown(unit: str, cols: tuple = ()) -> str:
+    """One piece as the boss reads it: no Markdown, nothing secret. cols: a table row says which column each cell is in."""
+    t = re.sub(r"~~(?=\S)(.+?)~~", r"\1 (crossed out)", unit.strip())
+    t = re.sub(r"^(?:(?:#+|[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?)+", "", t)
+    if t.startswith("|"):
+        names = (("",) + cols[1:] if cols else ()) + ("",) * len(_cells(t))
+        t = " \u00b7 ".join((f"{name}: " if name else "") + (c or "(empty)") for name, c in zip(names, _cells(t)))
+    return redact(" ".join(re.sub(r"\*\*|__|`", "", t).split()))
+
+
+def _clip(text: str, most: int, keep: str = "both") -> str:
+    """keep: which end is next to a changed word, so it's the other end (or the middle) that goes."""
+    if len(text) <= most:
+        return text
+    head, tail = text[:most].rsplit(" ", 1)[0], text[-most:].split(" ", 1)[-1]
+    return f"{head} \u2026" if keep == "start" else f"\u2026 {tail}" if keep == "end" else \
+        f"{_clip(text, most // 2, 'start')} {tail[-(most // 2):].split(' ', 1)[-1]}"
+
+
+def _marked(was: str, now: str) -> tuple[list, list]:
+    """Both versions of one line as [[words, are they different]]. Long stretches that stay the same are shortened, never
+    what's different."""
+    a, b = was.split(), now.split()
+    parts = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+    out = ([], [])
+    for n, (op, i1, i2, j1, j2) in enumerate(parts):
+        same = op == "equal" and (i2 - i1 > 1 or n in (0, len(parts) - 1))      # one word between two changes joins them
+        for side, words in zip(out, (a[i1:i2], b[j1:j2])):
+            if words and side and side[-1][1] == (not same):
+                side[-1][0] += " " + " ".join(words)
+            elif words:
+                side.append([" ".join(words), not same])
+    for side in out:
+        for n, part in enumerate(side):
+            part[0] = _clip(part[0], MAX_PART if part[1] else 140, "start" if part[1] or n == len(side) - 1 and n else "end" if n == 0 else "both")
+    return out
+
+
+def _pairs(was: list, now: list) -> list[tuple]:
+    """The pieces of a rewritten stretch side by side: (old or None, new or None), in the new order. Two that share too
+    little are one that's gone and one that's new."""
+    words = lambda u: Counter(_shown(u[1]).lower().split())
+    like = lambda x, y: 2 * sum((x & y).values()) / max(1, sum(x.values()) + sum(y.values()))
+    wa, wb, out, at = [words(u) for u in was], [words(u) for u in now], [], 0
+    for y, u in enumerate(now):
+        best = max(range(at, min(len(was), at + 60)), key=lambda x: (was[x][2] == u[2], like(wa[x], wb[y])), default=None)
+        if best is not None and was[best][2] == u[2] and like(wa[best], wb[y]) >= 0.4:
+            out += [(x, None) for x in was[at:best]] + [(was[best], u)]
+            at = best + 1
+        else:
+            out.append((None, u))
+    return out + [(x, None) for x in was[at:]]
+
+
+def changes(old: str, new: str) -> dict:
+    """What a new version changes, for the card: {rows: [{op: changed | new | gone | moved, section, head, was, now}],
+    more: how many aren't in it, long: the file is too long to compare}. was and now are [[words, are they different]]."""
+    if sum(1 for t in (old, new) for ln in t.splitlines() if ln.strip()) > MAX_LINES:
+        return {"rows": [], "more": 0, "long": True}
+    def rows_of(real: bool) -> list[dict]:
+        a, b = _units(old, not real), _units(new, not real)
+        ops = difflib.SequenceMatcher(None, [(u[1], u[4]) for u in a], [(u[1], u[4]) for u in b], autojunk=False).get_opcodes()
+        return _rows([(a[i1:i2], b[j1:j2]) for op, i1, i2, j1, j2 in ops if op != "equal"], real)
+    rows = rows_of(True) or rows_of(False)     # only small things, such as a new date the boss asked for
+    return {"rows": rows[:MAX_ROWS], "more": max(0, len(rows) - MAX_ROWS), "long": False}
+
+
+def _rows(parts: list, real: bool) -> list[dict]:
+    out, key = [], lambda u: str(_lines(u[1]))
+    found = [p for was, now in parts if not real or changed("\n".join(u[1] for u in was), "\n".join(u[1] for u in now))
+             for p in _pairs(was, now)]
+    gone, fresh = ([key(p[n]) for p in found if p[1 - n] is None] for n in (0, 1))
+    both = Counter(fresh) & Counter(gone)        # one that's gone here and new there has moved, as often as it's both
+    del both["[]"]
+    moved = (Counter(both), Counter(both))
+    for was, now in found:
+        unit = now or was
+        if was and now and was[1] == now[1]:        # only the items around it changed places
+            continue
+        order = bool(was and now and was[4] != now[4])        # its number says another place in the list
+        if real and was and now and not order and not changed(was[1], now[1]) or real and not _lines(unit[1]):
+            continue
+        if not (was and now) and moved[bool(now)][key(unit)]:
+            moved[bool(now)][key(unit)] -= 1
+            if now:
+                out.append({"op": "moved", "section": now[0], "head": now[2], "was": [], "now": [[_clip(_shown(now[1], now[3]), MAX_PART), False]]})
+            continue
+        x, y = (_shown(u[1], u[3]) if u else "" for u in (was, now))
+        if x == y:         # only its marks differ: show them as they're written
+            x, y = (redact(u[1]) if u else "" for u in (was, now))
+        x, y = _marked(x, y) if was and now else ([[_clip(t, MAX_PART, "start"), False]] if t else [] for t in (x, y))
+        out.append({"op": "changed" if was and now else "new" if now else "gone", "section": unit[0], "head": unit[2], "was": x, "now": y})
+    return out
+
+
+def _apart(row: dict) -> str:
+    """One change in a line of text: only the words around what's different."""
+    def side(parts):
+        text = " ".join(t if diff else _clip(t, 30, "end" if n == 0 else "start" if n == len(parts) - 1 else "both")
+                        for n, (t, diff) in enumerate(parts))
+        return _line(text, 110)
+    if row["op"] == "changed":
+        return f"\"{side(row['was'])}\" is now \"{side(row['now'])}\""
+    return f"{row['op']}: {_line((row['now'] or row['was'])[0][0], 110)}"
+
+
+def what_changed(diff: dict) -> list[str]:
+    """The same in a few words, for a phone notification and a card its leader didn't describe."""
+    if diff["long"]:
+        return ["the file is too long to compare here; open it to see"]
+    out, n = [_apart(r) for r in diff["rows"][:4]], len(diff["rows"]) + diff["more"]
+    return out + ([f"and {n - 4} more"] if n > 4 else [])
+
+
+def _diff(org, rel: str, rec: dict, text: str) -> dict:
+    """What the card shows about a change to a roadmap the boss approved: changes(), the file and the leader's reason."""
+    return {"path": rel, "why": redact(_line((rec.get("words") or {}).get("changed"), 600)), **changes(_kept(org, rel, "ok"), text)}
+
+
+def _body(org, rel: str, rec: dict, text: str, diff: dict | None) -> list[str]:
     said, auto = rec.get("words") or {}, summary(text)
-    boss = _said(org, rel) if rec["ok"] else []
-    rows = [("Changed", said.get("changed") or "; ".join(what_changed(_kept(org, rel, "ok"), text, boss)))] if rec["ok"] else []
+    rows = [("Changed", said.get("changed") or "; ".join(what_changed(diff)))] if diff else []
     rows += [("Built first", said.get("first") or auto["first"]), ("After that", said.get("next") or auto["next"]),
              ("Key choices", said.get("choices") or auto["choices"])]
-    return [f"- {k}: {redact(_line(v, 420 if k == 'Changed' else 250))}" for k, v in rows if v]
+    return [f"- {k}: {redact(_line(v, 600 if k == 'Changed' else 250))}" for k, v in rows if v]
 
 
 def send(org, rel: str):
@@ -871,10 +1019,11 @@ def send(org, rel: str):
     if not text.strip() or by is None:
         return None
     _drop_card(org, rec, "replaced by a newer version")
-    lines = [f"{'The roadmap changed' if rec['ok'] else 'A roadmap to approve'}: {rel}", *_body(org, rel, rec, text),
+    diff = _diff(org, rel, rec, text) if rec["ok"] else None
+    lines = [f"{'The roadmap changed' if rec['ok'] else 'A roadmap to approve'}: {rel}", *_body(org, rel, rec, text, diff),
              "A) Go", "B) Change it: <your note>", "C) Keep the old one" if rec["ok"] else "C) Stop this work"]
     _keep(org, rel, "sent", raw)
-    q = org.ask(by.id, "\n".join(lines), to_id="human", fixed=True, roadmap_for=rel)
+    q = org.ask(by.id, "\n".join(lines), to_id="human", fixed=True, roadmap_for=rel, roadmap_changes=[diff] if diff else [])
     rec.update(state="pending", qid=q.id, after=0)
     org.audit(by.id, "roadmap_ask", rel, {"question_id": q.id, "change": rec["ok"]})
     org._dirty = True
@@ -951,10 +1100,11 @@ def review(org, path: str):
 
 
 # ------------------------------------------------------------------ together with a directive's plan
-def for_plan(org, d) -> list[str]:
-    """The lines a plan's card gets for roadmaps the boss hasn't approved, kept as sent. (plans.submit)"""
+def for_plan(org, d) -> tuple[list[str], list[dict]]:
+    """What a plan's card gets for roadmaps the boss hasn't approved, kept as sent: its lines, and what the changed ones
+    change (_diff). (plans.submit)"""
     scan(org)
-    out = []
+    out, diffs = [], []
     for rel, rec in waiting(org):
         raw = _bytes(Path(org.root) / rel)
         if leader_of(org, rec) is org.agents.get(d.to_id) and not rec.get("review"):
@@ -964,8 +1114,10 @@ def for_plan(org, d) -> list[str]:
         _drop_card(org, rec, "it's on the plan's card now")
         _keep(org, rel, "sent", raw)
         rec["on_plan"] = d.id
-        out += [f"With this roadmap{' (changed)' if rec['ok'] else ''}: {rel}", *_body(org, rel, rec, _text(raw))]
-    return out
+        diff = _diff(org, rel, rec, _text(raw)) if rec["ok"] else None
+        diffs += [diff] if diff else []
+        out += [f"With this roadmap{' (changed)' if diff else ''}: {rel}", *_body(org, rel, rec, _text(raw), diff)]
+    return out, diffs
 
 
 def plan_sent(org, d, qid: str) -> None:
@@ -1149,6 +1301,11 @@ def boss_wrote(org, rel: str) -> None:
         _approve(org, rel, rec or _new(org, rel), _bytes(p))
     elif state(org, rec) == "pending":
         _keep(org, rel, "sent", _bytes(p))
+        q = org.questions[rec["qid"]]
+        if any(c["path"] == rel for c in q.roadmap_changes):     # the card shows what a Go approves now
+            q.roadmap_changes = [_diff(org, rel, rec, _read(p)) if c["path"] == rel else c for c in q.roadmap_changes]
+            org.bus.emit("question", q.to_dict())
+            org._dirty = True
 
 
 # ------------------------------------------------------------------ never forgotten

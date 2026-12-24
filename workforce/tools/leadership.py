@@ -134,7 +134,8 @@ async def submit_plan(rt, args):
        "first": S("What gets built first, one line."),
        "next": S("What comes after that, one line."),
        "key_choices": S("The choices that matter: tools, platform, money. One or two lines."),
-       "changes": S("Only for a change: what changed and why, one or two lines.")},
+       "changes": S("Only for a change: why it changes and what it means for the boss (time, money, what gets built), one or two lines. "
+                   "Name anything they lose. The card lists the exact changes below it by itself.")},
       ["path", "first", "next", "key_choices"])
 @_org_err
 async def send_roadmap(rt, args):
