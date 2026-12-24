@@ -21,6 +21,10 @@ def exercise(browser, width):
 
     lesson = {"id": "l", "status": "suggested", "text": "Example lesson", "ts": 123}
 
+    batch = [dict(question, id=f"skip{i}", text=f"Sample {i}?", recommended_answer="A",
+                  options=[{"key": "A", "label": "Oak", "send": "A"}]) for i in range(5)]
+    batch[-1]["bulk_skip"] = "Needs your input"
+
     def route(r):
         path = urlparse(r.request.url).path
         if path == "/":
@@ -35,6 +39,11 @@ def exercise(browser, width):
             item = dict(question, status="answered", options=[], answer_left="Exact answer")
             other = dict(item, business_id="other", answer_left="Different business")
             return r.fulfill(json={"questions": [other, item], "count": 2})
+        if path == "/api/decisions/accept_recommended":
+            assert r.request.post_data_json["ids"] == [q["id"] for q in batch[:4]]
+            return r.fulfill(json={"answered": [], "skipped": [
+                {"id": q["id"], "business_id": "demo", "reason": f"Reason <{i}>"}
+                for i, q in enumerate(batch[:4])]})
         if path == "/api/view":
             prefs.update(r.request.post_data_json)
         data = {"/api/playbook": {"shared": [lesson]}, "/api/guardrails": {"default_globs": [], "allow": [], "auto_allow": [], "pending": [], "rules": [], "severities": []}, "/api/companies": prefs, "/api/decisions": {"count": 1, "questions": [question], "businesses": [biz]}}
@@ -109,6 +118,20 @@ def exercise(browser, width):
         assert "Sent to Rae <test>" in page.inner_text("#answerReceipt")
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         page.click("#dismissReceipt")
+        biz.update(count=5, ready=4)
+        page.route("**/api/decisions", lambda r: r.fulfill(json={
+            "count": 5, "businesses": [biz], "questions": batch}))
+        page.evaluate("renderInbox()")
+        page.click("[data-ibbulk]")
+        page.click(".ibdlg button.primary")
+        page.click("#batchResult summary")
+        assert page.locator("#batchResult li").count() == 5
+        assert "Reason <3>" in page.inner_text("#batchResult")
+        assert "Needs your input" in page.inner_text("#batchResult")
+        page.click("#batchResult li:last-child button")
+        assert page.evaluate("document.activeElement.dataset.ibq") == "skip4"
+        page.click("#batchResult > button")
+        assert not page.is_visible("#batchResult")
         page.click("[data-mview=tasks]:visible, [data-view=tasks]:visible")
         assert page.is_visible(".blk") and not page.is_visible(".taskMeta")
         assert not page.is_visible(".routines")

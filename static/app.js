@@ -3413,9 +3413,37 @@ function ibxDialog(title, body, submit, onOk) {
 const ibxRow = (qid, r) => `<li>${r.n != null ? `<b>${esc(r.n)}${esc(r.key || "")}</b> <span class="ibt">${esc(r.title)}</span>` : ""}
   ${r.key ? `<div>${r.n == null ? `<b>${esc(r.key)}</b> ` : ""}${esc(r.label)}${r.changed ? ` <span class="badge">your choice</span>` : ""}</div>`
     : r.text ? `<div>${esc(r.text)}</div>` : `<input type="text" data-dlgfill="${esc(r.n)}" data-dlgq="${esc(qid)}" maxlength="2000" placeholder="Type it in" aria-label="${esc(r.title)}">`}</li>`;
-function ibxResult(r) {
-  const n = r.answered.length, sk = r.skipped;
-  toast(`Answered ${n}.${sk.length ? ` Skipped ${sk.length}: ${sk.map((s) => s.reason).slice(0, 3).join("; ")}` : ""}`, sk.length ? "alert" : "report");
+function ibxResult(r, sent, left) {
+  const n = r.answered.length;
+  const skipped = r.skipped.map(s => ({
+    e: sent.find(x => x.e.id === s.id && x.e.business_id === s.business_id)?.e,
+    why: s.reason
+  })).concat(left);
+  const body = $("#ibxBody");
+  $("#batchResult")?.remove();
+  if (!skipped.length || !body) return toast(`Answered ${n}.`, "report");
+  const label = `${sent[0].e.business.name} · Answered ${n} · Skipped ${skipped.length}`;
+  const box = document.createElement("section");
+  box.id = "batchResult";
+  box.innerHTML = `<button class="linkbtn">Dismiss</button>
+    <details><summary>${esc(label)} · Review skipped</summary>
+      <ol>${skipped.map(({ e, why }) => `<li>${e ? `<button class="linkbtn">${esc(ibxHead(e))}</button>` : "Question unavailable"}
+      <div>${esc(why)}</div></li>`).join("")}</ol>
+    </details>`;
+  $("button", box).onclick = () => box.remove();
+  box.querySelectorAll("li").forEach((row, i) => {
+    const link = $("button", row);
+    if (!link) return;
+    link.onclick = () => {
+      const card = ibxCardEl(skipped[i].e);
+      if (!card) return toast("That question is no longer in the open list.", "report");
+      card.tabIndex = -1;
+      card.focus({ preventScroll: true });
+      flash(card);
+    };
+  });
+  body.before(box);
+  toast(label + ". Review skipped questions at the top of Inbox.", "alert");
 }
 // Show every answer in full, then send exactly those. `left`: cards that aren't included, and why.
 function ibxAccept(list, left = []) {
@@ -3433,7 +3461,7 @@ function ibxAccept(list, left = []) {
     const notes = Object.fromEntries(list.filter(({ plan }) => plan.note).map(({ e, plan }) => [e.id, plan.note]));
     const send = (xs) => { if (xs.length) post("/api/decisions/accept_recommended", { business: xs[0].e.business_id, ids: xs.map(({ e }) => e.id), picks, fill, notes })
       .then((r) => { for (const { e } of xs) if ((r.answered || []).some((a) => a.id === e.id)) { const c = ibxCardEl(e), b = c && c.querySelector("[data-ibtext]"); if (b) b.value = ""; } return r; })
-      .then(ibxResult).catch(() => {}).then(renderInbox); };
+      .then(r => ibxResult(r, xs, left)).catch(() => {}).then(renderInbox); };
     const odd = list.map(({ e }) => ({ e, items: ibxOdd(e, fill[e.id]) })).filter((x) => x.items.length);
     if (!odd.length) { send(list); return; }
     for (const { e } of list) for (const [n, v] of Object.entries(fill[e.id])) {   // the next dialog replaces this one: keep what you typed
