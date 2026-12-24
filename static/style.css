@@ -563,7 +563,13 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
 /* ---------------------------------------------------------------- right panel: bigger, easier to scan */
 main { grid-template-columns: minmax(0, 1fr) 440px; }
 body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
-#right { font-size: 15px; line-height: 1.5; grid-template-rows: auto auto auto minmax(0, 1fr); }
+#right { font-size: 15px; line-height: 1.5; 
+  /* the last 230px are always the updates': the line, their buttons and a row or two */
+  grid-template-rows: fit-content(max(60px, min(var(--rtop, 50%), 100% - 230px))) auto auto minmax(0, 1fr); }
+#rtop { min-height: 0; overflow: auto; }
+#rsplit { height: 12px; cursor: row-resize; touch-action: none; display: grid; place-items: center; border-block: 1px solid var(--line); background: var(--panel); }
+#rsplit::before { content: ""; width: 44px; height: 4px; border-radius: 9px; background: var(--dim); }
+#rsplit:hover::before, #rsplit.on::before, #rsplit:focus-visible::before { background: var(--blue); }
 #right h3, #right .section-h { font-size: 12.5px; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 0; }
 .rhead { display: flex; align-items: center; gap: 8px; }
 .rhead .chip { margin-left: auto; }
@@ -571,7 +577,7 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 #dirText { font-size: 15px; line-height: 1.5; min-height: calc(4 * 1.5em + 18px); max-height: 320px; resize: vertical; }
 #dirSend { min-width: 120px; white-space: nowrap; }
 .cmd .hint { font-size: 12.5px; }
-#qsec { border-bottom: 1px solid var(--line); padding: 12px 16px 14px; display: grid; gap: 10px; max-height: 42vh; overflow: auto;
+#qsec { border-bottom: 1px solid var(--line); padding: 12px 16px 14px; display: grid; gap: 10px;
         background: #17141f; }
 #qsec[hidden] { display: none; }
 #qcount { color: var(--text) !important; text-transform: none !important; letter-spacing: 0 !important; font-size: 15px !important; }
@@ -630,7 +636,8 @@ body.wide-right main { grid-template-columns: minmax(0, 1fr) min(720px, 55vw); }
 @media (max-width: 760px) {
   #right { font-size: 16px; }
   #wideBtn { display: none; }
-  #qsec { max-height: none; overflow: visible; }
+  #rtop { overflow: visible; min-height: auto; }
+  #rsplit { display: none; }
   body[data-mpane="feed"] #right { overflow: auto; grid-template-rows: auto auto auto auto; }
   #feed { overflow: visible; }
   .q .qr .btn, .q .row .btn { min-height: 44px; }
@@ -1350,3 +1357,6 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .icsketch { display: grid; justify-items: center; width: 100%; padding: 7px; background: var(--bg); color: var(--muted); font-size: 12px; border-radius: 7px; }
 .icsketch svg { height: 128px; max-width: 100%; stroke: var(--blue); stroke-width: 1; fill: var(--blue); fill-opacity: .14; }
 .icsketch text { stroke: none; fill: var(--text); fill-opacity: 1; text-anchor: middle; dominant-baseline: middle; font: 6.5px system-ui; }
+
+/* Inbox: the answer box stays in sight while you read a long question. Otherwise the browser jumps to it as you type. */
+.ibq > .row { position: sticky; bottom: 0; z-index: 2; background: #1f1a2c; padding: 8px 0; }

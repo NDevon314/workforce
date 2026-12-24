@@ -219,6 +219,7 @@ class Org:
         self.reverted_lessons: dict[str, float] = {}   # id -> when the boss reverted it: the clean-up waits 7 days
         self.lesson_history: dict | None = None  # per-lesson versions (.workforce/lesson_history.json, lesson_history.py)
         self.lesson_history_readonly = False     # the file couldn't be read this session: never write over it
+        self.shared = None                   # the Playbook all businesses read (shared_playbook.py); Companies sets it
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
         self.goal_proposals: dict = {}       # question id -> a goal a leader proposed, waiting for the boss
@@ -2362,6 +2363,16 @@ class Org:
         self._dirty = True
         return lesson
 
+    def suggest_shared_lesson(self, by: str, topic: str, text: str, triggers=None) -> bool:
+        """Staff think a lesson would help every business: it waits for the boss's yes (shared_playbook.py). True when
+        it's waiting or already shared. The lesson itself is recorded either way, so a refusal is no error."""
+        if not self.shared:
+            return False
+        try:
+            return self.shared.add(self, topic, text, triggers, by=by, suggested=True)["status"] in ("suggested", "active")
+        except OrgError:
+            return False
+
     def set_lesson_triggers(self, lesson_id: str, triggers, by: str = "human") -> dict:
         return lesson_history.edit(self, lesson_id, by=by, triggers=triggers or [])
 
@@ -2409,19 +2420,39 @@ class Org:
     def relevant_lessons(self, query: str, n: int | None = None, trigger_text: str | None = None) -> list[dict]:
         """Lessons for a prompt, at most n. A lesson with triggers goes in only when one of its trigger words appears in
         trigger_text (the task's title and instructions, or a leader's new events; defaults to query), and those come
-        first. Lessons without triggers are ranked by word overlap with query, newest first on ties."""
+        first. Lessons without triggers are ranked by word overlap with query, newest first on ties.
+        Lessons shared by all businesses (shared_playbook.py) get up to a third of the places, and any this business's
+        own leave free."""
         n = n or int(self.cfg.get("improvement", {}).get("max_lessons_in_prompt", 8))
-        if not self.lessons:
-            return []
+        shared = self.shared.active() if self.shared else []
+        if not shared:
+            return self._rank_lessons(self.lessons, query, n, trigger_text)
+        from .shared_playbook import same
+        theirs = {same(t): e for e in shared for t in (e.get("original"), e["text"]) if t}
+        both = self._rank_lessons(shared, query, n, trigger_text)
+        out, ids = both[:n // 3], {e["id"] for e in both[:n // 3]}
+        own = []
+        for l in self.lessons:       # one shared from here still counts as this business's own, in the shared wording
+            e = theirs.get(same(l["text"]))
+            if not e:
+                own.append(l)
+            elif e["id"] not in ids:
+                ids.add(e["id"])         # two of its lessons can match one shared lesson (its old and new words)
+                own.append({**l, "text": e["text"]})
+        out += self._rank_lessons(own, query, n - len(out), trigger_text)
+        there = {same(l["text"]) for l in out}
+        return out + [e for e in both if same(e["text"]) not in there][:n - len(out)]
+
+    def _rank_lessons(self, lessons: list[dict], query: str, n: int, trigger_text: str | None) -> list[dict]:
         hay = (query if trigger_text is None else trigger_text).lower()
-        trig = {id(l): self.clean_triggers(l.get("triggers")) for l in self.lessons}   # saved before the stopword rule too
-        triggered = sorted((l for l in self.lessons if any(self.trigger_hit(w, hay) for w in trig[id(l)])),
+        trig = {id(l): self.clean_triggers(l.get("triggers")) for l in lessons}   # saved before the stopword rule too
+        triggered = sorted((l for l in lessons if any(self.trigger_hit(w, hay) for w in trig[id(l)])),
                            key=lambda l: l["ts"], reverse=True)
         words = {w for w in "".join(c.lower() if c.isalnum() else " " for c in query).split() if len(w) > 3}
         def score(l):
             lw = set("".join(c.lower() if c.isalnum() else " " for c in l["topic"] + " " + l["text"]).split())
             return (len(words & lw), l["ts"])
-        plain = sorted((l for l in self.lessons if not trig[id(l)]), key=score, reverse=True)
+        plain = sorted((l for l in lessons if not trig[id(l)]), key=score, reverse=True)
         # Triggered lessons get about half the places, so relevant plain lessons still go in; the rest fill up after
         # the plain lessons that match the query, before the ones that don't.
         cap = max(1, n // 2)
@@ -3246,6 +3277,7 @@ class Org:
             "settings": self.settings(),
             "compute": self.compute.status(),
             "lessons": self.lessons[-300:],
+            "shared_lessons": self.shared.visible() if self.shared else [],
             "brain": self.brain,
             "goals": self.goals,
             "routines": [r.to_dict() for r in self.routines.values()],

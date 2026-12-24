@@ -98,6 +98,7 @@ function loadSnapshot(d) {
   S.routines = d.routines || [];
   S.brain = d.brain || [];
   S.goals = d.goals || [];
+  S.shared = d.shared_lessons || [];
   if (d.settings) S.settings = d.settings;
   S.compute = d.compute || [];
   if (d.metrics) S.metrics = d.metrics;
@@ -162,6 +163,7 @@ function apply(ev) {
     case "reload": connect(); break;   // paused or unpaused: much changed at once, so fetch everything afresh
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
+    case "shared_playbook": S.shared = d.list || []; showReviewCount(); if (UI.view === "playbook") renderPlaybook(); break;
     case "memory": case "playbook": if (UI.view === "playbook") renderPlaybook(); break;
     case "lesson_updated": if (UI.view === "playbook") renderPlaybook(); if (UI.lhist && d.id === UI.lhist) openLessonHistory(UI.lhist); break;
     case "lesson":
@@ -1935,11 +1937,36 @@ document.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftK
 // The directive box grows as you type; the answer boxes too.
 const autogrow = (el, max) => { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + 2, max) + "px"; };
 $("#dirText").addEventListener("input", (e) => autogrow(e.target, 320));
-document.addEventListener("input", (e) => { if (e.target.dataset && e.target.dataset.qin) autogrow(e.target, 200); });
+document.addEventListener("input", (e) => { if (e.target.dataset && (e.target.dataset.qin || e.target.dataset.ibtext !== undefined)) autogrow(e.target, 200); });
 // Wider right panel, remembered on this device.
 const setWide = (on) => { document.body.classList.toggle("wide-right", on); $("#wideBtn").classList.toggle("on", on); localStorage.setItem("wf.wide", on ? "1" : ""); };
 $("#wideBtn").onclick = () => setWide(!document.body.classList.contains("wide-right"));
 setWide(localStorage.getItem("wf.wide") === "1");
+// The line above the updates: drag it (or use the arrow keys) to give them more or less room, remembered on this device.
+// It's the most of the panel, in %, that the request box and questions may take; they scroll when they need more.
+const SPLIT = 50;
+function setSplit(pct, save) {
+  const v = Number.isFinite(pct) ? Math.round(Math.min(85, Math.max(10, pct))) : SPLIT;
+  $("#right").style.setProperty("--rtop", v + "%");
+  $("#rsplit").setAttribute("aria-valuenow", v);
+  if (save) localStorage.setItem("wf.split", v === SPLIT ? "" : v);
+}
+const splitAt = () => $("#rtop").getBoundingClientRect().height / $("#right").getBoundingClientRect().height * 100;
+$("#rsplit").onpointerdown = (e) => {
+  if (e.button) return;
+  e.preventDefault();
+  const bar = e.currentTarget, box = $("#right").getBoundingClientRect(), off = e.clientY - bar.getBoundingClientRect().top;
+  bar.setPointerCapture(e.pointerId);
+  bar.classList.add("on");
+  bar.onpointermove = (m) => setSplit((m.clientY - off - box.top) / box.height * 100, true);
+  bar.onpointerup = bar.onpointercancel = () => { bar.onpointermove = null; bar.classList.remove("on"); };
+};
+$("#rsplit").ondblclick = () => setSplit(SPLIT, true);
+$("#rsplit").onkeydown = (e) => {
+  const by = { ArrowUp: -5, ArrowDown: 5 }[e.key];
+  if (by) { e.preventDefault(); setSplit(splitAt() + by, true); }
+};
+setSplit(parseFloat(localStorage.getItem("wf.split")));
 $("#dirTarget").addEventListener("change", sendLabel);
 function sendLabel() {
   const a = S.agents[$("#dirTarget").value];
@@ -2360,6 +2387,20 @@ async function askAdvisor(task) {
 }
 
 // ---------------------------------------------------------------- playbook tab
+const sharedKey = (t) => String(t || "").trim().split(/\s+/).join(" ").toLowerCase().replace(/\.+$/, "");
+function sharedCard(e) {
+  const sug = e.status === "suggested";
+  return `<div class="bfact${sug ? " sug" : ""}"><div class="bt">${esc(e.text)}</div>
+    <div class="bm"><span class="badge">${esc(e.topic)}</span><span>${esc([e.company, e.by === "human" ? "" : e.by].filter(Boolean).join(" · "))} · ${ago(e.ts)} ago${(e.triggers || []).length ? ` · when: ${esc(e.triggers.join(", "))}` : ""}</span>
+      <span class="bacts">${sug ? `<button class="btn small primary" data-shact="approve" data-shid="${esc(e.id)}">Approve</button>` : ""}
+      <button class="chip" data-shact="edit" data-shid="${esc(e.id)}">Edit</button><button class="chip" data-shact="${sug ? "decline" : "retire"}" data-shid="${esc(e.id)}">${sug ? "No thanks" : "Stop sharing"}</button></span></div></div>`;
+}
+function sharedBlock(list) {
+  const sug = list.filter((e) => e.status === "suggested").sort((a, b) => b.ts - a.ts);
+  const live = list.filter((e) => e.status === "active").sort((a, b) => b.ts - a.ts);
+  return `${sug.length ? `<section><h3 class="section-h">Suggested for all your businesses <span class="muted">· not shared until you approve</span></h3>${sug.map(sharedCard).join("")}</section>` : ""}
+    <section><h3 class="section-h">Shared by all your businesses <span class="muted">· ${live.length}</span></h3>${live.map(sharedCard).join("") || `<p class="muted">Nothing shared yet. Press Share on a lesson below to give it to every business, new ones too.</p>`}</section>`;
+}
 async function renderPlaybook() {
   const el = $("#view-playbook");
   let pb = null;
@@ -2385,18 +2426,40 @@ async function renderPlaybook() {
   const lessons = [...(pb.lessons || [])].sort((a, b) => b.ts - a.ts);
   const groups = {};
   lessons.forEach((l) => (groups[l.topic || "General"] ||= []).push(l));
-  const html = `<div class="playbook">
+  const shared = pb.shared || [], keys = (st) => new Set(shared.filter((e) => e.status === st).flatMap((e) => [sharedKey(e.text), sharedKey(e.original)]));
+  const isShared = keys("active"), isWaiting = keys("suggested");
+  const html = `<div class="playbook">${sharedBlock(shared)}
     <p class="muted">What the company has learned: lessons recorded by agents and curated by management. New hires get the relevant ones in their briefings.</p>
     ${pb.text ? `<section><h3 class="section-h">Company playbook</h3><div class="box pbtext">${esc(pb.text)}</div></section>` : ""}
     ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
       ${ls.map((l) => `<div class="lesson${l.pinned ? " pinned" : ""}"><div class="lt">${l.pinned ? `<span class="lpin" title="Pinned: the memory clean-up never edits or merges it">📌</span> ` : ""}${esc(l.text)}</div><div class="lm">${esc(lessonAuthors(l))} · ${clock(l.ts)} · ${ago(l.ts)} ago${l.sources ? ` · merged from ${l.sources.length}` : ""}</div>
         <div class="ltrig">${(l.triggers || []).length ? `When: ${l.triggers.map((w) => `<span class="chip">${esc(w)}</span>`).join(" ")}` : `<span class="muted">Always considered (no triggers)</span>`}
-        <button class="btn small" data-lhist="${esc(l.id)}" title="Every version of this lesson: who changed it, what changed, revert or pin it">History</button> <button class="btn small" data-ledit="${esc(l.id)}" title="Change the text. The old text stays in its history.">Edit</button> <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button> <button class="btn small" data-lretire="${esc(l.id)}" title="Out of date? Take it out of the playbook so nobody acts on it">Retire</button></div></div>`).join("")}</section>`).join("")
+        <button class="btn small" data-lhist="${esc(l.id)}" title="Every version of this lesson: who changed it, what changed, revert or pin it">History</button> <button class="btn small" data-ledit="${esc(l.id)}" title="Change the text. The old text stays in its history.">Edit</button> <button class="btn small" data-ltrig="${esc(l.id)}">Edit triggers</button> ${isShared.has(sharedKey(l.text)) ? `<span class="badge">shared</span>` : isWaiting.has(sharedKey(l.text)) ? `<span class="badge" title="Approve it at the top of this page">suggested for all</span>` : `<button class="btn small" data-lshare="${esc(l.id)}" title="Give this lesson to all your businesses, new ones too">Share</button>`} <button class="btn small" data-lretire="${esc(l.id)}" title="Out of date? Take it out of the playbook so nobody acts on it">Retire</button></div></div>`).join("")}</section>`).join("")
       : `<div class="empty">No lessons recorded yet. They appear as agents finish work and leaders run retrospectives.</div>`}
   </div>`;
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
   body.onclick = async (e) => {
+    const sh = e.target.closest("[data-shact]");
+    if (sh) {
+      const act = sh.dataset.shact, url = `/api/shared-lessons/${encodeURIComponent(sh.dataset.shid)}/${act}`;
+      const x = shared.find((s) => s.id === sh.dataset.shid); if (!x) return;
+      let sent = act === "approve" ? { text: x.text } : {};   // the words you're looking at
+      if (act === "edit") {
+        const v = prompt("Edit this lesson for all your businesses.", x.text);
+        if (v === null || !v.trim() || v.trim() === x.text) return;
+        sent = { text: v.trim() };
+      } else if (act === "retire" && !confirm("Stop sharing this lesson? Your businesses stop seeing it, except one that learned it itself.")) return;
+      try { await post(url, sent); if (act === "approve") toast("Every business reads it from now on.", "report"); } catch {}
+      renderPlaybook();
+      return;
+    }
+    const ls = e.target.closest("[data-lshare]");
+    if (ls) {
+      try { await post(`/api/lessons/${encodeURIComponent(ls.dataset.lshare)}/share`, {}); toast("Every business reads it from now on.", "report"); } catch {}
+      renderPlaybook();
+      return;
+    }
     const r = e.target.closest("[data-lretire]");
     if (r) {
       const why = prompt("Retire this lesson? Agents stop seeing it. Why is it out of date? (optional, shown in the feed)", "");
@@ -3016,9 +3079,10 @@ async function renderInbox() {
   UI.ibx = d;
   const body = $("#ibxBody"), key = JSON.stringify({ ...d, revisions: Object.values(S.directives).map((x) => x.plan?.qid).filter(Boolean), questions: d.questions.map((e) => ({ ...e, age_s: 0 })) });
   if (body.dataset.h === key) return;
-  const kept = ibxKeep(body);
+  const kept = ibxKeep(body), back = holdPlace(body, "[data-ibq]", "ibq");
   body.innerHTML = inboxHtml(d); body.dataset.h = key;
   kept();
+  back();
 }
 // Remember what you typed, picked or opened on each card; returns a function that puts it back after a redraw.
 function ibxKeep(body) {
@@ -3031,6 +3095,7 @@ function ibxKeep(body) {
       const o = old[i]; if (!o) return;
       if (f.tagName === "DETAILS") { f.open = o.open; return; }
       if (f.type === "radio") f.checked = o.on; else f.value = o.v;
+      if (f.tagName === "TEXTAREA" && o.v) autogrow(f, 200);
       if (o.focus) { f.focus({ preventScroll: true }); if (o.at != null) f.setSelectionRange(o.at, o.at); }
     });
   });
@@ -3786,7 +3851,7 @@ async function openDirectiveTree(id) {
 }
 
 // ---------------------------------------------------------------- audit tab
-const AUDIT_ACTIONS = { model: "Model changed", lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned",  gpu_reserve: "GPU reserved", brain_add: "Shared fact added", brain_edit: "Shared fact edited", brain_approve: "Shared fact approved", brain_delete: "Shared fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
+const AUDIT_ACTIONS = { model: "Model changed", lesson_retire: "Lesson retired", lesson_edit: "Lesson edited", lesson_revert: "Lesson reverted", lesson_pin: "Lesson pinned", shared_lesson_suggest: "Lesson suggested for all businesses", shared_lesson_add: "Lesson shared", shared_lesson_approve: "Shared lesson approved", shared_lesson_decline: "Shared lesson declined", shared_lesson_retire: "Lesson no longer shared", shared_lesson_edit: "Shared lesson edited",  gpu_reserve: "GPU reserved", brain_add: "Shared fact added", brain_edit: "Shared fact edited", brain_approve: "Shared fact approved", brain_delete: "Shared fact deleted", goal_add: "Goal added", goal_edit: "Goal edited", goal_progress: "Goal progress", goal_delete: "Goal deleted", memory_cleanup: "Memory clean-up", memory_undo: "Memory clean-up undone", import_template: "Imported from template", hire: "Hired", fire: "Fired", move: "Moved", promote: "Promoted", insert_layer: "New layer", coach: "Coached",
   tier: "Default model changed", restart: "Restarted", compact: "Work summarized", pause: "Paused", resume: "Resumed", retry: "Retried",
   directive: "Request", brief: "Brief", directive_closed: "Request closed", answer: "Answered", cancel_task: "Task cancelled",
   reassign_task: "Task reassigned", pip_open: "Improvement plan", pip_passed: "Plan passed", pip_failed: "Plan failed", auto_recover: "Auto-recovery", budget: "Budget", budget_stop: "Budget stop", claude_budget: "Claude budget", brain_mode: "Model selection",
@@ -4014,12 +4079,14 @@ function galTile(a, i) {
 function showReviewCount(outputs = UI.pendingOutputs || 0) {
   UI.pendingOutputs = outputs;
   const facts = (S.brain || []).filter(c => c.status === "suggested").length;
+  const shared = (S.shared || []).filter(c => c.status === "suggested").length;
   document.querySelectorAll(".reviewCount").forEach((badge) => {
     const kind = badge.dataset.review;
-    const count = kind ? facts : 0;       // outputs don't wait for the boss, so they aren't counted
+    // outputs don't wait for the boss, so they aren't counted
+    const count = kind === "facts" ? facts : kind === "shared" ? shared : kind === "all" ? facts + shared : 0;
     badge.hidden = !count;
     badge.textContent = count || "";
-    const noun = "suggested fact";
+    const noun = kind === "facts" ? "suggested fact" : kind === "shared" ? "suggested lesson" : "item";
     badge.title = count + " " + noun + (count === 1 ? "" : "s") + " to review";
     badge.setAttribute("aria-label", badge.title);
   });

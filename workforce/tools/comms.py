@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .. import parked
 from .base import REPLACES, B, I, S, ToolError, id_list, make_registry, withdraw_replaced
+from .improve import ALL_BUSINESSES, said_yes
 
 WORKER_COMMS, tool = make_registry()
 
@@ -44,10 +45,13 @@ async def withdraw_question(rt, args):
        "success": B("false if you could not complete the task. Default true."),
        "waiting_for": S("Only if the work must wait (for the boss, another task, or you were told to pause): the task or "
                         "question ids, or what must happen. The task is parked, not done or failed, and comes back."),
-       "lesson": S("Optional: one reusable lesson for the company playbook (a pitfall, a better approach).")}, ["result"])
+       "lesson": S("Optional: one reusable lesson for the company playbook (a pitfall, a better approach)."),
+       "lesson_for_all_businesses": B(ALL_BUSINESSES)}, ["result"])
 async def finish(rt, args):
     if args.get("lesson") and args["lesson"] != getattr(rt, "last_lesson", None):     # a finish can come twice (runtime._unseen)
         rt.last_lesson = args["lesson"]
         rt.org.record_lesson(rt.agent.id, rt.agent.title, args["lesson"])
+        if said_yes(args.get("lesson_for_all_businesses")):
+            rt.org.suggest_shared_lesson(rt.agent.id, "how we work", args["lesson"])
     rt.finish_task(parked.mark(args["result"], args.get("waiting_for")), bool(args.get("success", True)))
     return "Task reported."

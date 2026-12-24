@@ -356,6 +356,7 @@ compaction and restarts, so nobody asks you the same thing twice.
   [directive's task tree](#directive-task-tree).
 - Filters: **All**, **Directives & reports**, **HR & alerts**.
 - The latest 250 items are shown.
+- Drag the line above the updates to make them taller or shorter (double-click resets it). This device remembers it.
 - Reports, alerts, questions and new lessons also pop up briefly in the corner.
 
 ## Briefings
@@ -1080,9 +1081,23 @@ What the company has learned.
   - Edits, reverts and pins are in the [Audit](#audit) log (`lesson_edit`, `lesson_revert`, `lesson_pin`).
   - The drawer works the same on a phone: **More → Playbook → History**.
 - The playbook is also saved as `PLAYBOOK.md` in the workspace.
+
 - **Clean up now** tidies the playbook and long notebooks straight away (see [Memory clean-up](#memory-clean-up)).
 - **Undo last clean-up** puts back what the last clean-up changed. Lessons added since are kept, and so are lessons
   you edited or reverted since. It waits while a clean-up is running.
+
+### Shared by all your businesses
+
+Each business learns its own lessons. A lesson about how you like things, or how to work well in any trade, can go to
+every business, new ones too.
+
+- **Share** on a lesson gives it to all of them straight away.
+- **Staff can suggest one** when they record a lesson. It waits at the top of the Playbook of every business, with a
+  count on the tab, until you press **Approve** or **No thanks**. Until then no other business's staff see it.
+- **Edit** changes the text for every business. **Stop sharing** takes it out; the business that learned it keeps its own.
+- A lesson you turned down or stopped sharing isn't suggested again in the same words. You can still share it yourself.
+- Shared lessons get up to a third of an agent's 8 lessons, plus any places the business's own lessons leave free.
+- They're saved in `shared-playbook.json`, next to the businesses' folders, so they outlive the business they came from.
 
 ### Memory clean-up
 

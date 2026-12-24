@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 from ..models import PAUSED
-from .base import A, S, ToolError, make_registry
+from .base import A, B, S, ToolError, make_registry
 
 LESSON_TOOLS, ltool = make_registry()
 COACH_TOOLS, ctool = make_registry()
 COMMS_TOOLS, mtool = make_registry()
+ALL_BUSINESSES = ("Optional. true suggests the lesson for all the boss's businesses; the boss approves it first. Only for how "
+                  "the boss likes things or how to work well in any trade, worded without this business's names, "
+                  "products or customers.")
+
+
+def said_yes(v) -> bool:
+    """A true/false argument as models send it: the text "false" is a no."""
+    return v is True or str(v).strip().lower() in ("true", "yes")
 
 
 def _org_err(fn):
@@ -26,12 +34,15 @@ def _org_err(fn):
        {"topic": S("Short topic, e.g. 'image prompts', 'python tests', 'boss preferences'."), "lesson": S("The lesson."),
         "triggers": A("Optional words that bring this lesson up, e.g. ['comfyui', 'png']. With triggers it is shown only "
                       "when one appears in a task's title or brief (or a leader's events), keeping prompts short. "
-                      "Leave out for lessons that apply broadly.")},
+                      "Leave out for lessons that apply broadly."),
+        "all_businesses": B(ALL_BUSINESSES)},
        ["topic", "lesson"])
 @_org_err
 async def record_lesson(rt, args):
     l = rt.org.record_lesson(rt.agent.id, args["topic"], args["lesson"], triggers=args.get("triggers"))
-    return f"Recorded lesson {l['id']}" + (f" (triggers: {', '.join(l['triggers'])})." if l.get("triggers") else ".")
+    return f"Recorded lesson {l['id']}" + (f" (triggers: {', '.join(l['triggers'])})." if l.get("triggers") else ".") + (
+        " Suggested for all businesses; the boss decides." if said_yes(args.get("all_businesses"))
+        and rt.org.suggest_shared_lesson(rt.agent.id, args["topic"], args["lesson"], args.get("triggers")) else "")
 
 
 @ltool("add_brain_fact",

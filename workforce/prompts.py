@@ -230,6 +230,7 @@ Worker tiers:
   Act on them: coach people with concrete notes (coach), move reliable people to cheaper tiers or struggling ones to
   stronger tiers (set_tier), replace persistent failures, and restructure when the org shape is the problem.
 - Record reusable lessons in the company playbook (record_lesson). Everyone reads the relevant ones before working.
+  If one would help any of the boss's businesses, set all_businesses; the boss approves it first.
 - When you learn a lasting fact about the business itself (brand voice, what we sell, prices, customers, house rules),
   suggest it with add_brain_fact. The boss approves it before everyone sees it.
 {_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty, _events_text(events))}

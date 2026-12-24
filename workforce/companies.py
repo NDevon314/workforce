@@ -20,6 +20,7 @@ from pathlib import Path
 from .compute import ComputePool
 from .metrics import Metrics
 from .org import ClaudeLedger, Org
+from .shared_playbook import SharedPlaybook
 
 COLORS = ["#4f8cff", "#34d399", "#f59e0b", "#f472b6", "#a78bfa", "#22d3ee", "#f87171", "#a3e635"]
 NAME_MAX = 60
@@ -50,6 +51,8 @@ class Companies:
         self.base = self.default_root.parent
         mock = bool(cfg.get("mock_mode"))
         self.registry = self.base / ("companies.demo.json" if mock else "companies.json")
+        self.shared = SharedPlaybook(self.base / ("shared-playbook.demo.json" if mock else "shared-playbook.json"),
+                                     on_change=self._shared_changed)
         self.ledger = ClaudeLedger()
         self.compute = ComputePool(cfg, on_change=self._compute_changed)
         self.compute.on_alert = self._compute_alert
@@ -116,6 +119,7 @@ class Companies:
         m = self.meta[cid]
         org = Org(self.cfg, root=self._abs(m["workspace"]), compute=self.compute, ledger=self.ledger,
                   company_id=cid, company_name=m["name"])
+        org.shared = self.shared
         self.orgs[cid] = org
         self.metrics[cid] = Metrics(org)
         for fn in self.on_make:
@@ -163,6 +167,10 @@ class Companies:
         hosts = self.compute.status()
         for org in self.orgs.values():
             org.bus.emit("compute", {"hosts": hosts})
+
+    def _shared_changed(self) -> None:
+        for org in self.orgs.values():
+            org.bus.emit("shared_playbook", {"list": self.shared.visible()})
 
     # ------------------------------------------------------------------ queries
     @property
