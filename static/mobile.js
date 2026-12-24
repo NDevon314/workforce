@@ -15,6 +15,7 @@
 
   function markPane(p) {
     body.dataset.mpane = p;
+    updateViewBack(p);
     const buttons = nav.querySelectorAll("[data-mview]");
     const current = Array.from(buttons).find(b => b.dataset.mview === p)
       || nav.querySelector('[data-mview="more"]');

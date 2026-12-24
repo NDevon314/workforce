@@ -1,0 +1,112 @@
+"""Optional Playwright smoke test. Uses local assets and invented responses only."""
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+STATIC = Path(__file__).resolve().parents[1] / "static"
+
+
+def exercise(browser, width):
+    page = browser.new_page(viewport={"width": width, "height": 844}, has_touch=width < 760)
+    page.set_default_timeout(3000)
+    errors = []
+    page.on("pageerror", lambda err: errors.append(err.stack))
+    page.add_init_script("window.WebSocket = class { close() {} };")
+    prefs = {"view": "simple"}
+    biz = {"id": "demo", "name": "Example", "count": 1}
+    question = {"id": "q", "from_name": "Rae", "from": "lead", "business": biz, "business_id": "demo",
+                "ts": 123, "text": "Approve the sample?\nCost $14\n" + "Sample context. " * 120, "kind": "question", "items": [],
+                "options": [{"key": "A", "label": "Use the sample"}], "images": [], "thread": [], "recommended": []}
+
+    lesson = {"id": "l", "status": "suggested", "text": "Example lesson", "ts": 123}
+
+    def route(r):
+        path = urlparse(r.request.url).path
+        if path == "/":
+            return r.fulfill(path=STATIC / "index.html")
+        if path.startswith("/static/") and (STATIC / Path(path).name).is_file():
+            return r.fulfill(path=STATIC / Path(path).name)
+        if path == "/api/view":
+            prefs.update(r.request.post_data_json)
+        data = {"/api/playbook": {"shared": [lesson]}, "/api/guardrails": {"default_globs": [], "allow": [], "auto_allow": [], "pending": [], "rules": [], "severities": []}, "/api/companies": prefs, "/api/decisions": {"count": 1, "questions": [question], "businesses": [biz]}}
+        r.fulfill(json=data.get(path, {}))
+
+    page.route("**/*", route)
+    page.goto("http://localhost/")
+    try:
+        page.wait_for_selector("[data-ibtext]")
+        nav = "#mnav button:visible" if width < 760 else ".tabs .tab:visible"
+        print(width, page.locator(nav).all_inner_texts(), page.evaluate("document.body.scrollWidth"))
+        assert page.locator(nav).count() == (5 if width < 760 else 4)
+        assert page.is_visible("[data-ibexplain]")
+        page.evaluate("""() => {
+          S.compute = [{name:"Sample",kind:"local",up:true}];
+          renderSettings(); renderStats();
+        }""")
+        for selector in ("#brainMode", "#newDivision", "#computeStrip", "#stats", "#claudeMeter"):
+            assert not page.is_visible(selector), selector
+        page.evaluate("""() => {
+          S.agents.demo = {stuck:true, name:"Example", status:"idle"};
+          S.compute[0].up = false;
+          S.settings.claude_daily_token_budget = 100;
+          S.settings.claude_usage.tokens = 101;
+          renderSettings(); renderStats();
+        }""")
+        for selector in ("#stats .alert", "#computeStrip .down", "#claudeMeter.alert"):
+            assert page.is_visible(selector), selector
+        assert "Staff" not in page.inner_text("#stats")
+        if width < 760:
+            page.tap("#mnav [data-mview=feed]")
+            assert page.is_visible("#dirText") and page.is_visible("#feed")
+            page.tap("#mnav [data-mview=inbox]")
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        assert page.is_visible(".priorityLines") and "$14" in page.inner_text(".priorityLines")
+        page.fill("[data-ibtext]", "Draft")
+        page.click("[data-extra]")
+        assert page.is_visible(".cardMeta") and page.is_visible(".ibmore .qbody")
+        page.click("[data-mode=advanced]")
+        assert page.is_visible("#computeStrip")
+        assert page.evaluate("document.querySelector('#brainMode button').onclick === null")
+        page.click("[data-mode=simple]")
+        assert page.input_value("[data-ibtext]") == "Draft"
+        page.evaluate("""() => {
+          S.brain = [{id:"f",status:"suggested",text:"Example fact",ts:123}];
+          showReviewCount();
+          S.tasks.t = {id:'t',status:'blocked',attempts:[],title:'Sample task',waiting_for:'review',
+            instructions:'Example brief',updated_ts:123};
+          render = renderTasks; renderTasks();
+        }""")
+        page.evaluate("lesson => { S.shared = [lesson]; showReviewCount(); }", lesson)
+        page.click("#reviewNeeds")
+        page.click("#needsRows button:last-child")
+        page.wait_for_selector("[data-shid=l]")
+        page.click("#viewBack")
+        page.click("#reviewNeeds")
+        page.click("#needsRows button:first-child")
+        assert page.is_visible("[data-bf=f]")
+        page.click("#viewBack")
+        assert page.input_value("[data-ibtext]") == "Draft"
+        page.click("[data-mview=tasks]:visible, [data-view=tasks]:visible")
+        assert page.is_visible(".blk") and not page.is_visible(".taskMeta")
+        assert not page.is_visible(".routines")
+        assert page.locator(".taskNext").bounding_box()["y"] < page.locator(".detailLink").bounding_box()["y"]
+        page.click(".detailLink")
+        assert page.is_visible(".tcard .tx")
+        with page.expect_response("**/api/view"):
+            page.click("[data-mode=advanced]")
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        assert page.get_attribute("[data-mode=advanced]", "aria-pressed") == "true"
+        assert not errors, errors
+    finally:
+        print(errors)
+        page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        chromium = pw.chromium.launch()
+        for size in (1440, 390):
+            exercise(chromium, size)
+        chromium.close()

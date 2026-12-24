@@ -150,6 +150,7 @@ Hermes manage their own context, so they show none. See [Context watch](how-it-w
 
 | Item | What it does |
 |---|---|
+| **Simple / Advanced** | Simple shows four tabs (Inbox, Messages, Tasks, Outputs) and shorter cards; **Show details** opens the rest of a card. Problems, costs and anything waiting for you still show. Advanced shows everything. Your choice is remembered on every device. |
 | **demo mode** badge | Shown when Workforce runs with `--mock`: scripted brains, no keys or GPU needed. |
 | Business name **▾** | Opens the [Business menu](#business-menu). A red dot means another business has stuck agents or questions. |
 | **Search everything** | Finds anything in this business. See [Search](#search). Press **/** or **Ctrl+K** (⌘K) to jump to it. |

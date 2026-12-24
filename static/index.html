@@ -18,6 +18,11 @@
   <header>
     <div class="brand"><span class="logo" role="img" aria-label="Workforce"></span><span class="brandName" aria-hidden="true">Workforce</span> <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
+    <div class="viewMode" role="group" aria-label="View">
+      <button data-mode="simple">Simple</button><button data-mode="advanced">Advanced</button>
+    </div>
+    <button class="btn small" id="reviewNeeds" hidden>Needs you <span class="reviewCount" data-review="all"></span></button>
+    <button class="btn small" id="viewBack" hidden>Back</button>
     <button class="btn" id="coPause" hidden></button>
     <div class="srch" id="srch" role="search">
       <input id="searchBox" type="search" placeholder="Search everything  /" autocomplete="off" spellcheck="false"
@@ -156,6 +161,7 @@
   </main>
   <!-- phone layout: bottom navigation bar -->
   <nav id="mnav" aria-label="Sections">
+    <button class="simpleOnly" data-mview="gallery"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 16 6-6 5 5 3-3 4 4"/></svg>Outputs</button>
     <button data-mview="feed"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Updates</button>
     <button data-mview="inbox"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<span class="nb" id="mobileInboxN" hidden></span></button>
     <button data-mview="tasks"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Tasks</button>
@@ -178,6 +184,10 @@
   <figure><div id="lbStage" tabindex="-1"><img id="lbImg" alt="" draggable="false"></div><figcaption><span id="lbCap"></span><span id="lbFile"></span></figcaption></figure>
   <button class="lb-nav next" data-lbnav="1" aria-label="Next">›</button>
 </div>
+<dialog id="needsList" aria-labelledby="needsTitle">
+  <form method="dialog"><button class="btn small">Close</button></form>
+  <h2 id="needsTitle">Needs you</h2><div id="needsRows"></div>
+</dialog>
 <div id="drawer"></div>
 <div id="modal"></div>
 <div id="toasts" aria-live="polite" aria-relevant="additions"></div>

@@ -1400,3 +1400,48 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .rmwas + .rmnow { margin-top: 5px; }
 .rmdiff del { background: #f0525233; color: #ffc9c9; border-radius: 3px; padding: 0 2px; }
 .rmdiff ins { background: #2fbf7133; color: #b9f3d3; border-radius: 3px; padding: 0 2px; text-decoration: none; }
+
+/* Simple view leaves the underlying tabs addressable by search and notifications. */
+.viewMode { display:inline-flex; gap:2px; padding:3px; border-radius:9px; border:1px solid var(--line); background:var(--panel2); }
+.viewMode button { font:inherit; font-size:12px; color:var(--muted); border:0; background:none; border-radius:6px; padding:6px 9px; }
+.viewMode [aria-pressed=true] { background:var(--blue); color:#081224; font-weight:650; }
+#app > header { flex-wrap:wrap; }
+body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreViews,
+.simple .tabs > .tab:is([data-view=org],[data-view=documents],[data-view=files]),
+.simple #mnav > :is([data-mview=org],[data-mview=documents],[data-mview=more]),
+.simple .ibq .qh > .muted, .simple [data-extra][aria-expanded=false] ~ .cardMeta,
+.simple [data-extra][aria-expanded=false] ~ .ibacts [data-ibopen] { display:none !important; }
+.simple :is(.tabs,#mnav) > :is([data-view=inbox],[data-mview=inbox]) { order:-3; }
+.simple :is(.tabs,#mnav) > :is([data-view=messages],[data-mview=messages]) { order:-2; }
+.simple :is(.tabs,#mnav) > :is([data-view=tasks],[data-mview=tasks]) { order:-1; }
+.simple .nextAnswer, .simple .taskNext, .simple .cardMeta { font-size:12px; color:var(--muted); margin:4px 0; }
+.simple .detailLink { display:block; color:var(--blue); font-size:12px; margin-top:5px; font-weight:500; }
+.simple [data-extra] { margin-top:8px; }
+#needsList { border:1px solid var(--line); border-radius:14px; padding:18px; background:var(--panel); color:var(--text); width:min(460px,90vw); max-height:75dvh; }
+#needsList::backdrop { background:#0009; }
+#needsList form { float:right; }
+#needsList h2 { font-size:17px; margin:4px 0 16px; }
+#needsRows { display:grid; gap:8px; }
+#needsRows button { white-space:normal; text-align:left; overflow-wrap:anywhere; padding:12px; }
+@media(max-width:760px) {
+  body.simple #mnav { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  body.simple #app > header a.btn[href="/setup"] { display:inline-flex; }
+  .viewMode button { min-height:34px; }
+}
+
+.simple .tcard:has(.tt[aria-expanded=false]) .taskMeta { display:none; }
+.simple .tcard.failed .taskNext, .simple .tcard.blocked .taskNext { color:#e8b964; }
+
+.simple .priorityLines { white-space:pre-wrap; overflow-wrap:anywhere; border-left:3px solid #e8b964; padding-left:9px; margin:8px 0; }
+.simple .ibq:has(.ibmore[open]) .priorityLines { display:none; }
+
+.simple #brainMode, .simple #newDivision, .simple .noRoutines,
+.simple #stats > :not(.alert,.actualCost), .simple #stats:not(:has(.alert,.actualCost)),
+.simple #app > header .meter:not(.alert),
+.simple #computeStrip:not(:has(.down)),
+.simple #computeStrip > :not(.down,[data-gpu-release]) { display:none !important; }
+.simple #app > header .meter.alert:not([hidden]) { display:inline-flex; }
+.simple .taskNext { display:block; font-weight:400; }
+.simple #left > .view { grid-row:3; }
+.simple #computeStrip { grid-row:2; }
+.simple #mnav [data-mview=feed] { order:1; }

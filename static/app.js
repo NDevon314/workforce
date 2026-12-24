@@ -78,9 +78,13 @@ function connect() {
 }
 // Workforce's own window forgets its storage when it closes, so the server remembers which business was open last.
 async function openLast() {
-  if (!UI.company) {
-    try { const r = await api("GET", "/api/companies"); if (!UI.company) UI.company = r.last_open || null; } catch {}
-  }
+  try {
+    const r = await api("GET", "/api/companies");
+    if (!UI.company) UI.company = r.last_open || null;
+    UI.initialMode = r.view;
+  } catch {}
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", restoreViewMode, { once: true });
+  else restoreViewMode();
   if (!UI.wsGen) connect();     // a notification may have opened a business already
 }
 function noteOpened(id) {
@@ -441,7 +445,7 @@ function renderStats() {
     `<span class="stat ${stuck ? "alert" : ""}">Stuck <b>${stuck}</b></span>`,
     `<span class="stat" title="Listed under Former staff on the org chart">Fired <b>${formerStaff().length}</b></span>`,
     `<span class="stat">Tokens <b>${fmtTok(tok)}</b></span>`,
-    cost ? `<span class="stat">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
+    cost ? `<span class="stat actualCost">Claude Code <b>$${cost.toFixed(2)}</b></span>` : "",
     goalChip(),
     openQ ? `<button class="stat alert qbubble" data-openq title="Show only the questions waiting for you">Questions for you <b>${openQ}</b></button>` : "",
   ].join("");
@@ -1200,6 +1204,14 @@ function taskBody(t) {
   const notes = t.handoff_notes ? `<b>Handoff notes</b>\n${readable(t.handoff_notes)}` : "";
   return (t.status === "done" ? [result, notes, brief] : [brief, result, notes]).filter(Boolean).map((section) => `<div>${section}</div>`).join("");
 }
+function taskNext(t) {
+  return ({
+    in_progress: "Work in progress", pending: "Waiting to start", queued: "In line to start",
+    blocked: t.infra || t.waiting_for ? "Blocked" : "Blocked · Check the brief and latest result",
+    failed: "Failed · Check the result before retrying", cancelled: "Cancelled · Work stopped",
+    done: "Finished · Open details to review the result"
+  })[t.status] || t.status;
+}
 function renderTasks() {
   const cols = [
     ["In progress", ["in_progress"]], ["Blocked", ["blocked"]],
@@ -1211,8 +1223,8 @@ function renderTasks() {
     const list = ts.filter((t) => st.includes(t.status));
     if (!list.length && st[0] !== "in_progress") return "";
     return `<div class="col"><h4>${name}<span>${list.length}</span></h4>${!list.length ? `<div class="hint">No tasks in progress.</div>` : ""}${list.slice(0, 80).map((t) => `
-      <div class="tcard ${t.status}" data-task="${t.id}"><button type="button" class="tt" aria-expanded="${UI.openTask === t.id}">${esc(plainText(t.title))} ${fanoutChip(t)}</button>
-      <div class="tm">${st.length > 1 ? `<span class="badge">${esc(t.status)}</span> ` : ""}${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
+      <div class="tcard ${t.status}" data-task="${t.id}"><button type="button" class="tt" aria-expanded="${UI.openTask === t.id}">${esc(plainText(t.title))} ${fanoutChip(t)}<span class="simpleOnly taskNext">${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout?.items ? "Research team" : "Unassigned")} · ${esc(taskNext(t))}</span><span class="simpleOnly detailLink">${UI.openTask === t.id ? "Hide details" : "Show details"}</span></button>
+      <div class="tm taskMeta">${st.length > 1 ? `<span class="badge">${esc(t.status)}</span> ` : ""}${esc(nameOf(t.assigned_by))} → ${esc(t.assignee_id ? nameOf(t.assignee_id) : t.fanout && t.fanout.items ? "wide research" : "nobody")} · ${ago(t.updated_ts)} ago${t.attempts.length > 1 ? " · attempt " + t.attempts.length : ""}</div>
       ${t.status === "blocked" && t.infra ? `<div class="tm blk">Waiting on ${esc(t.infra)}: retries automatically</div>` : ""}
       ${t.status === "blocked" && t.waiting_for ? `<div class="tm blk">Parked, waiting for ${esc(t.waiting_for)}</div>` : ""}
       ${doneChecks(t, UI.openTask === t.id)}
@@ -1247,7 +1259,7 @@ function routinesBlock() {
           : `<button class="btn small" data-rt="hook" data-id="${r.id}" title="Let another service (Etsy, Zapier, a form) start this routine by calling a secret URL">Enable webhook</button>`}
         <button class="btn small danger" data-rt="del" data-id="${r.id}" title="Delete this routine">×</button></td></tr>`;
   }).join("");
-  return `<div class="routines"><div class="rhead"><h4>Routines <span class="muted">recurring tasks</span></h4>
+  return `<div class="routines${rs.length ? "" : " noRoutines"}"><div class="rhead"><h4>Routines <span class="muted">recurring tasks</span></h4>
     <span><button class="btn small" data-rt="inbox" title="Turn emails to a mailbox into tasks; replies only go out when you approve them">Email inbox</button>
     <button class="btn small" data-rt="add">+ Add routine</button></span></div>
     ${rs.length ? `<table><thead><tr><th>Task</th><th>Who</th><th>Schedule</th><th>Next</th><th>Last run</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
@@ -2052,6 +2064,8 @@ $("#newDivision").onclick = () => form({ title: "New top-level leader", submit: 
 // ---------------------------------------------------------------- businesses (switcher)
 function switchCompany(id) {
   if (id && id === UI.company) { closeCoMenu(); return; }
+  $("#needsList").close();
+  $("#reviewNeeds").hidden = true;
   UI.company = id || null;
   if (id) localStorage.setItem("wf.company", id); else localStorage.removeItem("wf.company");
   Object.assign(S, freshState());
@@ -2247,7 +2261,6 @@ if ($("#showMetrics")) $("#showMetrics").onclick = () => {
   setOrgMetrics(show);
 };
 $("#colorBy").onchange = (e) => { UI.colorBy = e.target.value; render(); };
-openLast();
 
 
 // ---------------------------------------------------------------- metrics & colour coding
@@ -3023,6 +3036,14 @@ function ibxAsked(e, { head, rest }, checkin, revision) {
     ${ibxRoadmap(e) ? "" : roadmapChanges(e, e.business_id)}
     ${gallery(checkin ? checkin.extras : e.images, null, true, e.business_id)}`;
 }
+function nextAnswer(e) {
+  const last = e.thread?.at(-1);
+  if (last?.by === "human" && !last.note) return "Waiting for an explanation";
+  if (e.items.length) return "Choose answers, then send them together.";
+  if (e.kind === "plan") return "Approve to start, request changes to revise, or stop the request.";
+  if (e.roadmap_for) return ibxRoadmap(e) ? "Approve the changes, ask for revisions or keep the old version." : "Approve to start, request changes or stop this work.";
+  return e.options.length ? "Choose an option to answer. Ask keeps the question open." : "Answer to close this question or ask to keep it open.";
+}
 function ibxCard(e) {
   const plan = e.kind === "plan";
   const revision = plan && e.plan_version ? { version: e.plan_version, note: e.plan_note } : plan && e.business_id === UI.company
@@ -3030,6 +3051,10 @@ function ibxCard(e) {
   const { head, rest } = ibxText(e, plan);
   const kind = IBX_KIND[e.kind];
   const checkin = ibxCheckin(e);
+  // The original text can be folded on long questions and check-ins.
+  const folded = ibxRoadmap(e) || rest.length > IBX_LONG || e.items.length || checkin;
+  const priority = folded && rest.split("\n").filter(line =>
+    /[$£€¥]|\b(?:costs?|budget|spend|price|USD|GBP|EUR|blocked|blocker|failed|failure|risk)\b/i.test(line)).join("\n");
   const opts = checkin || e.items.length ? "" : e.options.map((o) => {
     const action = plan && ({ A: "Approve plan", B: "Request changes", C: "Stop request" })[o.key];
     const label = action || e.roadmap_for && roadmapLabel(e, o.key) || `${o.key} \u00b7 ${ibxShort(o.label, 160)}`;
@@ -3039,13 +3064,17 @@ function ibxCard(e) {
   return `<div class="q ibq${e.stale ? (e.stale_reasons.every((reason) => /^waiting /i.test(reason)) ? " waiting" : " stale") : ""}" data-ibq="${esc(e.id)}" data-ibco="${esc(e.business_id)}">
     <div class="qh"><b class="who">${esc(e.from_name)}</b><span class="muted">${esc(e.from)}</span><span class="muted"><span data-ago="${esc(e.ts)}">${ago(e.ts)}</span> ago</span>${kind ? `<span class="badge">${esc(kind)}</span>` : ""}</div>
     ${e.stale ? `<div class="ibstale">${esc(e.stale_reasons.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" · "))}</div>` : ""}
+    <div class="simpleOnly nextAnswer">${nextAnswer(e)}</div>
     ${ibxAsked(e, { head, rest }, checkin, revision)}
+    ${priority ? `<div class="simpleOnly priorityLines">${esc(priority)}</div>` : ""}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
     ${e.items.some((it) => it.options.length) ? `<div class="hint">Changed your mind? Tap your choice again to clear it, or <button type="button" class="linkbtn" data-ibclear>clear them all</button>.</div>` : ""}
     ${threadHtml(e, e.business_id)}
     <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
+    <button type="button" class="simpleOnly linkbtn" data-extra aria-expanded="false">Show details</button>
+    <div class="simpleOnly cardMeta">Asked by ${esc(e.from)} · ${esc(when(e.ts))}</div>
     <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
       ${!e.stale ? "" : `<div class="ibskip">${e.can_dismiss ? `<button class="btn" data-ibdismiss>Skip this question</button>` : ""}<span>${esc(e.dismiss_effect)}</span></div>`}
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
@@ -3182,13 +3211,17 @@ async function renderInbox() {
 }
 // Remember what you typed, picked or opened on each card; returns a function that puts it back after a redraw.
 function ibxKeep(body) {
-  const fields = (card) => [...card.querySelectorAll("input, textarea, details")];
+  const fields = (card) => [...card.querySelectorAll("input, textarea, details, [data-extra]")];
   const was = new Map([...body.querySelectorAll("[data-ibq]")].map((c) => [c.dataset.ibco + "/" + c.dataset.ibq,
-    fields(c).map((f) => ({ v: f.value, on: f.checked, open: f.open, focus: f === document.activeElement, at: f.type === "radio" ? null : f.selectionStart }))]));
+    fields(c).map((f) => ({ expanded: f.getAttribute("aria-expanded"), v: f.value, on: f.checked, open: f.open, focus: f === document.activeElement, at: f.type === "radio" ? null : f.selectionStart }))]));
   return () => body.querySelectorAll("[data-ibq]").forEach((c) => {
     const old = was.get(c.dataset.ibco + "/" + c.dataset.ibq);
     if (old) fields(c).forEach((f, i) => {
       const o = old[i]; if (!o) return;
+      if (f.hasAttribute("data-extra")) {
+        if (o.expanded === "true") { f.setAttribute("aria-expanded", "true"); f.textContent = "Hide details"; }
+        return;
+      }
       if (f.tagName === "DETAILS") { f.open = o.open; return; }
       if (f.type === "radio") f.checked = o.on; else f.value = o.v;
       if (f.tagName === "TEXTAREA" && o.v) autogrow(f, 200);
@@ -4200,6 +4233,7 @@ function galTile(a, i) {
 }
 function showReviewCount(outputs = UI.pendingOutputs || 0) {
   UI.pendingOutputs = outputs;
+  updateNeeds();
   const facts = (S.brain || []).filter(c => c.status === "suggested").length;
   const shared = (S.shared || []).filter(c => c.status === "suggested").length;
   document.querySelectorAll(".reviewCount").forEach((badge) => {
@@ -4546,3 +4580,97 @@ moreViews?.addEventListener("keydown", (event) => {
 moreViews?.addEventListener("focusout", (event) => {
   if (event.relatedTarget && !moreViews.contains(event.relatedTarget)) moreViews.open = false;
 });
+
+// Keep one copy of each tab and card
+// so links, checked answers and unsent notes survive switching modes.
+const simpleTabs = ["inbox", "messages", "tasks", "gallery"];
+let lastSimple = "inbox", restoreViewMode;
+function updateViewBack(view) {
+  if (simpleTabs.includes(view)) lastSimple = view;
+  const back = $("#viewBack");
+  back.hidden = !document.body.classList.contains("simple") || simpleTabs.includes(view) || (view === "feed" && isPhone());
+  back.textContent = "Back to " + $('.tab[data-view="' + lastSimple + '"]').firstChild.textContent.trim();
+}
+function updateNeeds() {
+  const items = [...(S.brain || []), ...(S.shared || [])].filter(c => c.status === "suggested");
+  $("#reviewNeeds").hidden = !items.length;
+  const dialog = $("#needsList");
+  if (!dialog.open) return;
+  if (!items.length) { dialog.close(); return; }
+  $("#needsRows").replaceChildren(...items.map(item => {
+    const fact = S.brain?.includes(item);
+    const button = document.createElement("button");
+    button.className = "btn";
+    button.textContent = (fact ? "Shared fact · " : "Playbook · ") + item.text;
+    button.onclick = () => {
+      dialog.close();
+      const view = fact ? "brain" : "playbook";
+      goView(view);
+      const business = UI.company;
+      const locate = () => {
+        if (business !== UI.company || UI.view !== view) return true;
+        const el = $("#view-" + view).querySelector("[" + (fact ? "data-bf" : "data-shid") + '="' + CSS.escape(item.id) + '"]')?.closest(".bfact");
+        if (!el) return false;
+        el.tabIndex = -1;
+        el.focus({ preventScroll: true });
+        flash(el);
+        return true;
+      };
+      // Playbook loads asynchronously.
+      if (locate()) return;
+      const observer = new MutationObserver(() => { if (locate()) { observer.disconnect(); clearTimeout(timer); } });
+      observer.observe($("#view-" + view), { childList: true, subtree: true });
+      const timer = setTimeout(() => {
+        observer.disconnect();
+        if (!locate()) toast("This suggestion is no longer available. Check the latest list.", "alert");
+      }, 8000);
+    };
+    return button;
+  }));
+}
+(() => {
+  const galleryTab = $('.tab[data-view="gallery"]');
+  const home = document.createComment("Outputs");
+  galleryTab.before(home);
+  function setMode(mode) {
+    const simple = mode === "simple";
+    document.body.classList.toggle("simple", simple);
+    document.querySelectorAll(".viewMode [data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+    if (simple) $("#moreViews").before(galleryTab);
+    else home.after(galleryTab);
+    $("#moreViews").open = false;
+    const secondary = !simple && !!$("#moreViews .tab.on");
+    $("#moreViews").classList.toggle("active", secondary);
+    $("#moreLabel").textContent = secondary ? $("#moreViews .tab.on").firstChild.textContent : "More";
+    updateViewBack(isPhone() ? document.body.dataset.mpane : UI.view);
+  }
+  let chosen = false, saving = Promise.resolve();
+  setMode("advanced");
+  restoreViewMode = () => {
+    if (chosen || UI.initialMode === "advanced") return;
+    setMode("simple");
+    if (UI.view === "org" && !UI.sel && !location.hash && !location.search) goView("inbox");
+  };
+  document.querySelectorAll(".viewMode [data-mode]").forEach(b => b.onclick = () => {
+    chosen = true;
+    const view = b.dataset.mode;
+    setMode(view);
+    saving = saving.then(() => post("/api/view", { view })).catch(() => {
+      toast("View changed here but could not be saved. Select it again to retry.", "error");
+    });
+    if (!$("#viewBack").hidden) goView(lastSimple);
+  });
+  $("#viewBack").onclick = () => goView(lastSimple);
+  $("#reviewNeeds").onclick = () => { $("#needsList").showModal(); updateNeeds(); };
+  document.addEventListener("click", e => {
+    const button = e.target.closest("[data-extra]");
+    if (!button) return;
+    const open = button.getAttribute("aria-expanded") !== "true";
+    button.setAttribute("aria-expanded", open);
+    button.textContent = open ? "Hide details" : "Show details";
+    const full = button.closest(".ibq").querySelector(".ibmore");
+    if (full) full.open = open;
+  });
+})();
+
+openLast();
