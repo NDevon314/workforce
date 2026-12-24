@@ -241,6 +241,7 @@ limits:
                                   # building work waits for it. Roadmaps a business already has count as approved.
   check_in_every: 12              # staff research, then bring you 2-4 real options to choose from: at the start of a new
                                   # business, and again after about this many finished tasks. 0 = off
+  research_lookups: 20            # searches and pages one short research task may use; then it reports. 0 = no limit
   kickoff_questions: false        # a new business also asks you a few quick questions before any research
   # Context watch, by share of the brain's own window. 0 turns a check off.
   ctx_warn_pct: 70                # a worker this full is listed in the Chief of Staff's context watch

@@ -94,6 +94,11 @@ def test_a_new_business_starts_with_research_and_real_options(tmp_path):
         with pytest.raises(ToolError, match="still with the boss"):
             await _call(org, ceo, "check_in", {"choices": [choice()], "news": "Again.", "based_on": [t.id]})
 
+        entry = decisions.inbox([org])["questions"][0]
+        assert entry["checkin_cards"][1]["options"] == [dict(o, image="") for o in LOOK["options"]]
+        for item in q.checkin["items"]:
+            item.pop("cards")  # previously saved questions
+        assert decisions.inbox([org])["questions"][0]["checkin_cards"][0]["options"] == []
         org.answer(q.id, by="human", answer="1B")
         assert b.plan_state == "" and d.plan_state == "" and d.checkin["decided"] == 1
         told = _events(ceo, "checkin")[-1]

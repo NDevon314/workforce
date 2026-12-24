@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 LOOKING = ("read_", "search_", "list_", "view_", "team_status", "company_overview", "recommend_",
            "table_list", "table_query")   # tools that only look
+LOOKUPS = ("web_search", "fetch_url")      # what a research task has a set number of (prompts.lookups)
 UNSEEN_RETRIES = 2      # times in a row an ending is held back because a call sent along with it failed
 NOT_REPEATED = ("ERROR: The boss said no", "ERROR: The boss didn't answer", "ERROR: unknown tool")   # repeating is pointless
 BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish"}
@@ -50,6 +51,7 @@ def describe_call(name: str, args: dict) -> str:
 
 
 class BaseRuntime:
+    _looked = _failed_looks = 0      # searches and pages of this run of a research task; those that failed
     def __init__(self, org: "Org", agent: "Agent"):
         self.org = org
         self.agent = agent
@@ -260,12 +262,15 @@ class BaseRuntime:
         from .roadmaps import on as roadmaps_on
         from .tables import count as table_count
         has_tables = bool(table_count(self.org))
+        most = self._lookups()
+        spent = most and self._looked >= most + 3       # told three times that it's over: now they're gone, so it writes up
         return [t.spec() for t in self.tools.values()
                 if (t.name != "submit_plan" or offered(self.org, self.agent))
                 and (t.name != "ask_kickoff" or kickoff_due(self.org, self.agent))
                 and (t.name != "check_in" or checkins.on(self.org))
                 and (t.name != "settle_check_in" or checkins.can_settle(self.org, self.agent.id))
                 and (t.name != "send_roadmap" or roadmaps_on(self.org))
+                and not (spent and t.name in LOOKUPS)
                 and ("needs_tables" not in t.tags or has_tables)]
 
     async def llm(self, system: str, messages: list[dict]):
@@ -305,9 +310,26 @@ class BaseRuntime:
             return reply
         raise last_err  # type: ignore[misc]
 
+    def _lookups(self) -> int:
+        return prompts.lookups(self.org, self.org.tasks.get(getattr(self, "_loop_task_id", None) or ""))
+
+    def _lookup(self, name: str) -> tuple[str, str]:
+        """(what to answer instead when a research task has used up its searches and pages, else ""; what to add to the
+        result when few are left). Every lookup is sent again with each later step, so research that goes on and on costs
+        many times what its first findings did."""
+        most = self._lookups()
+        if not most or name not in LOOKUPS:
+            return "", ""
+        self._looked += 1
+        if self._looked > most:
+            return (f"Not looked up: this task's {most} searches and pages are used. Write down what you found now, say what is still "
+                    "not known, and finish. Whoever gave you this can ask for more on the part that matters."), ""
+        left = most - self._looked
+        return "", f"\n\n({left} of {most} searches and pages left for this task.)" if left in (0, 1, 2, 5) else ""
+
     async def exec_tool(self, call) -> dict:
         a = self.agent
-        tool = self.tools.get(call.name)
+        tool, left = self.tools.get(call.name), ""
         sig = call.name + json.dumps(call.args, sort_keys=True, default=str)
         if call.name not in BENIGN_REPEATS:
             self.recent_sigs.append(sig)
@@ -330,9 +352,12 @@ class BaseRuntime:
             try:
                 await self.approve(call.name, call.args)
                 self.result_for_log = None   # a tool may set what the log keeps instead of its result (tables)
-                content, err = await tool.handler(self, call.args), False
+                spent, left = self._lookup(call.name)
+                content, err = spent or await tool.handler(self, call.args), False
             except ToolError as e:
                 content, err = f"ERROR: {e}", True
+                if call.name in LOOKUPS and self._looked and self._failed_looks < self._lookups():      # a page that wouldn't open is free
+                    self._looked, self._failed_looks = self._looked - 1, self._failed_looks + 1
             except (KeyError, ValueError, TypeError) as e:
                 content, err = f"ERROR: bad arguments for {call.name}: {e}", True
             except asyncio.CancelledError:
@@ -349,6 +374,7 @@ class BaseRuntime:
         max_chars = int(self.cfg["limits"]["tool_output_chars"])
         if len(content) > max_chars:
             content = content[:max_chars] + f"\n…[truncated {len(content) - max_chars} chars]"
+        content += "" if err else left
         shown = content if err or not getattr(self, "result_for_log", None) else redact(self.result_for_log)
         self.result_for_log = None
         self.org.log(a, "error" if err else "result", shown[:1500])
@@ -772,6 +798,7 @@ class WorkerRuntime(BaseRuntime):
         max_steps = int(self.cfg["limits"]["max_steps_per_task"])
         nudges = 0
         self.compact_reason, self._loop_task_id = None, t.id
+        self._looked = self._failed_looks = 0
         try:
             await self._tool_loop_steps(t, system, messages, max_steps, nudges)
         finally:

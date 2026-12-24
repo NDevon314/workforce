@@ -697,6 +697,8 @@ def entry(org, q, open_qs: list, now: float, handled: dict, business: dict) -> d
         "from": a.title if a else ("Workforce" if q.from_id == "system" else q.from_id),
         "from_name": a.name if a else ("Workforce" if q.from_id == "system" else q.from_id), "from_id": q.from_id,
         "ts": q.ts, "age_s": max(0, int(now - q.ts)), "text": q.text, "kind": kind,
+        "checkin_cards": [{"title": item["question"], "found": item["found"], "options": item.get("cards", [])}
+                          for item in q.checkin["items"]] if q.checkin else [],
         "options": [{**o, "send": send_for(letter, o)} for o in parsed["options"]], "items": [
             {**it, "found": f["found"]} for it, f in zip(parsed["items"], q.checkin["items"])] if q.checkin else parsed["items"],
         "multi": parsed["multi"], "ambiguous": parsed["ambiguous"], "recommended": recommended(parsed), "recommended_answer": plan.get("answer", ""),

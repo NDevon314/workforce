@@ -382,7 +382,8 @@ def clean(choices) -> tuple[list[dict], list[str]]:
         topic = str(x.get("topic") or "").strip().lower()
         labels = [f"{c}{f' ({Path(i).name})' if i else ''}: {leads}" for c, leads, i in opts]
         images += [i for _, _, i in opts if i]
-        out.append({"topic": topic if topic in TOPICS else "other", "question": q, "found": found, "options": labels})
+        out.append({"topic": topic if topic in TOPICS else "other", "question": q, "found": found, "options": labels,
+                    "cards": [{"choice": c, "leads_to": leads, "image": i} for c, leads, i in opts]})
     if not 1 <= len(out) <= MAX_CHOICES:
         raise _err(f"You gave {len(out)} choices. Bring 1 to {MAX_CHOICES}: the ones that shape the product. Decide the rest yourself.")
     return out, images

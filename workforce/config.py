@@ -136,6 +136,8 @@ DEFAULTS: dict = {
         "roadmap_approval": True,         # a roadmap, and each real change to it, needs the boss's Go (roadmaps.py)
         "check_in_every": 12,             # finished tasks between check-ins, where staff bring the boss options to choose from; a new
                                           # business starts with one, after its research (checkins.py). 0 = off
+        "research_lookups": 20,           # searches and pages one research_only task may use (0 = no limit): each is paid for again
+                                          # on every later step
         "kickoff_questions": False,       # a new business also asks the boss a few questions before any research (kickoff.py)
         "claude_daily_token_budget": 0,   # 0 = unlimited; when exceeded the company switches to local-only
         "budget_counts_local": False,     # team/company budgets count only paid (Claude) tokens; true counts local too

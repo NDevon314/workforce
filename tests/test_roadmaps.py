@@ -1283,3 +1283,37 @@ def test_a_boss_question_is_never_written_into_the_plan(tmp_path):
         assert roadmaps._said(org, REL) == [["show", "daily", "puzzle"]]
         await org.stop()
     run(go())
+
+
+def test_changes_a_plain_word_list_would_miss():
+    def diff(a, b):
+        return roadmaps.changed(f"# Roadmap\n{a}\n", f"# Roadmap\n{b}\n")
+    table = "| Item | Now | Later |\n|---|---|---|\n| Art | {} | {} |\n"
+    for a, b in ((table.format("$500", ""), table.format("", "$500")), (table.format("\u2713", ""), table.format("", "\u2713")),
+                 (table.format("x", ""), table.format("", "x")), ("1. Paper\n2. App", "2. Paper\n1. App"),
+                 ("Packs of 10/20/50", "Packs of 10/20/90"), ("Print in March 20 copies", "Print in March 90 copies"),
+                 ("One county fair", "One country fair"), ("Sign the contact", "Sign the contract"),
+                 ("Spend < $500", "Spend > $500")):
+        assert diff(a, b) and diff(b, a), (a, b)
+    for a, b in ((table.format("$500", ""), table.format("$500", "\u2705 2026-12-20")),
+                 (table.format("$500", ""), "|Item|Now|Later|\n|:--|--:|--|\n|  Art  |  $500  |  |\n"),
+                 ("1. Paper\n2. App\n3. Shop", "- [x] Paper\n1. App\n2. Shop"), ("1. Paper\n1. App", "1. Paper\n2. App"),
+                 ("Print on March 20.", "Print on April 3, 2027."), ("Ship 3/12/2026", "Ship 4/1/2027"),
+                 ("Seperate levels", "Seperate  levels"), ("Comming soon, form the team", "Coming soon, form the team")):
+        assert not diff(a, b), (a, b)
+
+
+def test_ordinary_ticks_and_dates_stay_quiet():
+    def diff(a, b):
+        return roadmaps.changed(f"# Roadmap\n{a}\n", f"# Roadmap\n{b}\n")
+    row = "| Item | Planned | Done |\n|---|---|---|\n| App | {} | {} |\n"
+    for a, b in ((("planned", ""), ("\u2705", "")), (("", ""), ("", "\u2705")), (("", "[ ]"), ("", "[x]"))):     # one filled cell
+        assert not diff(row.format(*a), row.format(*b)), (a, b)
+    for a, b in (("\u2705", "done"), ("done", "\u2705")):
+        assert not diff(row.format("$5", a), row.format("$5", b)), (a, b)
+    for a, b in (("Launch June 3 in shops", "Launch June 9 in shops"), ("June 3 launch", "June 9 launch"),
+                 ("App by 3/6/26", "App by 9/6/26"), ("App (done 3/6/26)", "App (done 9/6/26)"),
+                 ("App (done June 3)", "App (done June 9)")):
+        assert not diff(a, b), (a, b)
+    for a, b in (("Print in March 20 copies", "Print in March 90 copies"), ("Packs of 10/20/50", "Packs of 10/20/90")):
+        assert diff(a, b), (a, b)

@@ -195,10 +195,13 @@ _MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:
            r"|nov(?:ember)?|dec(?:ember)?")
 _MONTH, _YEAR = rf"(?:{_MONTHS}|may)\b\.?", r"(?:19|20)\d\d\b"
 _DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_D31 = r"(?:3[01]|[12]\d|0?[1-9])"
 _TIME = r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?"
 _ZONE = r"(?:\s*[ap]\.?m\b\.?)?(?:z\b|\s*(?:utc|gmt)\b|[+-]\d\d:?\d\d\b)?"
-_DATE = re.compile(rf"(?:\b\d{{4}}-\d{{1,2}}-\d{{1,2}}(?=\b|t)|\b\d{{1,2}}/\d{{1,2}}/\d{{2,4}}\b"
-                   rf"|\b{_MONTH}\s+(?:{_DAY}\b(?:,?\s+{_YEAR})?|{_YEAR})"
+_DATE = re.compile(rf"(?:\b\d{{4}}-\d{{1,2}}-\d{{1,2}}(?=\b|t)|\b{_D31}/{_D31}/(?:(?:19|20)\d\d|2\d)\b"       # not "packs of 10/20/50"
+                   rf"|\b{_MONTH}\s+(?:{_DAY}\b,?\s+{_YEAR}|{_YEAR})"
+                   rf"|(?<!\bin )\b{_MONTH}\s+{_DAY}\b(?![.,]\d|\s*(?:%|k\b))"
+                   rf"|\b{_MONTH}\s+{_DAY}\b(?![.,]\d)(?=\s*(?:$|[^\w\s%]|(?:at|on|and|to)\b|t\d))"       # not "in March 20 copies"
                    rf"|\b{_DAY}\s+(?:(?:{_MONTHS})\b\.?|may\b(?=\s*(?:{_YEAR}|[,.;:)]|$)))(?:,?\s+{_YEAR})?)"     # not "Phase 1 may"
                    rf"(?:(?:t|,?\s+(?:at\s+)?)(?:{_TIME}|\d{{1,2}}(?=\s*[ap]m)){_ZONE})?", re.I)      # a time only after a date
 _STATUS = re.compile(r"\b\d{1,3}\s*%\s*(?:done|completed?|finished)\b|\b(?:not started|in progress|to ?do)\b", re.I)
@@ -227,7 +230,9 @@ _NOTE = re.compile(rf"\s*\(\s*(?:\u2705\s*)?(?:{_MARK}{_WHEN}{_LINKS}*|(?:{_SEE}
                    rf"[\s.]*$", re.I)
 _DATED = re.compile(r"^\W*(?:not )?(?:done|completed|shipped|status|progress|results?|update)\b[^:\n]{0,40}:", re.I)
 _QUESTION = re.compile(r"(?i)\?\W*$|^\W*(?:should|shall|could|can|would|will|may|might|does|is|are|what|why|how|when|which)\b")
-_WORD = re.compile(r"\d+(?:[.,]\d+)*%?|[$€£¥]|[^\W\d_]+(?:'[^\W\d_]+)?(?:\+\+|#|\+(?![^\W_]))?")
+_TICK = re.compile(r"[\u2713\u2714\u2705\u2611]|^\s*(?:\[x\]|x)\s*$", re.I)
+_SAYS_DONE = re.compile(r"\b(?:done|completed?|finished)\b", re.I)     # a tick in words
+_WORD = re.compile(r"\d+(?:[.,]\d+)*%?|[$€£¥]|[|\u2713\u2714]|[<>≤≥]=?(?=\s*[$€£¥]?\d)|[^\W\d_]+(?:'[^\W\d_]+)?(?:\+\+|#|\+(?![^\W_]))?")
 
 
 def _plain(text: str) -> str:
@@ -281,7 +286,7 @@ def _lines(text: str) -> list[list[str]]:
     """The words that matter, line by line."""
     text = re.sub(r"~~(?=\S)(.+?)~~", r" struckout \1 ", _plain(text))
     text = re.sub("[\u2717\u2718\u274c\u2716\u2612\U0001f6ab]", " crossedout ", text)
-    out, skip = [], 0
+    out, skip, count = [], 0, {}      # count: the last number at each indent of a numbered list
     for ln in _unsummed(text.splitlines()):
         ln, head = _DATE.sub(" ", _unnoted(ln).replace("[-]", " struckout ")), re.match(r"#+", ln)
         if skip and head and len(head[0]) <= skip:
@@ -289,27 +294,55 @@ def _lines(text: str) -> list[list[str]]:
         skip = skip or _log_head(ln)
         if skip:
             continue
-        if ln.lstrip().startswith("|"):      # a table: a cell that only says how far it is doesn't count
-            ln = "|".join(c for c in ln.split("|") if not _on_track(c))
+        num, back = re.match(r"(\s*)(\d+)[.)]\s", ln), False
+        if num:
+            at, n = len(num[1]), int(num[2])
+            back = n < count.get(at, 0)       # numbered against the order they're written in
+            count = {**{k: v for k, v in count.items() if k < at}, at: n}
+        elif re.match(r"(?![-*+]\s)\S", ln):
+            count = {}
+        if ln.lstrip().startswith("|"):      # a table: which column a word or tick is in counts, how far it is doesn't
+            cells = [c if not _on_track(c) else "\u2713" if _TICK.search(c) else "\u2714" if _SAYS_DONE.search(c) else ""
+                     for c in ln.strip().strip("|").split("|")]
+            ln = " | ".join(cells)
         ln = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?", "", ln)
         words = [w for w in _WORD.findall(_STATUS.sub(" ", ln).lower().replace("\u2019", "'")) if w not in IGNORE]
+        if ln.count("|") and set(words) <= {"|"}:
+            continue
+        while words[-1:] == ["|"]:
+            words.pop()
+        words += ["outoforder"] * back
         if words and not (_STATUS_LINE.match(ln) and set(words) <= _ON_TRACK):
             out.append(words)
     return out
 
 
 def _typo(a: str, b: str) -> bool:
-    """One slip of the keyboard inside a word: a letter missing, two swapped, or the wrong vowel. Never a word inside the
-    other one (limited, unlimited), except a plural."""
+    """One slip of the keyboard inside a word: two letters swapped, the wrong vowel, a vowel missing, a letter doubled or
+    undoubled, or a plural. A missing consonant often makes another word (county, country), so that counts."""
     a, b = sorted((a, b), key=len)
     if len(a) < 6 or not (a + b).isalpha() or a[0] != b[0] or len(b) - len(a) > 1:
         return False
     if len(b) > len(a):
-        return b == a + "s" or a not in b and any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+        return b == a + "s" or any(b == a[:i + 1] + a[i:] for i in range(len(a))) or \
+            a not in b and any(b[i] in "aeiouy" and b[:i] + b[i + 1:] == a for i in range(len(b)))
     off = [i for i in range(len(a)) if a[i] != b[i]]
     if len(off) == 1:
         return {a[off[0]], b[off[0]]} <= set("aeiouy") and not {a[:5], b[:5]} == {"macro", "micro"}
     return len(off) == 2 and off[1] - off[0] == 1 and a[off[0]] == b[off[1]] and a[off[1]] == b[off[0]]
+
+
+def _ticked(old: list[str], new: list[str]) -> bool:
+    """The same table row, but for progress: a tick or "done" in a cell that was empty, one written as the other, or a
+    "done" that's gone again. A tick that's gone or moved counts."""
+    if "|" not in old + new:
+        return False
+    x, y = ([c.split() for c in " ".join(row).split("|")] for row in (old, new))
+    wide = max(len(x), len(y))
+    x, y = (r + [[]] * (wide - len(r)) for r in (x, y))
+    tick, done = ["\u2713"], ["\u2714"]
+    return all(c == d or not c and d in (tick, done) or c == done and d in (tick, []) or c == tick and d == done
+               for c, d in zip(x, y))
 
 
 def changed(old: str, new: str, said: list[list[str]] = ()) -> bool:
@@ -324,6 +357,8 @@ def changed(old: str, new: str, said: list[list[str]] = ()) -> bool:
         wa, wb = [w for x in a[i1:i2] for w in x], [w for x in b[j1:j2] for w in x]
         if op == "insert" and all(x in said for x in b[j1:j2]):
             continue
+        if op == "replace" and i2 - i1 == j2 - j1 and all(map(_ticked, a[i1:i2], b[j1:j2])):
+            continue
         if op != "equal" and (len(wa) != len(wb) or not all(x == y or _typo(x, y) for x, y in zip(wa, wb))):
             return True
     return False
@@ -336,11 +371,12 @@ def _same(a: str, b: str) -> bool:
 def _alike(a: str, b: str) -> bool:
     """Mostly the same text."""
     x, y = (Counter(w for ln in _lines(t) for w in ln) for t in (a, b))
+    del x["|"], y["|"], x["\u2714"], y["\u2714"]
     return 2 * sum((x & y).values()) >= 0.6 * (sum(x.values()) + sum(y.values()))
 
 
 _GENERIC = {"roadmap", "business", "plan", "milestone", "phase", "step", "stage", "first", "next", "then", "in", "for", "on",
-            "with", "at", "by", "our", "we"}
+            "with", "at", "by", "our", "we", "|", "\u2713", "\u2714"}
 _NOT = {"not", "no", "never", "without", "don't", "skip", "except", "only", "struckout", "crossedout"}
 
 

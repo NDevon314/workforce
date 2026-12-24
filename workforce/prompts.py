@@ -487,6 +487,13 @@ def stale_task_note(org: "Org", t) -> str:
             f"Check the workspace first: if what it asks for already exists, don't redo it; finish and say where it is.")
 
 
+def lookups(org: "Org", t) -> int:
+    """How many searches and pages this task may use. 0 = no limit: only research_only tasks have one."""
+    if t is None or not t.research_only or t.fanout or t.fanout_of:
+        return 0
+    return max(0, int(org.cfg["limits"].get("research_lookups", 20) or 0))
+
+
 def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
     parts = [f"# Task {t.id}: {t.title}", f"Assigned by {org.name_of(t.assigned_by)}. Today is {_today()}.",
              t.instructions]
@@ -502,6 +509,8 @@ def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
     from .donechecks import task_note
     if task_note(t):
         parts.append(task_note(t))
+    if n := lookups(org, t):
+        parts.append(f"You have {n} searches and pages in all for this task, so look up what matters most first.")
     parts.append("Begin. Use tools; finish with the finish tool.")
     return "\n\n".join(parts)
 

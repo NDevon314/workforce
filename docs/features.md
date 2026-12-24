@@ -454,6 +454,8 @@ product: direction, audience, look and feel, scope, and what to build next.
   see how they understood it in **Updates**, so you can correct them. "No", "wait" or "show me something else" never starts work.
 - **A new business** starts with one. Until you choose, only research goes out. Your answer is the go-ahead, so there's no
   separate [plan](#plan-approval) to approve unless you ticked **Plan first**, or set `limits.plan_approval: always`.
+- **Research stays short**: each research task gets `limits.research_lookups` searches and pages (20), then reports what it
+  found and what isn't known yet. Set it to 0 for no limit.
 - **After that**, one is due after about `limits.check_in_every` finished tasks (12) for a request. New building work for it then
   waits until the check-in is sent, but not for your answer: whatever doesn't depend on it carries on.
 - **What you chose** goes into the [Brain](#brain), to whoever asked, and to the other leaders on that request. The same question

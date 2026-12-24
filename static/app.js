@@ -2794,6 +2794,31 @@ const ibxShort = (s, n = 60) => (String(s).length > n ? String(s).slice(0, n - 1
 const ibxHead = (e) => String(e.text || "").trim().split("\n").find((l) => l.trim()) || "";
 // An option that asks you to type something ("B) Change it: <your note>", "B) Edit: type your own reply text").
 const ibxNeedsText = (o) => /<your [^>]+>|: type your /i.test(o.label);
+function ibxCheckin(e) {
+  const groups = e.items.length ? e.items : [{ options: e.options }];
+  if (!e.checkin_cards?.length || e.ambiguous || groups.length !== e.checkin_cards.length ||
+      groups.some((g, i) => !g.options.length || g.options.length !== e.checkin_cards[i].options.length)) return null;
+  const used = new Set();
+  const html = groups.map((it, i) => {
+    const cards = it.options.map((o, j) => {
+      const data = e.checkin_cards[i].options[j];
+      const path = String(data.image || "").replaceAll("\\", "/").replace(/^\.\//, "");
+      const picture = path && e.images?.includes(path);
+      if (picture) used.add(path);
+      const content = `${picture ? `<img loading="lazy" alt="" src="${esc(imgUrl(path, e.business_id))}">` : ""}
+        <span class="icname">${esc(o.key)} · ${esc(data.choice)}</span>
+        ${o.recommended ? '<span class="icpick">Staff pick</span>' : ""}
+        <span class="iccost">${esc(data.leads_to)}</span>`;
+      return e.items.length
+        ? `<label class="icoption"><input type="radio" name="ib-${esc(e.business_id)}-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}">${content}</label>`
+        : `<button type="button" class="icoption" data-ibopt="${esc(o.key)}">${content}</button>`;
+    }).join("");
+    return `<fieldset class="icgroup"><legend>${it.n ? esc(it.n) + ". " : ""}${esc(e.checkin_cards[i].title)}</legend>
+      <div class="icfound">What we found · ${esc(e.checkin_cards[i].found)}</div>
+      <div class="icgrid">${cards}</div></fieldset>`;
+  }).join("");
+  return { html: `<div class="icform">${html}</div>`, extras: (e.images || []).filter(x => !used.has(x)) };
+}
 function ibxForm(e) {
   const rows = e.items.map((it) => it.options.length
     ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}${it.found ? `<small class="ibfound">${esc(it.found)}</small>` : ""}</span><span class="ibradios">${it.options.map((o) =>
@@ -2814,7 +2839,8 @@ function ibxCard(e) {
   // Keep steps, risks, cost and any roadmap. Omit only the repeated button labels.
   if (plan && e.options.length === 3) rest = rest.replace(/\n?A\) Go\r?\nB\) Change it: <your note>\r?\nC\) Stop$/, "");
   const kind = IBX_KIND[e.kind];
-  const opts = e.items.length ? "" : e.options.map((o) => {
+  const checkin = ibxCheckin(e);
+  const opts = checkin || e.items.length ? "" : e.options.map((o) => {
     const action = plan && ({ A: "Approve plan", B: "Request changes", C: "Stop request" })[o.key];
     const label = action || `${o.key} \u00b7 ${ibxShort(o.label, 160)}`;
     const primary = plan ? o.key === "A" : o.recommended;
@@ -2825,11 +2851,11 @@ function ibxCard(e) {
     ${e.stale ? `<div class="ibstale">${esc(e.stale_reasons.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" · "))}</div>` : ""}
     <div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
     ${revisionLabel(revision)}
-    ${!rest ? "" : rest.length <= IBX_LONG && !e.items.length ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
-    ${gallery(e.images, null, true, e.business_id)}
+    ${!rest ? "" : rest.length <= IBX_LONG && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${checkin ? gallery(checkin.extras, null, true, e.business_id) : gallery(e.images, null, true, e.business_id)}
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
-    ${e.items.length ? ibxForm(e) : ""}
+    ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
     ${threadHtml(e, e.business_id)}
     <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Anything to add? Say it in your own words (optional)…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends your choices, and your note if you wrote one.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
     <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
