@@ -1505,3 +1505,88 @@ def test_a_go_with_a_remark_approves_the_roadmap(tmp_path):
         assert "Your remark was passed to" in org.feed[-1].text
         await org.stop()
     run(go())
+
+
+DRAFT = "plan/roadmap-draft.md"
+BIGGER = MAP.replace("one hint pack", "two hint packs").replace("One polished area with a bonus round.", "Three areas and a shop.")
+
+
+def test_a_draft_they_approved_counts_when_it_is_copied_into_the_main_file(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("A word puzzle", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        _draft(org, ceo, w, d, BIGGER, DRAFT)
+        await _call(org, ceo, "send_roadmap", {"path": DRAFT})
+        org.answer(_card(org, DRAFT).id, by="human", answer="A) Go")
+        cards = len(_cards(org))
+        _draft(org, ceo, w, d, BIGGER)                       # copied as it is: nothing to ask
+        assert org.roadmaps["files"][REL]["state"] == "approved" and len(_cards(org)) == cards
+        _draft(org, ceo, w, d, BIGGER.replace("500 words", "900 words"))
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        rows = _card(org).roadmap_changes[0]["rows"]
+        assert len(rows) == 1 and "900" in str(rows), "only what they haven't approved"
+        org.answer(_card(org).id, by="human", answer="C) Keep the old one")
+        assert "Three areas" in (org.root / REL).read_text(encoding="utf-8"), "the old one is what they approved last"
+        await org.stop()
+    run(go())
+
+
+def test_an_older_draft_never_undoes_a_newer_approval(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("A word puzzle", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        _draft(org, ceo, w, d, BIGGER, DRAFT)
+        await _call(org, ceo, "send_roadmap", {"path": DRAFT})
+        org.answer(_card(org, DRAFT).id, by="human", answer="A) Go")
+        final = BIGGER.replace("Three areas and a shop.", "Three areas, no shop.")
+        _draft(org, ceo, w, d, final)
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        org.answer(_card(org).id, by="human", answer="A) Go")
+        _draft(org, ceo, w, d, BIGGER)                       # back to the older draft: that is a change
+        assert org.roadmaps["files"][REL]["state"] == "new"
+        await org.stop()
+    run(go())
+
+
+def test_after_change_it_the_card_leads_with_what_is_new(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("A word puzzle", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        _draft(org, ceo, w, d, BIGGER)
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        first = _card(org)
+        assert len(first.roadmap_changes[0]["rows"]) == 3 and not any(r.get("seen") for r in first.roadmap_changes[0]["rows"])
+        org.answer(first.id, by="human", answer="B) Change it: load faster")
+        _draft(org, ceo, w, d, BIGGER.replace("load in a second", "load in half a second"))
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        rows = _card(org).roadmap_changes[0]["rows"]
+        assert [bool(r.get("seen")) for r in rows] == [False, True, True, True] and "half" in str(rows[0])
+        org.answer(_card(org).id, by="human", answer="A) Go")
+        _draft(org, ceo, w, d, BIGGER.replace("load in a second", "load in two seconds"))
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        rows = _card(org).roadmap_changes[0]["rows"]
+        assert len(rows) == 1 and not rows[0].get("seen"), "a Go settles all of it"
+        await org.stop()
+    run(go())
+
+
+def test_the_same_line_added_once_more_is_new(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("A word puzzle", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        end = "- [ ] 500 words load in a second\n"
+        once = MAP.replace(end, end + "- Buy one server.\n- Test performance.\n")
+        _draft(org, ceo, w, d, once)
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        org.answer(_card(org).id, by="human", answer="B) Change it: load faster")
+        _draft(org, ceo, w, d, once.replace("- Test perf", "- Buy one server.\n- Hire a designer.\n- Test perf"))
+        await _call(org, ceo, "send_roadmap", {"path": REL})
+        rows = [(str(r["now"]), bool(r.get("seen"))) for r in _card(org).roadmap_changes[0]["rows"]]
+        assert sorted(seen for text, seen in rows if "server" in text) == [False, True]
+        assert [seen for text, seen in rows if "designer" in text] == [False]
+        await org.stop()
+    run(go())

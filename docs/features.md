@@ -213,6 +213,9 @@ starting research, so they stop re-asking and re-researching.
 
 ## Org chart and cards
 
+Each leader below the top has a box named after what they run ("Head of Marketing" runs **Marketing**), with their staff
+inside. Workers who report straight to the top leader are the **Core team**.
+
 **Toolbar** (Org chart tab):
 - **Colour by**: what the card's colour stripe shows. Each mode has a legend above the chart:
   - **Status** (default): blue thinking, green acting, amber waiting, purple blocked, grey idle, red error or stuck.
@@ -567,6 +570,9 @@ already under way carries on.
   close together replace the open card, and so does a rewrite under a new name in the same folder (`roadmap_v2.md`).
   After **Change it**, a Go on another file for the same directive settles the old one too. An `.html` next to a `.md` of
   the same name is its export: only the `.md` counts.
+- **Only what's new**: when you approved a newer version under another name (a draft) and it's then copied into the main
+  roadmap, that approval counts there too. After "Change it", the next card puts what's new since your answer first; changes
+  you saw before and haven't approved are folded below.
 - **What waits**: new work from your team for the same directive, and any work that names the file. With a first roadmap,
   that includes tasks in a queue that nobody started. A routine waits when it names the roadmap. Tasks you give out
   yourself go through, also when a leader hands them on, and so do your other directives. When Workforce can't tell which

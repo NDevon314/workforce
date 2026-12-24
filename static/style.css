@@ -105,6 +105,13 @@ main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
 .tree li:first-child::after { border-radius: 6px 0 0 0; }
 .tree ul::before { content: ""; position: absolute; top: 0; left: 50%; height: 22px; border-left: 1px solid var(--line2); }
 .tree > li::before, .tree > li::after { display: none; }
+.dept { display: flex; flex-direction: column; align-items: center; position: relative; padding: 10px 8px 12px; border: 1px solid var(--line2); border-radius: 14px; background: #ffffff06; }
+.dept > h4 { align-self: flex-start; margin: 0 4px 10px; font-size: 19px; }
+.dept > h4 span { color: var(--muted); font-size: 14px; font-weight: 400; margin-left: 4px; }
+.dept > h4 + ul { padding-top: 0; }
+.dept > h4 + ul::before, .dept > h4 + ul > li::before, .dept > h4 + ul > li::after, .dept > h4 + ul > li:only-child > .card::before { display: none; }
+.dept > h4 + ul > li, .dept > h4 + ul > li:only-child { padding-top: 0; }
+.tree li:only-child > .dept::before { content: ""; position: absolute; top: -23px; left: 50%; height: 22px; border-left: 1px solid var(--line2); }
 
 .card { position: relative; grid-template-columns: minmax(0, 1fr); width: 218px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 9px 10px 8px; cursor: pointer; display: grid; gap: 4px; transition: border-color .15s, box-shadow .15s; text-align: left; }
@@ -513,7 +520,8 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
   .tree, .tree ul, .tree li { display: block; }
   .tree ul { padding: 8px 0 0 10px; margin-left: 6px; border-left: 1px solid var(--line2); }
   .tree li, .tree li:only-child, .tree > li { padding: 0; margin-bottom: 8px; }
-  .tree li::before, .tree li::after, .tree ul::before, .tree li:only-child > .card::before { display: none; }
+  .tree li::before, .tree li::after, .tree ul::before, .tree li:only-child > .card::before, .tree li:only-child > .dept::before { display: none; }
+  .dept { display: block; }
   .card { width: 100%; }
   .card .collapse { position: static; transform: none; justify-self: start; margin-top: 2px; min-height: 32px; padding: 4px 12px; }
 

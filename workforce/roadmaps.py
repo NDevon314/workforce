@@ -18,6 +18,8 @@ was already under way carries on.
   heading, and a "Where we are" section of status words only don't. Neither does a new line that says, word for word, a
   sentence the boss has said since they approved it (_said).
   After "Change it", any difference is the new version.
+- Approved under another name in the same folder (a draft) and then copied into the main file: that approval counts for the
+  main file too (_catch_up).
 - A file is the same roadmap when the approved one moved, or it's a newer version in the same folder (_start). A rewrite of
   one that waits replaces it, and so does another file for the same directive once the boss says Go to it (_go).
 - Held: new work from agents for the same boss directive, or that names the file, unless it's research_only. For a roadmap
@@ -656,9 +658,31 @@ def _start(org, rel: str, raw: bytes) -> dict:
     return rec
 
 
+def _catch_up(org, rel: str, rec: dict, text: str) -> None:
+    """The boss approved a newer version of this roadmap under another name, such as its draft, and that text is now in this
+    file: what they approved there is what this one is compared with, so they aren't asked about the same changes again."""
+    def at(r: str) -> float:
+        p = _copy(org, r, "ok")
+        return p.stat().st_mtime if p.is_file() else 0.0
+    since = max(at(rel), rec.get("asked_ts", 0) if rec.get("back") or rec["state"] == "changes" else 0)
+    newer = [r for r, x in _files(org).items() if r != rel and x["ok"] and x["state"] in ("approved", "replaced") and _same_name(r, rel)
+             and at(r) > since and _alike(_kept(org, r, "ok"), text)]
+    if not newer or not changed(_kept(org, rel, "ok"), text):
+        return
+    best = max(newer, key=at)
+    when = at(best)
+    for kind in ("ok", "good"):
+        _keep(org, rel, kind, _bytes(_copy(org, best, kind)) or _bytes(_copy(org, best, "ok")) or b"")
+    os.utime(_copy(org, rel, "ok"), (when, when))       # approved then, not now (_said)
+    rec["back"] = False
+    org.audit("system", "roadmap_catch_up", rel, {"approved_as": best})
+
+
 def _judge(org, rel: str, raw: bytes, at: float, task=None) -> None:
     text, how = _text(raw), _wrote(org, task, rel, at) if task else ""
     rec = _files(org).get(rel) or _start(org, rel, raw)
+    if rec["ok"]:
+        _catch_up(org, rel, rec, text)
     st, ok = rec["state"], _kept(org, rel, "ok") if rec["ok"] else ""
     asked = rec.get("back") or st == "changes"
     if rec["ok"] and (_same(ok, text) or (_same(_kept(org, rel, "good"), text) if asked else not changed(ok, text))):
@@ -998,8 +1022,23 @@ def what_changed(diff: dict) -> list[str]:
 
 
 def _diff(org, rel: str, rec: dict, text: str) -> dict:
-    """What the card shows about a change to a roadmap the boss approved: changes(), the file and the leader's reason."""
-    return {"path": rel, "why": redact(_line((rec.get("words") or {}).get("changed"), 600)), **changes(_kept(org, rel, "ok"), text)}
+    """What the card shows about a change to a roadmap the boss approved: changes(), the file and the leader's reason. What
+    they already saw on the last card they answered comes last, marked seen: it still needs their OK."""
+    diff = changes(_kept(org, rel, "ok"), text)
+    p = _copy(org, rel, "ok")
+    since = p.stat().st_mtime if p.is_file() else 0.0
+    last = max((q for q in org.questions.values() if q.status == "answered" and (q.closed_ts or 0) >= since
+                and any(c.get("path") == rel for c in q.roadmap_changes or [])), key=lambda q: q.closed_ts, default=None)
+    bare = lambda r: {k: v for k, v in r.items() if k != "seen"}
+    before = [bare(r) for c in last.roadmap_changes if c.get("path") == rel for r in c["rows"]] if last else []
+    seen = []
+    for r in map(bare, diff["rows"]):
+        seen.append(r in before)
+        if seen[-1]:
+            before.remove(r)        # the same line added once more is new
+    if any(seen) and not all(seen):
+        diff["rows"] = [r for r, s in zip(diff["rows"], seen) if not s] + [{**r, "seen": True} for r, s in zip(diff["rows"], seen) if s]
+    return {"path": rel, "why": redact(_line((rec.get("words") or {}).get("changed"), 600)), **diff}
 
 
 def _body(org, rel: str, rec: dict, text: str, diff: dict | None) -> list[str]:

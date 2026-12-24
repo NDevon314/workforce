@@ -799,12 +799,14 @@ function roadmapChanges(q, biz) {
     }).join("");
   };
   return (q.roadmap_changes || []).map((c) => {
-    const n = c.rows.length + c.more, first = c.rows.slice(0, RM_FIRST), later = c.rows.slice(RM_FIRST);
+    const fresh = c.rows.filter((r) => !r.seen), seen = c.rows.filter((r) => r.seen);
+    const n = fresh.length + c.more, first = fresh.slice(0, RM_FIRST), later = fresh.slice(RM_FIRST);
     const open = `<a href="#" data-fp="${esc(c.path)}" data-fpco="${esc(biz || UI.company)}">${esc(c.path)}</a>`;
     return `<div class="rmdiff">${c.why ? `<div class="rmwhy"><b>Why:</b> ${linkPaths(c.why, biz)}</div>` : ""}
-      <h4>${c.long ? "What changes" : `${n} change${n === 1 ? "" : "s"} to the version you approved`}</h4>
+      <h4>${c.long ? "What changes" : `${n} ${seen.length ? "new " : ""}change${n === 1 ? "" : "s"} ${seen.length ? "since your last answer" : "to the version you approved"}`}</h4>
       ${c.long ? `<p>The file is too long to compare here. Open ${open} to read it.</p>` : `<ul>${list(first)}</ul>`}
       ${later.length ? `<details><summary>Show ${later.length} more</summary><ul>${list(later)}</ul></details>` : ""}
+      ${seen.length ? `<details><summary>${seen.length} you've seen before, still waiting for your OK</summary><ul>${list(seen)}</ul></details>` : ""}
       ${c.more ? `<p>${c.more} more in ${open}.</p>` : ""}
       ${c.long ? "" : `<p class="muted">Dates, ticks, progress notes and small spelling fixes aren't listed.</p>`}</div>`;
   }).join("");
@@ -1042,11 +1044,25 @@ function card(a) {
     ${n ? `<button class="collapse" data-collapse="${a.id}">${collapsed ? "▸ " + n + " hidden" : "▾"}</button>` : ""}
   </div>`;
 }
+// "Head of Marketing", "Marketing Lead" and "Chief Marketing Officer" all run Marketing.
+function deptName(title) {
+  const t = String(title || "").trim();
+  const name = t.replace(/^chief (.+) officer$/i, "$1").replace(/^(?:(?:vp|vice president|head|director|manager|lead|chief) of|lead|head) (?:the )?/i, "")
+    .replace(/ (?:team lead|lead|leader|director|manager|head|supervisor|coordinator)$/i, "").trim();
+  return name || t;
+}
+const deptSize = (id) => kids(id).filter((k) => k.role_tag !== "temp").reduce((n, k) => n + 1 + deptSize(k.id), 0);
+const deptBox = (name, what, n, inside) => `<section class="dept"><h4>${esc(name)} <span>${what} · ${n} ${n === 1 ? "person" : "people"}</span></h4>${inside}</section>`;
 function branch(a) {
   let ks = kids(a.id).filter((k) => k.role_tag !== "temp");   // shown as one line on the leader's card
   if (UI.hideWorkers) ks = ks.filter((k) => k.kind === "leader");
-  const inner = !UI.collapsed.has(a.id) && ks.length ? `<ul>${ks.map(branch).join("")}</ul>` : "";
-  return `<li>${card(a)}${inner}</li>`;
+  // Each leader below the top runs a department (or a team inside one). Workers right under the top are the core team.
+  const core = a.parent_id || a.kind !== "leader" ? [] : ks.filter((k) => k.kind !== "leader");
+  const rows = ks.filter((k) => !core.includes(k)).map(branch);
+  if (core.length) rows.push(`<li>${deptBox("Core team", `reports to ${esc(a.name)}`, core.length, `<ul>${core.map(branch).join("")}</ul>`)}</li>`);
+  const inner = !UI.collapsed.has(a.id) && rows.length ? `<ul>${rows.join("")}</ul>` : "";
+  if (a.kind !== "leader" || !a.parent_id) return `<li>${card(a)}${inner}</li>`;
+  return `<li>${deptBox(deptName(a.title), S.agents[a.parent_id]?.parent_id ? "team" : "department", 1 + deptSize(a.id), card(a) + inner)}</li>`;
 }
 function renderOrg() {
   const el = $("#view-org");
