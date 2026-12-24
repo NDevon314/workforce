@@ -48,14 +48,21 @@ async def record_lesson(rt, args):
 @ltool("add_brain_fact",
        "Suggest a lasting fact about this business for the Brain, the short list of facts every agent reads (brand "
        "voice, what we sell, prices, target customers, house rules). The boss approves it before anyone sees it. "
-       "Only facts the boss told you or that are settled, not plans or guesses. One fact per call, under 300 characters.",
+       "Only facts the boss told you or that are settled, not plans or guesses. One fact per call, under 300 characters. "
+       "A suggestion of yours that's out of date: withdraws.",
        {"fact": S("The fact, e.g. 'Prices run $20-40; never discount below $15.'"),
-        "category": S("What it's about.", enum=["brand", "product", "rules", "pricing", "customers", "other"])},
+        "category": S("What it's about.", enum=["brand", "product", "rules", "pricing", "customers", "other"]),
+        "withdraws": S("Id (bf_…) of your own waiting suggestion that this fact corrects. With an empty fact it's only taken back.")},
        ["fact"])
 @_org_err
 async def add_brain_fact(rt, args):
-    from ..brain import add
-    c = add(rt.org, args["fact"], args.get("category") or "other", source=rt.agent.title, by=rt.agent.id, suggested=True)
+    from ..brain import add, withdraw
+    if old := str(args.get("withdraws") or "").strip():
+        c = withdraw(rt.org, rt.agent.id, old, args.get("fact") or "", args.get("category") or "", source=rt.agent.title)
+        if c is None:
+            return f"Took back {old}. The boss doesn't see it any more."
+    else:
+        c = add(rt.org, args["fact"], args.get("category") or "other", source=rt.agent.title, by=rt.agent.id, suggested=True)
     if c["status"] == "active":
         return f"That fact is already in the Brain ({c['id']})."
     return f"Suggested {c['id']}. It reaches everyone's prompts once the boss approves it."

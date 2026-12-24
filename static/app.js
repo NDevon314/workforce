@@ -2952,7 +2952,7 @@ function ibxCard(e) {
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
     ${threadHtml(e, e.business_id)}
-    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Anything to add? Say it in your own words (optional)…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends your choices, and your note if you wrote one.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
+    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
     <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
       ${!e.stale ? "" : `<div class="ibskip">${e.can_dismiss ? `<button class="btn" data-ibdismiss>Skip this question</button>` : ""}<span>${esc(e.dismiss_effect)}</span></div>`}
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
@@ -2976,7 +2976,7 @@ function historyCard(q) {
       <span>${esc(q.kind)}</span><span>${q.closed_ts ? date(q.closed_ts) : "Asked " + date(q.ts)}</span></div>
     <div class="muted">Asked by ${esc(q.from_name)}${q.closed_ts ? " on " + date(q.ts) : ""}</div>
     <p>${esc(plainText(q.text))}</p>${plainText(q.text) === q.text ? "" : exactDetails(q.text)}
-    ${text("Your answer", q.answer)}${text("Your note", q.note)}${text("Reason", q.reason)}
+    ${text("Your answer", q.answer)}${text("Your note", q.note)}${text("Their reply", q.reply)}${text("Reason", q.reason)}
     ${q.context ? `<details><summary>What this was about</summary><p>${esc(q.context)}</p></details>` : ""}
   </article>`;
 }
@@ -3337,7 +3337,11 @@ document.addEventListener("click", (ev) => {
         if (v) { typed.push(`${it.n}: ${v}`); fill[it.n] = v; } else blank.push(it.n);
       }
     }
-    if (!picks.length && !typed.length) { toast("Pick or type an answer first.", "error"); return; }
+    if (!picks.length && !typed.length) {       // only their own words: that's an answer too
+      if (own) askOrAnswer(own, () => ibxAsk(e, own), () => ibxAnswer(e, own));
+      else toast("Pick an answer, or type one in your own words.", "error");
+      return;
+    }
     const odd = ibxOdd(e, fill);
     const go = () => askOrAnswer(ibxOddText(odd), () => ibxAsk(e, ibxOddText(odd), odd.map((x) => x.text)), () => {
       if (blank.length && !confirm(`Item ${blank.join(", ")} has no answer yet. Send the rest without it? The question closes.`)) return;

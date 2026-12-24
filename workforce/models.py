@@ -207,6 +207,7 @@ class Question:
     closed_ts: float | None = None
     owner_note: str = ""     # original line breaks, including notes delivered separately from a choice
     request_id: str = ""     # ordinary questions sent with a directive
+    replied: bool = False    # the asker has replied to the boss's answer (once)
 
     def asked_back(self) -> list[str]:
         """What the boss has asked about this open question since the last explanation. A note of theirs (words from a

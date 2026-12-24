@@ -323,8 +323,8 @@ def test_the_boss_asks_back_and_the_question_stays_open(tmp_path):
         assert any(ev.get("ref") == q.id and ev["kind"] == "answer" for ev in ceo.inbox)
         with pytest.raises(OrgError, match="already answered"):
             org.ask_back(q.id)
-        with pytest.raises(ToolError, match="already answered"):
-            await _call(org, ceo, "explain_question", {"question_id": q.id, "explanation": "late"})
+        with pytest.raises(ToolError, match="isn't a question of yours"):      # after the answer only the asker replies
+            await _call(org, zoe, "explain_question", {"question_id": q.id, "explanation": "late"})
         await org.stop()
     run(go())
 
@@ -582,5 +582,30 @@ def test_a_question_naming_the_wrong_directive_is_still_a_question(tmp_path):
         assert q.to_id == "human" and r == f"Asked the boss ({q.id})."
         org._close_directive(brief, ads.id)
         assert org.report_line(ads.id) is zoe, "a correction to a brief just finished"
+        await org.stop()
+    run(go())
+
+
+def test_the_asker_replies_once_to_the_boss_answer(tmp_path):
+    from workforce import decisions
+
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        say = lambda who, q, text: _call(org, who, "explain_question", {"question_id": q.id, "explanation": text})
+        q = org.ask(ceo.id, SITE, to_id="human")
+        org.answer(q.id, by="human", answer="Neither, keep it simple.")
+        ev = next(e for e in ceo.inbox if e["kind"] == "answer")
+        assert "First reply to the boss" in ev["text"] and q.id in ev["text"]
+        with pytest.raises(ToolError, match="isn't a question of yours"):
+            await say(zoe, q, "I'll take it.")
+        assert "has your reply" in await say(ceo, q, "Got it: one plain page. It goes out today.")
+        assert org.feed[-1].question_id == q.id and "one plain page" in org.feed[-1].text and q.status == "answered"
+        assert decisions.history([org], {})["questions"][0]["reply"].startswith("Got it")
+        with pytest.raises(ToolError, match="already replied"):
+            await say(ceo, q, "And another thing.")
+        assert org.reply_due(q, ceo) == ""
+        inner = org.ask(ceo.id, "Which font?", to_id=zoe.id)          # staff answering staff owe the boss nothing
+        org.answer(inner.id, by=zoe.id, answer="Any.")
+        assert "First reply to the boss" not in ceo.inbox[-1]["text"]
         await org.stop()
     run(go())

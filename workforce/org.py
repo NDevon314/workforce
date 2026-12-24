@@ -1937,10 +1937,12 @@ class Org:
             q.future.set_result(answer + (f"\n(Saved with the question in {saved})" if saved else ""))
         elif saved:
             self.notify(q.from_id, {"kind": "answer", "ref": q.id,
-                                    "text": decisions.answer_event(q, self.name_of(by), saved) + relay})
+                                    "text": decisions.answer_event(q, self.name_of(by), saved) + relay
+                                    + self.reply_due(q, self.agents.get(q.from_id))})
         else:
             self.notify(q.from_id, {"kind": "answer", "ref": q.id,
-                                    "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}{relay}"})
+                                    "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}{relay}"
+                                            + self.reply_due(q, self.agents.get(q.from_id))})
         if by != "human" and by in self.agents:
             self.log(self.agents[by], "system", f"Answered {qid}")
         return q
@@ -2029,10 +2031,37 @@ class Org:
             self.audit("human", "note", q.id, {"asked_by": q.from_id, "text": text[:2000]})
         return q
 
+    REPLY = ("\nFirst reply to the boss, once, with explain_question (question_id={}): in one to three plain sentences, what you "
+             "take from their answer and what happens next. If it opens a choice only they can make, look into it and ask that "
+             "as a new question; never the same one again.")
+
+    def reply_due(self, q: Question, a: Agent | None) -> str:
+        """What a leader reads with the boss's answer to their own question: the boss hears back, not only the staff."""
+        mine = a is not None and a.id == q.from_id and a.kind == "leader" and q.status == "answered" and q.answered_by == "human"
+        return self.REPLY.format(q.id) if mine and not q.replied else ""
+
+    def _reply(self, q: Question, a: Agent, text: str) -> Question:
+        if a.id != q.from_id or q.answered_by != "human":
+            raise OrgError(f"{q.id} isn't a question of yours that the boss answered.")
+        if q.replied:
+            raise OrgError(f"You already replied on {q.id}. News goes in your next report.")
+        text = (text or "").strip()
+        if not text:
+            raise OrgError("Write the reply.")
+        q.replied = True
+        self._add_to_thread(q, a.id, text, self.EXPLAIN_MAX)
+        head = next((ln.strip() for ln in q.text.splitlines() if ln.strip()), "")[:160]
+        self._feed("report", f"Reply to your answer on \"{head}\"\n{q.thread[-1]['text']}", from_id=a.id, question_id=q.id)
+        self.log(a, "system", f"Replied to the boss on {q.id}")
+        return q
+
     def explain_question(self, qid: str, *, by: str, text: str) -> Question:
-        """The asker or the Chief of Staff answers what the boss asked back. It shows on the question's card."""
+        """The asker or the Chief of Staff answers what the boss asked back. It shows on the question's card. After the boss
+        answered, the asker replies to that once."""
+        a, q = self.live(by), self.questions.get(qid)
+        if q is not None and q.status == "answered":
+            return self._reply(q, a, text)
         q = self._open_for_boss(qid)
-        a = self.live(by)
         if by != q.from_id and not self._is_comms(by):
             raise OrgError(f"{qid} isn't your question to explain.")
         if not any(m["by"] == "human" for m in q.thread):

@@ -418,6 +418,7 @@ answer goes to the business that asked. You don't have to switch.
 - **Several decisions in one question** ("29 open site decisions, reply '1A 2A…'") become a short form: one row per
   item, with the recommended choice already picked, and a text box for items you type in, such as a legal name.
   **Send these answers** sends "1A 2B …" plus what you typed. It asks first if you left an item empty.
+  You don't have to pick anything: words in the text box alone are an answer too.
   The team gets it spelled out ("1A Currency: USD"), and the question with your answers is saved in
   `docs/boss-decisions/` in the business's files, which agents can read but not change. If the decisions aren't clearly
   numbered, there's no form and no buttons: answer by number or by name in the text box.
@@ -425,6 +426,10 @@ answer goes to the business that asked. You don't have to switch.
   never dropped. On the [first questions](#kickoff-questions) of a new business it also wins over a choice where they
   differ and becomes a pinned [Brain](#brain) fact. There, codes ("1B") or "go with your picks" typed in the box are
   read as an answer, not a note.
+- **They reply**: once you've answered, the leader who asked replies once, in a few plain sentences: what they took from it and
+  what happens next. It shows in the updates and under **Answered** in the Inbox. If your answer opens a new choice only you
+  can make, they ask it as a new question. After you change a plan, a roadmap or a new business's first questions, the next
+  version or the brief is their reply.
 - **✓ Accept recommended** answers with the option marked "(recommended)". It's on each card without a form, and at
   the top of each business for all its questions at once. A form has **Send these answers** instead. First a dialog
   lists every answer in full, and exactly those are sent. If you changed a form, the business button sends your
@@ -810,6 +815,8 @@ has its own Brain. (Not the same thing as Brain mode in the header, which picks 
 - **Suggested by your team**: leaders and the Chief of Staff can suggest facts they learned (the `add_brain_fact`
   tool). A suggestion shows here with a dashed edge and is **not** shown to anyone until you press **Approve**.
   **Reject** deletes it. The feed tells you when a suggestion arrives.
+- **Out-of-date suggestions**: whoever suggested a fact can take it back or correct it until you approve it. A corrected one
+  is a new suggestion, so you never approve words that changed after you read them. Approved facts only change when you say so.
 - **Missing facts**: when the Brain has fewer than 5 facts and you've given the business at least one directive, the
   Chief of Staff may ask you one short question (it starts with "Brain gap:") naming the 3 most useful missing facts,
   such as what you sell, who buys it and how you sound. It asks at most once a day, only one at a time, not while 3 or

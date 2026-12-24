@@ -122,6 +122,7 @@ def test_a_plain_pick_starts_the_work(tmp_path, said, pick):
         q = checkins.ask(org, ceo.id, [choice()], news="Ready.", based_on=[t.id])
         assert len(decisions.parse(q.text)["options"]) == 3
         org.answer(q.id, by="human", answer=said)
+        assert "First reply to the boss" in _events(ceo, "checkin")[-1]
         assert b.plan_state == "" and pick in _events(ceo, "checkin")[-1] and pick in brain.active(org)[0]["text"]
         await org.stop()
     run(go())
@@ -139,6 +140,7 @@ def test_the_boss_own_words_are_read_and_never_guessed(tmp_path, said, note):
         org.answer(q.id, by="human", answer=said, note=note)
         assert checkins.first_due(org, b) and not brain.active(org), "nothing starts, and nothing is written down as theirs"
         told = _events(ceo, "checkin")[-1]
+        assert f"explain_question (question_id={q.id})" in told and "First reply" not in told
         assert (note or said) in told and "settle_check_in" in told and (note or said) in prompts.briefing(org, ceo, [])
         assert "settle_check_in" in [x["name"] for x in org.runtimes[ceo.id].tool_specs()]
         with pytest.raises(ToolError, match=r"choos\w+ the direction"):
@@ -517,3 +519,12 @@ def test_sketch_is_display_only_and_bad_input_never_stops_a_choice():
         assert "sketch" not in items[0]["cards"][1] and "Skipped sketch 1B" in notes[0]
     raw[0]["image"] = "oak.png"
     assert "sketch" not in checkins.clean([dict(LOOK, options=raw)])[0][0]["cards"][0]
+
+
+def test_leaders_are_told_every_option_keeps_what_the_boss_asked_for(tmp_path):
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        assert "Every option is fully the thing the boss asked for" in prompts.leader_system(org, org.top_leaders()[0])
+        await org.stop()
+    run(go())

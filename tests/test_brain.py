@@ -3,13 +3,15 @@ and the once-a-day gap question."""
 import json
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_cfg, run
 
 from workforce import brain, prompts
 from workforce.models import Directive, new_id
-from workforce.org import Org
+from workforce.org import Org, OrgError
+from workforce.tools import ToolError
 
 
 async def _org(tmp_path):
@@ -183,5 +185,31 @@ def test_boss_typing_a_suggested_fact_approves_it(tmp_path):
         s = brain.add(org, "Free shipping over $50.", "pricing", by=ceo.id, suggested=True)
         c = brain.add(org, "free shipping over $50.", "pricing")
         assert c["id"] == s["id"] and c["status"] == "active" and len(org.brain) == 1
+        await org.stop()
+    run(go())
+
+
+def test_a_leader_corrects_or_takes_back_only_their_own_waiting_suggestion(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        say = lambda who, **kw: _call(org, who, "add_brain_fact", kw)
+        await say(ceo, fact="Prices run $20-40.", category="pricing")
+        first = org.brain[0]["id"]
+        for who, card in ((cos, first), (ceo, "bf_nope")):
+            with pytest.raises(ToolError, match="isn't a suggestion of yours"):
+                await say(who, fact="Prices run $5.", withdraws=card)
+        await say(ceo, fact="Prices run $25-45.", withdraws=first)
+        assert [(c["text"], c["category"], c["status"]) for c in org.brain] == [("Prices run $25-45.", "pricing", "suggested")]
+        with pytest.raises(OrgError):
+            brain.update(org, first, approved=True)      # the boss was still looking at the old words
+        await say(ceo, fact="PRICES run $25-45.", withdraws=org.brain[0]["id"])     # only capitals, or only the category
+        await say(ceo, fact="PRICES run $25-45.", category="rules", withdraws=org.brain[0]["id"])
+        assert [(c["text"], c["category"]) for c in org.brain] == [("PRICES run $25-45.", "rules")]
+        now = org.brain[0]["id"]
+        brain.update(org, now, approved=True)
+        with pytest.raises(ToolError, match="only the boss changes an approved fact"):
+            await say(ceo, fact="", withdraws=now)
+        await say(ceo, fact="We sell kites.")
+        assert "Took back" in await say(ceo, fact="", withdraws=org.brain[1]["id"]) and len(org.brain) == 1
         await org.stop()
     run(go())

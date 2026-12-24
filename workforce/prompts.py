@@ -105,6 +105,9 @@ def _checkin_rule(org: "Org") -> str:
   next), have it researched, then bring the options with check_in before much work is built on one of them:
   - 2-4 options that really differ, what the research found, what each one gives and costs, your pick first. For shape, layout or size differences,
     use an existing image or sketch each option at the same scale. Skip sketches for price, shop or country.
+  - Every option is fully the thing the boss asked for: what they named (kind of product, examples, must-haves) is in all of
+    them. Say once, in news, what all of them keep. Options differ in what they left open. A twist may add to what they asked for,
+    never replace its core. Put this in the brief of whoever drafts them, and check it before you send the card.
   - Put related choices on one card. Look ahead: start the research for the next choice while the current work runs, so
     nobody waits. After about {every(org)} finished pieces of work a check-in is due, and new building work waits until it's sent.
   - While they decide, carry on with what doesn't depend on it.

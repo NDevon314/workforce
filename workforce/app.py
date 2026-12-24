@@ -1,6 +1,7 @@
 """Standalone desktop mode: the server runs in the background and the dashboard opens in its own window."""
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
@@ -81,8 +82,7 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
 
     if webview is not None:
         try:
-            webview.create_window(title, url, width=1500, height=950, min_size=(1000, 650),
-                                  text_select=True)       # off by default: nothing could be selected or copied
+            _open_window(webview, title, url)
             webview.start()  # blocks until the window is closed
         except Exception as e:  # no GUI backend available (e.g. headless): fall back to the browser
             print(f"Native window unavailable ({e}); opening in your browser instead.")
@@ -103,6 +103,31 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
     except KeyboardInterrupt:
         pass
     _shutdown(server, thread)
+
+
+def _open_window(webview, title: str, url: str):
+    """The dashboard's window, with the normal right-click menu (spelling suggestions, copy, paste). pywebview turns that menu
+    off on Windows, and turning it on only counts for pages opened afterwards: so an empty page first, then the dashboard."""
+    look = {"width": 1500, "height": 950, "min_size": (1000, 650),
+            "text_select": True}        # off by default: nothing could be selected or copied
+    if os.name != "nt":
+        return webview.create_window(title, url, **look)
+    window = webview.create_window(title, html="<body style='background:#0d1016'></body>", **look)
+
+    def first() -> None:
+        window.events.loaded -= first
+        try:
+            from System import Action
+            view = window.native.browser.webview
+
+            def on() -> None:
+                view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+            view.Invoke(Action(on))      # only the window's own thread may change it
+        except Exception as e:           # another kind of window: it keeps the menu it has
+            print(f"Right-click menu unavailable: {type(e).__name__}: {e}")
+        window.load_url(url)
+    window.events.loaded += first
+    return window
 
 
 def _quit(server: uvicorn.Server) -> None:

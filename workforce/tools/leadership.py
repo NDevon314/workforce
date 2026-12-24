@@ -173,7 +173,7 @@ async def ask_kickoff(rt, args):
           "question": {"type": "string", "description": "Under 15 plain words, e.g. 'Which kind of planter do we make first?'"},
           "found": {"type": "string", "description": "What the research found that matters for this choice: facts and numbers, one or two "
                                                      "sentences."},
-          "options": {"type": "array", "description": "2-4 options that really differ (never yes/no), the one you recommend FIRST. "
+          "options": {"type": "array", "description": "2-4 options that really differ (never yes/no) in what the boss left open; each is still fully what they asked for. The one you recommend FIRST. "
                                                       "No letters or numbers.", "items": {"type": "object", "properties": {
               "choice": {"type": "string", "description": "A few words."},
               "leads_to": {"type": "string", "description": "What the boss gets, and what it costs or gives up. One line."},
@@ -459,7 +459,8 @@ async def pass_question_to_boss(rt, args):
 
 @tool("explain_question",
       "The boss asked what an open question means (\"Explain this\"): answer them. Your explanation shows on the question's "
-      "card and the question stays open for their answer. Don't ask it again and don't withdraw it.",
+      "card and the question stays open for their answer. Don't ask it again and don't withdraw it. Also your one short "
+      "reply after they've answered your question.",
       {"question_id": S("The question the boss asked about."),
        "explanation": S("Plain words, about 120 at most, for someone who hasn't seen the work: answer what they asked, then "
                         "what is being decided, why it matters, what each option leads to and what you recommend.")},
@@ -467,6 +468,8 @@ async def pass_question_to_boss(rt, args):
 @_org_err
 async def explain_question(rt, args):
     q = rt.org.explain_question(str(args["question_id"]).strip(), by=rt.agent.id, text=args["explanation"])
+    if q.status == "answered":
+        return "The boss has your reply. Carry on with the work."
     return f"Explained. {q.id} is still open; the boss answers it when they're ready."
 
 

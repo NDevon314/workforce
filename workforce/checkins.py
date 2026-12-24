@@ -624,7 +624,10 @@ def _read_this(org, q) -> str:
                                                  for n, it in enumerate(q.checkin["items"], 1))
             + f"\nTheir words win over any option, and a mix is an answer too. Do one of these now:\n- They decided something: "
               f"settle_check_in with question_id={q.id} and each thing they decided. The boss sees how you understood it.\n"
-              "- They want other options, or asked something: look into it and call check_in again with what answers them"
+              "- They want other options, or asked something: "
+              + (f"tell them now with explain_question (question_id={q.id}), in one to three plain sentences, what you take from it "
+                 "and what you'll bring. Then " if q.status == "answered" else "")
+              + "look into it and call check_in again with what answers them"
               + (" (stands: the picks that still count)" if picked else "") + ".\n"
               "- They said no, stop or wait: settle_check_in with hold=true. Start nothing on it; they'll come back to it."
             + ("\nOnly research goes out until this is settled." if root is not None and first_due(org, root) else ""))
@@ -657,7 +660,7 @@ def _decided(org, q, facts: dict[int, str], by: str, read: str = "") -> None:
              + (f"call submit_plan for {', '.join(d.id for d in plan_too)} (the boss asked to see a plan too)." if plan_too else
                 "hand out the next work."))
     if a is not None and a.id != read:
-        org.notify(a.id, {"kind": "checkin", "ref": q.id, "text": text})
+        org.notify(a.id, {"kind": "checkin", "ref": q.id, "text": text + org.reply_due(q, a)})
     # Everyone else it concerns. When it opens the business, they were waiting for it too.
     teams = {d.to_id for d in org.directives.values() if d.status == "open" and (opening or root is not None and _root(org, d) is root)}
     refused = root.checkin.pop("refused", []) if root is not None else []

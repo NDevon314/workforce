@@ -771,6 +771,7 @@ def history(orgs, meta, business="", search="", offset=0, limit=30):
                 continue
             rows.append(dict(id=q.id, business=biz, from_name=name, kind=kind, context=context,
                              text=q.text, answer=answer, note=note, status=q.status, reason=q.withdraw_reason,
+                             reply=q.thread[-1]["text"] if q.replied and q.thread else "",
                              ts=q.ts, closed_ts=q.closed_ts or times.get(q.id)))
     rows.sort(key=lambda row: row["closed_ts"] or row["ts"], reverse=True)
     return {"count": len(rows), "questions": rows[offset:offset + limit]}

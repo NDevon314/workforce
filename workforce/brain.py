@@ -73,7 +73,8 @@ def add(org, text: str, category: str = "other", source: str = "boss", by: str =
                 return update(org, c["id"], by=by, approved=True, category=category)
             return c
     if suggested and sum(1 for c in org.brain if c["status"] == "suggested") >= MAX_SUGGESTED:
-        raise _err(f"{MAX_SUGGESTED} Brain facts are already waiting for the boss's approval. Suggest more later.")
+        raise _err(f"{MAX_SUGGESTED} Brain facts are already waiting for the boss's approval. Suggest more later, or "
+                   "take back one of yours that's out of date (withdraws).")
     if len(org.brain) >= MAX_CARDS:
         raise _err(f"The Brain is full ({MAX_CARDS} facts). Delete old ones first.")
     card = {"id": new_id("bf"), "text": text, "category": _clean_cat(category), "source": str(source or "")[:80],
@@ -108,6 +109,21 @@ def update(org, card_id: str, *, by: str = "human", text: str | None = None, cat
               {"before": before["text"], "after": c["text"], "category": c["category"], "pinned": c["pinned"]})
     _changed(org)
     return c
+
+
+def withdraw(org, by: str, card_id: str, text: str = "", category: str = "", source: str = "") -> dict | None:
+    """A leader takes back a suggestion of their own that the boss hasn't approved yet; text: what it should have said.
+    That's a new card, so the boss can't approve words that changed after they read them."""
+    mine = {c["id"]: c for c in org.brain if c["status"] == "suggested" and c["by"] == by}
+    old = mine.get(str(card_id).strip())
+    if old is None:
+        raise _err(f"{card_id} isn't a suggestion of yours that's waiting; only the boss changes an approved fact. "
+                   + ("Yours: " + "; ".join(f"{i}: {c['text'][:80]}" for i, c in mine.items()) if mine else "You have none waiting."))
+    text = _clean_text(text) if str(text or "").strip() else ""
+    if text and text == old["text"] and (category or old["category"]) == old["category"]:
+        return old
+    delete(org, old["id"], by=by)
+    return add(org, text, category or old["category"], source=source or old["source"], by=by, suggested=True) if text else None
 
 
 def delete(org, card_id: str, by: str = "human") -> None:
