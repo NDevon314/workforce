@@ -178,8 +178,10 @@ async def ask_kickoff(rt, args):
                                                       "No letters or numbers.", "items": {"type": "object", "properties": {
               "choice": {"type": "string", "description": "A few words."},
               "leads_to": {"type": "string", "description": "What the boss gets, and what it costs or gives up. One line."},
-              "sketch": S("Shape, layout or size only. All options, same scale. Grid 100x60, up to 12 shapes split by |. "
-                          "rect x y w h | circle x y r | line x y x2 y2 | text x y label (centered). Integers."),
+              "sketch": S("Draw the thing itself as a simple scene, big, main part in main/accent; all options same view and scale. 100x60 "
+                          "grid, integers, max 24 shapes split by |, back to front: rect x y w h | circle x y r | poly x y x y x y (3-8 "
+                          "points) | line x y x2 y2 | arrow x y x2 y2 | text x y label (centered, max 3 short). Any but text may end "
+                          "main|soft|accent|warn|ground|sky (line, arrow: dash too)."),
               "image": {"type": "string", "description": "Optional: workspace path of a picture of this option."}},
               "required": ["choice", "leads_to"]}}},
           "required": ["topic", "question", "found", "options"]}},
@@ -212,11 +214,14 @@ async def check_in(rt, args):
            "choice": {"type": "integer", "description": "The number of the question it settles, or 0 for anything else they said."},
            "decided": {"type": "string", "description": "What they decided, in one plain line, close to their own words."}},
            "required": ["choice", "decided"]}},
-       "hold": B("True when they said no, stop or wait: nothing starts, and they'll come back to it.")}, ["question_id"])
+       "hold": B("True when they said no, stop or wait: nothing starts, and they'll come back to it."),
+       "replaces": A("Ids (bf_…) of Brain facts this decision makes untrue: earlier decisions or suggested facts, never "
+                     "pinned ones or the boss's own words. They're removed at once.")}, ["question_id"])
 @_org_err
 async def settle_check_in(rt, args):
     from .. import checkins
-    said = checkins.settle(rt.org, rt.agent.id, args.get("question_id") or "", args.get("decided"), hold=args.get("hold") is True)
+    said = checkins.settle(rt.org, rt.agent.id, args.get("question_id") or "", args.get("decided"), hold=args.get("hold") is True,
+                           replaces=id_list(args.get("replaces")))
     if not said:
         return "Noted: nothing starts on it until the boss comes back to it. When they do, settle_check_in or check_in again. End your turn."
     return ("Written down, and the boss can see it:\n" + said + "\nChange or cancel work that goes against it, then go on: what your "

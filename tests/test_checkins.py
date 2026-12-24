@@ -1,6 +1,10 @@
 """Check-ins (checkins.py): staff research first, bring the boss real options, and the boss steers. The first request of a
 new business starts with one, more come due as work gets finished, and what the boss chose reaches everyone."""
+import json
+import shutil
+import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -510,7 +514,7 @@ def test_sketch_is_display_only_and_bad_input_never_stops_a_choice():
     raw[0]["sketch"] = "rect 5 10 50 20 | circle 40 30 5 | line 0 0 100 60 | text 20 30 Oak"
     wanted = checkins.clean([LOOK])[0][0]["options"]
     for bad in ("rect 0 0 200 2", "circle 0 0 4", "<svg>", [], "text 5 5", "line 1 1 1 1",
-                "|".join(["line 1 2 3 4"] * 13)):
+                "|".join(["line 1 2 3 4"] * 25)):
         raw[1]["sketch"] = bad
         notes = []
         items, images = checkins.clean([dict(LOOK, options=raw)], notes)
@@ -521,10 +525,76 @@ def test_sketch_is_display_only_and_bad_input_never_stops_a_choice():
     assert "sketch" not in checkins.clean([dict(LOOK, options=raw)])[0][0]["cards"][0]
 
 
+def test_sketch_tones_polys_and_arrows_are_kept_and_old_sketches_still_read():
+    def read(sketch):
+        return checkins._sketch(sketch)
+
+    assert read("rect 5 10 50 20 | circle 40 30 5 | line 0 0 100 60 | text 20 30 Oak soft") == [
+        ["rect", 5, 10, 50, 20], ["circle", 40, 30, 5], ["line", 0, 0, 100, 60], ["text", 20, 30, "Oak soft"]]
+    assert read("rect 0 40 100 20 ground | circle 80 12 8 accent | poly 10 20 30 5 50 20 main | line 0 1 9 1 dash | "
+                "arrow 5 5 40 5 warn | arrow 5 9 40 9") == [
+        ["rect", 0, 40, 100, 20, "ground"], ["circle", 80, 12, 8, "accent"], ["poly", 10, 20, 30, 5, 50, 20, "main"],
+        ["line", 0, 1, 9, 1, "dash"], ["arrow", 5, 5, 40, 5, "warn"], ["arrow", 5, 9, 40, 9]]
+    assert len(read("|".join(["line 1 2 3 4"] * 24))) == 24
+    assert len(read("poly " + " ".join(f"{n * 9} {n * n}" for n in range(8)))[0]) == 17
+    for bad in ("rect 1 1 5 5 red", "rect 1 1 5 5 #fff", "rect 1 1 5 5 dash", "rect 1 1 5 5 main soft", "rect 1 1 main",
+                "circle 9 9 3 url(x)", "poly 1 1 9 9", "poly 1 1 9 9 5", "poly 1 1 9 9 1 1", "poly 1 1 101 9 5 5",
+                "poly 1 1 9 61 5 5", "poly " + "1 2 " * 9, "arrow 1 1 1 1", "arrow 1 1 101 1", "line 1 1 1 61",
+                "rect -1 1 5 5", "rect 1.5 1 5 5", "text 1 1 " + "a" * 25, "path 1 1 2 2", "rect 1 1 5 5 |"):
+        with pytest.raises(ValueError):
+            read(bad)
+
+
+def test_the_page_draws_only_checked_sketch_shapes():
+    """The page checks each shape again before it becomes SVG."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node isn't installed")
+    app = (Path(__file__).parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+    esc = next(line for line in app.splitlines() if line.startswith("const esc ="))
+    code = app[app.index("const IBX_SHAPES"):app.index("function ibxCheckin")]
+    good = [["rect", 0, 0, 100, 60], ["circle", 50, 30, 5], ["line", 0, 0, 9, 9], ["text", 0, 0, "<b>\"Oak"],
+            ["rect", 1, 1, 8, 8, "main"], ["poly", 1, 1, 9, 1, 5, 9, "sky"], ["arrow", 1, 1, 30, 1, "dash"]]
+    bad = [[["rect", 1, 1, 5, 5, '"><script>']], [["rect", 1, 1, 5, 5, "dash"]], [["rect", "1", 1, 5, 5]],
+           [["rect", 1, 1, 5]], [["rect", 99, 1, 5, 5]], [["circle", 1, 1, 5]], [["line", 1, 61, 5, 5]],
+           [["arrow", 1, 1, 1, 1]], [["poly", 1, 1, 9, 9]], [["constructor", 1, 1]], [["svg", 1, 1]], [["text", 1, 1]],
+           [["text", 1, 1, 5]], ["rect"], [["line", 1, 1, 5, 5]] * 25, []]
+    script = f"{esc}\n{code}\nprocess.stdout.write(JSON.stringify([{json.dumps([good, *bad])}].flat(1).map(ibxSketch)))"
+    drawn, *refused = json.loads(subprocess.run([node, "-"], input=script, capture_output=True, text=True,
+                                                encoding="utf-8", check=True).stdout)
+    assert refused == [""] * len(bad)
+    assert "<polygon" in drawn and 'class="arrow t-dash"' in drawn and "&lt;b&gt;&quot;Oak</text>" in drawn
+    assert "<b>" not in drawn
+
+
 def test_leaders_are_told_every_option_keeps_what_the_boss_asked_for(tmp_path):
     async def go():
         org = Org(make_cfg(tmp_path))
         await org.start(load=False)
         assert "Every option is fully the thing the boss asked for" in prompts.leader_system(org, org.top_leaders()[0])
+        await org.stop()
+    run(go())
+
+
+def test_settling_removes_outdated_facts_but_never_the_bosss_own(tmp_path):
+    async def go():
+        org, ceo, cos, w = await _org(tmp_path)
+        d, b = await _brief(org, cos)
+        t = _finish(org, w, b, by=ceo.id, research_only=True)
+        earlier = brain.add(org, "We make hanging baskets.", "product", source=checkins.SOURCE)
+        suggested = brain.add(org, "Baskets are wicker.", "product", source="CEO", by=ceo.id)
+        typed = brain.add(org, "We sell at markets.", "other")
+        pinned = brain.add(org, "No plastic.", "rules", source=checkins.SOURCE, pinned=True)
+        q = checkins.ask(org, ceo.id, [choice()], based_on=[t.id])
+        org.answer(q.id, by="human", answer="planters only from now on")
+        args = {"question_id": q.id, "decided": [{"choice": 0, "decided": "Planters only"}]}
+        for bad in (typed["id"], pinned["id"], "bf_nope"):
+            with pytest.raises(ToolError, match="replace"):
+                await _call(org, ceo, "settle_check_in", {**args, "replaces": [earlier["id"], bad]})
+        assert earlier in org.brain and q.checkin["reading"], "a refused call changes nothing"
+        await _call(org, ceo, "settle_check_in", {**args, "replaces": [earlier["id"], suggested["id"]]})
+        assert earlier not in org.brain and suggested not in org.brain and typed in org.brain and pinned in org.brain
+        said = org.feed[-1].text
+        assert "This is how we understood" in said and "- We make hanging baskets." in said and "- Baskets are wicker." in said
         await org.stop()
     run(go())

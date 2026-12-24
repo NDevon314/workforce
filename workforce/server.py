@@ -129,6 +129,10 @@ class QuitIn(BaseModel):
     keep_helpers: bool = False
 
 
+class ViewIn(BaseModel):
+    view: str
+
+
 class NameIn(BaseModel):
     name: str
 
@@ -320,8 +324,12 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.get("/api/companies")
     async def list_companies():
-        return {"current": cur_id(), "companies": companies.list(),
+        return {"current": cur_id(), "companies": companies.list(), "view": companies.view,
                 "last_open": companies.last_open if companies.last_open in companies.orgs else ""}
+
+    @app.post("/api/view", dependencies=[Depends(same_site)])
+    async def set_view(body: ViewIn):
+        return guard(lambda: companies.set_view(body.view))
 
     @app.post("/api/companies/{cid}/opened", dependencies=[Depends(same_site)])
     async def company_opened(cid: str):

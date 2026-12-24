@@ -20,6 +20,7 @@ import json
 import re
 import time
 
+from .decisions import ADDED
 from .secrets import redact
 
 MODES = ("off", "big", "always")
@@ -327,6 +328,14 @@ STOP_WORDS = {"stop", "cancel", "abort", "drop", "halt", "kill"}
 STOP_LEAD = {"no", "nope", "please", "just", "ok", "okay", "nah"}               # may come before the stop word
 STOP_REST = {"it", "this", "that", "please", "now", "all", "the", "plan", "directive", "thanks", "everything", "for",
              "whole", "thing", "work", "project"}                              # may come after it
+# An explicit A with a remark is still a Go, unless the remark has one of these (or a change or stop word, or a "?").
+WAIT_WORDS = {"hold", "wait", "until", "before", "after", "unless", "if", "later", "pause", "once", "when",
+              "pending", "provided", "providing", "assuming", "subject", "depending", "depends", "contingent", "yet", "till",
+              "scratch", "nevermind", "never", "actually", "undo", "revert", "forget", "ignore", "should", "need", "needs", "must"}
+# The Go must end there: "A) go over step 2 again" is a request, not a Go.
+_A_GO = re.compile(r"^\s*(?:option\s+)?\(?a(?:\s*[).:,\-\u2013\u2014]\s*|\s+)(?:go(?:\s+ahead)?|approved?|yes)"
+                   r"\s*(?:[.:,;!\u2013\u2014\n]|\s-\s|$)[\s.:,;!\-\u2013\u2014]*", re.I)
+_A_LINE = re.compile(r"(?:option\s+)?\(?a\)?[.:]?(?:\s*go[.!]?)?", re.I)      # just the pick: "A", "A) Go"
 
 
 def _words(text: str) -> list[str]:
@@ -340,11 +349,36 @@ def _leads_with_stop(words: list[str]) -> bool:
     return i < len(words) and words[i] in STOP_WORDS and all(w in STOP_REST for w in words[i + 1:])
 
 
+def _go_remark(a: str) -> str | None:
+    """What the boss added to an explicit A ("A) Go, ...", or "A" with their words on the line below), when it asks for
+    no change. None for anything else."""
+    first, _, more = a.partition("\n")
+    mark = ADDED + ":"
+    below = [x.strip() for x in more.splitlines() if x.strip()]
+    if below and all(x.startswith(mark) for x in below) and _A_LINE.fullmatch(first.strip()):
+        remark = " / ".join(x[len(mark):].strip() for x in below)
+    elif m := _A_GO.match(a):
+        remark = a[m.end():].replace(mark, "").strip()
+    else:
+        return None
+    words = _words(remark)
+    if "?" in remark or set(words) & (CHANGE_WORDS | WAIT_WORDS | STOP_WORDS):
+        return None
+    return "" if all(w in GO_WORDS for w in words) else remark[:NOTE_MAX]
+
+
+def remark_line(note: str, what: str) -> str:
+    """What the leader hears after a Go the boss put words on."""
+    return (f"\nWith their Go the boss remarked, in their own words: \"{note}\"\nFollow it in the work and the briefs; "
+            f"don't rewrite or resend the {what} for it. If it sets a condition or takes the Go back, hold and ask them.")
+
+
 def verdict(answer: str) -> tuple[str, str]:
     """(go | change | stop, note).
     - B (or "Change it:") first, or any change word ("but", "instead", "add", ...), is a change request.
     - C, or a stop word leading the answer ("No, stop", "Cancel that"), stops.
     - A, "Option A", or only approving words ("Yes, go ahead", "Looks good", "lgtm") is Go.
+    - "A) Go" with a remark that asks for no change (_go_remark) is Go, and the remark is the note.
     - Anything else is a change request too, with the boss's words as the note."""
     a = (answer or "").strip()
     m = _OPT.match(a)
@@ -352,6 +386,8 @@ def verdict(answer: str) -> tuple[str, str]:
     rest = a[m.end():].strip() if m else a
     if letter == "c":
         return "stop", ""
+    if (remark := _go_remark(a)) is not None:
+        return "go", remark
     words = _words(rest)
     note = _CHANGE_PREFIX.sub("", rest, count=1).strip()
     if note.lower().strip("<>") in ("your note",):
@@ -390,6 +426,8 @@ def on_answer(org, q) -> bool:
         d.plan_state, d.plan["note"] = "approved", ""
         text = (f"The boss approved your plan for {d.id} (Go). Hand out the work now, following it:\n"
                 + "\n".join(f"- {s}" for s in d.plan.get("steps") or []))
+        if note:
+            text += remark_line(note, "plan")
     elif kind == "change":
         d.plan_state, d.plan["note"] = "changes", note
         text = (f"The boss wants changes to your plan for {d.id}: {note or '(no note given: simplify it)'}\n"
@@ -403,6 +441,9 @@ def on_answer(org, q) -> bool:
         _stop(org, d)
     if leader in org.agents:
         org.notify(leader, {"kind": "plan", "ref": d.id, "text": text})
+        if kind == "go" and note:
+            org._feed("system", f"Plan approved. Your remark was passed to {org.name_of(leader)}: \"{note}\"",
+                      from_id="system", directive_id=d.id)
     _changed(org, d)
     return True
 

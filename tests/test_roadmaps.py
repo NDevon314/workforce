@@ -1489,3 +1489,19 @@ def test_reordered_repeated_table_and_empty_lines_are_all_listed():
     assert _seen(head + "| Ads | $50 | |\n", head + "| Ads | | $75 |\n") == \
         [("changed", "Ads \u00b7 Now: $50 \u00b7 Later: (empty)", "Ads \u00b7 Now: (empty) \u00b7 Later: $75")]
     assert len(_seen("- Start", "- Start\n- ``")) == 1
+
+
+def test_a_go_with_a_remark_approves_the_roadmap(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _draft(org, ceo, w, d)
+        roadmaps.after_turn(org, ceo)
+        ceo.inbox.clear()
+        org.answer(_card(org).id, by="human", answer="A) Go, gamepad support isn't a priority")
+        assert org.roadmaps["files"][REL]["state"] == "approved" and not _cards(org)
+        text = [e for e in ceo.inbox if e["kind"] == "plan"][-1]["text"]
+        assert "gamepad support isn't a priority" in text and "don't rewrite or resend the roadmap" in text
+        assert "Your remark was passed to" in org.feed[-1].text
+        await org.stop()
+    run(go())

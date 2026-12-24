@@ -2633,8 +2633,10 @@ function brainFactForm({ title, text = "", category = "other", source = "boss", 
 }
 function brainCard(c) {
   const sug = c.status === "suggested";
+  const gone = (c.replaces || []).map((id) => (S.brain || []).find((x) => x.id === id && x.status === "active" && !x.pinned)).filter(Boolean);
   return `<div class="bfact${sug ? " sug" : ""}${c.pinned ? " pinned" : ""}" data-bf="${esc(c.id)}">
-    <div class="bt">${c.pinned ? `<span title="Pinned: always first">📌</span> ` : ""}${esc(c.text)}</div>
+    <div class="bt">${c.pinned ? `<span title="Pinned: always first">📌</span> ` : ""}${esc(c.text)}</div>${gone.length ? `
+    <div class="muted">Replaces: ${gone.map((x) => esc(x.text)).join(" · ")}</div>` : ""}
     <div class="bm"><span class="badge">${esc(BRAIN_LABEL[c.category] || c.category)}</span><span>${esc(c.source || "")}${c.by && c.by !== "human" ? " · " + esc(nameOf(c.by)) : ""} · ${ago(c.ts)} ago</span>
       <span class="bacts">${sug ? `<button class="btn small primary" data-bfact="approve">Approve</button>`
         : `<button class="chip" data-bfact="pin">${c.pinned ? "Unpin" : "Pin"}</button>`}
@@ -2905,21 +2907,59 @@ const ibxShort = (s, n = 60) => (String(s).length > n ? String(s).slice(0, n - 1
 const ibxHead = (e) => String(e.text || "").trim().split("\n").find((l) => l.trim()) || "";
 // An option that asks you to type something ("B) Change it: <your note>", "B) Edit: type your own reply text").
 const ibxNeedsText = (o) => /<your [^>]+>|: type your /i.test(o.label);
+// A staff sketch is a short list of shapes, never SVG: only whole numbers in range and these fixed words get into the page.
+const IBX_SHAPES = { rect: 4, circle: 3, line: 4, arrow: 4, text: 2, poly: 0 };
+const IBX_TONES = ["main", "soft", "accent", "warn", "ground", "sky"];
 function ibxSketch(shapes) {
-  if (!Array.isArray(shapes) || !shapes.length || shapes.length > 12) return "";
-  const parts = [];
+  if (!Array.isArray(shapes) || !shapes.length || shapes.length > 24) return "";
+  const parts = [], labels = [], placed = [];
   for (const shape of shapes) {
     if (!Array.isArray(shape)) return "";
-    const [kind, x, y, a, b] = shape;
-    const nums = kind === "text" ? [x, y] : kind === "circle" ? [x, y, a] : [x, y, a, b];
-    if (!nums.every(n => Number.isInteger(n) && n >= 0 && n <= 100)) return "";
-    if (kind === "rect") parts.push(`<rect x="${x}" y="${y}" width="${a}" height="${b}"/>`);
-    else if (kind === "circle") parts.push(`<circle cx="${x}" cy="${y}" r="${a}"/>`);
-    else if (kind === "line") parts.push(`<line x1="${x}" y1="${y}" x2="${a}" y2="${b}"/>`);
-    else if (kind === "text" && typeof a === "string") parts.push(`<text x="${x}" y="${y}">${esc(a.slice(0, 24))}</text>`);
-    else return "";
+    const [kind, ...v] = shape;
+    if (!Object.hasOwn(IBX_SHAPES, kind)) return "";
+    const last = v[v.length - 1], flat = kind === "line" || kind === "arrow";
+    const word = typeof last === "string" ? v.pop() : "";
+    if (kind !== "text" && word && !IBX_TONES.includes(word) && !(flat && word === "dash")) return "";
+    if (kind === "poly" ? v.length < 6 || v.length > 16 || v.length % 2 : v.length !== IBX_SHAPES[kind]) return "";
+    const points = flat || kind === "poly" ? v.length : 2;   // how many of the numbers are x,y places
+    if (!v.every((n, i) => Number.isInteger(n) && n >= 0 && n <= (i < points && i % 2 ? 60 : 100))) return "";
+    const [x, y, a, b] = v;
+    const tone = word ? ` t-${word}` : "";
+    // Without a tone, a shape that covers much of the frame is drawn faintly: it is usually the outline of a room or a board.
+    const look = (area) => ` class="shape${tone || (area > 2400 ? " big" : "")}"`;
+    if (kind === "rect") {
+      if (x + a > 100 || y + b > 60) return "";
+      parts.push(`<rect${look(a * b)} x="${x}" y="${y}" width="${a}" height="${b}" rx="${Math.min(1.8, a / 4, b / 4)}"/>`);
+    } else if (kind === "circle") {
+      if (a > Math.min(x, 100 - x, y, 60 - y)) return "";
+      parts.push(`<circle${look(3 * a * a)} cx="${x}" cy="${y}" r="${a}"/>`);
+    } else if (kind === "poly") {
+      const xs = v.filter((_, i) => !(i % 2)), ys = v.filter((_, i) => i % 2);
+      const area = Math.abs(xs.reduce((sum, px, i) => sum + px * ys[(i + 1) % ys.length] - xs[(i + 1) % xs.length] * ys[i], 0)) / 2;
+      parts.push(`<polygon${look(area)} points="${xs.map((px, i) => `${px},${ys[i]}`).join(" ")}"/>`);
+    } else if (kind === "line") {
+      parts.push(`<line class="stroke${tone}" x1="${x}" y1="${y}" x2="${a}" y2="${b}"/>`);
+    } else if (kind === "arrow") {
+      const length = Math.hypot(a - x, b - y);
+      if (!length) return "";
+      const ux = (a - x) / length, uy = (b - y) / length, head = Math.min(5, length * .6), half = head * .55;
+      const bx = a - ux * head, by = b - uy * head, n = (p) => +p.toFixed(2);
+      parts.push(`<g class="arrow${tone}"><line class="stroke" x1="${x}" y1="${y}" x2="${n(bx)}" y2="${n(by)}"/><path d="M${a} ${b}L${n(bx - uy * half)} ${n(by + ux * half)}L${n(bx + uy * half)} ${n(by - ux * half)}Z"/></g>`);
+    } else {
+      if (!word) return "";
+      labels.push([x, y, [...word].slice(0, 24)]);
+    }
   }
-  return `<span class="icsketch"><svg viewBox="-2 -2 104 64" role="img" aria-label="Option sketch">${parts.join("")}</svg>Sketch</span>`;
+  // Labels go on top of every shape, are pulled inside the frame, and step aside if they would cover an earlier label.
+  for (const [x, y, chars] of labels) {
+    const wide = chars.reduce((sum, c) => sum + (c.codePointAt(0) > 0x2e7f ? 5.8 : "ijlI.,:;'| ".includes(c) ? 1.8 : /[mwMW@%]/.test(c) ? 5.8 : /[A-Z0-9]/.test(c) ? 4.1 : 3.1), 0);
+    const w = Math.min(wide, 101), left = Math.min(Math.max(x, w / 2 - .5), 100.5 - w / 2);
+    const spots = [0, 7, -7, 14, -14].map((d) => Math.min(Math.max(y + d, 3), 57));
+    const at = spots.find((s) => placed.every(([px, py, pw]) => Math.abs(s - py) >= 6 || Math.abs(left - px) >= (w + pw) / 2)) ?? spots[0];
+    placed.push([left, at, w]);
+    parts.push(`<text x="${+left.toFixed(2)}" y="${at}"${wide > 80 ? ` textLength="${w}" lengthAdjust="spacingAndGlyphs"` : ""}>${esc(chars.join(""))}</text>`);
+  }
+  return `<span class="icsketch"><svg viewBox="-3 -3 106 66" role="img" aria-label="Option sketch"><rect class="backdrop" x="-3" y="-3" width="106" height="66" rx="4"/>${parts.join("")}</svg>Sketch</span>`;
 }
 function ibxCheckin(e) {
   const groups = e.items.length ? e.items : [{ options: e.options }];
@@ -3003,6 +3043,7 @@ function ibxCard(e) {
     ${opts ? `<div class="qr ibopts">${opts}</div>` : ""}
     ${e.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : ""}
     ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
+    ${e.items.some((it) => it.options.length) ? `<div class="hint">Changed your mind? Tap your choice again to clear it, or <button type="button" class="linkbtn" data-ibclear>clear them all</button>.</div>` : ""}
     ${threadHtml(e, e.business_id)}
     <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
     <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
@@ -3155,6 +3196,28 @@ function ibxKeep(body) {
     });
   });
 }
+// Tapping (or Space on) the choice that's already picked clears it: a radio button can't do that by itself.
+let ibxWas = null;
+document.addEventListener("pointerdown", (ev) => {
+  const r = ev.target.closest("#view-inbox label")?.querySelector("input[data-ibitem]");
+  ibxWas = r?.checked ? r : null;
+});
+document.addEventListener("click", (ev) => {
+  if (!ev.target.matches("input[data-ibitem]")) return;
+  if (ev.target === ibxWas) ev.target.checked = false;
+  ibxWas = null;
+});
+document.addEventListener("click", (ev) => {
+  if (!ev.target.matches("[data-ibclear]")) return;
+  ev.target.closest("[data-ibq]").querySelectorAll("input[data-ibitem]").forEach((r) => { r.checked = false; });
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== " " || ev.repeat || !ev.target.matches("input[data-ibitem]:checked")) return;
+  const r = ev.target;
+  r.checked = false;
+  ev.preventDefault();
+  r.addEventListener("keyup", (up) => up.preventDefault(), { once: true });   // letting go would pick it again
+});
 const ibxEntry = (card) => ((UI.ibx || {}).questions || []).find((e) => e.id === card.dataset.ibq && e.business_id === card.dataset.ibco);
 const ibxCardEl = (e) => [...document.querySelectorAll("#view-inbox [data-ibq]")].find((c) => c.dataset.ibq === e.id && c.dataset.ibco === e.business_id);
 // The asker marked an answer for everything that has options (typed items are asked for).

@@ -90,6 +90,7 @@ class Companies:
         self.deleting = [str(x) for x in data.get("deleting") or []]       # folders of deleted businesses, still to be removed
         self.no_default = bool(data.get("no_default"))       # the boss deleted the configured workspace's business
         self.last_open = str(data.get("last_open") or "")    # the business the boss looked at last, on any device
+        self.view = "advanced" if data.get("view") == "advanced" else "simple"     # how much the dashboard shows
         for m in data.get("companies", []):
             if m.get("id") and m.get("workspace"):
                 self.meta[m["id"]] = m
@@ -105,7 +106,7 @@ class Companies:
     def _save_registry(self) -> None:
         self.base.mkdir(parents=True, exist_ok=True)
         tmp = self.registry.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": 1, "last_open": self.last_open, "no_default": self.no_default,
+        tmp.write_text(json.dumps({"version": 1, "last_open": self.last_open, "view": self.view, "no_default": self.no_default,
                                    "deleting": self.deleting, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
         os.replace(tmp, self.registry)
 
@@ -192,6 +193,14 @@ class Companies:
         self.get(cid)
         if cid != self.last_open:
             self.last_open = cid
+            self._save_registry()
+
+    def set_view(self, view: str) -> None:
+        """Simple or Advanced, kept here because Workforce's own window forgets its storage when it closes."""
+        if view not in ("simple", "advanced"):
+            raise CompanyError("The view is simple or advanced.")
+        if view != self.view:
+            self.view = view
             self._save_registry()
 
     def summary(self, cid: str) -> dict:

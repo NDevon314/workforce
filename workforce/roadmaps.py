@@ -1223,7 +1223,7 @@ def _other_approved(org, rel: str, root) -> str:
 
 def on_answer(org, q) -> bool:
     """The boss answered a roadmap's card. True when it was one (handled here)."""
-    from .plans import _stop, verdict
+    from .plans import _stop, remark_line, verdict
     rel = getattr(q, "roadmap_for", "") or ""
     rec = _files(org).get(rel)
     if rec is None:      # switched off since: the asker hears it like any answer
@@ -1238,6 +1238,8 @@ def on_answer(org, q) -> bool:
     if kind == "go":
         _go(org, rel, rec)
         text = f"The boss approved the roadmap {rel} (Go). Hand out the work, following it."
+        if note:
+            text += remark_line(note, "roadmap")
     elif kind == "change":
         now = _bytes(Path(org.root) / rel)
         if now and not changed(_kept(org, rel, "sent"), _text(now)):     # ticked meanwhile: that isn't the new version
@@ -1280,6 +1282,8 @@ def on_answer(org, q) -> bool:
     _release(org)
     if leader:
         org.notify(leader.id, {"kind": "plan", "ref": rec.get("directive") or rel, "text": text})
+        if kind == "go" and note:
+            org._feed("system", f"{rel} is approved. Your remark was passed to {leader.name}: \"{note}\"", from_id="system")
     return True
 
 

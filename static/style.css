@@ -1354,9 +1354,22 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .icoption:focus-visible, .icoption:has(:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
 .icname { font-size: 16px; font-weight: 650; padding-right: 25px; }
 .icpick { font-size: 12px; font-weight: 700; background: #c6f4dc; color: #154a34; border-radius: 6px; padding: 3px 7px; }
-.icsketch { display: grid; justify-items: center; width: 100%; padding: 7px; background: var(--bg); color: var(--muted); font-size: 12px; border-radius: 7px; }
-.icsketch svg { height: 128px; max-width: 100%; stroke: var(--blue); stroke-width: 1; fill: var(--blue); fill-opacity: .14; }
-.icsketch text { stroke: none; fill: var(--text); fill-opacity: 1; text-anchor: middle; dominant-baseline: middle; font: 6.5px system-ui; }
+.icsketch { display: grid; justify-items: center; gap: 3px; width: 100%; color: var(--muted); font-size: 12px; }
+.icsketch svg { width: 100%; max-width: 360px; height: auto; aspect-ratio: 106 / 66; --sk-ink: color-mix(in srgb, var(--blue) 45%, var(--text)); }
+.icsketch .backdrop { fill: var(--bg); }
+/* A tone sets the fill and the edge colour. No tone: a see-through blue, so shapes on top of each other stay visible. */
+.icsketch .shape { fill: var(--sk-fill, color-mix(in srgb, var(--blue) 34%, transparent)); stroke: var(--sk-edge, var(--sk-ink)); stroke-width: .8; stroke-linejoin: round; }
+.icsketch .shape.big { fill: color-mix(in srgb, var(--blue) 10%, transparent); stroke: var(--line2); }
+.icsketch .stroke { stroke: var(--sk-edge, var(--sk-ink)); stroke-width: 1.5; stroke-linecap: round; }
+.icsketch .arrow path { fill: var(--sk-edge, var(--sk-ink)); stroke: var(--sk-edge, var(--sk-ink)); stroke-width: .6; stroke-linejoin: round; }
+.icsketch .t-main { --sk-fill: var(--blue); --sk-edge: color-mix(in srgb, var(--blue) 55%, var(--text)); }
+.icsketch .t-soft { --sk-fill: color-mix(in srgb, var(--slate) 70%, var(--text)); --sk-edge: color-mix(in srgb, var(--slate) 35%, var(--text)); }
+.icsketch .t-accent { --sk-fill: var(--amber); --sk-edge: color-mix(in srgb, var(--amber) 60%, var(--text)); }
+.icsketch .t-warn { --sk-fill: var(--red); --sk-edge: color-mix(in srgb, var(--red) 60%, var(--text)); }
+.icsketch .t-ground { --sk-fill: color-mix(in srgb, var(--amber) 38%, var(--slate)); --sk-edge: color-mix(in srgb, var(--amber) 55%, var(--muted)); }
+.icsketch .t-sky { --sk-fill: color-mix(in srgb, color-mix(in srgb, var(--blue) 60%, var(--teal)) 40%, var(--panel)); --sk-edge: color-mix(in srgb, var(--blue) 45%, var(--panel)); }
+.icsketch line.t-dash, .icsketch .t-dash .stroke { stroke-dasharray: 2.5 2.8; }
+.icsketch text { fill: var(--text); stroke: var(--bg); stroke-width: 1.8; stroke-linejoin: round; paint-order: stroke; text-anchor: middle; dominant-baseline: central; font: 600 5.8px system-ui; }
 
 /* Inbox: the answer box stays in sight while you read a long question. Otherwise the browser jumps to it as you type. */
 .ibq > .row { position: sticky; bottom: 0; z-index: 2; background: #1f1a2c; padding: 8px 0; }

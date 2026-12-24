@@ -458,8 +458,9 @@ Staff look into things first, then bring you real options, and you choose. That 
 product: direction, audience, look and feel, scope, and what to build next.
 
 - **What you get**: one card with 1 to 4 choices. Each says what the research found and has 2 to 4 options that differ, what
-  each one gives and costs, and the one they recommend. Pictures are attached when they help.
-- **Answering**: tap a choice, type codes ("1B 2A"), mix options in your own words, or say "go with your picks". A plain pick
+  each one gives and costs, and the one they recommend. Pictures are attached when they help. For shape,
+  layout or size, each option can have a small sketch staff draw from simple shapes, to compare before you pick.
+- **Answering**: tap a choice (tap it again to clear it before you send), type codes ("1B 2A"), mix options in your own words, or say "go with your picks". A plain pick
   counts at once. Your own words win over any option: the leader who asked reads them, writes down what you decided, and you
   see how they understood it in **Updates**, so you can correct them. "No", "wait" or "show me something else" never starts work.
 - **A new business** starts with one. Until you choose, only research goes out. Your answer is the go-ahead, so there's no
@@ -469,7 +470,9 @@ product: direction, audience, look and feel, scope, and what to build next.
 - **After that**, one is due after about `limits.check_in_every` finished tasks (12) for a request. New building work for it then
   waits until the check-in is sent, but not for your answer: whatever doesn't depend on it carries on.
 - **What you chose** goes into the [Brain](#brain), to whoever asked, and to the other leaders on that request. The same question
-  isn't asked again. What you leave open goes with their pick for now.
+  isn't asked again. What you leave open goes with their pick for now. When your own words make older facts untrue, the
+  leader can remove earlier decisions and suggested facts (never pinned ones or ones you typed), and the message saying
+  how they understood you lists what was removed.
 - **Turning it off**: tick **Skip the options, just start** for one business, or set `limits.check_in_every: 0`.
 
 ## Kickoff questions
@@ -512,6 +515,10 @@ approve it before any work goes out. A team never spends a day on the wrong appr
   - **B · Change it…**: puts "B) Change it:" in the answer box. Type what to change and press **Answer**. The leader
     gets your note, revises the plan and sends it again. Anything you type that isn't clearly Go ("Yes, go ahead",
     "Looks good") or Stop ("No, stop", "Cancel that") counts as a change note too, and so does "yes, but …".
+  - **A Go with a remark**: "A) Go, gamepad support isn't a priority" approves the plan (or roadmap), and the leader
+    gets your remark to follow, without rewriting it. A line in the feed says so. It counts as a change instead when the
+    remark asks for one ("but", "instead", "add"…), asks you to be waited for ("hold", "until", "after", "if"…) or has a
+    question mark.
   - **C · Stop**: closes the directive as stopped and cancels anything already given out for it. If it was a brief
     from the Chief of Staff, your original directive closes too, unless other briefs from it are still going.
 - **While you decide**, the leader can't hand out work for that directive: `assign_task` is refused with a message
@@ -815,7 +822,8 @@ has its own Brain. (Not the same thing as Brain mode in the header, which picks 
 - **Add a fact**: pick what it's about (Brand voice, Product, Rules, Pricing, Customers, Other) and type it, up to
   300 characters.
 - **Pin** keeps a fact at the top. Agents see pinned facts first, then the newest. They get about 2,500 characters of
-  facts; when there are more, the oldest unpinned ones are left out.
+  facts; when there are more, the oldest unpinned ones are left out. Where two facts disagree, they're told the newer one
+  wins.
 - **Edit** and **Delete** change or remove a fact. Agents see the change on their next turn.
 - **+Brain** on any feed line opens the fact form with that line's text, so you can trim it before saving. On a
   question you've answered, it uses your answer.
@@ -823,7 +831,10 @@ has its own Brain. (Not the same thing as Brain mode in the header, which picks 
   tool). A suggestion shows here with a dashed edge and is **not** shown to anyone until you press **Approve**.
   **Reject** deletes it. The feed tells you when a suggestion arrives.
 - **Out-of-date suggestions**: whoever suggested a fact can take it back or correct it until you approve it. A corrected one
-  is a new suggestion, so you never approve words that changed after you read them. Approved facts only change when you say so.
+  is a new suggestion, so you never approve words that changed after you read them. Approved facts only change when you say so
+  (or when your answer to a [check-in](#check-ins) makes one untrue, see there).
+- **Outdated facts**: a suggestion can name the facts it makes untrue. Its card shows "Replaces: …", and **Approve**
+  removes those. Pinned facts are never removed this way.
 - **Missing facts**: when the Brain has fewer than 5 facts and you've given the business at least one directive, the
   Chief of Staff may ask you one short question (it starts with "Brain gap:") naming the 3 most useful missing facts,
   such as what you sell, who buys it and how you sound. It asks at most once a day, only one at a time, not while 3 or

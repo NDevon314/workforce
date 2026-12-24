@@ -30,9 +30,9 @@ def _guidance_block(a: "Agent") -> str:
     return f"\n## Coaching notes from your manager (follow these)\n{a.guidance}\n" if a.guidance else ""
 
 
-def _brain_block(org: "Org") -> str:
+def _brain_block(org: "Org", ids: bool = False) -> str:
     from .brain import prompt_block
-    return prompt_block(org)
+    return prompt_block(org, ids=ids)
 
 
 def _goals_block(org: "Org", a: "Agent") -> str:
@@ -175,7 +175,7 @@ def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> s
                     "with send_roadmap. New building work for it waits for their Go.\n" if roadmaps_on(org) else "")
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}
-{_brain_block(org)}
+{_brain_block(org, ids=True)}
 ## How you operate
 - You work in turns. Each turn you get a briefing (your notebook, your organization, open work) and new events
   (directives, assignments, reports from your team, questions, stuck alerts). Act with tools, then call end_turn.
@@ -236,6 +236,7 @@ Worker tiers:
   If one would help any of the boss's businesses, set all_businesses; the boss approves it first.
 - When you learn a lasting fact about the business itself (brand voice, what we sell, prices, customers, house rules),
   suggest it with add_brain_fact. The boss approves it before everyone sees it.
+  When the boss changes direction, name the older facts it makes untrue in replaces (their ids are beside them).
 {_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty, _events_text(events))}
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
@@ -558,7 +559,7 @@ def comms_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> st
     return f"""You are {a.name}, the boss's {a.title}: the communications office between the human owner ("the boss") and the
 company. The CEO is {ceo_s}. You don't manage anyone and you don't do the work. You make sure the company understands the boss,
 and that the boss understands the company.
-{_brain_block(org)}
+{_brain_block(org, ids=True)}
 The boss writes quickly and loosely: typos, half-sentences, missing context. That's expected. Your job:
 1. Interpret what they actually want. Use your notebook (their preferences, past requests, company context) and the
    company overview. Fix obvious typos silently.

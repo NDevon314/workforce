@@ -455,3 +455,48 @@ def test_a_refused_assignment_names_the_directives_that_can_go_ahead(tmp_path):
         plans.gate_assign(org, ceo.id, done, False)                                               # named: it goes out
         await org.stop()
     run(go())
+
+
+REMARK = "gamepad support isn't a priority"
+ADDED = "The boss added, in their own words: "
+
+
+@pytest.mark.parametrize("answer,note", [
+    (f"A) GO, {REMARK}", REMARK),
+    (f"a - approved. {REMARK}", REMARK),
+    (f"A yes, {REMARK}", REMARK),
+    (f"A\n{ADDED}{REMARK}", REMARK),
+    (f"A) Go\n{ADDED}{REMARK}", REMARK),
+    ("A) Go, looks good", ""),
+])
+def test_a_go_with_a_remark_is_a_go(answer, note):
+    assert plans.verdict(answer) == ("go", note)
+
+
+@pytest.mark.parametrize("answer", [
+    "A, hold off until Monday", "A) but swap steps", "yes but change X", "Make it cheaper", f"Go, {REMARK}",
+    f"Yes, {REMARK}", f"A, {REMARK}", f"A\n{ADDED}swap steps 1 and 2", f"A\n{ADDED}hold off for now",
+    "A) Go, wait for me", "A) go once the art is in", "A) go, is that enough?", "A) go, later", "A) go, if it's cheap",
+    "A) go, add a FAQ", "A) go, stop the ads", "A) Go / C) Stop", "A) don't go", "A) go over step 2 again", "A) go with blue",
+    "A) Go, pending my approval", "A) Go, provided legal signs off", "A) Go, scratch that", "A) Go, never mind",
+])
+def test_a_go_that_asks_for_something_is_still_a_change(answer):
+    assert plans.verdict(answer)[0] == "change", answer
+
+
+def test_the_leader_and_the_boss_hear_what_happened_to_the_remark(tmp_path):
+    async def go():
+        org, ceo, _, worker = await _org(tmp_path)
+        d = org.directive(LONG, to_id=ceo.id)
+        await _call(org, ceo, "submit_plan", {"steps": STEPS})
+        ceo.inbox.clear()
+        org.answer(d.plan["qid"], by="human", answer=f"A) GO, {REMARK}")
+        assert d.plan_state == "approved"
+        ev = next(e for e in ceo.inbox if e["kind"] == "plan")["text"]
+        assert "approved your plan" in ev and f'"{REMARK}"' in ev and "don't rewrite or resend the plan" in ev
+        assert "Your remark was passed to" in org.feed[-1].text and REMARK in org.feed[-1].text
+        ans = next(e for e in _audit(org) if e["action"] == "plan_answer")
+        assert ans["detail"]["verdict"] == "go" and ans["detail"]["note"] == REMARK
+        await _call(org, ceo, "assign_task", _assign(worker, d))
+        await org.stop()
+    run(go())

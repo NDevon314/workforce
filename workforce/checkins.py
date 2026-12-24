@@ -363,30 +363,43 @@ def _option(o) -> tuple[str, str, str]:
             str(o.get("image") or "").strip())
 
 
+# What a sketch may hold: how many numbers each shape takes (poly: 3 to 8 points) and the only colour words.
+MAX_SHAPES = 24
+SHAPES = {"rect": 4, "circle": 3, "line": 4, "arrow": 4, "text": 2, "poly": 0}
+TONES = ("main", "soft", "accent", "warn", "ground", "sky")
+
+
 def _sketch(raw) -> list:
     """Parse a small drawing language. Never accept SVG or arbitrary attributes."""
-    if not isinstance(raw, str) or len(raw) > 900:
+    if not isinstance(raw, str) or len(raw) > 1200:
         raise ValueError("expected a short drawing string")
     parts = raw.split("|")
-    if len(parts) > 12:
-        raise ValueError("at most 12 shapes")
+    if len(parts) > MAX_SHAPES:
+        raise ValueError(f"at most {MAX_SHAPES} shapes")
     shapes = []
     for part in parts:
-        fields = part.split()
-        kind = fields[0] if fields else ""
-        count = {"rect": 4, "circle": 3, "line": 4, "text": 2}.get(kind)
-        if not count or len(fields) < count + 1 or any(not re.fullmatch("[0-9]{1,3}", v) for v in fields[1:count + 1]):
-            raise ValueError("use rect, circle, line or text with whole numbers")
-        x, y, *rest = map(int, fields[1:count + 1])
-        label = " ".join(fields[count + 1:])
-        if (kind == "text") != bool(label) or len(label) > 24:
-            raise ValueError("only text takes a label, up to 24 characters")
-        if (x > 100 or y > 60 or
+        kind, *fields = part.split() or [""]
+        label, tone = "", []
+        if kind == "text":
+            fields, label = fields[:2], " ".join(fields[2:])
+        elif fields and (fields[-1] in TONES or fields[-1] == "dash" and kind in ("line", "arrow")):
+            tone = [fields.pop()]
+        count = len(fields)
+        fits = 6 <= count <= 16 and not count % 2 if kind == "poly" else count == SHAPES.get(kind)
+        if not fits or any(not re.fullmatch("[0-9]{1,3}", v) for v in fields):
+            raise ValueError("use rect, circle, poly, line, arrow or text with whole numbers, then at most one tone word")
+        nums = list(map(int, fields))
+        x, y, *rest = nums
+        if kind == "text" and not 0 < len(label) <= 24:
+            raise ValueError("text takes a label, up to 24 characters")
+        ends = nums if kind in ("line", "arrow", "poly") else [x, y]
+        if (any(v > 100 for v in ends[::2]) or any(v > 60 for v in ends[1::2]) or
                 kind == "rect" and (0 in rest or x + rest[0] > 100 or y + rest[1] > 60) or
                 kind == "circle" and not 0 < rest[0] <= min(x, 100 - x, y, 60 - y) or
-                kind == "line" and (rest[0] > 100 or rest[1] > 60 or rest == [x, y])):
+                kind in ("line", "arrow") and rest == [x, y] or
+                kind == "poly" and len(set(zip(nums[::2], nums[1::2]))) < 3):
             raise ValueError("keep nonempty shapes inside 100 by 60")
-        shapes.append([kind, x, y, label] if label else [kind, x, y, *rest])
+        shapes.append([kind, *nums, label] if label else [kind, *nums, *tone])
     return shapes
 
 
@@ -699,8 +712,20 @@ def on_answer(org, q, dismissed: bool = False, notes=()) -> bool:
     return True
 
 
-def settle(org, by: str, qid: str, decided, hold: bool = False) -> str:
-    """The leader writes down what the boss's own words decided. hold: they said no or wait, so nothing is decided yet."""
+def _outdated(org, ids) -> list[dict]:
+    """The facts a decision makes untrue that can go at once: what check-ins recorded or a leader suggested. What the
+    boss typed, and anything pinned, only they remove."""
+    from . import brain
+    old = brain.to_replace(org, ids)
+    for c in old:
+        if c.get("source") != SOURCE and c.get("by") in ("human", "system"):
+            raise _err(f"{c['id']} is in the boss's own words, so only they remove it. Leave it out of replaces.")
+    return old
+
+
+def settle(org, by: str, qid: str, decided, hold: bool = False, replaces=()) -> str:
+    """The leader writes down what the boss's own words decided. hold: they said no or wait, so nothing is decided yet.
+    replaces: ids of Brain facts the decision makes untrue."""
     mine, qid = can_settle(org, by), str(qid or "").strip()
     q = next((x for x in mine if x.id == qid), None) if qid else mine[0] if len(mine) == 1 else None
     if q is None:
@@ -735,9 +760,16 @@ def settle(org, by: str, qid: str, decided, hold: bool = False) -> str:
         if said.casefold().strip(" .!") in UNDECIDED:
             raise _err(f"\"{said}\" isn't a decision. If they said no or wait, use hold=true. If they want other options, check_in again.")
         facts[n] = f"{facts[n]}; {said}" if n == 0 and 0 in facts else said
+    old = _outdated(org, replaces)         # all checked before anything changes
+    from . import brain
+    for c in old:                          # first, so a full Brain has room for what was decided
+        brain.delete(org, c["id"], by=by)
     _decided(org, q, facts, by, read=by)
     said = "\n".join(f"- {q.checkin['items'][n - 1]['question'] if n else 'Also:'} {t}" for n, t in sorted(facts.items(), key=lambda x: x[0] or 99))
-    org._feed("report", f"This is how we understood your answer. If it's not what you meant, tell us:\n{said}", from_id=by,
+    dropped = "".join(f"\n- {c['text']}" for c in old)
+    org._feed("report", f"This is how we understood your answer. If it's not what you meant, tell us:\n{said}"
+              + (f"\nRemoved from the Brain, as this makes them untrue:{dropped}" if old else ""), from_id=by,
               directive_id=q.checkin.get("directive") or None)
-    org.audit(by, "check_in_settled", q.id, {"words": q.checkin.get("words", "")[:1000], "decided": {str(n): t for n, t in facts.items()}})
+    org.audit(by, "check_in_settled", q.id, {"words": q.checkin.get("words", "")[:1000], "decided": {str(n): t for n, t in facts.items()},
+                                             **({"replaced": [c["id"] for c in old]} if old else {})})
     return said

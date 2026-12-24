@@ -213,3 +213,56 @@ def test_a_leader_corrects_or_takes_back_only_their_own_waiting_suggestion(tmp_p
         assert "Took back" in await say(ceo, fact="", withdraws=org.brain[1]["id"]) and len(org.brain) == 1
         await org.stop()
     run(go())
+
+
+def test_prompts_say_newer_wins_and_only_leaders_see_ids(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Copywriter", specialty="", parent_id=ceo.id, by="human")
+        card = brain.add(org, "We sell candles.", "product")
+        for p in (prompts.leader_system(org, ceo), prompts.comms_system(org, cos)):
+            assert "newer one wins" in p and f"We sell candles. ({card['id']})" in p
+        p = prompts.worker_system(org, w)
+        assert "newer one wins" in p and card["id"] not in p
+        assert sum(len(x) + 1 for x in brain.prompt_block(org, 60, ids=True).splitlines() if x.startswith("- [")) <= 60
+        await org.stop()
+    run(go())
+
+
+def test_an_approved_suggestion_removes_what_it_replaces(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        old = brain.add(org, "We sell candles.", "product")
+        gone = brain.add(org, "Candles ship in jars.", "product")
+        pinned = brain.add(org, "Never use glitter.", "rules", pinned=True)
+        for bad in (["bf_nope"], [pinned["id"]]):
+            with pytest.raises(ToolError, match="replace"):
+                await _call(org, ceo, "add_brain_fact", {"fact": "We sell soap.", "replaces": bad})
+        assert len(org.brain) == 3
+        await _call(org, ceo, "add_brain_fact", {"fact": "We sell soap.", "replaces": [old["id"], gone["id"]]})
+        card = org.brain[-1]
+        assert card["replaces"] == [old["id"], gone["id"]] and "We sell candles." in org.feed[-1].text
+        assert old in org.brain and gone in org.brain, "nothing goes before the boss approves"
+        with pytest.raises(ToolError):
+            await _call(org, ceo, "add_brain_fact", {"fact": "x", "withdraws": card["id"], "replaces": "bf_nope"})
+        assert card in org.brain, "a bad correction keeps the waiting one"
+        await _call(org, ceo, "add_brain_fact", {"fact": "We sell bar soap.", "withdraws": card["id"]})
+        card = org.brain[-1]
+        assert card["replaces"] == [old["id"], gone["id"]], "a corrected one keeps the list"
+        brain.delete(org, gone["id"])                   # already gone: carry on
+        brain.update(org, card["id"], approved=True)
+        assert {c["text"] for c in org.brain} == {"We sell bar soap.", "Never use glitter."} and "replaces" not in card
+        await org.stop()
+    run(go())
+
+
+def test_typing_the_suggested_fact_also_replaces_but_never_a_pinned_one(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        a, b = brain.add(org, "We sell candles."), brain.add(org, "We sell jars.")
+        await _call(org, ceo, "add_brain_fact", {"fact": "We sell soap.", "replaces": [a["id"], b["id"]]})
+        brain.update(org, b["id"], pinned=True)         # pinned since the suggestion
+        brain.add(org, "We sell soap.")
+        assert a not in org.brain and b in org.brain
+        await org.stop()
+    run(go())

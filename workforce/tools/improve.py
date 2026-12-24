@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..models import PAUSED
-from .base import A, B, S, ToolError, make_registry
+from .base import A, B, S, ToolError, id_list, make_registry
 
 LESSON_TOOLS, ltool = make_registry()
 COACH_TOOLS, ctool = make_registry()
@@ -52,19 +52,27 @@ async def record_lesson(rt, args):
        "A suggestion of yours that's out of date: withdraws.",
        {"fact": S("The fact, e.g. 'Prices run $20-40; never discount below $15.'"),
         "category": S("What it's about.", enum=["brand", "product", "rules", "pricing", "customers", "other"]),
-        "withdraws": S("Id (bf_…) of your own waiting suggestion that this fact corrects. With an empty fact it's only taken back.")},
+        "withdraws": S("Id (bf_…) of your own waiting suggestion that this fact corrects. With an empty fact it's only taken back."),
+        "replaces": A("Ids (bf_…) of facts this one makes untrue, e.g. when the boss changed direction. They're removed when "
+                      "the boss approves this one.")},
        ["fact"])
 @_org_err
 async def add_brain_fact(rt, args):
     from ..brain import add, withdraw
+    replaces = id_list(args.get("replaces"))
     if old := str(args.get("withdraws") or "").strip():
-        c = withdraw(rt.org, rt.agent.id, old, args.get("fact") or "", args.get("category") or "", source=rt.agent.title)
+        c = withdraw(rt.org, rt.agent.id, old, args.get("fact") or "", args.get("category") or "", source=rt.agent.title,
+                     replaces=replaces)
         if c is None:
             return f"Took back {old}. The boss doesn't see it any more."
     else:
-        c = add(rt.org, args["fact"], args.get("category") or "other", source=rt.agent.title, by=rt.agent.id, suggested=True)
+        c = add(rt.org, args["fact"], args.get("category") or "other", source=rt.agent.title, by=rt.agent.id, suggested=True,
+                replaces=replaces)
+    unmarked = " Nothing was marked to be replaced." if set(replaces) - set(c.get("replaces", [])) else ""
     if c["status"] == "active":
-        return f"That fact is already in the Brain ({c['id']})."
+        return f"That fact is already in the Brain ({c['id']}).{unmarked}"
+    if unmarked:
+        return f"That fact is already waiting for the boss ({c['id']}).{unmarked} To change that, withdraws it in the same call."
     return f"Suggested {c['id']}. It reaches everyone's prompts once the boss approves it."
 
 

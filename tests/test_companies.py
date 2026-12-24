@@ -182,6 +182,16 @@ def test_workforce_reopens_on_the_business_open_last(tmp_path, monkeypatch):
         assert c.get("/api/companies").json()["last_open"] == "", "an archived business isn't opened"
 
 
+def test_simple_or_advanced_is_remembered(tmp_path, monkeypatch):
+    cfg, client = _app(tmp_path, monkeypatch)
+    with client as c:
+        assert c.get("/api/companies").json()["view"] == "simple"
+        assert c.post("/api/view", json={"view": "advanced"}).status_code == 200
+        assert c.post("/api/view", json={"view": "other"}).status_code == 400
+    with TestClient(create_app(cfg)) as c:          # closed and opened again
+        assert c.get("/api/companies").json()["view"] == "advanced"
+
+
 def test_delete_an_archived_business_for_good(tmp_path, monkeypatch):
     cfg, client = _app(tmp_path, monkeypatch)
     with client as c:

@@ -2,7 +2,8 @@
 agent reads in its system prompt. The boss types a fact once and the whole company follows it.
 
 A card is {id, text, category, source, ts, pinned, status, by}. status is "active" (in every prompt) or "suggested"
-(a leader proposed it with add_brain_fact; it stays out of prompts until the boss approves it in the Brain tab).
+(a leader proposed it with add_brain_fact; it stays out of prompts until the boss approves it in the Brain tab). A
+suggestion may carry `replaces`: ids of facts it makes untrue, removed when the boss approves it.
 
 Gap filling: when the Brain has fewer than GAP_MIN_CARDS facts, the Chief of Staff asks the boss one short question
 naming the three most useful missing facts, at most once a day, and never again once the boss has answered one. A
@@ -64,8 +65,21 @@ def get(org, card_id: str) -> dict:
     raise _err(f"No Brain fact {card_id}")
 
 
+def to_replace(org, ids) -> list[dict]:
+    """The facts a leader says are now untrue. Each must be in prompts, and not pinned."""
+    out = []
+    for i in dict.fromkeys(ids or []):
+        c = next((c for c in active(org) if c["id"] == i), None)
+        if c is None:
+            raise _err(f"No Brain fact {i} to replace. Use the ids shown beside the facts under \"What this business is\".")
+        if c.get("pinned"):
+            raise _err(f"{i} is pinned, so only the boss changes it. Leave it out of replaces.")
+        out.append(c)
+    return out
+
+
 def add(org, text: str, category: str = "other", source: str = "boss", by: str = "human",
-        suggested: bool = False, pinned: bool = False) -> dict:
+        suggested: bool = False, pinned: bool = False, replaces=()) -> dict:
     text = _clean_text(text)
     for c in org.brain:   # the same fact twice is one card
         if c["text"].lower() == text.lower():
@@ -80,11 +94,17 @@ def add(org, text: str, category: str = "other", source: str = "boss", by: str =
     card = {"id": new_id("bf"), "text": text, "category": _clean_cat(category), "source": str(source or "")[:80],
             "ts": time.time(), "pinned": bool(pinned) and not suggested,
             "status": "suggested" if suggested else "active", "by": by}
+    old = to_replace(org, replaces) if suggested else []
+    if old:
+        card["replaces"] = [c["id"] for c in old]
     org.brain.append(card)
-    org.audit(by, "brain_add", card["id"], {"text": text, "category": card["category"], "status": card["status"]})
+    org.audit(by, "brain_add", card["id"], {"text": text, "category": card["category"], "status": card["status"],
+                                            **({"replaces": card["replaces"]} if old else {})})
     if suggested:
-        org._feed("system", f"{org.name_of(by)} suggests a Brain fact: \"{text}\". Approve it in the Brain tab "
-                            "to share it with everyone.", from_id=by)
+        gone = "; ".join(f"\"{c['text']}\"" for c in old)
+        org._feed("system", f"{org.name_of(by)} suggests a Brain fact: \"{text}\". "
+                            + (f"Approving it also removes: {gone}. " if old else "")
+                            + "Approve it in the Brain tab to share it with everyone.", from_id=by)
     _changed(org)
     return card
 
@@ -107,11 +127,16 @@ def update(org, card_id: str, *, by: str = "human", text: str | None = None, cat
         c["ts"] = time.time()   # an approved or rewritten fact counts as new
     org.audit(by, "brain_approve" if approved and before["status"] != "active" else "brain_edit", c["id"],
               {"before": before["text"], "after": c["text"], "category": c["category"], "pinned": c["pinned"]})
+    if approved:   # what it makes untrue goes now; one already gone, or pinned since, is left as it is
+        ids = c.pop("replaces", [])
+        for old in [x for x in org.brain if x["id"] in ids and x is not c and x["status"] == "active" and not x.get("pinned")]:
+            delete(org, old["id"], by=by)
     _changed(org)
     return c
 
 
-def withdraw(org, by: str, card_id: str, text: str = "", category: str = "", source: str = "") -> dict | None:
+def withdraw(org, by: str, card_id: str, text: str = "", category: str = "", source: str = "",
+             replaces=()) -> dict | None:
     """A leader takes back a suggestion of their own that the boss hasn't approved yet; text: what it should have said.
     That's a new card, so the boss can't approve words that changed after they read them."""
     mine = {c["id"]: c for c in org.brain if c["status"] == "suggested" and c["by"] == by}
@@ -120,10 +145,14 @@ def withdraw(org, by: str, card_id: str, text: str = "", category: str = "", sou
         raise _err(f"{card_id} isn't a suggestion of yours that's waiting; only the boss changes an approved fact. "
                    + ("Yours: " + "; ".join(f"{i}: {c['text'][:80]}" for i, c in mine.items()) if mine else "You have none waiting."))
     text = _clean_text(text) if str(text or "").strip() else ""
-    if text and text == old["text"] and (category or old["category"]) == old["category"]:
+    ok = {c["id"] for c in active(org) if not c.get("pinned")}
+    kept = [i for i in old.get("replaces", []) if i in ok]
+    new = [c["id"] for c in to_replace(org, replaces)] or kept      # checked before the old suggestion goes
+    if text and text == old["text"] and (category or old["category"]) == old["category"] and set(new) == set(kept):
         return old
     delete(org, old["id"], by=by)
-    return add(org, text, category or old["category"], source=source or old["source"], by=by, suggested=True) if text else None
+    return add(org, text, category or old["category"], source=source or old["source"], by=by, suggested=True,
+               replaces=new) if text else None
 
 
 def delete(org, card_id: str, by: str = "human") -> None:
@@ -139,14 +168,15 @@ def active(org) -> list[dict]:
     return sorted(live, key=lambda c: (not c.get("pinned"), -float(c.get("ts") or 0)))
 
 
-def prompt_block(org, cap: int = PROMPT_CAP) -> str:
-    """The "What this business is" section for every agent's system prompt, at most `cap` characters of facts."""
+def prompt_block(org, cap: int = PROMPT_CAP, ids: bool = False) -> str:
+    """The "What this business is" section for every agent's system prompt, at most `cap` characters of facts.
+    ids: for leaders, who name the facts a new one replaces."""
     facts = active(org)
     if not facts:
         return ""
     lines, used = [], 0
     for c in facts:
-        line = f"- [{c.get('category', 'other')}] {c['text']}"
+        line = f"- [{c.get('category', 'other')}] {c['text']}" + (f" ({c['id']})" if ids else "")
         if used + len(line) + 1 > cap:
             break
         lines.append(line)
@@ -154,7 +184,8 @@ def prompt_block(org, cap: int = PROMPT_CAP) -> str:
     left = len(facts) - len(lines)
     more = f"\n({left} older facts left out for space.)" if left else ""
     return ("\n## What this business is (facts)\nThe boss set these. Follow them in everything you write and decide; "
-            "they override your own guesses.\n" + "\n".join(lines) + more + "\n")
+            "they override your own guesses. Newest first (pinned ones lead); where two disagree, the newer one wins.\n"
+            + "\n".join(lines) + more + "\n")
 
 
 # ------------------------------------------------------------------ gap filling
