@@ -3,16 +3,17 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import discover, gpt_plan, running
+from . import discover, gpt_plan, history, roadmaps, running
 from .companies import Companies, CompanyError
 from .config import ROOT
 from .org import OrgError
@@ -131,6 +132,12 @@ class QuitIn(BaseModel):
 
 class ViewIn(BaseModel):
     view: str
+
+
+class RestoreIn(BaseModel):
+    path: str
+    id: str
+    now: str | None = None      # /api/history's "now" when the boss looked: refused if the file changed since
 
 
 class NameIn(BaseModel):
@@ -600,6 +607,32 @@ def create_app(cfg: dict) -> FastAPI:
             out.append({"name": c.name, "path": str(c.relative_to(org.root)), "dir": c.is_dir(),
                         "size": c.stat().st_size if c.is_file() else None, "mtime": c.stat().st_mtime})
         return out
+
+    async def past(fn, *args):
+        """A history call, off the event loop."""
+        try:
+            return await asyncio.to_thread(fn, org, *args)
+        except history.HistoryError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/history")
+    async def history_list(path: str = "", limit: int = 50):
+        why = await asyncio.to_thread(history.status, org)
+        return {"on": not why, "reason": why, "versions": [] if why else await past(history.log, path or None, limit),
+                "now": await past(history.now, path) if path and not why else ""}
+
+    @app.get("/api/history/file")
+    async def history_file(path: str, id: str):
+        data = await past(history.show, path, id)
+        return Response(data, media_type=mimetypes.guess_type(path)[0] or "text/plain")
+
+    @app.post("/api/history/restore", dependencies=[Depends(same_site)])
+    async def history_restore(body: RestoreIn):
+        got = await past(history.restore, body.path, body.id, body.now)
+        roadmaps.boss_wrote(org, got["path"])
+        org.audit("human", "put_back_file", got["path"], {"version": body.id, "saved": got["from"]})
+        org._feed("system", f"You put back {got['path']} as it was saved on {got['from']}.", from_id="system")
+        return got
 
     @app.get("/api/file")
     async def file(path: str):

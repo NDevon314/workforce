@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, infra, kickoff, lesson_history, model_picker, parked, pip,
+from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
@@ -214,6 +214,9 @@ class Org:
             self.compute.on_alert = lambda text: self._feed("alert", text, from_id="system")
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
+        self.history_on = False              # this folder has a git history Workforce saves (history.py)
+        self.history_jobs: set = set()       # saves going on now
+        self.history_said: set = set()       # history problems already in the feed
         self.lessons: list[dict] = []
         self.retired_lessons: set[str] = set()   # ids the boss retired: a memory clean-up undo never brings them back
         self.reverted_lessons: dict[str, float] = {}   # id -> when the boss reverted it: the clean-up waits 7 days
@@ -261,6 +264,7 @@ class Org:
             mirror_past(self)
         except Exception as e:      # copies for reading: they never stop a business from opening
             self.log_watchdog_error("chat", e)
+        await history.ensure(self)           # before anyone starts, so what's there now can be had back
         for a in self.agents.values():
             if a.alive:
                 self._spawn(a)
@@ -308,6 +312,8 @@ class Org:
         for t in self._bg:
             t.cancel()
         await self._stop_staff()
+        if self.history_jobs:
+            await asyncio.wait(list(self.history_jobs))
         self.save_state()
         if self in self.ledger.orgs:
             self.ledger.orgs.remove(self)
@@ -1030,6 +1036,7 @@ class Org:
         guardrails.forget(self, t.id)
         t.updated_ts = time.time()
         a = self.agents.get(t.assignee_id or "")
+        history.later(self, t.title, a.name if a else history.NAME, t.id)
         if a:
             if a.current_task_id == t.id:
                 a.current_task_id = None
@@ -1246,6 +1253,7 @@ class Org:
         if (by not in ("human", "system") and t.assigned_by != by and not (t.assignee_id and self.is_above(by, t.assignee_id))
                 and not self._is_comms(by)):
             raise OrgError("You can only cancel tasks you assigned.")
+        started = t.first_started_ts or t.status == "in_progress"
         t.status = "cancelled"
         t.result = f"Cancelled by {self.name_of(by)}: {reason}"
         t.updated_ts = time.time()
@@ -1257,6 +1265,8 @@ class Org:
                         f"\"{t.title}\": {reason}. Give it to someone else with give_to_maker, or send the CEO a brief "
                         "with forward_directive, if the boss still wants it."})
         a = self.agents.get(t.assignee_id or "")
+        if started:       # the save runs once their program has been stopped below
+            history.later(self, t.title, a.name if a else history.NAME, t.id)
         if a and a.alive:
             if t.id in a.queue:
                 a.queue.remove(t.id)

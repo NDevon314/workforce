@@ -269,6 +269,13 @@ limits:
   assist_hint_wait_s: 900         # ...without a break for this long
   assist_hint_again_s: 604800     # at most this often per worker (7 days)
 
+# A git history of each business's folder, on this computer only, saved by Workforce after every task (no tokens).
+# Staff share the folder, so one version can hold someone else's half-done files. A folder that already has its own
+# .git is never touched. Needs git installed.
+history:
+  enabled: true
+  max_file_mb: 50                 # bigger files are left out of the history
+
 tools:
   allow_shell: true               # workers may run shell commands inside the workspace
   shell_timeout_s: 180

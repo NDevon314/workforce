@@ -808,6 +808,9 @@ replaced with `[REDACTED]` before anything is written.
 
 The business's workspace folder.
 
+It has its own git history on this computer, which Workforce saves after every task without using any tokens; staff
+share the folder, so one version can hold someone else's half-done files (`history:` in `config.yaml`).
+
 - Click a folder to open it; the path at the top goes back.
 - Click a file to preview it: text, or images (ComfyUI output, for example).
 - Toolbar:

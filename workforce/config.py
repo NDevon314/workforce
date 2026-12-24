@@ -176,6 +176,8 @@ DEFAULTS: dict = {
         "assist_hint_wait_s": 900,        # ...without a break for this long
         "assist_hint_again_s": 604800,    # ...at most this often per worker (7 days)
     },
+    # A local git history of each business's folder, saved after every task (history.py).
+    "history": {"enabled": True, "max_file_mb": 50},   # bigger files are left out of the history
     # require_approval: tool names or categories (shell, delete, web_post, hire, fire, spend) that wait for the boss's yes.
     "tools": {"allow_shell": True, "shell_timeout_s": 180, "require_approval": []},
     # Demo brain settings (only used with --mock)

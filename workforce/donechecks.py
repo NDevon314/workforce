@@ -142,6 +142,8 @@ def _matches(root: Path, pattern: str) -> list[Path]:
         return [p] if p.exists() else []
     out = []
     for p in sorted(root.glob(pattern.replace("\\", "/").lstrip("/"))):
+        if ".git" in p.relative_to(root).parts:
+            continue   # the folder's history is no one's work
         try:
             out.append(safe_path(root, str(p.relative_to(root))))
         except (ToolError, ValueError):

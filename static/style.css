@@ -1454,3 +1454,13 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 .simple #left > .view { grid-row:3; }
 .simple #computeStrip { grid-row:2; }
 .simple #mnav [data-mview=feed] { order:1; }
+
+#fileHistory { width:min(700px,94vw); max-height:88dvh; padding:16px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere; }
+#fileHistory::backdrop { background:#0009; }
+#fileHistory form { float:right; }
+#historyTitle { font-size:16px; margin:4px 0 16px; }
+#versionList { clear:both; display:grid; gap:6px; max-height:30dvh; overflow:auto; }
+#versionList button { white-space:normal; text-align:left; padding:10px; }
+#versionList [aria-pressed=true] { border-color:var(--blue); }
+#versionPreview pre { white-space:pre-wrap; max-height:32dvh; overflow:auto; }
+#versionPreview img { max-width:100%; }

@@ -184,6 +184,12 @@
   <figure><div id="lbStage" tabindex="-1"><img id="lbImg" alt="" draggable="false"></div><figcaption><span id="lbCap"></span><span id="lbFile"></span></figcaption></figure>
   <button class="lb-nav next" data-lbnav="1" aria-label="Next">›</button>
 </div>
+<dialog id="fileHistory" aria-labelledby="historyTitle">
+  <form method="dialog"><button class="btn small">Close</button></form>
+  <h2 id="historyTitle">Earlier versions</h2>
+  <div id="versionList"></div>
+  <div id="versionPreview" aria-live="polite"></div>
+</dialog>
 <dialog id="needsList" aria-labelledby="needsTitle">
   <form method="dialog"><button class="btn small">Close</button></form>
   <h2 id="needsTitle">Needs you</h2><div id="needsRows"></div>

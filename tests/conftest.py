@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from workforce import gpt_plan  # noqa: E402
+from workforce import config, gpt_plan  # noqa: E402
 from workforce.config import load_config  # noqa: E402
 from workforce.org import Org  # noqa: E402
 from workforce.providers import claude_login, codex_login  # noqa: E402
@@ -107,6 +107,12 @@ def _private_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("HERMES_HOME", str(home / "hermes"))     # on Windows Hermes lives in LOCALAPPDATA, not home
+
+
+@pytest.fixture(autouse=True)
+def _no_history(monkeypatch):
+    """No git history of test workspaces: starting a business would run git each time. test_history.py turns it on."""
+    monkeypatch.setitem(config.DEFAULTS["history"], "enabled", False)
 
 
 @pytest.fixture(autouse=True)

@@ -98,6 +98,9 @@ With several businesses, pick one with the `X-Company: <id>` header or `?company
 | POST | `/api/tables/import/preview` | `{table, csv, types?}`: `table` is an existing table or a new name; for a new table `types` (`{column: type}`) replaces the guessed types. Returns `{token, table, new, columns, guessed, types, skipped_columns, count, sample, errors, error_count, problem, can_import}`; nothing changes |
 | POST | `/api/tables/import/confirm` | `{token}` imports the previewed rows: `{table, added}`. 410 when the preview expired (30 minutes) or was used |
 | GET | `/api/files?path=` · `/api/file?path=` | workspace browser and raw files |
+| GET | `/api/history?path=&limit=` | saved versions, newest first: `{on, reason, versions: [{id, ts, title, by, task_id}], now}`; `now` says what the file at `path` holds now ("" when it's gone) |
+| GET | `/api/history/file?path=&id=` | that file as it was in version `id`, served like `/api/file` |
+| POST | `/api/history/restore` | `{path, id, now?}` puts that one file back; with `now` from the list, refused if the file changed since; what's there now is saved first: `{ok, path, from}` |
 | POST | `/api/files/write` | `{path, text, create?, expected_mtime?}` saves a text file: `{ok, path, size, mtime}`. `expected_mtime` is the file's `mtime` from `/api/files` when editing began; if the file is newer it's a 409 and nothing is saved |
 | POST | `/api/files/ask_approval` | `{path}` sends you the [approval card](features.md#roadmap-approval) for a roadmap the business already has: `{question_id, path}`. Asking again returns the open card. Works while the business is paused |
 | GET | `/api/search?q=&kinds=&limit=&all_companies=` | company-wide search, best matches first (see [Search](#search)) |

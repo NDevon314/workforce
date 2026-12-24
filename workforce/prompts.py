@@ -421,6 +421,11 @@ def approval_note(org: "Org") -> str:
     return APPROVAL_NOTE.format(what=", ".join(what)) if what else ""
 
 
+HISTORY_NOTE = ("This business's folder has its own git history, which Workforce saves after every task. Use git log, "
+                "git diff and git show to look back or recover an old version of a file. Don't commit, reset, stash, "
+                "clean, switch branches or push.")
+
+
 def _assist_lines(org: "Org", a: "Agent", hand_over: str) -> list[str]:
     """What a worker is told about who they assist, or who assists them."""
     lines = []
@@ -446,6 +451,8 @@ def worker_system(org: "Org", a: "Agent") -> str:
                       "sources, and save notes to files as you go.")
     if approval_note(org):
         extras.append(approval_note(org))
+    if org.history_on and org.cfg["tools"].get("allow_shell"):
+        extras.append("- " + HISTORY_NOTE)
     if os.name == "nt":
         extras.append("- This computer runs Windows: run_command uses cmd.exe, so use Windows commands "
                       "(dir, type, copy, python, git), not bash.")
@@ -550,6 +557,9 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str]) -> str:
     ]
     if assist := _assist_lines(org, a, "in your final summary"):
         parts.append("## Working together\n" + "\n".join(assist))
+    from .tools.approval import shell_gated
+    if org.history_on and org.cfg["tools"].get("allow_shell") and not shell_gated(org.cfg):
+        parts.append(HISTORY_NOTE)
     if stale_task_note(org, t):
         parts.append(stale_task_note(org, t))
     if t.handoff_notes:

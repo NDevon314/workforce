@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from . import roadmaps
+from . import history, roadmaps
 from .auth import is_local
 from .models import OrgError
 from .tools import ToolError
@@ -124,9 +124,11 @@ def files_router(get_org, same_site) -> APIRouter:
         os.close(fd)
 
         def build():
+            ours = history._ours(root())     # our history isn't part of their files
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
                 for f in p.rglob("*"):
-                    if ".workforce" in f.relative_to(root()).parts or not f.is_file():
+                    parts = f.relative_to(root()).parts
+                    if ".workforce" in parts or ours and parts[0] == ".git" or not f.is_file():
                         continue
                     z.write(f, f.relative_to(p).as_posix())
         await asyncio.to_thread(build)

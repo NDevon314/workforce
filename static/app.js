@@ -1467,6 +1467,7 @@ async function renderFiles() {
       <a class="btn small" href="${dl}">Download</a>
       ${editable && !draft && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="edit" data-path="${esc(f)}">Edit</button>` : ""}
       ${/(road[ _-]?map|business[ _-]?plan)/i.test(f.split("/").pop()) && editable && !draft && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="approveask" data-path="${esc(f)}" title="Get an approval card for this roadmap. Work already under way carries on; new work from it waits for your Go">Ask me to approve</button>` : ""}
+      ${!draft && UI.fileMode !== "edit" ? `<button class="btn small" data-fx="history" data-path="${esc(f)}">Earlier versions</button>` : ""}
       <button class="btn small" data-fx="rename" data-path="${esc(f)}">Rename</button>
       <button class="btn small" data-fx="move" data-path="${esc(f)}">Move</button>
       ${onThisPC() ? `<button class="btn small" data-fx="reveal" data-path="${esc(f)}">Show in folder</button>` : ""}
@@ -1537,6 +1538,86 @@ async function uploadFiles(files) {
   toast(`Uploaded ${done} file${done === 1 ? "" : "s"} to ${dir === "." ? "the workspace" : dir}.`, "report");
   renderFiles();
 }
+async function earlierVersions(path, company) {
+  const dialog = $("#fileHistory"), list = $("#versionList"), preview = $("#versionPreview");
+  let url, selected, saving = false;
+  const reset = () => {
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+    preview.replaceChildren();
+  };
+  const current = () => dialog.open && company === UI.company && dialog.onclose === close;
+  function close() { reset(); list.replaceChildren(); }
+  dialog.onclose = close;
+  $("#historyTitle").textContent = "Earlier versions of " + path;
+  list.textContent = "Loading…";
+  dialog.showModal();
+  let data;
+  try { data = await api("GET", "/api/history?" + new URLSearchParams({ path, limit: 500 }), undefined, company); }
+  catch (err) { if (current()) list.textContent = err.message; return; }
+  if (!current()) return;
+  if (!data.on || !data.versions.length) {
+    list.textContent = data.reason || "No saved versions of this file yet.";
+    return;
+  }
+  const describe = v => [new Date(v.ts * 1000).toLocaleString(), v.by, v.title, v.task_id].filter(Boolean).join(" · ");
+  list.replaceChildren(...data.versions.map(v => {
+    const button = document.createElement("button");
+    button.className = "btn";
+    button.textContent = describe(v);
+    button.onclick = async () => {
+      if (saving) return;
+      selected?.removeAttribute("aria-pressed");
+      selected = button;
+      button.setAttribute("aria-pressed", "true");
+      reset();
+      preview.textContent = "Loading this version…";
+      const params = new URLSearchParams({ path, id: v.id });
+      try {
+        const response = await fetch("/api/history/file?" + params, { headers: coHeaders(company) });
+        if (!response.ok) throw new Error((await response.json()).detail || "Cannot load this version.");
+        const blob = await response.blob();
+        const text = isText(path) ? await blob.slice(0, 200000).text() : null;
+        if (!current() || selected !== button) return;
+        reset();
+        url = URL.createObjectURL(blob);
+        preview.innerHTML = `<p>${esc(describe(v))}</p>
+          <a class="btn small" download="${esc(baseName(path))}" href="${url}">Download version</a>
+          <button class="btn small primary">Put back</button><p role="status"></p>`;
+        if (isImage(path)) {
+          const img = new Image();
+          img.alt = path;
+          img.src = url;
+          preview.append(img);
+        } else if (text !== null && !text.includes("\0")) {
+          const pre = document.createElement("pre");
+          pre.textContent = text + (blob.size > 200000 ? "\n… Preview shortened. Download for the full file." : "");
+          preview.append(pre);
+        } else $("p[role]", preview).textContent = "Download this version to inspect it.";
+        const put = $("button", preview);
+        put.disabled = typeof data.now !== "string";
+        put.onclick = async () => {
+          if (saving || !current() || !confirm(`Put back ${path} from ${describe(v)}? Workforce saves the current file first.`)) return;
+          saving = put.disabled = true;
+          try {
+            await post("/api/history/restore", { path, id: v.id, now: data.now }, company);
+            if (current()) dialog.close();
+            if (company === UI.company) {
+              toast("Put back " + path + ".", "report");
+              if (UI.filePreview === path && UI.fileMode !== "edit") renderFiles();
+            }
+          } catch (err) {
+            if (current()) $("p[role]", preview).textContent = err.message;
+          } finally { saving = false; }
+        };
+      } catch (err) {
+        if (current() && selected === button) preview.textContent = err.message;
+      }
+    };
+    return button;
+  }));
+}
+
 async function fileAction(t) {
   const fx = t.dataset.fx, path = t.dataset.path;
   const company = UI.company, key = path && draftKey(path), draft = fileDrafts.get(key);
@@ -1557,6 +1638,7 @@ async function fileAction(t) {
     if (affected.some(([, entry]) => entry.text !== entry.original) && !confirm("Discard your unsaved changes?")) return;
     if (fx === "canceledit") fileDrafts.delete(key);
   }
+  if (fx === "history") return earlierVersions(path, company);
   if (fx === "upload") return $("#fupload").click();
   if (fx === "refresh") return renderFiles();
   if (fx === "trash") { UI.fileMode = "trash"; UI.filePreview = null; return renderFiles(); }
@@ -2094,6 +2176,7 @@ $("#newDivision").onclick = () => form({ title: "New top-level leader", submit: 
 // ---------------------------------------------------------------- businesses (switcher)
 function switchCompany(id) {
   if (id && id === UI.company) { closeCoMenu(); return; }
+  $("#fileHistory").close();
   $("#needsList").close();
   $("#reviewNeeds").hidden = true;
   UI.company = id || null;
