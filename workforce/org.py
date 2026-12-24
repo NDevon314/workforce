@@ -256,6 +256,11 @@ class Org:
             roadmaps.begin(self)
         except OSError as e:
             self.log_watchdog_error("roadmap", e)
+        try:
+            from .chat import mirror_past
+            mirror_past(self)
+        except Exception as e:      # copies for reading: they never stop a business from opening
+            self.log_watchdog_error("chat", e)
         for a in self.agents.values():
             if a.alive:
                 self._spawn(a)

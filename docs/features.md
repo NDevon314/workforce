@@ -63,7 +63,7 @@ Shift+Enter starts a new line.
 
 What you say on a question's card, in the Inbox or in the panel on the right, is also in your conversation with whoever
 asked: your answers, and what you ask back. So their reply never stands there alone. It's a copy: it was delivered already, so it
-doesn't start another reply.
+doesn't start another reply. Answers from before this are added when Workforce starts, at the time you gave them.
 
 - **They answer right there**, usually within a few seconds, idle or busy. The answer is a short extra call to their own
   brain, so someone in the middle of a task answers without stopping it. They know their current task, their list, what

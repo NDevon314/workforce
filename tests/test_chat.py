@@ -912,3 +912,44 @@ def test_an_answer_given_on_a_card_is_in_the_conversation_with_whoever_asked(tmp
         assert sum("clay one" in m["text"] for m in c["msgs"]) == 1, "typed in the chat: not shown twice"
         await org.stop()
     run(go())
+
+
+def test_answers_from_before_go_in_at_their_own_time_once_and_quietly(tmp_path):
+    async def go():
+        org = await company(tmp_path)
+        lead = next(a for a in org.top_leaders() if not org._is_comms(a.id))
+        old = [org.ask(lead.id, f"Which tree {i}?\nA) Oak\nB) Elm", to_id="human") for i in range(3)]
+        for i, q in enumerate(old):
+            org.answer(q.id, by="human", answer="B")
+            q.closed_ts = 1000.0 + 100 * i
+        old[2].closed_ts = None                      # from before closing times were saved: the audit log knows
+        org.chats[lead.id] = {"msgs": [], "read": 0.0}
+        for text, ts, more in (("Good morning.", 1050.0, {}), ("The clay one.", 1200.0, {"answered": True})):
+            chat.add(org, lead, "agent" if not more else "boss", text, **more)["ts"] = ts
+        typed = org.ask(lead.id, "Which pot?", to_id="human")
+        org.answer(typed.id, by="human", answer="The clay one.")
+        typed.ts, typed.closed_ts = 1150.0, 1201.0
+        c = org.chats[lead.id]
+        c["msgs"] = [m for m in c["msgs"] if not m.get("source")]
+        c["read"], sent = 2000.0, []
+        org.bus.emit = lambda kind, *a, **k: sent.append(kind)
+        assert chat.mirror_past(org) == 3 and chat.mirror_past(org) == 0, "once"
+        assert [m["text"].splitlines()[0] for m in c["msgs"]] == [
+            'On "Which tree 0?":', "Good morning.", 'On "Which tree 1?":', "The clay one.", 'On "Which tree 2?":']
+        assert c["msgs"][0]["text"].endswith("B) Elm") and c["msgs"][0]["ts"] == 1000.0
+        assert time.time() - c["msgs"][-1]["ts"] < 60 and not sent and not chat.unread(c) and not chat.unanswered(c)
+
+        # The same short answer again and again: only the one typed in the chat while its question was open is there.
+        same = [org.ask(lead.id, f"Paint fence {i}?\nA) Yes\nB) No", to_id="human") for i in range(3)]
+        for i, q in enumerate(same):
+            org.answer(q.id, by="human", answer="A")
+            q.ts, q.closed_ts = 3000.0 + 100 * i, 3050.0 + 100 * i
+        c["msgs"] = [{"id": f"a{t}", "by": "boss", "text": "A", "ts": t, "answered": True} for t in (100.0, 3149.0)]
+        assert chat.mirror_past(org) == 6 and chat.mirror_past(org) == 0      # these two, and the four from above
+        assert [m["answered_question"] for m in c["msgs"] if m["id"] == "a3149.0"] == [same[1].id]
+        assert sum("Paint fence" in m["text"] for m in c["msgs"]) == 2
+
+        c["msgs"] = [{"id": f"m{i}", "by": "agent", "text": "x", "ts": 5000.0 + i} for i in range(chat.MAX_KEPT)]
+        assert chat.mirror_past(org) == 0 and len(c["msgs"]) == chat.MAX_KEPT, "a full conversation loses nothing"
+        await org.stop()
+    run(go())

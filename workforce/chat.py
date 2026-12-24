@@ -177,25 +177,80 @@ def mirror_ask(org, q, a, text: str) -> None:
     emit(org, a, [add(org, a, "boss", f"{_about(q)}\n{text}", source=f"ask:{q.id}", answered=True, question_id=q.id)])
 
 
-def mirror_answer(org, q) -> None:
-    """The boss answered a question on its card: their answer goes in their conversation with whoever asked, and in the one
-    that shows the question. It's delivered already, so nobody answers it and no work is made from it."""
+def _said(org, q, note: str) -> str:
+    """The boss's answer to a question as it reads later on: a bare "A" with its option, and what they added."""
     parsed = decisions.read(org, q)[2]
     label = {o["key"]: decisions.plain_label(o["label"]) for o in parsed["options"]} if not parsed["items"] else {}
-    said = q.answer.strip()
+    said, note = q.answer.strip(), note.strip()
     first, _, rest = said.partition("\n")
     if label.get(key := first.strip().upper()):
-        said = f"{key}) {label[key]}" + (f"\n{rest}" if rest else "")          # a bare "A" says nothing later on
-    if q.owner_note.strip() and decisions.ADDED not in said and q.owner_note.strip() not in said:
-        said += "\n" + q.owner_note.strip()
-    said = said.replace(f"{decisions.ADDED}: ", "")
+        said = f"{key}) {label[key]}" + (f"\n{rest}" if rest else "")
+    if note and decisions.ADDED not in said and note not in said:
+        said += "\n" + note
+    return said.replace(f"{decisions.ADDED}: ", "")
+
+
+def _without_answer(org, q) -> list:
+    """The conversations the answer to a question belongs in and isn't in: the one with whoever asked, and any that shows
+    the question. One typed in the chat itself is there."""
+    out = []
     for aid, a in org.agents.items():
         msgs = org.chats.get(aid, {}).get("msgs", [])
-        if aid != q.from_id and not any(m.get("source") == f"question:{q.id}" for m in msgs):
+        if (aid == q.from_id or any(m.get("source") == f"question:{q.id}" for m in msgs)) and not any(
+                m.get("answered_question") == q.id for m in msgs):
+            out.append(a)
+    return out
+
+
+def _answer_copy(q, said: str) -> tuple[str, dict]:
+    return f"{_about(q)}\n{said}", {"source": f"answer:{q.id}", "answered": True, "answered_question": q.id}
+
+
+def mirror_answer(org, q) -> None:
+    """The boss answered a question on its card: their answer goes in their conversation with whoever asked. It's delivered
+    already, so nobody answers it and no work is made from it."""
+    if not (said := _said(org, q, q.owner_note)):
+        return
+    text, extra = _answer_copy(q, said)
+    for a in _without_answer(org, q):
+        emit(org, a, [add(org, a, "boss", text, **extra)])
+
+
+def mirror_past(org) -> int:
+    """As the business opens: answers from before they were copied (mirror_answer) go in at the time they were given. Quiet,
+    and safe to run again. A full conversation keeps its own messages: only as many copies go in as there's room for."""
+    todo = [(q, a) for q in org.questions.values()
+            if q.status == "answered" and q.answered_by == "human" and q.to_id in decisions.BOSS for a in _without_answer(org, q)
+            if a.alive or a.id in org.chats]
+    if not todo:
+        return 0
+    times, notes = decisions._old_history(org, {q.id for q, _ in todo if not q.closed_ts})
+    copies: dict[str, list[dict]] = {}
+    for q, a in todo:
+        said = _said(org, q, q.owner_note or notes.get(q.id, ""))
+        had = org.chats.get(a.id, {}).get("msgs", [])
+        at = q.closed_ts or times.get(q.id)
+        typed = next((m for m in had if m["by"] == "boss" and not m.get("source") and not m.get("answered_question")
+                      and q.ts <= m["ts"] <= (at or time.time()) + 5 and m["text"].strip() == redact(q.answer.strip())), None)
+        if typed:            # answered in this chat, before that was marked: each message is one answer
+            typed["answered_question"], org._dirty = q.id, True
+        if typed or not said:
             continue
-        if said and not any(m.get("answered_question") == q.id for m in msgs):      # typed in this chat: it's there
-            emit(org, a, [add(org, a, "boss", f"{_about(q)}\n{said}", source=f"answer:{q.id}", answered=True,
-                              answered_question=q.id)])
+        text, extra = _answer_copy(q, said)
+        copies.setdefault(a.id, []).append({"id": new_id("ms"), "by": "boss", "text": redact(text.strip())[:MAX_TEXT],
+                                            "ts": float(at or q.ts), **extra})
+    n = 0
+    for aid, new in copies.items():
+        had = org.chats.get(aid, {}).get("msgs", [])
+        room = MAX_KEPT - len(had)
+        if len(had) >= MAX_KEPT // 2:        # it may have dropped older ones: what's from before its first message stays out
+            new = [m for m in new if m["ts"] >= had[0]["ts"]]
+        new = sorted(new, key=lambda m: m["ts"])[-room:] if room > 0 else []
+        if new:
+            org.chats.setdefault(aid, {"msgs": [], "read": 0.0})["msgs"] = sorted([*had, *new], key=lambda m: m["ts"])
+            org._dirty = True
+            n += len(new)
+    return n
 
 
 def send(org, agent_id: str, text: str) -> dict:
