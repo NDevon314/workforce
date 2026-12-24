@@ -103,8 +103,8 @@ def _checkin_rule(org: "Org") -> str:
         return ""
     return f"""- The boss steers. At every choice that shapes the product (direction, audience, look and feel, scope, what to build
   next), have it researched, then bring the options with check_in before much work is built on one of them:
-  - 2-4 options that really differ, what the research found, what each one gives and costs, your pick first. Something
-    to look at when that helps: a rough sample, a mock-up, a screenshot of what works so far.
+  - 2-4 options that really differ, what the research found, what each one gives and costs, your pick first. For shape, layout or size differences,
+    use an existing image or sketch each option at the same scale. Skip sketches for price, shop or country.
   - Put related choices on one card. Look ahead: start the research for the next choice while the current work runs, so
     nobody waits. After about {every(org)} finished pieces of work a check-in is due, and new building work waits until it's sent.
   - While they decide, carry on with what doesn't depend on it.

@@ -235,7 +235,7 @@ def test_the_first_options_come_after_a_little_research_not_round_after_round(tm
         _finish(org, w, b, by=ceo.id, research_only=True)
         _finish(org, w, b, by=ceo.id, research_only=True)
         for extra in ({"directive_id": b.id}, {}):
-            with pytest.raises(ToolError, match="enough research"):
+            with pytest.raises(ToolError, match="enough research.*whichever option"):
                 await _call(org, ceo, "assign_task", {**look, **extra})
         q = checkins.ask(org, ceo.id, [choice()], based_on=[t.id])
         await _call(org, ceo, "assign_task", {**look, "directive_id": b.id})      # while they choose
@@ -501,3 +501,19 @@ def test_the_demo_goes_from_one_sentence_through_three_check_ins(tmp_path, monke
         org = c.app.state.companies.orgs[cid]
         assert next(t for t in org.tasks.values()).research_only, "research comes before anything is built"
         assert sum(x["source"] == checkins.SOURCE for x in org.brain) == 4
+
+
+def test_sketch_is_display_only_and_bad_input_never_stops_a_choice():
+    raw = [dict(o) for o in LOOK["options"]]
+    raw[0]["sketch"] = "rect 5 10 50 20 | circle 40 30 5 | line 0 0 100 60 | text 20 30 Oak"
+    wanted = checkins.clean([LOOK])[0][0]["options"]
+    for bad in ("rect 0 0 200 2", "circle 0 0 4", "<svg>", [], "text 5 5", "line 1 1 1 1",
+                "|".join(["line 1 2 3 4"] * 13)):
+        raw[1]["sketch"] = bad
+        notes = []
+        items, images = checkins.clean([dict(LOOK, options=raw)], notes)
+        assert not images and items[0]["options"] == wanted
+        assert items[0]["cards"][0]["sketch"][-1] == ["text", 20, 30, "Oak"]
+        assert "sketch" not in items[0]["cards"][1] and "Skipped sketch 1B" in notes[0]
+    raw[0]["image"] = "oak.png"
+    assert "sketch" not in checkins.clean([dict(LOOK, options=raw)])[0][0]["cards"][0]

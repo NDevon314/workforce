@@ -1348,3 +1348,6 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 .icoption:focus-visible, .icoption:has(:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
 .icname { font-size: 16px; font-weight: 650; padding-right: 25px; }
 .icpick { font-size: 12px; font-weight: 700; background: #c6f4dc; color: #154a34; border-radius: 6px; padding: 3px 7px; }
+.icsketch { display: grid; justify-items: center; width: 100%; padding: 7px; background: var(--bg); color: var(--muted); font-size: 12px; border-radius: 7px; }
+.icsketch svg { height: 128px; max-width: 100%; stroke: var(--blue); stroke-width: 1; fill: var(--blue); fill-opacity: .14; }
+.icsketch text { stroke: none; fill: var(--text); fill-opacity: 1; text-anchor: middle; dominant-baseline: middle; font: 6.5px system-ui; }

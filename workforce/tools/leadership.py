@@ -177,6 +177,8 @@ async def ask_kickoff(rt, args):
                                                       "No letters or numbers.", "items": {"type": "object", "properties": {
               "choice": {"type": "string", "description": "A few words."},
               "leads_to": {"type": "string", "description": "What the boss gets, and what it costs or gives up. One line."},
+              "sketch": S("Shape, layout or size only. All options, same scale. Grid 100x60, up to 12 shapes split by |. "
+                          "rect x y w h | circle x y r | line x y x2 y2 | text x y label (centered). Integers."),
               "image": {"type": "string", "description": "Optional: workspace path of a picture of this option."}},
               "required": ["choice", "leads_to"]}}},
           "required": ["topic", "question", "found", "options"]}},
@@ -194,9 +196,10 @@ async def check_in(rt, args):
                      meanwhile=args.get("meanwhile") or "", directive_id=args.get("directive_id") or "", images=args.get("images"),
                      stands=args.get("stands"))
     d = rt.org.directives.get(q.checkin["directive"])
-    return (f"The boss has your options ({q.id}). Their answer arrives as an event. " + (
+    result = (f"The boss has your options ({q.id}). Their answer arrives as an event. " + (
         "Nothing but research goes out before that: end your turn." if d is not None and checkins.first_due(rt.org, d) else
         "Hold what depends on it and carry on with the rest now."))
+    return " ".join([result, *q.checkin.get("sketch_notes", [])])
 
 
 @tool("settle_check_in",

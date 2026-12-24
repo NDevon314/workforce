@@ -177,7 +177,7 @@ def _enough(org, by: str, d) -> None:
                    f"{org.name_of(getattr(_asker(org, root), 'id', ''))} brings the boss the options.")
     raise _err(f"That's enough research for the boss's first choice ({len(ts)} tasks); they've seen nothing yet. "
                + (f"Wait for {', '.join(left)}, then call check_in" if left else "Call check_in now")
-               + " with what you have, and say in 'found' what isn't known yet. More research can go out as soon as it's sent.")
+               + " with what you have, and say in 'found' what isn't known yet. After sending, assign only research useful whichever option the boss picks.")
 
 
 def check_card(org, by: str, text: str, directive_id: str = "", reason="") -> None:
@@ -252,7 +252,7 @@ def gate(org, by: str, d, research_only: bool, parent=None) -> None:
             x.checkin["refused"] = sorted({*x.checkin.get("refused", []), by})
             raise _err((f"The boss is choosing the direction of this new business ({x.id}). Wait for their answer: it arrives as an event. "
                         if with_boss(org, x) else f"The boss chooses the direction of this new business ({x.id}) before anything is built. {HOW} ")
-                       + "Only research (research_only=true) can go out meanwhile.")
+                       + "Only assign research (research_only=true) useful whichever option the boss picks. Wait on anything that depends on their answer.")
     if root is None and parent is None:
         mine = [x for x in org.directives.values() if x.to_id == by and x.status == "open" and due(org, _root(org, x))]
         if mine:
@@ -363,7 +363,34 @@ def _option(o) -> tuple[str, str, str]:
             str(o.get("image") or "").strip())
 
 
-def clean(choices) -> tuple[list[dict], list[str]]:
+def _sketch(raw) -> list:
+    """Parse a small drawing language. Never accept SVG or arbitrary attributes."""
+    if not isinstance(raw, str) or len(raw) > 900:
+        raise ValueError("expected a short drawing string")
+    parts = raw.split("|")
+    if len(parts) > 12:
+        raise ValueError("at most 12 shapes")
+    shapes = []
+    for part in parts:
+        fields = part.split()
+        kind = fields[0] if fields else ""
+        count = {"rect": 4, "circle": 3, "line": 4, "text": 2}.get(kind)
+        if not count or len(fields) < count + 1 or any(not re.fullmatch("[0-9]{1,3}", v) for v in fields[1:count + 1]):
+            raise ValueError("use rect, circle, line or text with whole numbers")
+        x, y, *rest = map(int, fields[1:count + 1])
+        label = " ".join(fields[count + 1:])
+        if (kind == "text") != bool(label) or len(label) > 24:
+            raise ValueError("only text takes a label, up to 24 characters")
+        if (x > 100 or y > 60 or
+                kind == "rect" and (0 in rest or x + rest[0] > 100 or y + rest[1] > 60) or
+                kind == "circle" and not 0 < rest[0] <= min(x, 100 - x, y, 60 - y) or
+                kind == "line" and (rest[0] > 100 or rest[1] > 60 or rest == [x, y])):
+            raise ValueError("keep nonempty shapes inside 100 by 60")
+        shapes.append([kind, x, y, label] if label else [kind, x, y, *rest])
+    return shapes
+
+
+def clean(choices, warnings=None) -> tuple[list[dict], list[str]]:
     """([{topic, question, found, options}], pictures)."""
     out, images = [], []
     for x in choices if isinstance(choices, list) else []:
@@ -371,7 +398,9 @@ def clean(choices) -> tuple[list[dict], list[str]]:
             raise _err("Each choice is {topic, question, found, options}.")
         q = _line(x.get("question"), MAX_QUESTION, "A question")
         found = _line(x.get("found"), MAX_FOUND, "What you found")
-        opts = [o for o in map(_option, x.get("options") if isinstance(x.get("options"), list) else []) if o[0]]
+        raw = x.get("options") if isinstance(x.get("options"), list) else []
+        pairs = [(item, opt) for item in raw if (opt := _option(item))[0]]
+        opts = [opt for _, opt in pairs]
         if not q or not 2 <= len(opts) <= 4 or len({o[0].lower() for o in opts}) < len(opts):
             raise _err(f"Each choice needs a question and 2-4 different options, your pick first (\"{q[:60]}\" has {len(opts)}).")
         if empty := next((o[0] for o in opts if o[0].lower().strip(" .!") in EMPTY), ""):
@@ -386,6 +415,19 @@ def clean(choices) -> tuple[list[dict], list[str]]:
         images += [i for _, _, i in opts if i]
         out.append({"topic": topic if topic in TOPICS else "other", "question": q, "found": found, "options": labels,
                     "cards": [{"choice": c, "leads_to": leads, "image": i} for c, leads, i in opts]})
+        cards = out[-1]["cards"]
+        for n, ((item, _), card) in enumerate(zip(pairs, cards)):
+            if not isinstance(item, dict) or "sketch" not in item or card["image"]:
+                continue
+            try:
+                if topic == "money":
+                    raise ValueError("skip sketches for prices")
+                card["sketch"] = _sketch(item["sketch"])
+            except ValueError as exc:
+                if warnings is not None:
+                    warnings.append(f"Skipped sketch {len(out)}{'ABCD'[n]}: {exc}.")
+        if warnings is not None and any("sketch" in c for c in cards) and any(not c["image"] and "sketch" not in c for c in cards):
+            warnings.append(f"Next time sketch each option in choice {len(out)} at the same scale.")
     if not 1 <= len(out) <= MAX_CHOICES:
         raise _err(f"You gave {len(out)} choices. Bring 1 to {MAX_CHOICES}: the ones that shape the product. Decide the rest yourself.")
     return out, images
@@ -457,7 +499,8 @@ def ask(org, by: str, choices, news: str = "", based_on=None, meanwhile: str = "
         raise _err(f"{org.name_of(old.from_id)}'s check-in {old.id} on this is still with the boss. Carry on with work that doesn't "
                    "depend on it" + (" (only research, until they choose)" if root is not None and first_due(org, root) else "") + "."
                    + (" If it's out of date, withdraw_question first and send one that covers all of it." if old.from_id == by else ""))
-    items, pictures = clean(choices)
+    warnings = []
+    items, pictures = clean(choices, warnings)
     kept = {}
     if root is not None and (q := _unread(org, root)) is not None and (picked := q.checkin.get("picked")):
         # Other options after a mixed answer: only the leader can tell whether what they tapped still counts.
@@ -503,6 +546,8 @@ def ask(org, by: str, choices, news: str = "", based_on=None, meanwhile: str = "
                                "work again. Hold what depends on these choices:\n" + "\n".join(f"- {it['question']}" for it in items)})
     org.audit(by, "check_in", q.id, {"directive": root.id if root else "", "items": items, "based_on": list(based_on or [])})
     org._dirty = True
+    if warnings:
+        q.checkin["sketch_notes"] = warnings
     return q
 
 

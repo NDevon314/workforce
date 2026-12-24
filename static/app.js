@@ -2795,6 +2795,22 @@ const ibxShort = (s, n = 60) => (String(s).length > n ? String(s).slice(0, n - 1
 const ibxHead = (e) => String(e.text || "").trim().split("\n").find((l) => l.trim()) || "";
 // An option that asks you to type something ("B) Change it: <your note>", "B) Edit: type your own reply text").
 const ibxNeedsText = (o) => /<your [^>]+>|: type your /i.test(o.label);
+function ibxSketch(shapes) {
+  if (!Array.isArray(shapes) || !shapes.length || shapes.length > 12) return "";
+  const parts = [];
+  for (const shape of shapes) {
+    if (!Array.isArray(shape)) return "";
+    const [kind, x, y, a, b] = shape;
+    const nums = kind === "text" ? [x, y] : kind === "circle" ? [x, y, a] : [x, y, a, b];
+    if (!nums.every(n => Number.isInteger(n) && n >= 0 && n <= 100)) return "";
+    if (kind === "rect") parts.push(`<rect x="${x}" y="${y}" width="${a}" height="${b}"/>`);
+    else if (kind === "circle") parts.push(`<circle cx="${x}" cy="${y}" r="${a}"/>`);
+    else if (kind === "line") parts.push(`<line x1="${x}" y1="${y}" x2="${a}" y2="${b}"/>`);
+    else if (kind === "text" && typeof a === "string") parts.push(`<text x="${x}" y="${y}">${esc(a.slice(0, 24))}</text>`);
+    else return "";
+  }
+  return `<span class="icsketch"><svg viewBox="-2 -2 104 64" role="img" aria-label="Option sketch">${parts.join("")}</svg>Sketch</span>`;
+}
 function ibxCheckin(e) {
   const groups = e.items.length ? e.items : [{ options: e.options }];
   if (!e.checkin_cards?.length || e.ambiguous || groups.length !== e.checkin_cards.length ||
@@ -2806,7 +2822,7 @@ function ibxCheckin(e) {
       const path = String(data.image || "").replaceAll("\\", "/").replace(/^\.\//, "");
       const picture = path && e.images?.includes(path);
       if (picture) used.add(path);
-      const content = `${picture ? `<img loading="lazy" alt="" src="${esc(imgUrl(path, e.business_id))}">` : ""}
+      const content = `${picture ? `<img loading="lazy" alt="" src="${esc(imgUrl(path, e.business_id))}">` : ibxSketch(data.sketch)}
         <span class="icname">${esc(o.key)} · ${esc(data.choice)}</span>
         ${o.recommended ? '<span class="icpick">Staff pick</span>' : ""}
         <span class="iccost">${esc(data.leads_to)}</span>`;
