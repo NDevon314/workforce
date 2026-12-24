@@ -154,7 +154,15 @@ class SharedPlaybook:
             raise OrgError(f"{MAX_SUGGESTED} shared lessons are already waiting for the boss.")
         if not suggested:
             self._room()
-        e = {"id": new_id("sl"), "topic": redact(" ".join(str(topic or "").split())[:60]) or "general", "text": text,
+        # Reusing an ID would cause the loader to discard a lesson on restart.
+        used = {entry["id"] for entry in self.entries}
+        for _ in range(10):
+            entry_id = new_id("sl")
+            if entry_id not in used:
+                break
+        else:
+            raise OrgError("Could not assign a unique lesson ID. Please try again.")
+        e = {"id": entry_id, "topic": redact(" ".join(str(topic or "").split())[:60]) or "general", "text": text,
              "original": text, "triggers": org.clean_triggers(triggers), "status": "suggested" if suggested else "active",
              "company_id": org.company_id or "", "company": org.company_name or "", "ts": time.time(),
              "by": "human" if by == "human" else org.name_of(by)}

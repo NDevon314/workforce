@@ -214,3 +214,13 @@ def test_the_same_words_are_shared_once(tmp_path):
         assert not sp.find("Here only.")
         await org.stop()
     run(go())
+
+def test_duplicate_generated_id_keeps_both_lessons_after_restart(tmp_path, monkeypatch):
+    org = Org(make_cfg(tmp_path))
+    book = SharedPlaybook(tmp_path / "shared.json")
+    ids = iter(["sl_aaaaaa", "sl_aaaaaa", "sl_bbbbbb"])
+    monkeypatch.setattr("workforce.shared_playbook.new_id", lambda prefix: next(ids))
+    first = book.add(org, "general", "Keep summaries short.")
+    second = book.add(org, "general", "Include the due date.")
+    assert SharedPlaybook(book.path).entries == [first, second]
+    assert first["id"] != second["id"]

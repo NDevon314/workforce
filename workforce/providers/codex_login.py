@@ -345,14 +345,18 @@ ENDS = {"finish", "end_turn"}
 TRIES = 3             # answers to one step: it gives up this way in about 1 of 5
 _NOT = r"(?:\bnot|n['\u2019]t|\bno longer)"
 _HAS = r"(?:expos\w*|available|provide\w*|include\w*|accessible)"
+_SAME = r"(?:[^.!?\n]|\.(?=\w))"      # inside one sentence: the dot in "notes.md" doesn't end it
 # One sentence that says the tools aren't there. "tools", never one "tool" or what a tool has been used to find.
+# "executor" is our own word for what runs them (PROTOCOL).
 _NO_TOOLS = re.compile(
     rf"\b(?:can['\u2019]?t|cannot|couldn['\u2019]?t|unable to|not able to) (?:access|call|use|invoke|run|reach|see|find)\b"
-    rf"[^.!?\n]{{0,120}}\btools\b"
+    rf"{_SAME}{{0,120}}\btools\b"
     rf"|\b(?:finish|session|available|workforce|workspace|required|editing|image|file)[\w/, -]{{0,30}}\btools?\b(?: calls?)?"
-    rf"[^.!?\n]{{0,120}}(?:{_NOT} (?:\w+ )?{_HAS}|\bunavailable|\bmissing)"
-    rf"|\b(?:session|interface|turn)\b[^.!?\n]{{0,40}}(?:{_NOT} (?:\w+ )?{_HAS}|\bexposes no)"
-    rf"[^.!?\n]{{0,160}}\btools\b", re.I)
+    rf"{_SAME}{{0,240}}(?:{_NOT} (?:\w+ )?{_HAS}|\bunavailable|\bmissing\b(?=\s*(?:[.,;:!?]|$|(?:from|in|here)\b)))"
+    rf"|\b(?:session|interface|turn|executor)\b{_SAME}{{0,40}}(?:{_NOT} (?:\w+ )?{_HAS}|\bexposes no)"
+    rf"{_SAME}{{0,160}}\btools\b"
+    rf"|\b(?:tools|catalog actions)\b{_SAME}{{0,200}}(?:{_NOT} |\bun)available (?:in|to|from|through) (?:this|the) executor\b"
+    rf"|\b(?:can['\u2019]?t|cannot|unable|not able|blocked)\b{_SAME}{{0,120}}\b(?:until|unless)\b{_SAME}{{0,120}}\btools (?:are|become) (?:made )?available\b", re.I)
 
 
 def says_no_tools(text: str) -> bool:

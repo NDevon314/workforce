@@ -212,6 +212,18 @@ def test_what_counts_as_saying_there_are_no_tools():
     assert no("The available tools do not include file editing.") and no("Workforce tools aren\u2019t available in this session.")
     assert no("This session exposes no workspace read/edit/finish tools.") and no("All Workforce tools are missing from this session.")
     assert no("I\u2019m unable to access the workspace tools from this session, so I can\u2019t edit the guide.")
+    # What GPT staff wrote on real failed tasks: file names with dots, and our own word "executor".
+    assert no("I can\u2019t start until the required workspace research and discovery tools are available to the executor.")
+    assert no("Blocked: the Workforce catalog tools needed to read design/notes.md, write research/visit.md, and report progress were not available.")
+    assert no("The required Workforce catalog actions for research and file writing are not available in this executor.")
+    assert no("Blocked: the executor does not expose the required workspace/research tools, so research/visit.md was not created.")
+    for fine in ("The required tools list in shop.md is done. The oak planter is not available in blue.",
+                 "All tools are available in this executor.", "I verified the catalog actions are available to the executor.",
+                 "The tools are available in the executor, but the vendor declined access.",
+                 "The required tools in shop.md are missing prices.", "The required tools in shop.md are missing inventory counts.",
+                 "I checked before launch that the tools are available.", "The sale waits until the tools are available in blue.",
+                 "The workspace guide lists every tool; none are missing instructions."):
+        assert not no(fine), fine
     for real in ("Added the price calculator tool to the site. Customers who can't see a price now get a quote form.",
                  "Rewrote the booking interface; the old page is not available any more.",
                  "Compared 6 email tools. Two do not include a free plan. Report in docs/email-tools.md.",
@@ -233,6 +245,12 @@ def test_a_success_after_a_tool_worked_is_never_asked_again():
     both = Reply(text="", tool_calls=[note, *reply(success=False).tool_calls])
     assert codex_login.gave_up(both, worked, tools) and not codex_login.gave_up(Reply(text=said, tool_calls=[note]), worked, tools)
     assert codex_login.gave_up(reply(success=False), worked, tools) and codex_login.gave_up(reply(), [], tools)
+    real = "Blocked: the executor does not expose the required workspace/research tools, so research/visit.md was not created."
+    for name, args in (("finish", {"success": False, "result": real}), ("end_turn", {"summary": real})):
+        gone = Reply(text="", tool_calls=[ToolCall("3", name, args)])
+        assert codex_login.gave_up(gone, worked, [{"name": name}, {"name": "read_file"}]), name
+    failed = "The required tools in shop.md are missing prices, so the page isn't done."
+    assert not codex_login.gave_up(Reply(text="", tool_calls=[ToolCall("4", "finish", {"success": False, "result": failed})]), worked, tools)
 
 
 def test_limit_is_noted_with_its_reset_and_stops_further_calls(tmp_path, monkeypatch, codex_login_on):
