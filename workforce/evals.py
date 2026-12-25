@@ -616,10 +616,13 @@ class GpuBusy(Exception):
     """A local eval call waited QUEUE_TIMEOUT_S for a GPU slot without getting one."""
 
 
-async def _call(org, tier: str, system: str, user: str, label: str):
+async def _call(org, tier: str, system: str, user: str, label: str, *,
+                queue_timeout_s: float | None = None, call_timeout_s: float | None = None):
     """One model call. The wait for a GPU slot (local models) and the call itself have separate limits: a busy GPU
     raises GpuBusy after QUEUE_TIMEOUT_S, a call that hangs once it runs raises TimeoutError after CALL_TIMEOUT_S."""
     from .providers import make_provider
+    queue_limit = QUEUE_TIMEOUT_S if queue_timeout_s is None else queue_timeout_s
+    call_limit = CALL_TIMEOUT_S if call_timeout_s is None else call_timeout_s
     shim = OneShot(org, label)
     prov = make_provider(org.cfg["tiers"][tier], org.cfg, shim)
     shim.queued = getattr(prov, "name", "") == "ollama"
@@ -627,14 +630,16 @@ async def _call(org, tier: str, system: str, user: str, label: str):
     job = asyncio.ensure_future(prov.chat(system, [{"role": "user", "content": user}], []))
     try:
         while True:
-            done, _ = await asyncio.wait({job}, timeout=CHECK_EVERY_S)
+            deadline = t0 + queue_limit if shim.queued else shim.started + call_limit
+            done, _ = await asyncio.wait({job}, timeout=min(CHECK_EVERY_S, max(0, deadline - time.monotonic())))
             if done:
                 reply = job.result()
                 break
             now = time.monotonic()
-            if shim.queued and now - t0 > QUEUE_TIMEOUT_S:
-                raise GpuBusy(f"waited over {QUEUE_TIMEOUT_S // 60:g} minutes for a GPU slot")
-            if not shim.queued and now - shim.started > CALL_TIMEOUT_S:
+            if shim.queued and now - t0 >= queue_limit:
+                duration = f"{queue_limit / 60:g} minutes" if queue_limit >= 60 else f"{queue_limit:g} seconds"
+                raise GpuBusy(f"waited {duration} for a GPU slot")
+            if not shim.queued and now - shim.started >= call_limit:
                 raise asyncio.TimeoutError()
     finally:
         if not job.done():

@@ -14,7 +14,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, errorlog, gpt_backup, hermes_run, local_models, model_picker, plain, prompts, research, resume, ultra
+from . import (claude_sessions, codex_agent, errorlog, gpt_backup, hermes_run, local_models, model_picker, plain, prompts,
+               research, resume, ultra)
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -960,8 +961,7 @@ class WorkerRuntime(BaseRuntime):
         prompt = prompts.claude_code_prompt(self.org, a, t, notes, subagents=True)
         boost = ultra.active(self.org)
         # On Windows, long multi-line prompts don't survive cmd.exe quoting, so pipe the prompt in instead.
-        prompt_arg = [] if IS_WINDOWS else [prompt]
-        cmd = [resolve_bin(cc.get("bin", "claude")), "-p", *prompt_arg, "--output-format", "stream-json", "--verbose",
+        cmd = [resolve_bin(cc.get("bin", "claude")), "-p", "--output-format", "stream-json", "--verbose",
                "--permission-mode", cc.get("permission_mode", "acceptEdits")]
         if tier.get("model"):
             cmd += ["--model", str(tier["model"])]
@@ -980,15 +980,15 @@ class WorkerRuntime(BaseRuntime):
         cmd += list(cc.get("extra_args") or [])
         run_cwd = str(self.org.root)
         from .importer import resume_marker
-        resume = resume_marker(self.org, t)
-        if resume and t.restarts:   # restarted for its context: a fresh session in the same folder, not --resume
-            run_cwd = resume[1]
-            self.org.log(a, "system", f"Fresh Claude Code session in {resume[1]} (restarted with handoff notes; not resuming)")
-            resume = None
-        if resume:  # continue an imported Claude Code session, with its history, in its own project folder
-            cmd += ["--resume", resume[0]]
-            run_cwd = resume[1]
-            self.org.log(a, "system", f"Resuming Claude Code session {resume[0]} in {resume[1]}")
+        imported = resume_marker(self.org, t)
+        if imported and t.restarts:   # restarted for its context: a fresh session in the same folder, not --resume
+            run_cwd = imported[1]
+            self.org.log(a, "system", f"Fresh Claude Code session in {imported[1]} (restarted with handoff notes; not resuming)")
+            imported = None
+        if imported:  # continue an imported Claude Code session, with its history, in its own project folder
+            cmd += ["--resume", imported[0]]
+            run_cwd = imported[1]
+            self.org.log(a, "system", f"Resuming Claude Code session {imported[0]} in {imported[1]}")
         if Path(run_cwd).resolve() == Path(self.org.root).resolve():
             # Workforce's own files (state, the audit log, tables) aren't the worker's to read or change. Its file
             # tools (Read, Grep, Glob, Edit, Write) are refused there; a shell can still read what the user can.
@@ -1003,6 +1003,7 @@ class WorkerRuntime(BaseRuntime):
                  if os.environ.get("CLAUDE_CODE_USE_" + name, "").strip().lower() in ("1", "true", "yes", "on")]
         env = scrubbed_env({k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE_", *cloud))}
                            | {self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")})
+        keeps = False      # whether a restart can carry this run on (claude_sessions.py)
         if cc.get("lean", True) and Path(run_cwd).resolve() == Path(self.org.root).resolve():
             # Staff work from Workforce's prompt, not from your own CLAUDE.md, memory, skills, plugins, MCP servers and
             # hooks. A session imported from your own project keeps them: it is your session, in your folder.
@@ -1012,13 +1013,58 @@ class WorkerRuntime(BaseRuntime):
                 cmd += ["--tools", ",".join(dict.fromkeys(      # and any the owner allowed by name; subagents in Ultra
                     str(x).split("(")[0].strip() for x in [*cc["tools"], *allowed, *(["Agent"] if boost else [])]))]
             # Nothing goes back to a finished run, and other apps (Codex) list each saved one as a session of yours.
-            cmd.append("--no-session-persistence")
+            # So a session is saved only while its run may have to carry on, and removed after.
+            keeps = bool(cc.get("resume", True)) and not imported and not claude_sessions.own_flags(cc.get("extra_args"))
+            if not keeps:
+                cmd.append("--no-session-persistence")
+            else:       # Claude Code names the session's folder after this: give it the one full path (no short names or links)
+                run_cwd = str(self.org.root.resolve())
         on_sub = bool(cc.get("use_subscription", True)) or not env.get(
             self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"))
         if cc.get("use_subscription", True):
             # Claude Code prefers ANTHROPIC_API_KEY over your logged-in subscription; hide it so it bills the subscription.
             env.pop(self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY"), None)
             env.pop("ANTHROPIC_API_KEY", None)
+        config = env.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+        flags, ident = list(cmd), claude_sessions.identity(self, t, cmd)
+        kept, said, spent = claude_sessions.claim(self, t, flags, keeps, config)     # always: used up or cleared away
+        session = None
+        if keeps:
+            session = claude_sessions.record(self, t, config, kept)
+            if not session:
+                kept = None
+                cmd.append("--no-session-persistence")
+            else:
+                cmd += ["--resume" if kept else "--session-id", session]
+        if kept:
+            self.org.log(a, "system", "Carrying on where the last run stopped.")
+            if f"# Task {t.id}: " in said:       # it has the task: only say what's new
+                new = [n for n in notes if n not in said]
+                prompt = "\n\n".join([resume.CARRY_ON, *(["## Messages from management\n" + "\n".join(new)] if new else [])])
+        if not IS_WINDOWS:
+            cmd.insert(2, prompt)
+        carry = False
+        try:
+            found = await self._claude_process(t, tier_name, cmd, run_cwd, env, prompt, on_sub=on_sub, boost=boost,
+                                               resumed=bool(kept), spent=spent)
+        except asyncio.CancelledError:
+            carry = bool(session) and claude_sessions.remember(self, t, ident, session)
+            raise
+        finally:
+            if session and not carry:
+                self.kill_process()      # it mustn't still be writing
+                if claude_sessions.forget(session):
+                    self.org.log(a, "system", "Claude Code saved this session outside the workspace's folder: left there.")
+        if not found:       # once: the reference is used up, so this run is a new session
+            self.org.log(a, "system", "Claude Code no longer has this session. Starting fresh.")
+            del self.task_notes[len(self.task_notes) - len(notes):]
+            self.pending_notes[0:0] = notes
+            await self._run_claude_code(t, tier_name)
+
+    async def _claude_process(self, t: "Task", tier_name: str, cmd: list[str], run_cwd: str, env: dict, prompt: str, *,
+                              on_sub: bool, boost: bool, resumed: bool, spent: dict) -> bool:
+        """One Claude Code run, to the task's end. False when the session to carry on wasn't there: nothing was done."""
+        a = self.agent
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=run_cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -1027,7 +1073,7 @@ class WorkerRuntime(BaseRuntime):
         except FileNotFoundError:
             self.org.flag_stuck(a, "Claude Code CLI not found")
             self.org.complete(t.id, by=a.id, result=f"Claude Code CLI '{cmd[0]}' is not installed or not on PATH.", ok=False)
-            return
+            return True
         self.attach_process(proc)
         if IS_WINDOWS and proc.stdin:
             proc.stdin.write(prompt.encode())
@@ -1037,7 +1083,9 @@ class WorkerRuntime(BaseRuntime):
         # Charge increments immediately for budget enforcement, then fill gaps from the run total.
         seen_usage: dict[str, tuple[int, int, int]] = {}
         charged_in = charged_out = charged_cached = 0
-        charged_cost = 0.0
+        charged_cost = float(spent.get("totalCostUSD") or 0)     # charged by the run before, if Claude Code saved it
+        earlier = spent.get("modelUsage") or {}
+        missing = False
 
         def account(usage, message_id=None, *, final=False, sub=False):
             nonlocal charged_in, charged_out, charged_cached
@@ -1093,11 +1141,15 @@ class WorkerRuntime(BaseRuntime):
                         self.org.log(a, "error" if block.get("is_error") else "result", text[:800])
             elif etype == "rate_limit_event" and isinstance(ev.get("rate_limit_info"), dict):
                 self.org.note_plan(ev["rate_limit_info"])
+            elif etype == "result" and resumed and any(
+                    "No conversation found" in str(e) for e in ev.get("errors") or []):
+                missing = True
             elif etype == "result":
                 self._finished = True   # the work is done: a budget stop now must not throw it away and redo it
                 usage = ev.get("usage") or {}
                 if boost and ev.get("modelUsage"):      # per model, subagents included: they must count too
-                    usage = {k: max(int(usage.get(k) or 0), sum(int(m.get(v) or 0) for m in ev["modelUsage"].values()))
+                    usage = {k: max(int(usage.get(k) or 0), sum(int(m.get(v) or 0) for m in ev["modelUsage"].values())
+                                    - sum(int(m.get(v) or 0) for m in earlier.values()))
                              for k, v in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
                                           ("cache_read_input_tokens", "cacheReadInputTokens"),
                                           ("cache_creation_input_tokens", "cacheCreationInputTokens"))}
@@ -1112,14 +1164,17 @@ class WorkerRuntime(BaseRuntime):
         rc = await proc.wait()
         self.attach_process(None)
         if self._hold:   # stopped on purpose (a budget ran out): it goes back in the queue, not failed
-            return
+            return True
+        if missing:
+            return False
         if result_text is None:
             err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
             self.org.complete(t.id, by=a.id, result=f"Claude Code exited with code {rc} without a result.\n{err}", ok=False)
-            return
+            return True
         if result_text.strip().upper().startswith("FAILED"):
             ok = False
         self.org.complete(t.id, by=a.id, result=result_text, ok=ok)
+        return True
 
     async def _run_cli_agent(self, t: "Task", tier_name: str) -> None:
         """Run a whole local agent (OpenClaw, Hermes Agent, ...) as a subprocess for one task. It talks to this computer's

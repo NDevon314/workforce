@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
-from . import errorlog, resume, ultra
+from . import claude_sessions, errorlog, resume, ultra
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -272,6 +272,7 @@ class Org:
         if load:
             self.load_state()
             resume.sweep(self)
+            claude_sessions.sweep(self)
             if not self.cfg["hiring"].get("personal_names", False):
                 self.use_title_names()
         try:

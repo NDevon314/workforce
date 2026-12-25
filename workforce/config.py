@@ -39,6 +39,9 @@ DEFAULTS: dict = {
     # subscription through `claude -p`. brain_*: limits for those calls.
     "claude_code": {"bin": "claude", "permission_mode": "acceptEdits", "max_turns": 80, "extra_args": [],
                     "use_subscription": True, "lean": True,
+                    # A restart or pause doesn't start an engineer's task over (--resume). Needs lean. Claude Code saves the
+                    # session in your Claude folder until then; Workforce removes it (claude_sessions.py).
+                    "resume": True,
                     # What engineers may use. Over 264 real runs they used nothing else that mattered. [] = everything.
                     "tools": ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep", "WebSearch", "WebFetch", "TaskStop"],
                     "brains_use_login": True, "brain_max_concurrent": 3,

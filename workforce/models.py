@@ -173,6 +173,7 @@ class Task:
     first_started_ts: float = 0.0   # when a worker first started it (0 = never)
     stale_check: bool = False       # this start is the first, after a long wait in the queue (prompts.stale_task_note)
     chat_id: str = ""  # originating staff conversation, saved across restarts
+    pending_at_park: list[str] = field(default_factory=list)  # break ties on coarse clocks (parked.py)
 
     @property
     def open(self) -> bool:

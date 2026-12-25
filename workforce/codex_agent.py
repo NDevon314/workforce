@@ -100,9 +100,10 @@ def _digest(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _claim_path(rt, t):
+def _claim_path(rt, t, store="codex-resume"):
+    """claude_sessions.py keeps its references the same way, in a folder of its own."""
     key = _digest(str(rt.org.root.resolve()), t.id)
-    return Path.home() / ".workforce" / "codex-resume" / (key + ".json")
+    return Path.home() / ".workforce" / store / (key + ".json")
 
 
 def _identity(rt, t, cmd, handoff):
@@ -110,22 +111,24 @@ def _identity(rt, t, cmd, handoff):
                    rt.agent.guidance, cmd, os.environ.get("CODEX_HOME"))
 
 
-def _remember(rt, t, identity, thread):
+def _remember(rt, t, identity, thread, store="codex-resume", program="Codex"):
     if not thread or not rt.stopped or not t.open or rt.agent.current_task_id != t.id or rt._hold:
-        return
+        return False
     try:
-        path = _claim_path(rt, t)
+        path = _claim_path(rt, t, store)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"ts": time.time(), "identity": identity, "thread": thread}), encoding="utf-8")
         os.replace(tmp, path)
+        return True
     except OSError:
-        rt.org.log(rt.agent, "system", "Could not save the Codex session reference. Next run starts fresh.")
+        rt.org.log(rt.agent, "system", f"Could not save the {program} session reference. Next run starts fresh.")
+        return False
 
 
-def _claim(rt, t, cmd, enabled):
+def _claim(rt, t, cmd, enabled, store="codex-resume", identify=None):
     try:
-        path = _claim_path(rt, t)
+        path = _claim_path(rt, t, store)
         taken = path.with_suffix(".taken")
         os.replace(path, taken)
         try:
@@ -137,7 +140,7 @@ def _claim(rt, t, cmd, enabled):
             for marker in (resume.RESTARTED, resume.PAUSED_MID):
                 if t.handoff_notes.endswith(marker):
                     before = t.handoff_notes[:-len(marker)].removesuffix("\n\n")
-                    if data["identity"] == _identity(rt, t, cmd, before):
+                    if data["identity"] == (identify or _identity)(rt, t, cmd, before):
                         return str(UUID(data["thread"]))
         finally:
             taken.unlink(missing_ok=True)

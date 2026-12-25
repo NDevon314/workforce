@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.3 - 2026-12-25
+
+- Engineers who run on Claude Code carry on after a restart too, instead of starting their task over.
+- A briefing no longer waits a minute for a busy graphics card.
+- A paused task starts again even when what it waited for finished in the same instant.
+
 ## 0.2.2 - 2026-12-25
 
 - A restart gives staff 5 minutes to reach a stopping point, not 10.

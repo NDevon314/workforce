@@ -1,6 +1,6 @@
 """A worker's conversation, kept when staff are stopped (a quit, a restart, a paused business), so they carry on where
-they stopped instead of starting the task over. Workforce's own tool loop only: a Claude Code, Codex or CLI run starts
-fresh. Kept in <workspace>/.workforce/resume/<task id>.json until the task is started again."""
+they stopped instead of starting the task over. Workforce's own tool loop only: Claude Code and Codex keep their own
+sessions (claude_sessions.py, codex_agent.py), and a CLI run starts fresh. Kept in <workspace>/.workforce/resume/<task id>.json until the task is started again."""
 from __future__ import annotations
 
 import json

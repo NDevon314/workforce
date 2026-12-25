@@ -163,6 +163,7 @@ def park(org, t, result: str, waiting_for: str):
     t.status, t.result, t.waiting_for, t.reminded = "blocked", result, waiting_for, False
     t.infra = t.infra_service = ""
     t.blocked_ts = t.updated_ts = time.time()
+    t.pending_at_park = [i for i in _ids(t) if _coming(org, i, {t.id}) == "coming"]
     a = org.agents.get(t.assignee_id or "")
     if a:
         if a.current_task_id == t.id:
@@ -192,9 +193,16 @@ def check(org, t, now: float) -> bool:
     ids = _ids(t)
     states = [_coming(org, i, {t.id}) for i in ids]
     # Already there when it was parked: that can't be what will move it, so it isn't resumed (it would park again).
-    fresh = any((x.checkin.get("at") if x.checkin else x.closed_ts) > t.blocked_ts if (x := org.questions.get(i))
-                else org.tasks[i].updated_ts > t.blocked_ts
-                for i, s in zip(ids, states) if s == "arrived")
+    def arrived_after(i: str) -> bool:
+        q = org.questions.get(i)
+        if q:
+            at = q.checkin.get("at") if q.checkin else q.closed_ts
+        else:
+            at = org.tasks[i].updated_ts
+        # Windows can give the same time to both events. Only a known pending dependency wins a tie.
+        return at is not None and (at > t.blocked_ts or (at == t.blocked_ts and i in t.pending_at_park))
+
+    fresh = any(arrived_after(i) for i, s in zip(ids, states) if s == "arrived")
     a = org.agents.get(t.assignee_id or "")
     if ids and all(s == "arrived" for s in states) and fresh and a and a.alive:
         news = "\n".join(f"- {i}: " + (_news(q) if (q := org.questions.get(i)) else org.tasks[i].result)[:1500] for i in ids)

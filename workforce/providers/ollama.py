@@ -94,13 +94,18 @@ class OllamaProvider(Provider):
         busy (not stuck); a request that truly hangs still ends at the client timeout."""
         task = asyncio.ensure_future(request)
         t0 = time.monotonic()
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=every)
-            if done:
-                return task.result()
-            if self.rt:
-                self.rt.agent.activity = f"Thinking, {int(time.monotonic() - t0)} seconds so far (a model on {where})"
-                self.rt.touch()
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=every)
+                if done:
+                    return task.result()
+                if self.rt:
+                    self.rt.agent.activity = f"Thinking, {int(time.monotonic() - t0)} seconds so far (a model on {where})"
+                    self.rt.touch()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def _post(self, payload: dict) -> dict:
         pool = getattr(getattr(self.rt, "org", None), "compute", None)

@@ -248,9 +248,10 @@ def test_claude_code_workers_get_workforces_prompt_not_the_owners_own_setup(tmp_
     # in the business's folder: Workforce's prompt only, and the sign-in untouched (same Claude folder, the key hidden)
     assert LEAN_FLAGS <= set(own["argv"]) and "--bare" not in own["argv"] and own["env"] == {**LEAN_ENV, **kept}
     assert own["argv"][0] == "-p" and own["argv"][own["argv"].index("--permission-mode") + 1] == "acceptEdits"
-    # only the tools engineers use (every description is paid for before work starts), and no saved session left behind
+    # only the tools engineers use (every description is paid for before work starts), and a session of Workforce's own
+    # id, removed after the run (test_claude_resume.py)
     assert own["argv"][own["argv"].index("--tools") + 1].startswith("Bash,PowerShell,Read,Edit")
-    assert "--no-session-persistence" in own["argv"]
+    assert "--session-id" in own["argv"] and "--no-session-persistence" not in own["argv"]
     assert "Read(./.workforce/**)" in own["argv"][own["argv"].index("--disallowedTools") + 1]
     # a session imported from the owner's own project carries on as it was, in its own folder
     assert "--resume" in imported["argv"] and os.path.realpath(imported["cwd"]) == os.path.realpath(proj)

@@ -118,6 +118,8 @@ claude_code:
   use_subscription: true               # hide ANTHROPIC_API_KEY from Claude Code so it bills your Pro/Max login, not the API
   lean: true                           # workers get Workforce's instructions only, not your own CLAUDE.md, memory, skills,
                                        # plugins, MCP servers and hooks. false = Claude Code as you set it up
+  resume: true                         # a task cut off by a restart or pause carries on (needs lean). Its session is in
+                                       # your Claude folder while it runs or waits, then Workforce deletes it. false = start over
 
 # ---------------------------------------------------------------- GPT on your ChatGPT plan (tier providers: codex, codex_agent)
 # Runs OpenAI's Codex program on your own ChatGPT sign-in, never an API key. Install it and sign in on the Setup page.

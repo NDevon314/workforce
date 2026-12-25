@@ -31,7 +31,8 @@ CHECK_S = 60
 GRACE_S = 10 * 60          # due longer ago than this: Workforce was closed, or the business paused...
 MISSED_S = 30 * 60         # ...so one comes this long after it's back, however many were missed
 FIRST_S = 20 * 60          # a business that was never briefed gets its first one this soon after work starts
-MODEL_TIMEOUT_S = 60       # for the whole call, a wait for the GPU included
+QUEUE_TIMEOUT_S = 2        # optional wording should not sit in front of staff waiting for the GPU
+MODEL_TIMEOUT_S = 60       # only once the model has a slot
 MAX_LINE = 400             # characters in one line. The model is asked for 15 words; a longer line is kept whole,
                            # because what's cut here is gone: there's nothing to expand
 SHOWN = 3                  # tasks named in one line of the plain version
@@ -248,7 +249,7 @@ async def _worded(org, f: dict, base: dict) -> dict | None:
     """The lines in plain words from one short model call, or None: switched off, over budget, at its limit, or no answer."""
     from . import gpt_backup
     from .config import real_provider
-    from .evals import _call
+    from .evals import GpuBusy, _call
     tier = str((org.cfg.get("briefings") or {}).get("tier") or "")
     if org.halted or tier not in org.cfg["tiers"] or org._over_budget(None):
         return None
@@ -259,7 +260,15 @@ async def _worded(org, f: dict, base: dict) -> dict | None:
         return None                                 # a whole agent is far too much for three lines
     src = records(org, f, base)
     try:
-        reply, _ = await asyncio.wait_for(_call(org, tier, SYSTEM, src, "Briefing"), MODEL_TIMEOUT_S)
+        reply, _ = await _call(org, tier, SYSTEM, src, "Briefing",
+                               queue_timeout_s=QUEUE_TIMEOUT_S, call_timeout_s=MODEL_TIMEOUT_S)
+    except GpuBusy:
+        org.boss_briefs["last_gpu_busy_ts"] = time.time()
+        return None     # a busy graphics card is normal: send the facts without waiting
+    except TimeoutError as e:
+        org.boss_briefs["last_model_timeout_ts"] = time.time()
+        errorlog.note("briefing model response timed out", e)
+        return None
     except Exception as e:  # noqa: BLE001 - the plain version goes out instead
         errorlog.note("writing a briefing", e)
         gpt_backup.step_failed(org, tier, e) if hasattr(e, "limit") else None

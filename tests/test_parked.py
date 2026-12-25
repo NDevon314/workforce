@@ -39,6 +39,32 @@ def _reminders(ceo):
     return [e for e in ceo.inbox if e["text"].startswith("Reminder")]
 
 
+@pytest.mark.parametrize("already_done", [True, False])
+def test_dependency_completion_in_the_same_clock_tick(tmp_path, monkeypatch, already_done):
+    async def go():
+        org, ceo, w, other = await _org(tmp_path)
+        try:
+            first = _task(org, ceo, other, "Cut the paper")
+            t = _task(org, ceo, w)
+            tick = time.time()
+            with monkeypatch.context() as clock:
+                clock.setattr(time, "time", lambda: tick)
+                if already_done:
+                    org.complete(first.id, by=other.id, result="Paper cut.", ok=True)
+                org.complete(t.id, by=w.id, result=f"WAITING FOR: {first.id}", ok=False)
+                if not already_done:
+                    org.complete(first.id, by=other.id, result="Paper cut.", ok=True)
+            assert first.updated_ts == t.blocked_ts
+            # The information must survive a state round trip as well as the next watchdog tick.
+            t = org.tasks[t.id] = type(t)(**t.to_dict())
+            assert org.retry_blocked() == ([] if already_done else [t])
+            assert t.status == ("blocked" if already_done else "queued")
+            assert not org.retry_blocked()
+        finally:
+            await org.stop()
+    run(go())
+
+
 def test_parked_task_resumes_when_what_it_waits_for_is_done(tmp_path):
     async def go():
         org, ceo, w, other = await _org(tmp_path)

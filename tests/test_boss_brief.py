@@ -301,3 +301,62 @@ def test_nothing_left_is_one_line_and_a_stall_is_said(tmp_path):
     org.directives["dr_1"] = Directive("dr_1", "Open the shop", "ag_x", from_id="human")
     item = run(bb.brief(org, T0 + 2, force=True))
     assert "**Now:** Nothing is being worked on, though a request of yours is still open." in item.text.splitlines()
+
+
+@pytest.mark.parametrize("phase", ["busy", "slow", "ready"])
+def test_briefing_times_the_gpu_queue_and_response_separately(tmp_path, monkeypatch, phase):
+    from workforce import providers, evals
+    from workforce.providers.base import Reply
+    from workforce.providers.ollama import OllamaProvider
+
+    org = make_org(tmp_path)
+    busy(org)
+    errors, events = [], []
+    released = asyncio.Event()
+    monkeypatch.setattr(bb.errorlog, "note", lambda where, exc: errors.append(where))
+    monkeypatch.setattr(bb, "QUEUE_TIMEOUT_S", .3)
+    monkeypatch.setattr(bb, "MODEL_TIMEOUT_S", .1)
+    monkeypatch.setattr(evals, "CHECK_EVERY_S", .01)
+
+    class Local:
+        name = "ollama"
+
+        async def chat(self, *args):
+            try:
+                if phase == "busy":
+                    await asyncio.Event().wait()
+                await asyncio.sleep(.14)  # longer than the response budget
+                self.rt.model_started()
+                events.append("started")
+                if phase == "slow":
+                    await OllamaProvider._with_heartbeat(self, self.request(), "fixture")
+                return Reply(text=GOOD)
+            finally:
+                events.append("released")
+                released.set()
+
+        async def request(self):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("request stopped")
+
+    def provider(tier, cfg, rt):
+        p = Local()
+        p.rt = rt
+        return p
+
+    monkeypatch.setattr(providers, "make_provider", provider)
+
+    async def go():
+        item = await asyncio.wait_for(bb.brief(org, T0 + 1), 3)
+        await asyncio.wait_for(released.wait(), 1)
+        assert ("last_gpu_busy_ts" in org.boss_briefs) == (phase == "busy")
+        assert ("last_model_timeout_ts" in org.boss_briefs) == (phase == "slow")
+        assert ("The catalogue is written" in item.text) == (phase == "ready")
+        assert ("Write the shop concept" in item.text) == (phase != "ready")
+        assert errors == (["briefing model response timed out"] if phase == "slow" else [])
+        assert events == {"busy": ["released"], "ready": ["started", "released"],
+                          "slow": ["started", "request stopped", "released"]}[phase]
+
+    run(go())
