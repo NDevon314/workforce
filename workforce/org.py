@@ -145,13 +145,27 @@ class ClaudeLedger:
         if plan and (plan["seen_at"] or 0) > (self.gpt_plan.get("seen_at") or 0):
             self.gpt_plan = plan
 
-    def merge_saved(self, saved: dict | None) -> None:
-        """Take usage saved by a company before a restart, if it's from today and higher than what's known."""
-        if not saved or saved.get("day") != time.strftime("%Y-%m-%d"):
+    def merge_saved(self, saved: dict | None, *, gpt: bool = False) -> None:
+        """Companies save copies of one daily meter per provider. Keep the highest total, never sum copies."""
+        if not isinstance(saved, dict) or saved.get("day") != time.strftime("%Y-%m-%d"):
             return
-        if self.usage["day"] != saved["day"] or saved.get("tokens", 0) > self.usage["tokens"]:
-            self.usage = {"day": saved["day"], "tokens": int(saved.get("tokens", 0)),
-                          "cost_usd": float(saved.get("cost_usd", 0.0))}
+        current = self.gpt_usage if gpt else self.usage
+        try:
+            total = int(saved.get("tokens", 0))
+            if total < 0 or (current["day"] == saved["day"] and total <= current["tokens"]):
+                return
+            usage = {"day": saved["day"], "tokens": total}
+            if not gpt:
+                usage["cost_usd"] = float(saved.get("cost_usd", 0.0))
+        except (ValueError, TypeError, OverflowError):
+            return
+        hits = saved.get("cached_input_tokens")
+        if type(hits) is int:
+            usage["cached_input_tokens"] = min(total, max(0, hits))
+        if gpt:
+            self.gpt_usage = usage
+        else:
+            self.usage = usage
 
 
 def _fit(text: str, most: int) -> str:
@@ -3431,7 +3445,7 @@ class Org:
                          "ultra": self.ultra, "ultra_resting": self.ultra_resting,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
-                         "gpt_plan": self.ledger.gpt_plan,
+                         "gpt_plan": self.ledger.gpt_plan, "gpt_usage": self.ledger.gpt_usage,
                          "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "kickoff_next": self.kickoff_next,
@@ -3501,6 +3515,7 @@ class Org:
                 self.local_reason = last[len("LOCAL mode ("):].split("):", 1)[0]
             self.ultra, self.ultra_resting = bool(st.get("ultra")), bool(st.get("ultra_resting"))
             self.ledger.merge_saved(st.get("claude_usage"))
+            self.ledger.merge_saved(st.get("gpt_usage"), gpt=True)
             self.always_allowed = {(str(t), str(k)) for t, k in st.get("always_allowed") or []}
             if st.get("claude_daily_token_budget") and not self.cfg["limits"].get("claude_daily_token_budget"):
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]

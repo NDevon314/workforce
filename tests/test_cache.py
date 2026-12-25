@@ -109,3 +109,27 @@ def test_a_notebook_a_little_over_the_limit_is_saved(tmp_path):
         finally:
             await org.stop()
     run(go())
+
+
+def test_daily_usage_survives_restart(tmp_path):
+    cfg = make_cfg(tmp_path)
+    org = Org(cfg)
+    org.add_claude_usage(100, 10, paid=True, cost=0.12, cached=80)
+    org.add_claude_usage(900, 50, gpt=True, cached=800)
+    org.save_state()
+    restored = Org(cfg)
+    restored.load_state()
+    assert restored.ledger.gpt_usage == org.ledger.gpt_usage
+    assert restored.ledger.usage == org.ledger.usage
+
+
+def test_shared_daily_usage_does_not_double_count_or_roll_back():
+    from workforce.org import ClaudeLedger
+
+    ledger = ClaudeLedger()
+    today = ledger.usage["day"]
+    for gpt in (True, False):
+        for day, total, hits in [(today, 150, 90), (today, 150, 90), (today, 70, 40), ("2000-01-01", 999, 900)]:
+            ledger.merge_saved({"day": day, "tokens": total, "cached_input_tokens": hits}, gpt=gpt)
+        usage = ledger.gpt_usage if gpt else ledger.usage
+        assert (usage["tokens"], usage["cached_input_tokens"]) == (150, 90)
