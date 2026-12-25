@@ -282,10 +282,9 @@ def test_trigger_cap_and_prompts(tmp_path):
         org.pause(w.id)
         t = org.assign(by=ceo.id, assignee_id=w.id, title="Export the book", instructions="Make the print PDF")
         org.start_task(t, w)
-        assert "Embed fonts" in prompts.worker_system(org, w)
-        assert "ComfyUI needs" not in prompts.worker_system(org, w)
-        assert "ComfyUI needs" not in prompts.leader_system(org, ceo)
-        assert "ComfyUI needs" in prompts.leader_system(org, ceo, [{"kind": "task_done", "text": "Covers done in ComfyUI"}])
+        assert "Embed fonts" in prompts.worker_lessons(org, w) and "ComfyUI needs" not in prompts.worker_lessons(org, w)
+        assert "ComfyUI needs" not in prompts.briefing(org, ceo, [])
+        assert "ComfyUI needs" in prompts.briefing(org, ceo, [{"kind": "task_done", "text": "Covers done in ComfyUI"}])
         await org.stop()
     run(go())
 

@@ -147,6 +147,18 @@ def said_yes(answer):
         and not re.search(r"\b(but|except|only|not|don'?t|later|wait|until|if|unless|instead)\b", s)
 
 
+def outcome(got, local, ids=False):
+    """What Org.change_models did, in words: for the tool and for the chat. local: the business is in Local mode."""
+    out = [f"- {a.name}{f' ({a.id})' if ids else ''}: {old} to {new}" for a, old, new in got["changed"]]
+    out = ["Changed, from their next step or task on:", *out] if out else ["Nothing was changed."]
+    if got["same"]:
+        out.append("Already on it: " + ", ".join(a.name for a in got["same"]) + ".")
+    out += [f"Not possible for {a.name}, who can use: {', '.join(names) or 'nothing else'}." for a, names in got["no"]]
+    if got["changed"] and local:
+        out.append("The business is in Local mode, so Claude and GPT choices only take effect once Local mode is off.")
+    return "\n".join(out)
+
+
 def options(org, a):
     cfg = org.cfg
     tiers, hiring = cfg["tiers"], cfg["hiring"]

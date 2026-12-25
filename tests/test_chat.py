@@ -1010,3 +1010,226 @@ def test_answers_from_before_go_in_at_their_own_time_once_and_quietly(tmp_path):
         assert chat.mirror_past(org) == 0 and len(c["msgs"]) == chat.MAX_KEPT, "a full conversation loses nothing"
         await org.stop()
     run(go())
+
+
+def models(*who, model="Opus 5.6", text="Done, they're all switched.", also=()):
+    return Reply(text=text, tool_calls=[ToolCall("m1", "change_model", {"who": list(who), "model": model}), *also],
+                 tokens_in=100, tokens_out=10)
+
+
+async def studio(tmp_path):
+    org = await company(tmp_path)
+    org.cfg["tiers"]["senior"]["model"] = "claude-sonnet-5-6"
+    w, a = worker(org), org.comms_agent()
+
+    async def tell(who, words):
+        chat.send(org, who.id, words)
+        await chat.reply(org, who)
+    return org, w, a, tell
+
+
+def test_the_chief_of_staff_changes_a_model_right_in_the_chat(tmp_path, monkeypatch):
+    b = Brain(monkeypatch, models("Illustrator"))
+
+    async def go():
+        org, w, a, tell = await studio(tmp_path)
+        await tell(a, "Put the illustrator on Opus 5.6")
+        assert w.model_choice == "senior:claude-opus-5-6" and not org.directives and not org.tasks
+        assert said(org, a) == ["Put the illustrator on Opus 5.6", "Changed, from their next step or task on:\n"
+                                "- Illustrator: Claude Sonnet 5.6 to Claude Opus 5.6"]     # not the model's own "Done"
+        system, _, tools = b.calls[0]
+        assert [t["name"] for t in tools] == ["hand_over_work", "change_model"]
+        assert "call change_model" in system and "Illustrator" in system.split("- Staff: ")[1]
+        rows = [json.loads(x) for x in (org.meta / "audit.jsonl").read_text().splitlines()]
+        assert any(e["action"] == "model" and e["actor"]["id"] == a.id for e in rows)
+        assert any(f.kind == "hr" and "changed models" in f.text for f in org.feed)
+        await tell(a, "Put the illustrator on Opus 5.6")                              # nothing to change
+        assert said(org, a)[-1] == "Nothing was changed.\nAlready on it: Illustrator."
+        b.answers = [models("Illustrator", text="Done, switched them. The spring sale is still being planned.")]
+        await tell(a, "Put the illustrator on Opus 5.6. How's the sale going?")
+        assert said(org, a)[-2:] == ["The spring sale is still being planned.",
+                                     "Nothing was changed.\nAlready on it: Illustrator."]
+        b.answers = [models("Nobody At All")]
+        await tell(a, "Put nobody on Opus 5.6")
+        assert said(org, a)[-1].startswith("No model was changed: No such person")
+        await org.stop()
+    run(go())
+
+
+def test_an_unclear_model_change_becomes_a_question_and_a_yes_makes_it(tmp_path, monkeypatch):
+    b = Brain(monkeypatch, models("Illustrator"))
+
+    async def go():
+        org, w, a, tell = await studio(tmp_path)
+        await tell(a, "The covers need to be smarter")
+        question = "I haven't changed any model yet. Do you want me to put Illustrator on Claude Opus 5.6?"
+        assert not w.model_choice and said(org, a, "agent") == [question] and said(org, a)[-1] == question
+        await tell(a, "Yes, but wait until tomorrow")
+        assert not w.model_choice
+        await tell(a, "yes")
+        assert w.model_choice == "senior:claude-opus-5-6" and said(org, a)[-1].endswith("to Claude Opus 5.6")
+        assert len(b.calls) == 2 and not org.directives          # a plain yes needs no model
+        await org.stop()
+    run(go())
+
+
+def test_a_yes_to_something_else_changes_no_model(tmp_path, monkeypatch):
+    Brain(monkeypatch, models("claude"))
+
+    async def go():
+        org, w, a, tell = await studio(tmp_path)
+        for question, extra in (("Shall I tidy the shelves?", {}),
+                                ("Opus 5.6 is what everyone on Claude could use. Shall I tidy the shelves?", {}),
+                                ("Put everyone on Claude on Opus 5.6?", {"source": "feed:x"}),  # copied in
+                                ("Everyone on Claude could move to Opus 5.6.", {})):
+            chat.add(org, a, "agent", question, **extra)
+            await tell(a, "yes")
+            assert not w.model_choice, question
+            assert said(org, a)[-1].endswith("put everyone on Claude on Claude Opus 5.6?")
+        await tell(a, "do it")                                                  # that question was the Chief's own
+        assert w.model_choice == "senior:claude-opus-5-6"
+        await org.stop()
+    run(go())
+
+
+def test_only_the_chief_of_staff_s_chat_can_change_models(tmp_path, monkeypatch):
+    b = Brain(monkeypatch, models("Illustrator"))
+
+    async def go():
+        org, w, a, tell = await studio(tmp_path)
+        await tell(w, "Put yourself on Opus 5.6")
+        assert not w.model_choice and [t["name"] for t in b.calls[0][2]] == ["hand_over_work"]
+        assert "change_model" not in b.calls[0][0] and "- This chat can't run tools" in b.calls[0][0]
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("words,changed", [("Put the illustrator on Opus 5.6 and plan a spring sale", True),
+                                           ("Sharpen up the illustrator and plan a spring sale", False)])
+def test_a_model_change_and_other_work_in_one_message(tmp_path, monkeypatch, words, changed):
+    sale = ToolCall("w1", "hand_over_work", {"title": "Plan a spring sale", "details": "A sale in spring."})
+    Brain(monkeypatch, models("Illustrator", text="I'll switch them and get the sale going.", also=[sale]))
+
+    async def go():
+        org, w, a, tell = await studio(tmp_path)
+        await tell(a, words)
+        assert bool(w.model_choice) == changed
+        d, = org.directives.values()
+        assert words in d.text and "leave that part" in d.text
+        assert not any("I'll switch" in x for x in said(org, a))
+        first, last = said(org, a)[-2:]
+        assert first.startswith(f"Sent to {a.name} as a directive")
+        assert ("to Claude Opus 5.6" in last) if changed else last.endswith("put Illustrator on Claude Opus 5.6?")
+        await org.stop()
+    run(go())
+
+
+async def two(tmp_path):
+    org, w, a, tell = await studio(tmp_path)
+    ed = org.hire(kind="worker", tier="senior", title="Editor", specialty="Edits", parent_id=top(org).id, by="human",
+                  name="Editor")
+    return org, w, ed, a, tell
+
+
+def test_a_yes_makes_the_change_that_was_asked_about_and_no_other(tmp_path, monkeypatch):
+    b = Brain(monkeypatch, models("Illustrator"), models("Editor"))
+
+    async def go():
+        org, w, ed, a, tell = await two(tmp_path)
+        await tell(a, "Make the covers smarter")
+        await org.stop()                                            # the question is still good after a restart
+        org = Org(org.cfg)
+        await org.start()
+        w, ed, a = org.agents[w.id], org.agents[ed.id], org.comms_agent()
+        chat.send(org, a.id, "Yes")
+        await chat.reply(org, a)
+        assert w.model_choice == "senior:claude-opus-5-6" and not ed.model_choice and len(b.calls) == 1
+        assert said(org, a)[-1].endswith("- Illustrator: Claude Sonnet 5.6 to Claude Opus 5.6")
+        org.set_model(w.id, "")
+        chat.send(org, a.id, "yes")                                  # a second yes repeats nothing
+        await chat.reply(org, a)
+        assert not w.model_choice
+        await org.stop()
+    run(go())
+
+
+def test_a_yes_that_names_more_is_checked_for_the_rest(tmp_path, monkeypatch):
+    b = Brain(monkeypatch, models("Illustrator"), models("Illustrator", "Editor", text="Done."))
+
+    async def go():
+        org, w, ed, a, tell = await two(tmp_path)
+        await tell(a, "Make the covers smarter")
+        await tell(a, "Yes, and the editor too")
+        assert w.model_choice and not ed.model_choice
+        assert said(org, a)[-1].endswith("put Editor on Claude Opus 5.6?")
+        await tell(a, "yes")
+        assert ed.model_choice and len(b.calls) == 2
+        await org.stop()
+    run(go())
+
+
+def test_a_yes_with_other_work_changes_the_model_even_if_the_tool_is_forgotten(tmp_path, monkeypatch):
+    sale = Reply(text="", tool_calls=[ToolCall("w1", "hand_over_work", {"title": "Plan a sale", "details": "A sale."})])
+    Brain(monkeypatch, models("Illustrator"), sale)
+
+    async def go():
+        org, w, ed, a, tell = await two(tmp_path)
+        await tell(a, "Make the covers smarter")
+        await tell(a, "yes, and plan a spring sale")
+        assert w.model_choice and not ed.model_choice
+        d, = org.directives.values()
+        assert "plan a spring sale" in d.text and "leave that part" in d.text
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("words", ["ok, what would that cost?", "ok never mind", "Sure, but not yet"])
+def test_what_only_looks_like_a_yes_changes_nothing(tmp_path, monkeypatch, words):
+    Brain(monkeypatch, models("Illustrator"), "Right.")
+
+    async def go():
+        org, w, ed, a, tell = await two(tmp_path)
+        await tell(a, "Make the covers smarter")
+        await tell(a, words)
+        assert not w.model_choice and not ed.model_choice
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("question,who,changed", [
+    ("Shall I put the Illustrator on Opus 5.6?", ["Illustrator"], True),
+    ("Shall I put the Illustrator on Opus 5.6?", ["Editor"], False),
+    ("Shall I put the Illustrator and the Editor on Opus 5.6?", ["Illustrator", "Editor"], True),
+    ("Shall I put the Illustrator and the Editor on Opus 5.6?", ["Editor"], False),
+    ("Shall I put the Illustrator on Opus 5.6?", ["Illustrator", "Editor"], False),
+    ("Shall I put everyone on Claude on Opus 5.6?", ["claude"], True),
+    ("Shall I put everyone on Claude on Opus 5.6?", ["everyone"], False),
+])
+def test_a_yes_to_the_models_own_question_covers_only_who_it_names(tmp_path, monkeypatch, question, who, changed):
+    Brain(monkeypatch, models(*who))
+
+    async def go():
+        org, w, ed, a, tell = await two(tmp_path)
+        chat.add(org, a, "agent", question)
+        await tell(a, "yes")
+        assert bool(w.model_choice or ed.model_choice) == changed
+        if not changed:
+            assert said(org, a)[-1].startswith("I haven't changed any model yet.")
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_someone_asked_about_who_has_left_is_said(tmp_path, monkeypatch, both):
+    Brain(monkeypatch, models("Illustrator", "Editor"))
+
+    async def go():
+        org, w, ed, a, tell = await two(tmp_path)
+        await tell(a, "Make the covers smarter")
+        for gone in [ed, w] if both else [ed]:
+            org.fire(gone.id, by="human", reason="no work left", replace=False)
+        await tell(a, "yes")
+        assert "Editor no longer works here." in said(org, a)[-1] and not ed.model_choice
+        assert bool(w.model_choice) != both
+        await org.stop()
+    run(go())

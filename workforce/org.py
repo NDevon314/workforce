@@ -34,7 +34,7 @@ NAMES = ["Ava", "Ben", "Cleo", "Dev", "Eli", "Faye", "Gus", "Hana", "Ivan", "Jad
 WORKER_ONLY = {"claude_code", "codex_agent", "cli_agent"}   # whole-agent backends: they do tasks, they don't manage
 
 
-from .models import OrgError  # noqa: E402,F401 - re-exported: org.OrgError is used everywhere
+from .models import NotAsked, OrgError  # noqa: E402,F401 - re-exported: org.OrgError is used everywhere
 
 
 class ClaudeLedger:
@@ -575,7 +575,7 @@ class Org:
     def _plan_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool, gpt: bool, cached: int = 0) -> None:
         """GPT's tokens never touch Claude's daily budget or plan meter; team and company budgets count both."""
         if not gpt:
-            return self._claude_usage(tin, tout, cost, paid, subscription)
+            return self._claude_usage(tin, tout, cost, paid, subscription, cached)
         today = time.strftime("%Y-%m-%d")
         if self.ledger.gpt_usage["day"] != today:
             self.ledger.gpt_usage = {"day": today, "tokens": 0}
@@ -586,7 +586,7 @@ class Org:
         for o in self.ledger.orgs:
             o.bus.emit("settings", o.settings())
 
-    def _claude_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool) -> None:
+    def _claude_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool, cached: int = 0) -> None:
         if subscription:
             self.ledger.log_sub(tin + tout)
         if paid:
@@ -594,6 +594,7 @@ class Org:
             if self.claude_usage["day"] != today:
                 self.claude_usage = {"day": today, "tokens": 0, "cost_usd": 0.0}
             self.claude_usage["tokens"] += tin + tout
+            self.claude_usage["cached_input_tokens"] = self.claude_usage.get("cached_input_tokens", 0) + max(0, min(cached, tin))
             self.claude_usage["cost_usd"] += cost
             budget = int(self.cfg["limits"].get("claude_daily_token_budget") or 0)
             for o in self.ledger.orgs:   # the budget covers every company
@@ -2660,22 +2661,26 @@ class Org:
         a = self.live(agent_id)
         return {"choices": model_picker.options(self, a), "current": a.model_label}
 
-    def change_models(self, by: str, who: list[str], model: str, origin_id: str | None = None) -> dict:
+    def change_models(self, by: str, who: list[str], model: str, origin_id: str | None = None,
+                      said: list[str] | None = None, asked: str = "", confirmed: bool = False) -> dict:
         """The Chief of Staff changes staff models because the boss asked: the same personal choice the boss can make on a
         profile. who: ids, or "claude", "gpt", "local" or "everyone". Returns {changed: [(agent, before, after)], same,
-        no: [(agent, their choices)]}. Nothing changes when a name or the request is wrong."""
+        no: [(agent, their choices)]}. Nothing changes when a name or the request is wrong.
+
+        The boss's words come from their request (a directive), or from a chat: said is what they just wrote there, and
+        asked the Chief of Staff's own question right before it, which a plain yes answers. confirmed: they already said yes
+        to exactly this change, put to them by Workforce (chat.py)."""
         if not self._is_comms(by):
             raise OrgError("Only the Chief of Staff can do this.")
-        mine = [d for d in self.directives.values() if d.to_id == by and d.status == "open" and d.from_id == "human"]
-        d = self.directives.get(origin_id or "") if origin_id else mine[0] if len(mine) == 1 else None
-        if d not in mine:
-            raise OrgError("Only when the boss asks for it. Which of the boss's requests is this? Give origin_directive_id"
-                           + (": " + ", ".join(f"{x.id} ({x.text[:60]})" for x in mine) if mine else "; none is open."))
+        d = None
+        if said is None and not confirmed:
+            mine = [d for d in self.directives.values() if d.to_id == by and d.status == "open" and d.from_id == "human"]
+            d = self.directives.get(origin_id or "") if origin_id else mine[0] if len(mine) == 1 else None
+            if d not in mine:
+                raise OrgError("Only when the boss asks for it. Which of the boss's requests is this? Give origin_directive_id"
+                               + (": " + ", ".join(f"{x.id} ({x.text[:60]})" for x in mine) if mine else "; none is open."))
         if not (model or "").strip():
             raise OrgError("Say which model, e.g. 'Opus 5.6', or 'default'.")
-        # A request from a chat has a title and a summary that staff wrote (chat.py): only the boss's own words count.
-        said = [re.split(r"\n\n[^\n]+'s summary of that chat ", re.split(r"The boss's own words, from a chat with [^\n]*:\n",
-                                                                       d.text, maxsplit=1)[-1])[0]]
         people = {}
         for w in who:
             group = w.strip().lower()
@@ -2689,18 +2694,26 @@ class Org:
         rows = [model_picker.find(model_picker.options(self, a), model) for a in people.values()]
         model = next((r["label"] for r in rows if r), model)
         scope = {"group": bool(groups), "several": len(people) > 1}
-        answered = [q for q in self.questions.values() if q.from_id == by and q.request_id == d.id
-                    and q.status == "answered" and q.answered_by == "human"]
+        if d:
+            # A request from a chat has a title and a summary that staff wrote (chat.py): only the boss's own words count.
+            said = [re.split(r"\n\n[^\n]+'s summary of that chat ", re.split(
+                r"The boss's own words, from a chat with [^\n]*:\n", d.text, maxsplit=1)[-1])[0]]
+            replies = [(q.text, q.answer) for q in self.questions.values() if q.from_id == by and q.request_id == d.id
+                       and q.status == "answered" and q.answered_by == "human"]
+        else:
+            replies = [(asked, "\n".join(said))] if asked else []
         choices = {a.id: (model_picker.chosen(self.cfg, a), r) for a, r in zip(people.values(), rows)}
         if all(r and r["id"] and r["label"] == now for now, r in choices.values()):      # nothing to change, so nothing to ask
             return {"changed": [], "same": list(people.values()), "no": []}
-        if not (any(model_picker.asked_for(x, model, **scope) for x in [*said, *(q.answer for q in answered)])
-                or any(model_picker.said_yes(q.answer) and model_picker.asked_for(q.text, model, question=True, **scope)
-                       for q in answered)):
+        if not (confirmed or any(model_picker.asked_for(x, model, **scope) for x in [*said, *(a for _, a in replies)])
+                or any(model_picker.said_yes(answer) and model_picker.asked_for(q, model, question=True, **scope)
+                       for q, answer in replies)):
             whom = ", ".join(groups or [a.name for a in people.values()])
-            raise OrgError(f"The boss's own words in {d.id} don't clearly ask for {model} for {whom}, so nothing was changed. If "
-                           f"you think they want it, ask them first: report_to_boss with needs_reply=true and directive_id {d.id}, "
-                           "a yes-or-no question naming the model and who gets it. After a yes, call this again.")
+            where = f" in {d.id}" if d else ""
+            how = (f"report_to_boss with needs_reply=true and directive_id {d.id}, " if d else "")
+            raise NotAsked(f"The boss's own words{where} don't clearly ask for {model} for {whom}, so nothing was changed. If "
+                           f"you think they want it, ask them first: {how}a yes-or-no question naming the model and who gets it. "
+                           "After a yes, call this again.", model)
         out = {"changed": [], "same": [], "no": []}
         for a in people.values():
             rows = model_picker.options(self, a)

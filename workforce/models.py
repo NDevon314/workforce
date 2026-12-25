@@ -314,3 +314,11 @@ class Routine:
 
 class OrgError(Exception):
     """A request the organization refuses (lives here so modules org.py imports can raise it too)."""
+
+
+class NotAsked(OrgError):
+    """A model change the boss's words don't clearly ask for. model: the one to ask them about."""
+
+    def __init__(self, message: str, model: str):
+        super().__init__(message)
+        self.model = model

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -145,8 +146,12 @@ def reply_schema(tool_names: list[str]) -> dict:
             "required": ["text", "tool_calls"], "additionalProperties": False}
 
 
-def to_blocks(messages: list[dict]) -> list[dict]:
-    """Neutral messages -> text blocks of one user message (one block per message, so prefixes cache)."""
+_steady_ok = True        # off for good once Claude refuses a cache mark: Claude Code adds its own, and the two must agree
+
+
+def to_blocks(messages: list[dict], mark: bool = False) -> list[dict]:
+    """Neutral messages -> text blocks of one user message (one block per message, so prefixes cache). mark: the steady
+    start of a briefing gets a block and a cache mark of its own."""
     blocks = []
     for m in messages:
         if m["role"] == "user":
@@ -162,7 +167,10 @@ def to_blocks(messages: list[dict]) -> list[dict]:
                 for r in m.get("results", []))
         else:
             continue
-        blocks.append({"type": "text", "text": text})
+        cut = len(text) - len(m["content"]) + m["steady"] if mark and m.get("steady") else 0
+        if cut:       # Claude keeps this part for the next turn too, which starts with the same words
+            blocks.append({"type": "text", "text": text[:cut], "cache_control": {"type": "ephemeral", "ttl": "1h"}})
+        blocks.append({"type": "text", "text": text[cut:]})
     return blocks or [{"type": "text", "text": "(empty)"}]
 
 
@@ -239,6 +247,8 @@ class ClaudeLoginProvider(Provider):
         path = claude_path(self.cfg)
         if not path:
             raise ProviderError("Claude Code is not installed, and there is no Claude API key.")
+        global _steady_ok
+        mark = _steady_ok and any(m.get("steady") for m in messages)
         full_system = system
         if tools:
             full_system += PROTOCOL + json.dumps(tools, ensure_ascii=False, indent=None)
@@ -246,7 +256,7 @@ class ClaudeLoginProvider(Provider):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(full_system)
-            stdin = json.dumps({"type": "user", "message": {"role": "user", "content": to_blocks(messages)}},
+            stdin = json.dumps({"type": "user", "message": {"role": "user", "content": to_blocks(messages, mark)}},
                                ensure_ascii=False) + "\n"
             cwd = str(getattr(getattr(self.rt, "org", None), "root", "") or tempfile.gettempdir())
             most = int(self.cc.get("brain_max_concurrent", 3))
@@ -257,7 +267,13 @@ class ClaudeLoginProvider(Provider):
                 os.unlink(prompt_file)
             except OSError:
                 pass
-        return self._parse(out, err, rc, tools)
+        try:
+            return self._parse(out, err, rc, tools)
+        except ProviderError as e:
+            if not (mark and re.search(r"cache_control|\bttl\b", str(e))):
+                raise
+            _steady_ok = False
+        return await self.chat(system, messages, tools)
 
     async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:
         cmd, env = lean(cmd, subscription_env(self.cfg))
@@ -318,6 +334,7 @@ class ClaudeLoginProvider(Provider):
         u = result.get("usage") or {}
         reply.tokens_in = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + \
             int(u.get("cache_creation_input_tokens") or 0)
+        reply.cached_input_tokens = int(u.get("cache_read_input_tokens") or 0)
         reply.tokens_out = int(u.get("output_tokens") or 0)
         reply.cost_usd = float(result.get("total_cost_usd") or 0.0)
         if result.get("is_error") or result.get("subtype") not in (None, "success"):

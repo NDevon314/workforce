@@ -367,7 +367,7 @@ def test_leader_notebook_and_briefing_stay_bounded(tmp_path):
         org, ceo, w, t = await _org(tmp_path, notebook_max_chars=500, briefing_max_items=5)
         rt = org.runtimes[ceo.id]
         with pytest.raises(ToolError, match="limit is 500"):
-            await leadership.update_notebook(rt, {"content": "x" * 600})
+            await leadership.update_notebook(rt, {"content": "x" * 800})
         assert await leadership.update_notebook(rt, {"content": "short"}) == "Notebook saved."
         ceo.notebook = "y" * 800                         # from before the limit
         for i in range(12):

@@ -246,10 +246,11 @@ class Companies:
             cand, n = name[:NAME_MAX - len(sfx)] + sfx, n + 1
         return cand
 
-    async def create(self, name: str, brief: str = "", prepare=None, kickoff: bool = True) -> dict:
+    async def create(self, name: str, brief: str = "", prepare=None, kickoff: bool = True,
+                     paused: bool = False) -> dict:
         """A new business. `prepare(folder)` (optional) fills its empty folder before its staff start, e.g. with a
         template's saved state and files (templates.py). kickoff: the boss's first directive there starts with a few
-        questions (kickoff.py); never for a template."""
+        questions (kickoff.py); never for a template. paused: it opens paused (a restored backup)."""
         name = self._check_name(name)
         cid = self._unique_id(slugify(name))
         stem = ("demo-" if self.cfg.get("mock_mode") else "") + cid
@@ -267,7 +268,7 @@ class Companies:
         used = {m.get("color") for m in self.meta.values()}
         color = next((c for c in COLORS if c not in used), COLORS[len(self.meta) % len(COLORS)])
         self.meta[cid] = {"id": cid, "name": name, "workspace": self._rel(folder), "color": color,
-                          "created": time.time(), "archived": False}
+                          "created": time.time(), "archived": False, **({"paused": True} if paused else {})}
         self._save_registry()
         org = self._make(cid)
         await self._start_one(cid, load=True)

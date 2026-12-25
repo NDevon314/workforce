@@ -1,6 +1,7 @@
 """Self-improvement tools: lessons, coaching, re-tiering, and the Chief of Staff's forwarding."""
 from __future__ import annotations
 
+from .. import model_picker
 from ..models import PAUSED
 from .base import A, B, S, ToolError, id_list, make_registry
 
@@ -137,14 +138,7 @@ async def give_to_maker(rt, args):
 @_org_err
 async def change_model(rt, args):
     got = rt.org.change_models(rt.agent.id, id_list(args["who"]), args["model"], args.get("origin_directive_id"))
-    out = [f"- {a.name} ({a.id}): {old} -> {new}" for a, old, new in got["changed"]]
-    out = ["Changed, from their next step or task on:", *out] if out else ["Nothing was changed."]
-    if got["same"]:
-        out.append("Already on it: " + ", ".join(a.name for a in got["same"]) + ".")
-    out += [f"Not possible for {a.name}, who can use: {', '.join(names) or 'nothing else'}." for a, names in got["no"]]
-    if got["changed"] and rt.org.brain_mode == "local":
-        out.append("The business is in Local mode, so Claude and GPT choices only take effect when the boss leaves it.")
-    return "\n".join(out)
+    return model_picker.outcome(got, rt.org.brain_mode == "local", ids=True)
 
 
 @mtool("company_overview", "The whole organization: every department, who's in it, status and open work.")

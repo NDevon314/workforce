@@ -567,9 +567,16 @@ See [Importing earlier work](importing.md).
 | Agents and models | Install or update agent programs, sign in with ChatGPT, download local models. |
 | Phone and remote access | Set a password, turn on access, sign out all devices. |
 | [Approvals](#approvals) | Choose what must wait for your yes. |
+| Backups | Choose a folder, back up now, restore. |
 | Advanced settings | Edit and validate `config.yaml`. Restart to apply. |
 
 Guides: [installing](installing.md), [GPUs](gpu-and-images.md), [phone](phone.md).
+
+Backups are off until you choose a folder, ideally on another drive; then each business that changed is copied
+there once a day, and the newest 7 copies are kept. Restoring makes a new, paused business, with its email turned
+off, and leaves the others alone. Keys and passwords saved in Workforce, and private table columns, are left out.
+Anything typed into a business's own files is copied, so keep the backup folder private. Files the history skips
+(over 50 MB, or listed in the business's `.gitignore`) are not copied; Setup says how many.
 
 ### Approvals
 

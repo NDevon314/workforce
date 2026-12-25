@@ -542,11 +542,10 @@ class LeaderRuntime(BaseRuntime):
 
     async def _turn(self, a, events) -> bool:
         if a.role_tag == "comms":
-            system = prompts.comms_system(self.org, a, events)
-            messages: list[dict] = [{"role": "user", "content": prompts.comms_briefing(self.org, a, events)}]
+            system, text = prompts.comms_system(self.org, a), prompts.comms_briefing(self.org, a, events)
         else:
-            system = prompts.leader_system(self.org, a, events)
-            messages = [{"role": "user", "content": prompts.briefing(self.org, a, events)}]
+            system, text = prompts.leader_system(self.org, a), prompts.briefing(self.org, a, events)
+        messages: list[dict] = [{"role": "user", "content": text, "steady": max(0, text.find(prompts.NOW))}]
         max_steps = ultra.more(self.org, int(self.cfg["limits"]["max_steps_per_turn"]))
         held = 0
         for step in range(max_steps):
@@ -644,7 +643,8 @@ class WorkerRuntime(BaseRuntime):
         summary = await self._summarize(t, messages)
         t.handoff_notes = self.org.restart_handoff(a, t, reason, summary=summary)
         self.org.note_compacted(a, t, reason, before)
-        return [{"role": "user", "content": prompts.worker_task_message(self.org, a, t, first=False)}]
+        return [{"role": "user", "content": prompts.worker_task_message(self.org, a, t, first=False)
+                 + prompts.worker_lessons(self.org, a)}]
 
     async def _summarize(self, t: "Task", messages: list[dict]) -> str:
         """A summary of the work so far, written by the worker's own brain (or whatever stands in for it): the worker
@@ -794,7 +794,7 @@ class WorkerRuntime(BaseRuntime):
         self.recent_sigs.clear()
         a.progress = 0
         system = prompts.worker_system(self.org, a)
-        messages: list[dict] = [{"role": "user", "content": prompts.worker_task_message(self.org, a, t)}]
+        messages: list[dict] = [{"role": "user", "content": prompts.worker_task_message(self.org, a, t) + prompts.worker_lessons(self.org, a)}]
         max_steps = ultra.more(self.org, int(self.cfg["limits"]["max_steps_per_task"]))
         nudges = 0
         self.compact_reason, self._loop_task_id = None, t.id
@@ -952,21 +952,25 @@ class WorkerRuntime(BaseRuntime):
             proc.stdin.close()
         # Claude Code can repeat a response's usage on every streamed content block.
         # Charge increments immediately for budget enforcement, then fill gaps from the run total.
-        seen_usage: dict[str, tuple[int, int]] = {}
-        charged_in = charged_out = 0
+        seen_usage: dict[str, tuple[int, int, int]] = {}
+        charged_in = charged_out = charged_cached = 0
         charged_cost = 0.0
 
         def account(usage, message_id=None, *, final=False, sub=False):
-            nonlocal charged_in, charged_out
+            nonlocal charged_in, charged_out, charged_cached
             tin = sum(int(usage.get(k) or 0) for k in
                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             tout = int(usage.get("output_tokens") or 0)
-            prev_in, prev_out = (charged_in, charged_out) if final else seen_usage.get(message_id, (0, 0))
+            hit = int(usage.get("cache_read_input_tokens") or 0)
+            prev_in, prev_out, prev_hit = ((charged_in, charged_out, charged_cached) if final
+                                           else seen_usage.get(message_id, (0, 0, 0)))
             if message_id:
-                seen_usage[message_id] = max(tin, prev_in), max(tout, prev_out)
+                seen_usage[message_id] = max(tin, prev_in), max(tout, prev_out), max(hit, prev_hit)
             inc_in, inc_out = max(0, tin - prev_in), max(0, tout - prev_out)
             if inc_in or inc_out:
-                self.add_usage(inc_in, inc_out, tier=tier_name, subscription=on_sub)
+                inc_hit = max(0, hit - prev_hit)
+                self.add_usage(inc_in, inc_out, tier=tier_name, subscription=on_sub, cached=inc_hit)
+                charged_cached += inc_hit
                 charged_in += inc_in
                 charged_out += inc_out
             if not final and not sub and tin > prev_in:     # a subagent's context isn't theirs

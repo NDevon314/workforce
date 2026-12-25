@@ -46,6 +46,8 @@ def _tables_line(org: "Org") -> str:
 
 
 def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
+    """They change with every event and task, so they go in the message, never in a system prompt that is sent again and
+    again: Claude reads what it has seen before at a twentieth of the price, up to the first word that differs."""
     ls = org.relevant_lessons(query, trigger_text=trigger_text)
     if not ls:
         return ""
@@ -132,7 +134,7 @@ ULTRA_TEAM = """  - ULTRA MODE: the boss accepts a much higher bill for faster, 
   with the boss as usual."""
 
 
-def leader_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
+def leader_system(org: "Org", a: "Agent") -> str:
     h = org.cfg["hiring"]
     help_rule, team_rule = (ULTRA_HELP, ULTRA_TEAM) if ultra.active(org) else (ASK_FOR_HELP, SMALL_TEAM)
     depth = org.depth(a)
@@ -253,7 +255,7 @@ Worker tiers:
 - When you learn a lasting fact about the business itself (brand voice, what we sell, prices, customers, house rules),
   suggest it with add_brain_fact. The boss approves it before everyone sees it.
   When the boss changes direction, name the older facts it makes untrue in replaces (their ids are beside them).
-{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty, _events_text(events))}
+{_guidance_block(a)}
 ## Company resources
 - One shared workspace folder for the whole company (all paths are relative to it).
 {tools_note}- `coder`-type tiers are Claude Code engineers{gpt_note}, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
@@ -334,7 +336,11 @@ def _stale_notebook_note(org: "Org", a: "Agent", most: int = 5) -> str:
             "fix the notes with update_notebook.)\n" + "\n".join(out))
 
 
+NOW = "\n\n# Briefing: "      # what comes before this in a briefing was often the same last turn, so it's cached on its own
+
+
 def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
+    steady = []
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}",
              f"You: {a.name}, {a.title} (id {a.id}), tier {a.tier}."]
     parts.append(_notebook_block(org, a, "(empty; start one with update_notebook)"))
@@ -342,6 +348,7 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     if a.last_turn_summary:
         parts.append("## Your last turn\n" + _clip(a.last_turn_summary, 1500))
     mine = sorted((t for t in org.tasks.values() if t.assignee_id == a.id and t.open), key=lambda t: t.created_ts)[-n:]
+    assigned = []
     if mine:
         lines = []
         for t in mine:
@@ -349,12 +356,12 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
             lines.append(f"- {t.id} \"{t.title}\" (from {by}, {t.status}):\n{_clip(t.instructions, 2500)}")
             if t.handoff_notes:
                 lines.append(f"  Handoff notes:\n{_clip(t.handoff_notes, 2500)}")
-        parts.append("## Your open assignments\n" + "\n".join(lines))
+        assigned.append("## Your open assignments\n" + "\n".join(lines))
     dirs = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if dirs:
         from .plans import clip_text, directive_note
         begun = {t.directive_id for t in org.tasks.values() if not t.research_only}      # whole until the first work goes out, for whoever plans it
-        parts.append("## Open directives from the boss\n" + "\n".join(
+        steady.append("## Open directives from the boss\n" + "\n".join(
             f"- {d.id}: {clip_text(d.text, 2000 if d.id in begun else 8000, _clip)}" + (f"\n{directive_note(org, d)}" if directive_note(org, d) else "")
             for d in dirs))
     from .roadmaps import note as roadmap_note
@@ -392,7 +399,7 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
             f"- {q.id} from {org.name_of(q.from_id)}: {_clip(q.text, 2000)}" for q in qs[-n:]))
     decided = boss_decisions(org)
     if decided:
-        parts.append(decided)
+        steady.append(decided)
     from .artifacts import verdicts_for
     verdicts = verdicts_for(org, a.id) if getattr(org, "artifacts", None) else ""
     if verdicts:
@@ -403,9 +410,10 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     mine = my_open_questions(org, a)
     if mine:
         parts.append(mine)
+    parts.append(_lessons_block(org, a.title + " " + a.specialty, _events_text(events)).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
-    return "\n\n".join(parts)
+    return "\n\n".join([*steady, *assigned, *(x for x in parts if x)])
 
 
 def _delegated_line(org: "Org", t) -> str:
@@ -493,7 +501,7 @@ Rules:
   If it only has to wait (for the boss, another task, or you were told to pause), call finish with waiting_for instead.
 - Messages from your manager or the boss can arrive mid-task. Follow them.
 - If you learn something reusable (a pitfall, a better approach), pass it as `lesson` when you finish.
-{chr(10).join(extras)}{_guidance_block(a)}{_lessons_block(org, a.title + ' ' + a.specialty + ' ' + _current_task_text(org, a), _task_trigger_text(org, a))}"""
+{chr(10).join(extras)}{_guidance_block(a)}"""
 
 
 def eval_system(org: "Org", title: str, specialty: str, task_title: str, instructions: str, a: "Agent | None" = None) -> str:
@@ -512,6 +520,10 @@ Rules:
 - If the task asks for a format (JSON only, a word limit, one line), reply in exactly that format and nothing else.
 - Make reasonable decisions yourself; don't ask questions.
 {_guidance_block(a) if a else ''}{_lessons_block(org, title + ' ' + specialty + ' ' + task[:500], task)}"""
+
+
+def worker_lessons(org: "Org", a: "Agent") -> str:
+    return _lessons_block(org, a.title + " " + a.specialty + " " + _current_task_text(org, a), _task_trigger_text(org, a))
 
 
 def _current_task_text(org: "Org", a: "Agent") -> str:
@@ -606,7 +618,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     return "\n\n".join(parts)
 
 
-def comms_system(org: "Org", a: "Agent", events: list[dict] | None = None) -> str:
+def comms_system(org: "Org", a: "Agent") -> str:
     from .boss_brief import prompt_line as briefs_line
     ceo = sorted(org.top_leaders(), key=lambda x: x.hired_ts)
     ceo_s = f"{ceo[0].name} ({ceo[0].title}, id {ceo[0].id})" if ceo else "(no CEO yet)"
@@ -658,7 +670,7 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    update_goal. Suggest a clearly missing goal with propose_goal; only the boss adds goals.
 
 {TO_THE_BOSS}
-{_guidance_block(a)}{_lessons_block(org, 'boss preferences communication brief', _events_text(events))}
+{_guidance_block(a)}
 Be concise. Never invent results."""
 
 
@@ -679,7 +691,7 @@ def boss_decisions(org: "Org", n: int = 15) -> str:
     for q in done[:n]:
         path = saved(org, q)      # several decisions in one answer: clipped here, whole in a file
         first = next((ln.strip() for ln in q.text.strip().splitlines() if ln.strip()), "")
-        lines.append(f"- {_ago(q.ts)}, {org.name_of(q.from_id)} asked: {_clip(first, 200)}\n  Boss: {_clip(q.answer, 400)}"
+        lines.append(f"- {time.strftime('%d %b %H:%M', time.localtime(q.ts))}, {org.name_of(q.from_id)} asked: {_clip(first, 200)}\n  Boss: {_clip(q.answer, 400)}"
                      + (f"\n  (all of it, with the question: {path})" if path else ""))
     more = f"\n({len(done) - n} older answers not listed.)" if len(done) > n else ""
     return ("## What the boss has already decided (newest first)\n" + "\n".join(lines) + more + "\n"
@@ -758,6 +770,7 @@ def _plan_tag(org: "Org", d) -> str:
 
 def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     n = _cap(org)
+    steady = []
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", _notebook_block(org, a, "(empty)")]
     raw = [d for d in org.directives.values() if d.to_id == a.id and d.status == "open"]
     if raw:
@@ -790,7 +803,7 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
             "the boss about it yourself).")
     decided = boss_decisions(org)
     if decided:
-        parts.append(decided)
+        steady.append(decided)
     asked_back = boss_asked_back(org, a)
     if asked_back:
         parts.append(asked_back)
@@ -800,6 +813,7 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     watch = context_watch(org)
     if watch:
         parts.append(watch)
+    parts.append(_lessons_block(org, "boss preferences communication brief", _events_text(events)).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
-    return "\n\n".join(parts)
+    return "\n\n".join([*steady, *(x for x in parts if x)])

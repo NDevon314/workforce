@@ -94,6 +94,12 @@
       .setupOverview a { min-height: 44px; display: inline-flex; align-items: center; }
       .setup .sec h2 { flex-wrap: wrap; }
     }
+    #backups { min-width: 0; overflow-wrap: anywhere; }
+    #backups .row { flex-wrap: wrap; }
+    #backups select { flex: 1 1 230px; min-width: 0; max-width: 100%; }
+    #backupList > div { padding: 7px 0; border-top: 1px solid var(--line); }
+    #backupList span { color: var(--muted); }
+    #backups :empty:is(#backupList, #backupWarning, #backupMsg) { display: none; }
   </style>
 </head>
 <body>
@@ -285,6 +291,32 @@ comfyui:
         <span class="msg" id="cfgMsg"></span>
       </div>
     </details>
+  </section>
+  <section class="sec" id="backups">
+    <h2>7 &middot; Backups <span class="badge" id="backupBadge">Checking...</span></h2>
+    <p>Use a synced folder or another drive so you can recover your work if this disk fails.
+      Keys and passwords saved in Workforce, and private table columns, are left out. Anything typed into a
+      business's own files is copied, so keep the backup folder private.</p>
+    <label for="backupFolder">Backup folder on this computer</label>
+    <form class="row" id="backupForm">
+      <input id="backupFolder" required disabled spellcheck="false" placeholder="Enter the full folder path">
+      <button class="btn primary" id="backupSave" disabled>Save folder</button>
+    </form>
+    <div class="warn" id="backupWarning"></div>
+    <div class="row">
+      <button class="btn" id="backupToggle" disabled>Turn on backups</button>
+      <button class="btn" id="backupNow" disabled>Back up now</button>
+      <button class="btn" id="backupRefresh" disabled>Refresh</button>
+    </div>
+    <div id="backupMsg" role="status"></div>
+    <div id="backupList"></div>
+    <div id="backupCopies" hidden>
+      <label for="backupPick">Restore a copy as a new, paused business</label>
+      <div class="row">
+        <select id="backupPick"></select>
+        <button class="btn" id="backupRestore" disabled>Restore</button>
+      </div>
+    </div>
   </section>
 </div>
 <script src="/static/setup.js"></script>

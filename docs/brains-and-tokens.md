@@ -40,7 +40,7 @@ With an API key, `anthropic.max_concurrent` (default `4`) limits calls at once.
 Each role has a default model, set under `tiers:` in `config.yaml`. You can give one person a different one:
 
 - **On their profile:** click **Change model**. The list shows what that person can use: Claude models, GPT, local models, or **Use default**.
-- **By asking your Chief of Staff:** for example "give the designer Haiku" or "put everyone on Claude on Opus 5.6". It changes only what your own words ask for. If that isn't clear, it asks you first. It then tells you who changed, from what to what.
+- **By asking your Chief of Staff:** for example "give the designer Haiku" or "put everyone on Claude on Opus 5.6". It changes only what your own words ask for. If that isn't clear, it asks you first. It then tells you who changed, from what to what. Asked in Messages, it does this right away.
 
 The change applies from their next step or task.
 

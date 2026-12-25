@@ -4,9 +4,13 @@
   Claude is at its limit, the local fallback). It never touches the agent's turn, task or context, so someone in the
   middle of a task answers at once and their work carries on. Whole-agent brains (Claude Code, OpenClaw, Hermes) can't
   hold a side conversation, so those staff answer on the chat tier closest to theirs.
-- A chat can't do anything by itself. The one thing the model may ask for is hand_over_work, and Workforce hands the
+- A chat can't do anything by itself. What the model may ask for is hand_over_work, and Workforce hands the
   work over the way the dashboard does: a directive for a leader (plan approval applies), a task for a worker, or a note
   a running worker reads at its next step. So the chain of command, the plan gate, approvals and budgets all still hold.
+- The Chief of Staff's chat can also change staff models at once (change_model), under the same check of the boss's
+  own words as the tool they use in a turn (Org.change_models). What happened is a line Workforce writes.
+- When those words aren't clear, Workforce asks, and keeps the change on its question. A yes right after it makes exactly
+  that change, once, whatever the model then calls.
 - While a card of the boss's holds that work (the first questions, a plan, a roadmap), their words go with the card
   instead (_held): a change to the waiting plan, an addition to the one being written, a note on the questions. They
   never have to say it again there, and never get a second plan. Only the card itself approves or stops.
@@ -24,10 +28,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import budgets, decisions, gpt_backup, kickoff, plain, plans, roadmaps
+from . import budgets, decisions, gpt_backup, kickoff, model_picker, plain, plans, roadmaps
 from .config import GPT, METERED, real_provider, resolve_local
 from .evals import CHAT_PROVIDERS, OneShot, chat_tiers, claude_blocked
-from .models import ACTING, THINKING, OrgError, new_id
+from .models import ACTING, THINKING, NotAsked, OrgError, new_id
 from .providers import ProviderError, make_provider
 from .secrets import redact
 
@@ -49,9 +53,24 @@ TOOL = {"name": "hand_over_work",
                                                          "and what was agreed here."},
             "about_current_task": {"type": "boolean", "description": "True when it changes the task you're doing right now."}},
             "required": ["title", "details"]}}
+CHANGE = {"name": "change_model",       # only in the Chief of Staff's chat
+          "description": "Change which model staff run on, at once, when the boss asks here or says yes "
+                         "to your question. Only the people and model they meant.",
+          "input_schema": {"type": "object", "properties": {
+              "who": {"type": "array", "items": {"type": "string"},
+                      "description": "Names from Staff, or 'claude', 'gpt', 'local', 'everyone'."},
+              "model": {"type": "string", "description": "E.g. 'Opus 5.6', or 'default'."}},
+              "required": ["who", "model"]}}
+ABOUT_MODELS = re.compile(r"\b(?:models?|switch\w*|chang\w*|mov(?:e|ed|ing)|done|now on|opus|sonnet|haiku|fable|claude|gpt)\b", re.I)
+GROUPS = {"everyone": "everyone", "claude": "everyone on Claude", "gpt": "everyone on GPT",
+          "local": "everyone on a local model"}
+# A yes that is nothing but a yes, and words that take one back (said_yes alone lets "ok, never mind" through).
+BARE_YES = re.compile(r"(?:\W*\b(?:y|yes|yep|ya|yeah|yup|ok|okay|sure|correct|fine|go|ahead|for|it|do|that|please|sounds|"
+                      r"good|thanks|thank|you)\b)+\W*", re.I)
+HELD = re.compile(r"\b(?:no|nope|never|nevermind|cancel|leave|keep|stop|forget|nothing|maybe|rather|what about)\b", re.I)
 # Words that say it will act, or has: true only when hand_over_work came with them.
 PROMISE = re.compile(r"\b(?:i(?:'|’)?ll|i will|we(?:'|’)?ll|i(?:'|’)?m (?:going to|on it\b|starting)|we(?:'|\u2019)?re on it\b|^on it\b|will do\b|right away|consider it done|"
-                     r"i(?:'|’)?ve (?:just )?(?:passed|sent|told|asked|assigned|added|started|updated|changed|noted|queued|handed))\b", re.I)
+                     r"i(?:'|’)?ve (?:just )?(?:passed|sent|told|asked|assigned|added|started|updated|changed|switched|noted|queued|handed))\b", re.I)
 OFFER = re.compile(r"\b(?:if|once|when|unless|until) (?:you|that|it)\b|\b(?:tell me|let me know|want me to|say the word)\b|\?\s*$", re.I)
 NOTE = "(Note from Workforce: "
 CARDED = " If this was about something else, tap \"Give as work\" under your message."
@@ -471,6 +490,114 @@ def _chat_answer(org, a, calls, fresh):
     return "", q
 
 
+def _who(org, raw) -> list[str]:
+    """Who the model meant: a group, or people by name, title or id, as ids."""
+    out = []
+    for w in raw if isinstance(raw, list) else re.split(r"[,;]|\band\b", str(raw or "")):
+        w = str(w).strip()
+        key = w.lower().removeprefix("the ")
+        if not w:
+            continue
+        if key not in GROUPS and w not in org.agents:
+            alive = [x for x in org.agents.values() if x.alive]
+            hits = [x for x in alive if x.name.lower() == key] or [x for x in alive if x.title.lower() == key]
+            if len(hits) > 1:
+                raise OrgError(f"More than one person is \"{w}\". Say which one.")
+            w = hits[0].id if hits else w
+        out.append(key if key in GROUPS else w)
+    return out
+
+
+def _question(org, who: list[str], model: str) -> str:
+    """The yes-or-no question for a change the boss's words didn't clearly ask for. Their yes to it counts."""
+    names = [GROUPS.get(w) or org.agents[w].name for w in dict.fromkeys(who)]
+    whom = " and ".join([", ".join(names[:-1]), names[-1]]) if len(names) > 1 else names[0]
+    to = "back on the default model" if model.lower() in ("default", "use default") else f"on {model}"
+    return f"I haven't changed any model yet. Do you want me to put {whom} {to}?"
+
+
+def _before(c, fresh) -> dict | None:
+    """The message the boss's new words come right after."""
+    i = next((i for i, m in enumerate(c["msgs"]) if fresh and m["id"] == fresh[0]["id"]), 0)
+    return c["msgs"][i - 1] if i else None
+
+
+def _confirmed(org, a, c, fresh) -> str:
+    """A yes right after Workforce's own question about a model change makes exactly the change kept on it, once. Returns
+    the line that says what happened, or "" when that isn't what this is."""
+    change = (_before(c, fresh) or {}).get("change")
+    words = "\n".join(m["text"] for m in fresh)
+    if (not change or change.get("used") or not model_picker.said_yes(words) or HELD.search(words)
+            or re.split(r"(?<=[.!?])\s+|\n+", words.strip())[0].endswith("?")):
+        return ""
+    change["used"], org._dirty = True, True
+    who, gone = [], []
+    for w in change["who"]:             # each was named in the question, so the yes still covers those who are left
+        p = org.agents.get(w)
+        if w in GROUPS or p and p.alive:
+            who.append(w)
+        else:
+            gone.append(f"{p.name if p else w} no longer works here.")
+    if not who:
+        return " ".join([*gone, "No model was changed."])
+    try:
+        got = org.change_models(a.id, who, change["model"], confirmed=True)
+    except OrgError as e:
+        return "\n".join([*gone, f"No model was changed: {e}"])
+    return "\n".join([model_picker.outcome(got, org.brain_mode == "local"), *gone])
+
+
+def _named(org, text: str) -> set[str]:
+    """Who a question names: staff (ids) by name or title, and groups."""
+    s = re.sub(r"\bclaude(?=\W+(?:" + "|".join(model_picker.HINTS) + r")\b)", "", text.lower())     # a model's name
+    labels: dict[str, set] = {}
+    for x in org.agents.values():
+        if x.alive:
+            for label in (x.name.lower(), x.title.lower()):
+                labels.setdefault(label, set()).add(x.id)
+    found: set[str] = set()
+    for label in sorted(labels, key=len, reverse=True):       # "copy editor" before "editor"
+        s, n = re.subn(rf"(?<!\w){re.escape(label)}(?!\w)", " ", s)
+        if n:
+            found |= labels[label]
+    kinds = r" (?:staff|agents|people|workers|team)\b"
+    groups = {g for g, pattern in (("claude", rf"\b(?:on|using) claude\b|\bclaude{kinds}"),
+                                   ("gpt", rf"\b(?:on|using) gpt\b(?!\W*\d)|\bgpt{kinds}"),
+                                   ("local", rf"\bon (?:a )?local model|\blocal{kinds}")) if re.search(pattern, s)}
+    if not groups and re.search(r"\b(?:everyone|everybody|all (?:the |of the |your )?(?:staff|agents)|the whole team)\b", s):
+        groups = {"everyone"}
+    return found | groups
+
+
+def _change_models(org, a, c, calls, fresh, done: dict | None) -> tuple[str, str, dict]:
+    """Do the model changes asked for in the Chief of Staff's chat. done: the change the boss's yes has just made. Returns
+    Workforce's line about what happened, the question to ask where the boss's words weren't clear (one at a time: a yes
+    answers one), and the change that question is about."""
+    said, asked, prev = [m["text"] for m in fresh], "", _before(c, fresh)
+    # The model's own question, not one of Workforce's, nor something copied in from a card or the feed.
+    if prev and asked_just_before(c, fresh[0]) and not prev.get("source") and not prev.get("change"):
+        asked = re.split(r"(?<=[.!?])\s+|\n", prev["text"].strip())[-1]
+    lines, question, change = [], "", {}
+    for call in calls:
+        args = call.args if isinstance(call.args, dict) else {}
+        try:
+            who, model = _who(org, args.get("who")), str(args.get("model") or "")
+            if done and model.lower().removeprefix("claude ") in done["model"].lower():
+                who = [w for w in who if w not in done["who"]]        # made already
+                if not who:
+                    continue
+            got = org.change_models(a.id, who, model, said=said, asked=asked if set(who) == _named(org, asked) else "")
+            lines.append(model_picker.outcome(got, org.brain_mode == "local"))
+        except NotAsked as e:
+            if question:
+                lines.append(f"Also not changed, as you didn't clearly ask: {e.model}.")
+            else:
+                question, change = _question(org, who, e.model), {"who": who, "model": e.model}
+        except OrgError as e:
+            lines.append(f"No model was changed: {e}")
+    return "\n".join(lines), question, change
+
+
 def system_prompt(org, a) -> str:
     from .prompts import _ago, _brain_block, _clip, _company, _today
     t = org.tasks.get(a.current_task_id or "")
@@ -504,6 +631,13 @@ def system_prompt(org, a) -> str:
              for q in reversed(_questions(org, a))]
     lines = "\n".join("- " + f for f in [facts[0], *recent, *requests[:6], *cards, *facts[1:], *requests[6:]])[:12000]
     boss = org.agents.get(a.parent_id or "")
+    models = only = else_ = ""
+    if org._is_comms(a.id):
+        staff = ", ".join(x.name + (f" ({x.title})" if x.title != x.name else "") for x in org.agents.values()
+                          if x.alive and x.id != a.id)
+        models = ("\n- To change staff models, call change_model; hand_over_work is only for anything else they asked. "
+                  f"Workforce says what changed.\n- Staff: {_clip(staff, 800)}")
+        only, else_ = "Apart from change_model, ", " else"
     return f"""You are {a.name}, {a.title} in {_company(org)}. {'You lead a team.' if a.kind == 'leader' else 'You do hands-on work.'} You report to {boss.name if boss else 'the boss'}.
 Your {'charter' if a.kind == 'leader' else 'specialty'}: {a.specialty or a.title}
 The boss (the human owner) is writing to you directly in a chat on their phone or PC.
@@ -516,16 +650,16 @@ The boss (the human owner) is writing to you directly in a chat on their phone o
   when handing work over. Ask a short follow-up if the answer changes the work.
 - Answer every part of what the boss said, like a capable colleague: plain words, 1 to 4 short sentences. No greeting, no ids, no jargon.
 - Say only what the records above or this chat show. If you don't know, say so. Never guess at progress.
-- This chat can't run tools, change files, spend, send or approve anything. For a clear answer to one of your own
+- {only}{'t' if only else 'T'}his chat can't run tools, change files, spend, send or approve anything. For a clear answer to one of your own
   chat-eligible questions call answer_question with its id alone. Workforce delivers the exact message. If unclear, ask.
   For card-only decisions, say in one sentence to open the card. If the boss wants a plan or roadmap changed, or adds something while the first
   questions are awaited, call hand_over_work: Workforce puts their words on that card for them. For any other card,
   hand_over_work gives work of its own and the card stays open for them to answer.
 - When the boss clearly asks for work, or changes what you should do, call hand_over_work in this same reply and say in
-  one sentence what will happen next. It's the only way anything gets done: never say you'll do, start, pass on or have
+  one sentence what will happen next. It's the only way anything{else_} gets done: never say you'll do, start, pass on or have
   done something from this chat without calling it. Workforce adds a line saying how it was handed over.
 - If it isn't clear whether they want work done, ask. A question or an idea is not an order.
-- Lines starting "{NOTE.strip()}" come from Workforce, not the boss. Never write such a line yourself."""
+- Lines starting "{NOTE.strip()}" come from Workforce, not the boss. Never write such a line yourself.{models}"""
 
 
 def history(c: dict) -> list[dict]:
@@ -564,7 +698,7 @@ class ChatCall(OneShot):
 
 
 async def _call(org, a, tier: str, system: str, messages: list[dict]):
-    tools = [TOOL, ANSWER] if _questions(org, a) else [TOOL]
+    tools = [TOOL, *([CHANGE] if org._is_comms(a.id) else []), *([ANSWER] if _questions(org, a) else [])]
     reply = await make_provider(org.cfg["tiers"][tier], org.cfg, ChatCall(org, a)).chat(system, messages, tools)
     kind, tokens = real_provider(org.cfg["tiers"][tier]), reply.tokens_in + reply.tokens_out
     a.tokens_in, a.tokens_out, a.cost_usd = a.tokens_in + reply.tokens_in, a.tokens_out + reply.tokens_out, a.cost_usd + reply.cost_usd
@@ -621,7 +755,18 @@ def _failed(org, a, e: Exception) -> None:
 async def reply(org, a) -> None:
     """Answer everything the boss has written since the last answer."""
     c, live = org.chats[a.id], _live(org, a.id)
-    pending = unanswered(c)
+    pending, done, new_line = unanswered(c), None, []
+    first = [m for m in pending if not m.get("handed")]
+    before = _before(c, first) if org._is_comms(a.id) else None
+    if before and (line := _confirmed(org, a, c, first)):
+        done, new_line = before["change"], [add(org, a, "workforce", line)]
+        if BARE_YES.fullmatch("\n".join(m["text"] for m in first)):       # nothing else to answer: no model call
+            for m in pending:
+                m["answered"] = m["carded"] = True
+            live.update(note="", retry=0.0, fails=0)
+            org.log(a, "note", f"Chat with the boss. They said yes. {line[:300]}")
+            return emit(org, a, [*pending, *new_line])
+        emit(org, a, new_line)
     live.update(typing=True, note="")
     emit(org, a)
     try:
@@ -631,8 +776,9 @@ async def reply(org, a) -> None:
         if not r.tool_calls and promises(r.text) and not (rt and rt.paused):     # that answer may have used up their budget
             try:
                 r = await _ask(org, a, system, [*messages, {"role": "assistant", "text": r.text, "tool_calls": []}, {
-                    "role": "user", "content": f"{NOTE}that answer says you'll act, or have acted, but you didn't call hand_over_work, so nothing "
-                    "will happen. If the boss asked for work, answer again and call it. If not, answer again without the promise.)"}])
+                    "role": "user", "content": f"{NOTE}that answer says you'll act, or have acted, but you didn't call hand_over_work"
+                    f"{' or change_model' if org._is_comms(a.id) else ''}, so nothing will happen. If the boss asked for work, answer "
+                    "again and call it. If not, answer again without the promise.)"}])
             except Exception:  # noqa: BLE001
                 pass                                # the first answer stands, with the line below
     except Exception as e:  # noqa: BLE001 - whatever went wrong, say so and wait before trying again
@@ -646,6 +792,11 @@ async def reply(org, a) -> None:
     call = next((x for x in r.tool_calls if x.name == TOOL["name"]), None)
     answers = [x for x in r.tool_calls if x.name == ANSWER["name"]]
     fresh = [m for m in pending if not m.get("handed")]
+    changes = [x for x in r.tool_calls if x.name == CHANGE["name"]] if org._is_comms(a.id) else []
+    if changes or done:
+        # It may claim what didn't happen: only Workforce says what did. The rest (an answer to something else) stays.
+        text = " ".join(x for x in re.split(r"(?<=[.!?])\s+|\n+", text)
+                        if not ABOUT_MODELS.search(x) and not (changes and promises(x))).strip()
     if answers:
         said, q = _chat_answer(org, a, answers, fresh)
         if q:
@@ -657,21 +808,28 @@ async def reply(org, a) -> None:
                     m["handed"] = True
         else:
             if said == WHICH:
+                changes = []             # "I haven't sent or started anything" has to stay true
                 call = None              # otherwise the new work in the same message still goes out below
             text = said
             new = [add(org, a, "agent", text)]
     else:
-        new = [add(org, a, "agent", text or "OK. That's work for me.")]
+        if not (changes or done):
+            text = text or "OK. That's work for me."
+        new = [add(org, a, "agent", text)] if text else []
     for m in pending:
         m["answered"] = True
     to_give = since_handed(c, fresh) if fresh else []
+    changed, question, change = _change_models(org, a, c, changes, fresh, done) if changes else ("", "", {})
     if call and to_give:
         args = call.args if isinstance(call.args, dict) else {}
         ids = {m["id"] for m in fresh}
         asked = asked_just_before(c, fresh[0])
+        details = str(args.get("details") or "")
+        if done or question or changed.startswith(("Changed", "Nothing was changed")):     # never twice
+            details = f"(The chat has dealt with the model change: leave that part.)\n{details}"
         try:
             new.append(hand_over(org, a, [m for m in to_give if m["id"] in ids], str(args.get("title") or ""),
-                                 str(args.get("details") or ""), args.get("about_current_task") in (True, "true", "True"),
+                                 details, args.get("about_current_task") in (True, "true", "True"),
                                  theirs=True, before=[m for m in to_give if m["id"] not in ids], asked=asked))
         except OrgError as e:
             for m in fresh:
@@ -679,9 +837,17 @@ async def reply(org, a) -> None:
             new.append(add(org, a, "workforce", f"This couldn't be handed over, so nothing has started: {e}"))
     elif not call and fresh and promises(text):
         new.append(add(org, a, "workforce", "Nothing has been started from this message. If you want it done, tap \"Give as work\" under it."))
-    org.log(a, "note", f"Chat with the boss. They wrote: {' / '.join(m['text'] for m in pending)[:300]} You answered: {new[0]['text'][:300]}")
-    if new[0]["by"] == "agent":
-        live["notice_id"] = new[0]["id"]
+    if changed:
+        new.append(add(org, a, "workforce", changed))
+    if question:
+        new.append(add(org, a, "agent", question, change=change))       # last, so that a "yes" comes right after it
+    if (changes or done) and not call:
+        for m in fresh:
+            m["carded"] = True                   # dealt with: not swept into later work, "Give as work" still works
+    wrote = " / ".join(m["text"] for m in pending)[:300]
+    org.log(a, "note", f"Chat with the boss. They wrote: {wrote} You answered: {[*new, *new_line][0]['text'][:300]}")
+    if spoke := next((m for m in new if m["by"] == "agent"), None):
+        live["notice_id"] = spoke["id"]
         live["notice"] = time.time() + UNREAD_S
     emit(org, a, [*pending, *new])
 

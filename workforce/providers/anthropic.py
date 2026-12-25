@@ -55,7 +55,9 @@ def to_anthropic(messages: list[dict]) -> list[dict]:
 
     for m in messages:
         if m["role"] == "user":
-            push("user", [{"type": "text", "text": m["content"] or "(empty)"}])
+            text, cut = m["content"] or "(empty)", m.get("steady") or 0
+            push("user", [*([{"type": "text", "text": text[:cut], "cache_control": {"type": "ephemeral"}}] if cut else []),
+                          {"type": "text", "text": text[cut:]}])
         elif m["role"] == "assistant":
             blocks: list[dict] = []
             if m.get("text"):
@@ -128,5 +130,6 @@ class AnthropicProvider(Provider):
         reply.text = "\n".join(texts).strip()
         u = resp.usage
         reply.tokens_in = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        reply.cached_input_tokens = getattr(u, "cache_read_input_tokens", 0) or 0
         reply.tokens_out = u.output_tokens or 0
         return reply

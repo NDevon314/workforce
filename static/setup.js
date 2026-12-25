@@ -439,3 +439,91 @@ if ($("#apprList")) $("#apprList").addEventListener("change", async () => {
 loadStatus(); loadConfig(); loadCatalog(); loadApprovals();
 setInterval(loadStatus, 10000);
 setInterval(() => { if (!polling) loadCatalog(); }, 10000);
+
+// Backups are shared across businesses. Only poll while a copy is running.
+if ($("#backups")) {
+  const folder = $("#backupFolder"), pick = $("#backupPick"), badge = $("#backupBadge"), notice = $("#backupMsg");
+  let state, busy = false, timer;
+  function controls() {
+    const locked = busy || !state || state.running;
+    const dirty = folder.value.trim() !== (state?.folder || "");
+    folder.disabled = locked;
+    $("#backupRefresh").disabled = busy;
+    $("#backupSave").disabled = locked || !dirty || !folder.value.trim();
+    $("#backupToggle").disabled = locked || dirty || (!state?.folder && !state?.on);
+    $("#backupNow").disabled = locked || dirty || !state?.folder;
+    pick.disabled = $("#backupRestore").disabled = locked || dirty || !pick.value;
+  }
+  function stamp(ts, bytes) {
+    if (ts && bytes == null) return new Date(ts * 1000).toLocaleString();
+    return ts ? new Date(ts * 1000).toLocaleString() + " · " + sized(bytes) : "No backup yet";
+  }
+  function sized(bytes) {
+    return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.ceil(bytes / 1024) + " KB";
+  }
+  function leftOut(left) {
+    if (!left?.files) return "";
+    const what = left.files === 1 ? "1 large or ignored file" : left.files + " large or ignored files";
+    return `<div class="warn">${esc(what + " (" + sized(left.size) + ")" + (left.files === 1 ? " isn't" : " aren't") + " in the backup.")}</div>`;
+  }
+  function render(data) {
+    state = data;
+    folder.value = data.folder || "";
+    badge.textContent = data.running ? "Backing up…" : data.on ? "On" : "Off";
+    badge.className = "badge" + (data.on ? " ok" : "");
+    $("#backupToggle").textContent = data.on ? "Turn off backups" : "Turn on backups";
+    $("#backupWarning").textContent = data.warning || "";
+    $("#backupList").innerHTML = !data.folder ? "" : data.businesses.map(b =>
+      `<div><b>${esc(b.name)}</b> <span>· ${esc(stamp(b.last_ts, b.size))}</span>${b.error ? `<div class="bad">${esc(b.error)}</div>` : ""}${leftOut(b.left_out)}</div>`).join("");
+    const previous = pick.value;
+    pick.replaceChildren(...data.found.map(f => new Option(f.name + " · " + stamp(f.ts, f.size), f.key)));
+    if (data.found.some(f => f.key === previous)) pick.value = previous;
+    $("#backupCopies").hidden = !data.found.length;
+    if (data.running) timer = setTimeout(() => update(), 2000);
+  }
+  async function update(path = "", body) {
+    if (busy) return;
+    clearTimeout(timer);
+    busy = true;
+    controls();
+    notice.textContent = "";
+    let restored = "";
+    try {
+      const result = await call(body ? "POST" : "GET", "/api/backups" + path, body);
+      if (path === "/restore") {
+        restored = "Restored " + result.name + " as a new, paused business.";
+        msg(notice, restored, true);
+        render(await call("GET", "/api/backups"));
+      } else {
+        const finished = state?.running && !result.running;
+        render(result);
+        if (finished && !result.businesses.some(b => b.error)) msg(notice, "Backup finished.", true);
+        else if (body?.folder) msg(notice, result.on ? "Folder saved." : "Folder saved. Turn on backups to run automatically.", true);
+      }
+    } catch (e) {
+      if (!state || state.running || restored) {
+        state = null;
+        badge.textContent = "Status unavailable";
+      }
+      msg(notice, (restored ? restored + " " : "") + (e.message === "Failed to fetch" ?
+        "Could not reach Workforce. Check the connection and refresh." : e.message), false);
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+  folder.oninput = controls;
+  $("#backupForm").onsubmit = e => {
+    e.preventDefault();
+    if (!$("#backupSave").disabled) update("", {folder: folder.value.trim()});
+  };
+  $("#backupRefresh").onclick = () => update();
+  $("#backupToggle").onclick = () => update("", {on: !state.on});
+  $("#backupNow").onclick = () => update("/now", {});
+  $("#backupRestore").onclick = () => {
+    if (confirm("Restore " + pick.selectedOptions[0].text + " as a new, paused business? Existing businesses stay unchanged.")) {
+      update("/restore", {key: pick.value});
+    }
+  };
+  update();
+}

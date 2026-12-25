@@ -255,6 +255,20 @@ See [Importing earlier work](importing.md). A Nimbalyst share is named by `{url}
 | GET | `/api/agents/models` | `{hermes: {current, fix, models: [{on, note, ...}]}}`: models Hermes can run on |
 | POST | `/api/agents/setup` | `{key?, force?, model?}` sets up `openclaw` or `hermes` (no key: both) on local Ollama; `model` is Hermes only |
 
+## Backups
+
+[Automatic backups](features.md#setup) of every business into a folder on this computer.
+
+| Method | Path | Body / answer |
+|---|---|---|
+| GET | `/api/backups` | `{on, folder, warning, running, businesses, found}` |
+| POST | `/api/backups` | `{on?, folder?}`; answers as GET, or 400 when the folder can't be used |
+| POST | `/api/backups/now` | back up everything that changed; answers as GET, with `running: true` |
+| POST | `/api/backups/restore` | `{key}` from `found`: a new, paused business. Answers `{id, name}` |
+
+`businesses` is `[{id, name, last_ts, size, error, left_out: {files, size}}]` and `found`, newest first, is
+`[{key, name, ts, size}]`. `left_out` counts files too big for the history, or git-ignored, so not in the backup.
+
 ## Model updates
 
 New versions of the models staff use. Every route answers with `{checked, roles, programs, local, card_gb}`.

@@ -640,16 +640,18 @@ async def team_status(rt, args):
 
 @tool("update_notebook",
       "Replace your notebook: your memory between turns (strategy, departments and why they exist, commitments, lessons). "
-      "Keep it under ~800 words. A replacement would inherit it.",
+      "Keep it under 6,000 characters (about 900 words). A replacement would inherit it.",
       {"content": S("Full new notebook content.")}, ["content"])
 async def update_notebook(rt, args):
     cap = int(rt.cfg["limits"].get("notebook_max_chars") or 8000)
-    if len(args["content"]) > cap:
+    size = len(args["content"])
+    if size > cap * 1.5:          # a little over is saved: writing it all again costs more than the extra words
         raise ToolError(f"That notebook is {len(args['content']):,} characters; the limit is {cap:,}. Summarise the older "
                         f"parts (keep commitments, decisions and open threads) and save it again.")
     rt.agent.notebook = args["content"]
     rt.org.emit_agent(rt.agent)
-    return "Notebook saved."
+    return "Notebook saved." + (f" It's {size:,} characters, over the {cap:,} limit: leave it now, and shorten it the next time "
+                                "you change it." if size > cap else "")
 
 
 @tool("end_turn", "End this turn. You'll be woken when something new happens (reports, questions, alerts, directives).",
