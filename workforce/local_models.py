@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -274,7 +275,16 @@ def _read_card() -> int | None:
     return max(_adapter_sizes(), default=None)
 
 
+def cpu_only_mac() -> bool:
+    """Be conservative when Python reports Intel, including under translation."""
+    return sys.platform == "darwin" and platform.machine().lower() not in ("arm64", "aarch64")
+
+
 def _adapter_sizes() -> list[int]:
+    if sys.platform == "darwin":
+        if cpu_only_mac():
+            return []  # System RAM is not an Intel Mac's graphics budget.
+        return [int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 0.75)]
     if shutil.which("nvidia-smi"):
         try:
             out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"], timeout=10,
@@ -295,8 +305,6 @@ def _adapter_sizes() -> list[int]:
                     sizes.append(int.from_bytes(val, "little") if isinstance(val, bytes) else int(val))
             except OSError:
                 continue
-    elif sys.platform == "darwin":
-        sizes.append(int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 0.75))   # shared with the system
     else:
         sizes += [int(p.read_text()) for p in Path("/sys/class/drm").glob("card*/device/mem_info_vram_total")]
     return sizes

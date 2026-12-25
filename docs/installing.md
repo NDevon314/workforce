@@ -55,6 +55,9 @@ After that, double-clicking works. On macOS 14 or older, right-click the file, c
 
 A ZIP copy doesn't update itself. To get updates, use git: `git clone` the repository (macOS doesn't block a cloned copy).
 
+**On an Intel Mac,** use Claude or ChatGPT: free models run slowly there, so Setup doesn't suggest any. You can still download
+one by name.
+
 **While it runs:** keep the Terminal window open, as closing it stops Workforce. If macOS asks whether Terminal may control other apps or open a folder, allow it, so Workforce can open installer windows and close Ollama. With git, each start also fetches updates.
 
 ## Stopping Workforce

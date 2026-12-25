@@ -119,6 +119,15 @@ def card_gb(hosts: list, local: dict) -> int | None:
     return known[0] if len(known) == 1 else None
 
 
+def recommended_models(org, have: set, card: int | None) -> list[dict]:
+    # Unknown card normally offers everything, including the largest download on Welcome.
+    if not org.cfg.get("mock_mode") and local_models.cpu_only_mac():
+        targets = [h for h in org.compute.hosts if h.kind == "ollama"]
+        if len(targets) == 1 and discover.is_local_url(targets[0].url):
+            return []  # No measured CPU budget. Manual downloads remain available.
+    return local_picks(have, card)
+
+
 def local_picks(have: set, card: int | None) -> list[dict]:
     """The recommended local models that fit the card (all of them when the card isn't known)."""
     from .model_updates import ROOM, fits
@@ -425,7 +434,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         readiness = agent_setup.states(org.cfg)
         return {"os": inst.OS_KEY, "mock": bool(org.cfg.get("mock_mode")),
                 "items": [item_view(org, k, v, readiness) for k, v in inst.catalog(org.cfg).items()],
-                "models": {"hosts": hosts, "recommended": local_picks(have, card_gb(hosts, local)),
+                "models": {"hosts": hosts, "recommended": recommended_models(org, have, card_gb(hosts, local)),
                            "too_big": [m for t in tier_models if not t["present"]
                                        for m in [too_big(t["model"], card_gb(hosts, local))] if m],
                            "tier_models": tier_models, **local},

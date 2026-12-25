@@ -409,3 +409,24 @@ def test_a_model_that_was_never_downloaded_is_swapped_for_an_installed_one_on_it
     with pytest.raises(ProviderError, match="never-downloaded"):      # no machine pool to ask: says so, and tries once
         asyncio.run(OllamaProvider({"model": "never-downloaded:32b"}, cfg["ollama"]).chat("", [], []))
     assert len(asked) == 1
+
+
+def test_mac_model_recommendations_follow_local_architecture(monkeypatch):
+    from workforce.setup_api import recommended_models
+
+    monkeypatch.setattr(lm, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(lm, "platform", SimpleNamespace(machine=lambda: "x86_64"))
+    host = SimpleNamespace(kind="ollama", url="http://localhost:11434")
+    org = SimpleNamespace(cfg={}, compute=SimpleNamespace(hosts=[host]))
+    assert lm._read_card() is None
+    assert recommended_models(org, set(), None) == []
+    host.url = "http://remote.invalid:11434"
+    assert recommended_models(org, set(), None)
+    host.url = "http://localhost:11434"
+    org.cfg["mock_mode"] = True
+    assert recommended_models(org, set(), 16)
+    org.cfg["mock_mode"] = False
+    lm.platform.machine = lambda: "arm64"
+    monkeypatch.setattr(lm, "os", SimpleNamespace(sysconf={"SC_PAGE_SIZE": 16384, "SC_PHYS_PAGES": 1048576}.get))
+    assert lm._read_card() == 12 * lm.GIB
+    assert recommended_models(org, set(), 12)

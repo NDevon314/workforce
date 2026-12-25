@@ -1,5 +1,9 @@
 # What's new
 
+## 0.2.8 - 2026-12-25
+
+- On an Intel Mac, Setup no longer suggests free models that are too big for it.
+
 ## 0.2.7 - 2026-12-25
 
 - On a Mac, Ollama starts with your Workforce settings, so models aren't loaded twice.
