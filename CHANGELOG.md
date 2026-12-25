@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.4 - 2026-12-25
+
+- On a Mac, double-click Start Workforce to install it and to open it. This is new: nobody has tried it on a real Mac yet.
+- On a Mac, quitting with Cmd+Q saves everything first, and Ollama and other programs are found.
+
 ## 0.2.3 - 2026-12-25
 
 - Engineers who run on Claude Code carry on after a restart too, instead of starting their task over.

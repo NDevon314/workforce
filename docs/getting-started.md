@@ -5,7 +5,8 @@ One page: what you do, what your staff do, and where to look.
 ## 1. Open Workforce
 
 On Windows, double-click the **Workforce** shortcut on your Desktop. The first time, run `scripts\Workforce.bat` instead: it
-installs what's needed and makes the shortcut. On a Mac or Linux, see [Installing and running](installing.md).
+installs what's needed and makes the shortcut. On a Mac, double-click **Start Workforce.command** in the Workforce folder, the first time and every time.
+More, and Linux: [Installing and running](installing.md).
 
 Staff need at least one AI to think with: Claude, GPT through your ChatGPT account, or a free model on your own computer.
 **⚙ Setup** shows what was found. See [Brains and tokens](brains-and-tokens.md).

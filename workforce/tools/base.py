@@ -128,6 +128,7 @@ def safe_path(root: Path, rel: str) -> Path:
     root = root.resolve()
     if p != root and root not in p.parents:
         raise ToolError(f"Path '{rel}' is outside the company workspace.")
-    if ".workforce" in p.relative_to(root).parts:
+    # Any capitals: a Mac opens the same folder for ".Workforce", and resolve() keeps the name as it was typed.
+    if ".workforce" in (x.lower() for x in p.relative_to(root).parts):
         raise ToolError("The .workforce folder is reserved for the system.")
     return p

@@ -43,7 +43,7 @@ SECRET_PATTERNS = [".env", ".env.*",
                    ".git-credentials", "config.yaml", "*token*.json"]
 EXCLUDE = "\n".join(["# Written by Workforce. A business's own .gitignore works as usual.",
                      *sorted(f"{d}/" for d in SKIP_DIRS - {".git", ".workforce"}),
-                     ".workforce*", ".upload-*", ".edit-*", "settings.local.json", *SECRET_PATTERNS]) + "\n"
+                     ".workforce*", ".upload-*", ".edit-*", ".DS_Store", "settings.local.json", *SECRET_PATTERNS]) + "\n"
 # Files are kept byte for byte, and nothing in a .gitattributes can make git run a filter.
 ATTRIBUTES = "* -text -filter -ident !working-tree-encoding\n"
 
@@ -62,8 +62,17 @@ def _lock(root: Path) -> threading.RLock:
     return _locks.setdefault(os.path.normcase(str(root)), threading.RLock())
 
 
+def _mac_developer_tools() -> bool:
+    try:
+        return subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _git_exe() -> str | None:
     found = shutil.which("git")
+    if found == "/usr/bin/git" and sys.platform == "darwin" and not _mac_developer_tools():
+        return None      # only a stand-in there: running it opens an "install developer tools" window
     return os.path.abspath(found) if found else None
 
 

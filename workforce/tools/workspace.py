@@ -52,6 +52,8 @@ async def list_files(rt, args):
         if dirpath != str(base):
             lines.append(f"{indent[:-2]}{os.path.basename(dirpath)}/")
         for f in sorted(filenames):
+            if f == ".DS_Store":       # Finder's own notes about a folder
+                continue
             size = os.path.getsize(os.path.join(dirpath, f))
             lines.append(f"{indent}{f}  ({size} bytes)")
         if len(lines) > 400:

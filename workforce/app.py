@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -134,7 +135,10 @@ def run_app(app, host: str = "127.0.0.1", port: int | None = None, title: str = 
 
     if webview is not None:
         try:
-            _open_window(webview, title, url)
+            window = _open_window(webview, title, url)
+            if sys.platform == "darwin":
+                # Cmd+Q ends the process inside start(), so everything is saved and closed as the window is asked to.
+                window.events.closing += lambda: _shutdown(server, thread)
             webview.start()  # blocks until the window is closed
         except Exception as e:  # no GUI backend available (e.g. headless): fall back to the browser
             print(f"Native window unavailable ({e}); opening in your browser instead.")
@@ -204,7 +208,6 @@ def _shutdown(server: uvicorn.Server, thread: threading.Thread) -> None:
 def start_new_copy() -> None:
     """Hand off to a replacement which waits for this process before loading any state."""
     import subprocess
-    import sys
 
     frozen = getattr(sys, "frozen", False)
     command = [sys.executable] if frozen else [sys.executable, "-m", "workforce"]

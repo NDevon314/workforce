@@ -95,8 +95,13 @@ def find_ollama() -> dict:
             if not app and (d / "ollama app.exe").is_file():
                 app = str(d / "ollama app.exe")
     elif sys.platform == "darwin":
-        if Path("/Applications/Ollama.app").is_dir():
-            app = "/Applications/Ollama.app"
+        apps = (Path("/Applications/Ollama.app"), Path.home() / "Applications" / "Ollama.app")
+        app = next((str(a) for a in apps if a.is_dir()), None)
+        # Homebrew's command, else the one inside the app: neither is on the PATH of a program opened from Finder.
+        for p in [Path("/opt/homebrew/bin/ollama"), Path("/usr/local/bin/ollama"),
+                  *([Path(app) / "Contents" / "Resources" / "ollama"] if app else [])]:
+            if not found and p.is_file():
+                found = str(p)
     else:
         for p in ("/usr/local/bin/ollama", "/usr/bin/ollama"):
             if not found and Path(p).is_file():
@@ -415,7 +420,10 @@ def _split_cmdline(line: str) -> list[str]:
         finally:
             ctypes.windll.kernel32.LocalFree(p)
     import shlex
-    return shlex.split(line)
+    try:
+        return shlex.split(line)
+    except ValueError:       # `ps` doesn't quote, so an apostrophe in a folder's name is just a letter
+        return line.split()
 
 
 def _python_procs() -> list[tuple[int, str]]:

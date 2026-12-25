@@ -3,6 +3,7 @@
 How to start and stop Workforce, and how to add the agent programs and models it uses.
 
 - [Install and start](#install-and-start)
+- [Mac](#mac)
 - [Stopping Workforce](#stopping-workforce)
 - [Installing agents and models from Workforce](#installing-agents-and-models-from-workforce)
 - [Finding what's already installed](#finding-whats-already-installed)
@@ -18,7 +19,9 @@ You need Python 3.11 or newer.
 
 Each start also fetches updates, if you got Workforce with git. Keep the black window open: closing it stops Workforce.
 
-**macOS / Linux:**
+**macOS:** see [Mac](#mac) below.
+
+**Linux** (also works on a Mac, from a terminal):
 
 ```bash
 ./scripts/install.sh
@@ -32,6 +35,27 @@ Workforce opens in its own window, or in your browser if it can't make one. Open
 - install agent programs and models
 
 The API key is optional. Without one, Workforce uses Claude Code if you're signed in to it, otherwise local models only. See [Brains and tokens](brains-and-tokens.md).
+
+## Mac
+
+Double-click **Start Workforce.command** in the Workforce folder. It installs what's needed and opens the dashboard; the first run takes a few minutes. Use the same file every time.
+
+**You need Python 3.11 or newer.** The one that comes with a Mac is too old. If it's missing, the file says so: with [Homebrew](https://brew.sh) it offers to install it, otherwise it opens [python.org](https://www.python.org/downloads/). Run that installer, then double-click the file again.
+
+**If you downloaded a ZIP** (GitHub's **Code → Download ZIP**), macOS blocks the file the first time, because it came from the internet and isn't signed by Apple's rules:
+
+1. Double-click the ZIP to unpack it, then move the folder to where you want to keep it.
+2. Double-click **Start Workforce.command**. macOS says it can't open it. Click **Done** (not **Move to Trash**).
+3. Open the Apple menu → **System Settings** → **Privacy & Security**, scroll down, and click **Open Anyway**.
+4. Click **Open Anyway** (or **Open**) again, and type your Mac password if asked.
+
+After that, double-clicking works. On macOS 14 or older, right-click the file, choose **Open**, then **Open**.
+
+**If it still won't open**, or says you don't have permission to run it: open **Terminal**, type `bash` and a space, drag **Start Workforce.command** into the window, and press Enter.
+
+A ZIP copy doesn't update itself. To get updates, use git: `git clone` the repository (macOS doesn't block a cloned copy).
+
+**While it runs:** keep the Terminal window open, as closing it stops Workforce. If macOS asks whether Terminal may control other apps or open a folder, allow it, so Workforce can open installer windows and close Ollama. With git, each start also fetches updates.
 
 ## Stopping Workforce
 
@@ -125,9 +149,11 @@ export ANTHROPIC_API_KEY=...
 python -m workforce
 ```
 
+On a Mac or Linux, `python` may be called `python3`, and `pip` `pip3`.
+
 ### Start options
 
-You can add these after `python -m workforce`, `scripts\Workforce.bat` or `./scripts/run.sh`.
+You can add these after `python -m workforce`, `scripts\Workforce.bat`, `"./Start Workforce.command"` or `./scripts/run.sh`.
 
 | Flag | Effect |
 |---|---|

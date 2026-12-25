@@ -181,7 +181,8 @@ def refresh_path() -> None:
                   os.path.join(la, "hermes", "bin"), os.path.join(la, "Programs", "OpenAI", "Codex", "bin")]
     else:
         extra += [str(home / ".local" / "bin"), str(home / ".npm-global" / "bin"), str(home / ".hermes" / "bin"),
-                  "/usr/local/bin", "/opt/homebrew/bin"]
+                  "/usr/local/bin", "/opt/homebrew/bin",
+                  str(home / ".claude" / "local")]
     cur = os.environ.get("PATH", "").split(os.pathsep)
     add = [p for p in dict.fromkeys(extra) if p and p not in cur and os.path.isdir(p)]
     if add:
@@ -227,12 +228,15 @@ def open_terminal(command: str, title: str) -> bool:
             subprocess.Popen(["powershell", "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", ps],
                              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), env=env)
             return True
-        sh = f"echo 'Workforce: {title}'; echo; {command}; echo; read -p 'Finished. Press Enter to close this window.' _"
+        sh = f"echo 'Workforce: {title}'; echo; {command}; echo"
         if sys.platform == "darwin":
-            script = sh.replace("\\", "\\\\").replace('"', '\\"')
+            # Terminal types this into your own shell, usually zsh, where `read -p` is an error. Its window stays anyway.
+            done = sh + "; echo 'Finished. You can close this window and go back to Workforce.'"
+            script = done.replace("\\", "\\\\").replace('"', '\\"')
             subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"',
                               "-e", 'tell application "Terminal" to activate'], env=env)
             return True
+        sh += "; read -p 'Finished. Press Enter to close this window.' _"
         if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
             for term, pre in (("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]), ("konsole", ["-e"]),
                               ("xfce4-terminal", ["-x"]), ("xterm", ["-e"])):

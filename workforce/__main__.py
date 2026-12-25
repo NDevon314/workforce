@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import uvicorn
@@ -28,6 +29,9 @@ def main() -> None:
     args = ap.parse_args()
     load_secrets_into_env()  # e.g. the Claude API key saved from the Setup page (~/.workforce/secrets.env)
     overrides = {"workspace_root": args.workspace} if args.workspace else None
+    from . import installer
+    if not installer.IS_WINDOWS and not args.mock:
+        installer.refresh_path()      # opened from Finder, PATH has only the system's folders
     cfg = load_config(args.config, mock=args.mock, overrides=overrides)
     cfg["fresh"] = args.fresh
     cfg["config_path"] = str(Path(args.config).resolve()) if args.config else str(ROOT / "config.yaml")
@@ -39,7 +43,6 @@ def main() -> None:
         cfg["brain_mode"] = "local"
     if getattr(args, "cloud", False):
         cfg["brain_mode"] = "cloud"
-    import os
     key_env = cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
     if not args.mock and not os.environ.get(key_env):
         print(f"Note: {key_env} is not set. Claude API tiers will use your Claude subscription if Claude Code is signed in, "
