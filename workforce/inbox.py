@@ -48,6 +48,9 @@ B_LABEL = "Edit: type your own reply text, it replaces this draft"
 IMAP4_SSL = imaplib.IMAP4_SSL
 SMTP_SSL = smtplib.SMTP_SSL
 SMTP = smtplib.SMTP
+# How the connection introduces itself. Without it Python looks up this computer's full name: that takes half a minute on
+# some Macs, and tells the mail server the name.
+HELO = "[127.0.0.1]"
 
 IMAP_FIELDS = ("host", "port", "user", "folder", "handler_id")
 SMTP_FIELDS = ("host", "port", "user", "from_addr", "security")
@@ -508,7 +511,8 @@ def _message(org, d: dict, data: dict) -> EmailMessage:
     msg["To"] = d["to"]
     msg["Subject"] = d["subject"]
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid()
+    # The sender's own domain, not this computer's name (see HELO).
+    msg["Message-ID"] = make_msgid(domain=parseaddr(str(msg["From"]))[1].rpartition("@")[2] or "localhost")
     if d.get("in_reply_to"):
         msg["In-Reply-To"] = d["in_reply_to"]
         msg["References"] = (d.get("references", "") + " " + d["in_reply_to"]).strip()
@@ -519,7 +523,7 @@ def _message(org, d: dict, data: dict) -> EmailMessage:
 def send_smtp(settings: dict, password: str, msg: EmailMessage) -> None:
     host, ctx = settings["host"], ssl.create_default_context()
     if (settings.get("security") or "ssl") == "starttls":
-        conn = SMTP(host, int(settings.get("port") or 587), timeout=TIMEOUT_S)
+        conn = SMTP(host, int(settings.get("port") or 587), local_hostname=HELO, timeout=TIMEOUT_S)
         try:
             conn.starttls(context=ctx)
             conn.login(settings["user"], password)
@@ -527,7 +531,7 @@ def send_smtp(settings: dict, password: str, msg: EmailMessage) -> None:
         finally:
             _quit(conn)
     else:
-        conn = SMTP_SSL(host, int(settings.get("port") or 465), timeout=TIMEOUT_S, context=ctx)
+        conn = SMTP_SSL(host, int(settings.get("port") or 465), local_hostname=HELO, timeout=TIMEOUT_S, context=ctx)
         try:
             conn.login(settings["user"], password)
             conn.send_message(msg)

@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.6 - 2026-12-25
+
+- Emails your business sends no longer carry this computer's name in their hidden part.
+- On a Mac, sending an email no longer takes half a minute.
+
 ## 0.2.5 - 2026-12-25
 
 - New here? A welcome page helps you connect one AI, name your business and say what you want.

@@ -1,7 +1,9 @@
 import asyncio
+import http.server
 import os
 import re
 import shutil
+import socketserver
 import stat
 import subprocess
 import sys
@@ -17,6 +19,16 @@ from workforce import config, gpt_plan  # noqa: E402
 from workforce.config import load_config  # noqa: E402
 from workforce.org import Org  # noqa: E402
 from workforce.providers import claude_login, codex_login  # noqa: E402
+
+
+
+def _bind_without_a_name(self):
+    """The tests' small web servers. Python's own looks up this computer's name, which takes half a minute on a Mac."""
+    socketserver.TCPServer.server_bind(self)
+    self.server_name, self.server_port = "localhost", self.server_address[1]
+
+
+http.server.HTTPServer.server_bind = _bind_without_a_name
 
 REAL_CLAUDE_STATUS = claude_login.status_for
 REAL_CODEX_STATUS, REAL_WHICH = codex_login.status_for, codex_login.which

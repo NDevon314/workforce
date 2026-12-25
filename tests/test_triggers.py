@@ -92,7 +92,8 @@ class FakeSMTP:
     sent: list = []
     log: list = []
 
-    def __init__(self, host, port, timeout=None, context=None):
+    def __init__(self, host, port, local_hostname=None, timeout=None, context=None):
+        assert local_hostname, "or Python looks up this computer's name, which is slow on a Mac"
         self.log.append(("connect", host, port))
 
     def starttls(self, context=None):
@@ -482,6 +483,7 @@ def test_send_uses_smtp(tmp_path):
         assert len(FakeSMTP.sent) == 1
         m = FakeSMTP.sent[0]
         assert m["To"] == "Customer 7 <customer7@example.com>" and m["Subject"] == "Re: Where is my mug?"
+        assert m["Message-ID"].endswith("@example.com>"), "never this computer's name"
         assert m["In-Reply-To"] == "<msg7@example.com>" and "It ships today." in m.get_content()
         assert ("login", "shop@example.com", FAKE_PW) in FakeSMTP.log
         assert any("sent to" in f.text for f in org.feed)

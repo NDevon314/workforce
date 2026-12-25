@@ -107,7 +107,12 @@ def test_uncaught_errors_in_threads_and_the_main_thread():
     assert "uncaught error in a thread" in read() and "ZeroDivisionError" in read() and "uncaught error: " in read()
 
 
-def test_background_task_and_server_errors():
+def test_background_task_and_server_errors(caplog, monkeypatch):
+    # Other server tests configure uvicorn.error at CRITICAL. Match the desktop
+    # launch level here and keep watch_server's handler local to this test.
+    caplog.set_level(logging.WARNING, logger="uvicorn.error")
+    server = logging.getLogger("uvicorn")
+    monkeypatch.setattr(server, "handlers", server.handlers.copy())
     errorlog.start({})
 
     async def go():
