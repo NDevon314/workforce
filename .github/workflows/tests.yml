@@ -1,0 +1,36 @@
+name: tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read   # the tests only read the code
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}, part ${{ matrix.part }} of 2
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows is what most people run; 3.11 is the oldest Python supported.
+          - { os: windows-latest, python: "3.11", part: 1 }
+          - { os: windows-latest, python: "3.11", part: 2 }
+          - { os: windows-latest, python: "3.13", part: 1 }
+          - { os: windows-latest, python: "3.13", part: 2 }
+          - { os: ubuntu-latest, python: "3.13", part: 1 }
+          - { os: ubuntu-latest, python: "3.13", part: 2 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Test
+        shell: bash
+        # Every second test file, so the two parts run side by side.
+        run: python -m pytest -q -ra --durations=10 $(ls tests/test_*.py | awk 'NR % 2 == ${{ matrix.part }} - 1')

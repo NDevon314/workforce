@@ -4185,7 +4185,6 @@ async function quitWorkforce() {
     Everything was saved. Ollama and ComfyUI are closing too. Start it again with the Workforce shortcut.<br>You can close this tab.</div>`;
   document.body.appendChild(cover);
 }
-for (const id of ["quitBtn", "mQuit"]) { const b = document.getElementById(id); if (b) b.addEventListener("click", quitWorkforce); }
 
 // ---------------------------------------------------------------- directive task tree
 const TASK_LABEL = { pending: "unassigned", queued: "queued", in_progress: "in progress", blocked: "blocked", done: "done", failed: "failed", cancelled: "cancelled" };

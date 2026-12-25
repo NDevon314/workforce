@@ -6,6 +6,8 @@ import os
 import time
 from pathlib import Path
 
+from . import errorlog
+
 
 # The history on disk. Not "events.jsonl": older versions wrote that without limit, and it is left as it is.
 LOG_NAME = "events-recent.jsonl"
@@ -41,8 +43,8 @@ class EventBus:
         for fn in list(self.listeners):
             try:
                 fn(type_, data)
-            except Exception:   # a listener never breaks the company
-                pass
+            except Exception as e:   # a listener never breaks the company
+                errorlog.note("event listener", e)
         if self.logfile and type_ != "log" and type_ not in LIVE_ONLY:
             try:
                 from .secrets import redact

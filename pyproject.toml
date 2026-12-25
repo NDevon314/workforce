@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workforce"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A self-managing AI company: a CEO you prompt, managers that hire and fire, workers on Claude, Ollama, Claude Code, OpenClaw and Hermes, with a live dashboard."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,6 +33,9 @@ workforce = "workforce.__main__:main"
 # are read from the repo root, next to the workforce/ package.
 [tool.setuptools]
 packages = ["workforce", "workforce.providers", "workforce.tools"]
+
+[tool.setuptools.dynamic]
+version = {attr = "workforce.__version__"}   # read from the file, without importing the package's dependencies
 
 [tool.setuptools.package-data]
 workforce = ["workflows/*.json"]

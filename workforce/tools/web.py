@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
+from .. import errorlog
 from .base import I, S, ToolError, make_registry
 
 WEB_TOOLS, tool = make_registry()
@@ -62,8 +63,8 @@ def html_to_text(html: str) -> tuple[str, str]:
     p = _Text()
     try:
         p.feed(html)
-    except Exception:
-        pass
+    except Exception as e:
+        errorlog.note("reading a web page", e)
     text = re.sub(r"[ \t\r\f\v]+", " ", "".join(p.out))
     text = re.sub(r"(?m)^ ?(?:-|#{1,6}) ?$", "", text)      # list items and headings with nothing in them: menus are full of these
     text = re.sub(r"\n\s*\n+", "\n\n", text).strip()

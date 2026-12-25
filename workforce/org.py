@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
-from . import ultra
+from . import errorlog, resume, ultra
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -43,6 +43,7 @@ class ClaudeLedger:
     WINDOWS = {"five_hour": 5 * 3600, "seven_day": 7 * 86400}
 
     def __init__(self) -> None:
+        self.restarting = False     # a restart is waiting for a good moment (restart.py): nobody starts anything new
         self.usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
         self.gpt_usage = {"day": self.usage["day"], "tokens": 0}   # GPT on the ChatGPT plan: kept apart from Claude's
         self.orgs: list["Org"] = []
@@ -270,6 +271,7 @@ class Org:
         self.halted = halted
         if load:
             self.load_state()
+            resume.sweep(self)
             if not self.cfg["hiring"].get("personal_names", False):
                 self.use_title_names()
         try:
@@ -346,7 +348,8 @@ class Org:
             if rt.agent.alive:
                 rt.agent.inbox[0:0] = [e if str(e.get("text", "")).endswith(again) else
                                        {**e, "text": str(e.get("text", "")) + again} for e in rt.unfinished_events()]
-                if rt.job and not rt.job.done():      # what a worker was told during the task it has to start over
+                resume.save(self, rt)                 # before stop(), which cuts it off and ends its commands
+                if rt.job and not rt.job.done():      # what a worker was told during the task, in case it starts over
                     rt.pending_notes[0:0] = rt.task_notes
             busy += [t for t in (rt.job, rt.main) if t and not t.done()]
             rt.stop()
@@ -364,7 +367,7 @@ class Org:
         from .memory import stop_now
         stop_now(self)                       # a memory clean-up started by hand
         await self._stop_staff()
-        self._recover("The boss paused the business mid-task.", "The boss paused the business, and has unpaused it.")
+        self._recover(resume.PAUSED_MID, "The boss paused the business, and has unpaused it.")
         for a in self.agents.values():
             if a.alive:
                 if a.status != PAUSED:
@@ -1196,7 +1199,8 @@ class Org:
             try:
                 resets = [float(w["resets_at"]) for w in self.ledger.plan_view(now)["windows"].values()
                           if w.get("resets_at") and w.get("status") == "rejected" and float(w["resets_at"]) > now]
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                errorlog.note("reading the Claude plan limits", e)
                 resets = []
             if resets:
                 return False                      # still limited: wait for that window's reset, then the backoff below
@@ -3130,6 +3134,8 @@ class Org:
             if offer_gpt(self.cfg):        # signed in to or out of ChatGPT since the last look
                 for o in self.ledger.orgs:
                     o.agents_changed()
+            if self.ledger.restarting:
+                continue                     # nothing is nudged, retried or started while a restart waits
             self.check_idle_directives(now)
             self.check_idle_capacity(now)
             self.retry_blocked(now)
@@ -3148,8 +3154,8 @@ class Org:
                 from .brain import maybe_ask_gap
                 try:
                     maybe_ask_gap(self, now)
-                except Exception:
-                    pass
+                except Exception as e:
+                    errorlog.note("brain gap question", e)
 
     def _research_tick(self) -> None:
         from . import research
@@ -3157,6 +3163,7 @@ class Org:
 
     def log_watchdog_error(self, what: str, e: Exception) -> None:
         """A watchdog check failed: say so once per kind of error, and carry on."""
+        errorlog.note("watchdog check", e)
         key = f"{what}:{type(e).__name__}:{e}"
         seen = self.__dict__.setdefault("_watchdog_errors", set())
         if key not in seen:
@@ -3526,7 +3533,7 @@ class Org:
             self.kickoff_next = bool(st.get("kickoff_next"))
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
-        self._recover("The system restarted mid-task.", "The system restarted.")
+        self._recover(resume.RESTARTED, "The system restarted.")
         self.feed.append(FeedItem(new_id("fd"), "system", "Company restored from saved state.", "system"))
         return True
 
@@ -3536,13 +3543,14 @@ class Org:
             if q.status != "open":
                 continue
             asker = self.agents.get(q.from_id)
-            if self.halted and not q.gated_tool:      # paused: it can still be answered, and the answer waits for them
+            # A worker who will carry on their conversation is still waiting for this answer.
+            kept = bool(asker and asker.kind == "worker" and not q.detached and resume.has(self, asker.current_task_id))
+            if (self.halted or kept) and not q.gated_tool:   # paused: it can still be answered, and the answer waits for them
                 t = self.tasks.get((asker and asker.kind == "worker" and asker.current_task_id) or "")
-                if q.future and t:
+                if (q.future or kept) and t:
                     t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
-                        (f"You asked {self.name_of(q.to_id)} ({q.id}): {q.text[:300]}\nThe answer reaches you as a "
-                         "message. Don't ask it again.")
-                if q.future:
+                        f"You asked {self.name_of(q.to_id)} ({q.id}): {q.text[:300]}\n{resume.ASKED_END}"
+                if q.future or kept:
                     q.future, q.detached = None, True
             elif q.gated_tool or (asker and asker.kind == "worker" and not q.detached):
                 q.status, q.closed_ts = "expired", time.time()   # nobody is waiting on it any more (a gated call asks again if still wanted)
@@ -3558,7 +3566,7 @@ class Org:
                     if t.open:
                         t.status = "queued"
                         t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
-                            f"{task_note} Check the workspace for your partial work and continue."
+                            task_note
                         a.queue.insert(0, t.id)
                 a.current_task_id = None
                 a.queue = [i for i in dict.fromkeys(a.queue) if i in self.tasks and self.tasks[i].open]

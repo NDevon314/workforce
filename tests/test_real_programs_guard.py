@@ -7,7 +7,8 @@ from conftest import fake_program, forbidden, refused_starts
 from workforce import discover
 
 
-def test_starting_the_real_program_is_refused(tmp_path):
+def test_starting_the_real_program_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(discover, "IS_WINDOWS", True)      # elsewhere an app path is never run, so nothing to refuse
     nowhere = str(tmp_path.anchor) + "no-such-folder"      # nothing runs even without the guard
     for start in (lambda: discover.start_ollama({"app": f"{nowhere}/ollama app.exe", "bin": None}),
                   lambda: discover.start_ollama({"app": None, "bin": f"{nowhere}/ollama"}),

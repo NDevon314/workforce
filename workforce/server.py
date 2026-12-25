@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import discover, gpt_plan, history, roadmaps, running
+from . import discover, errorlog, gpt_plan, history, roadmaps, running
 from .companies import Companies, CompanyError
 from .config import ROOT
 from .org import OrgError
@@ -171,6 +171,7 @@ class _Current:
 
 
 def create_app(cfg: dict) -> FastAPI:
+    errorlog.start(cfg)
     companies = Companies(cfg)
 
     def cur_id() -> str:
@@ -193,6 +194,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        errorlog.watch_server()   # here: uvicorn has set up its own logging by now
         await companies.start(load=not cfg.get("fresh"))
         updates.start()
         backups.start()
@@ -228,6 +230,7 @@ def create_app(cfg: dict) -> FastAPI:
             raise
         finally:
             running.release(app.state.only_copy)   # businesses are saved, a waiting copy may start
+            errorlog.stop()
 
     app = FastAPI(title="Workforce", lifespan=lifespan)
     app.state.companies = companies
@@ -307,11 +310,16 @@ def create_app(cfg: dict) -> FastAPI:
     from .memory_api import memory_router; app.include_router(memory_router(cur_org, same_site))  # noqa: E702
     from .lessons_api import lessons_router; app.include_router(lessons_router(cur_org, same_site))  # noqa: E702
     from .chat import chat_router; app.include_router(chat_router(cur_org, same_site))  # noqa: E702
+    from .whats_new import whats_new_router; app.include_router(whats_new_router(companies, same_site))  # noqa: E702
     # Phone and remote access: sign-in for anything not coming from this computer (see auth.py, remote.py).
     # Added after SelectCompany so it runs first: nothing reaches a business without signing in.
     from .auth import AuthMiddleware  # noqa: E402
     from .remote import remote_router; app.include_router(remote_router(lambda: cfg, same_site))  # noqa: E702
+    from .problem_report import problem_report_router; app.include_router(problem_report_router(companies, same_site))  # noqa: E702
     app.add_middleware(AuthMiddleware)
+    from .restart import CANT_STOP, Restarter, close_workforce, restart_router  # noqa: E402
+    app.include_router(restart_router(Restarter(app, companies), same_site))
+    app.add_middleware(errorlog.Middleware)   # outermost, so it sees what every layer lets through
 
     def guard(fn):
         try:
@@ -324,16 +332,8 @@ def create_app(cfg: dict) -> FastAPI:
     async def quit_workforce(body: QuitIn | None = None):
         """The dashboard's Quit button: save everything, stop every business, close Ollama and ComfyUI, close the app.
         keep_helpers (for a quick restart) leaves Ollama and ComfyUI running."""
-        stop = getattr(app.state, "request_exit", None)
-        if stop is None:
-            return {"ok": False, "error": "Workforce was started in a way it can't stop itself: press Ctrl+C in its window."}
-        if body and body.keep_helpers:
-            app.state.keep_helpers = True
-            app.state.close_helpers = False
-        discover.quit_log(f"Dashboard Quit requested. keep_helpers={app.state.keep_helpers}.")
-        for o in companies.active_orgs():
-            o.save_state()
-        asyncio.get_running_loop().call_later(0.5, stop)   # let this reply reach the page first
+        if not close_workforce(app, companies, bool(body and body.keep_helpers), "Dashboard Quit"):
+            return {"ok": False, "error": CANT_STOP}
         return {"ok": True}
 
     @app.get("/api/companies")

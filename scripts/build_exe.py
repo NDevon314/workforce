@@ -46,6 +46,7 @@ def main() -> None:
         "--add-data", f"{ROOT / 'static'}{sep}static",
         "--add-data", f"{ROOT / 'workforce' / 'workflows'}{sep}workforce/workflows",
         "--add-data", f"{ROOT / 'config.example.yaml'}{sep}.",
+        "--add-data", f"{ROOT / 'CHANGELOG.md'}{sep}.",
         "--collect-submodules", "uvicorn", "--collect-submodules", "workforce",
         "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"), "--specpath", str(ROOT / "build"),
     ])

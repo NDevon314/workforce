@@ -476,6 +476,9 @@ def worker_system(org: "Org", a: "Agent") -> str:
     extras = _assist_lines(org, a, "in your report or with ask_manager")
     if org.cfg["ollama"].get("enabled") and t.get("real_provider", t.get("provider")) != "ollama":
         extras.append("- For bulk drafting, rewrites or many variations, consider ask_local_model (free, local), then check and edit its output.")
+        if org.cfg["tools"].get("allow_shell"):
+            extras.append(f"- A script of yours that calls Ollama: leave num_ctx out or use {org.cfg['ollama'].get('num_ctx', 16384)}. "
+                          "Any other size makes Ollama load the whole model again, for everyone.")
     if org.cfg.get("web", {}).get("enabled", True):
         extras.append("- For research, use web_search then fetch_url to read sources. Cite URLs, prefer primary/recent "
                       "sources, and save notes to files as you go.")

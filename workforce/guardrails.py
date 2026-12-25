@@ -46,6 +46,7 @@ from pathlib import Path
 
 import yaml
 
+from . import errorlog
 from .models import OrgError
 
 try:                         # optional: lets custom-rule matching stop after a time limit
@@ -239,7 +240,8 @@ def _nested_repeat(pattern: str) -> bool:
 
     try:
         return walk(_sre_parse.parse(pattern, re.I), False)
-    except Exception:    # noqa: BLE001 - can't tell: let the compile and the probe decide
+    except Exception as e:    # noqa: BLE001 - can't tell: let the compile and the probe decide
+        errorlog.note("checking a guardrail pattern", e)
         return False
 
 
@@ -402,8 +404,8 @@ def _alert(org, r: dict, why: str) -> None:
             return
     try:
         org._feed("alert", text, from_id="system")
-    except Exception:   # noqa: BLE001
-        pass
+    except Exception as e:   # noqa: BLE001
+        errorlog.note("posting a guardrail alert", e)
 
 
 def flush_alerts() -> None:
@@ -412,8 +414,8 @@ def flush_alerts() -> None:
         org, text = _later.pop(0)
         try:
             org._feed("alert", text, from_id="system")
-        except Exception:   # noqa: BLE001
-            pass
+        except Exception as e:   # noqa: BLE001
+            errorlog.note("posting a guardrail alert", e)
 
 
 def _finditer(rx, text: str):
@@ -602,7 +604,8 @@ def pdf_text(p: Path) -> str:
             return ""
         reader = PdfReader(str(p))
         return "\n".join((pg.extract_text() or "") for pg in reader.pages[:PDF_PAGES])
-    except Exception:   # noqa: BLE001 - a broken PDF just isn't scanned
+    except Exception as e:   # noqa: BLE001 - a broken PDF just isn't scanned
+        errorlog.note("scanning a PDF", e)
         return ""
 
 
@@ -978,7 +981,8 @@ def ask_exception(org, from_id: str, word: str, question: str = ""):
             rx = compile_rule(r) if r["enabled"] else None
             if rx is not None and rx.search(w):
                 hits.append(r["name"])
-        except Exception:   # noqa: BLE001
+        except Exception as e:   # noqa: BLE001
+            errorlog.note("matching a guardrail rule", e)
             continue
     why = f" (caught by: {', '.join(hits)})" if hits else ""
     asker = org.agents.get(from_id)

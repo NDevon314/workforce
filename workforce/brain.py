@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 
+from . import errorlog
 from .models import new_id
 from .secrets import redact
 
@@ -251,11 +252,11 @@ def on_answer(org, q) -> list[dict]:
             cat = labels[head]
         try:
             out.append(add(org, p, cat, source="boss answer", by="human"))
-        except Exception:
-            pass
+        except Exception as e:
+            errorlog.note("saving an answer in the Brain", e)
     if len(parts) > len(asked) and asked:   # more lines than asked: keep the rest together
         try:
             out.append(add(org, " ".join(parts[len(asked):]), "other", source="boss answer", by="human"))
-        except Exception:
-            pass
+        except Exception as e:
+            errorlog.note("saving an answer in the Brain", e)
     return out

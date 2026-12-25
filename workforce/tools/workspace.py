@@ -9,7 +9,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from .. import winjob
+from .. import errorlog, winjob
 from ..artifacts import record_from_tool
 from ..decisions import is_record, record_id, record_text
 from ..secrets import redact, scrubbed_env
@@ -144,10 +144,11 @@ def _guardrails(rt, p, text: str, before: str | None = None, read_before: bool =
             found = guardrails.new_findings(guardrails.scan_text(rt.org, rel, before, s), found)
         blocks = [f for f in found if f["severity"] == "block"]
     except Exception as e:   # noqa: BLE001 - guardrails are a safety net: never a reason a write fails
+        errorlog.note("guardrail check on a write", e)
         try:
             rt.org._feed("alert", f"Guardrail check skipped on a write: {type(e).__name__}: {e}", from_id="system")
-        except Exception:   # noqa: BLE001
-            pass
+        except Exception as e:   # noqa: BLE001
+            errorlog.note("posting a guardrail alert", e)
         return ""
     if blocks:
         raise ToolError(guardrails.note(blocks, blocked=True))

@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from . import gpt_plan, plain, prompts, ultra
+from . import gpt_plan, plain, prompts, resume, ultra
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import scrubbed_env
@@ -61,6 +61,7 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                                        "with Workforce's own tools instead of Codex.")
         rt._pinned_tier = BRAIN_TIER
         return await rt._run_tool_loop(t)
+    resume.drop(rt.org, t.id)       # Codex starts fresh
     turns = _turns(rt.cfg)
     while True:
         await rt.checkpoint()
@@ -70,6 +71,7 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
             await asyncio.wait_for(turns.acquire(), 15)
         except asyncio.TimeoutError:
             continue
+        rt.queued = False
         if not rt.paused:
             break
         turns.release()      # paused while waiting: let the others go first

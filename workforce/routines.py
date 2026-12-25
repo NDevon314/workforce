@@ -14,7 +14,7 @@ import time
 from dataclasses import fields
 from datetime import datetime, timedelta
 
-from . import roadmaps
+from . import errorlog, roadmaps
 from .models import PAUSED, Routine, Task, new_id
 from .org import OrgError
 
@@ -320,9 +320,12 @@ def tick(org, now: float | None = None) -> list[Task]:
 async def run_forever(org) -> None:
     while True:
         await asyncio.sleep(CHECK_S)
+        if org.ledger.restarting:
+            continue
         try:
             tick(org)
         except Exception as e:   # keep checking; say so once, not every minute
+            errorlog.note("routines check", e)
             if getattr(org, "_routines_error", "") != str(e):
                 org._routines_error = str(e)
                 org._feed("alert", f"Routines check failed: {e}", from_id="system")

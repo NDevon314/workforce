@@ -16,6 +16,7 @@ import math
 import re
 import time
 
+from . import errorlog
 from .models import new_id
 from .secrets import redact
 from .yesno import picked
@@ -116,15 +117,18 @@ def normalize(g: dict) -> dict:
     now = time.time()
     try:
         target = _num(g.get("target"), "target")
-    except Exception:
+    except Exception as e:
+        errorlog.note("reading a saved goal", e)
         target = None
     try:
         current = _num(g.get("current"), "current") or 0
-    except Exception:
+    except Exception as e:
+        errorlog.note("reading a saved goal", e)
         current = 0
     try:
         due = parse_due(g.get("due"))
-    except Exception:
+    except Exception as e:
+        errorlog.note("reading a saved goal", e)
         due = ""
     return {"id": str(g.get("id") or new_id("gl")), "text": " ".join(str(g.get("text") or "").split())[:MAX_TEXT],
             "metric": str(g.get("metric") or "")[:MAX_METRIC], "target": target, "current": current, "due": due,

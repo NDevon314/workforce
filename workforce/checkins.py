@@ -25,7 +25,7 @@ import re
 import time
 from pathlib import Path
 
-from . import parked
+from . import errorlog, parked
 from .secrets import redact
 
 MAX_CHOICES = 4
@@ -607,7 +607,8 @@ def _remember(org, root, q, facts: dict[int, str], by: str) -> None:
                 brain.delete(org, old["id"], by="system")
             ids.append(brain.add(org, text if len(text) <= brain.MAX_TEXT else text[:brain.MAX_TEXT - 1].rsplit(" ", 1)[0] + "…",
                       TOPICS[it["topic"]], source=SOURCE, by=by)["id"])
-        except Exception:  # noqa: BLE001 - a full Brain never holds up the work
+        except Exception as e:  # noqa: BLE001 - a full Brain never holds up the work
+            errorlog.note("saving a check-in answer", e)
             break
     q.checkin["facts"] = ids
 

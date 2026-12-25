@@ -1,0 +1,26 @@
+# What's new
+
+## 0.2.0 - 2026-12-25
+
+- A Simple view shows four tabs, shorter cards and only what needs you. Advanced view still has everything.
+- Staff bring you real choices, some with pictures. Answer with one tap or in your own words, and see what your answer did.
+- Messages let you talk with anyone on staff, and their replies are kept there.
+- Ask the Chief of Staff in chat to put staff on a different model.
+- Turn on automatic daily backups in Setup by choosing a folder for them.
+- In Advanced view, Files keeps earlier versions of your work, so you can look back and put one back.
+- The Ultra button spends more tokens for faster, more careful work. It stays off until you turn it on.
+- Staff can run on GPT through your ChatGPT account, and GPT can cover when Claude reaches its limit.
+- You can pause a whole business and start it again later.
+- Staff run long commands in the background, without opening terminal windows on your screen.
+- Restart from the menu waits for a good moment. Most staff then carry on exactly where they stopped.
+- The shortcut opens Workforce by itself, with no black window to keep open. Opening it twice brings up the window you have.
+- Copy problem report in the menu gives you a short text for a bug report, with names, folders and keys left out.
+- Work that has to wait is set aside, not marked as failed. Work waiting on a colleague's files carries on by itself.
+- The same work uses fewer tokens, and today's token counts are still there after a restart.
+- Workforce no longer freezes for a moment every few seconds when your businesses have a lot saved.
+- A busy computer is no longer shown as offline after one slow answer. On Windows, your phone no longer gets locked out until a restart.
+- Other websites open in your browser can't change anything in Workforce. Claude Code staff no longer get your email password or other services' keys.
+
+## 0.1.0
+
+- The first version: a company of AI staff that you run from a dashboard.

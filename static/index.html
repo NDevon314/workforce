@@ -47,7 +47,7 @@
     </button>
     <button class="btn" id="notifyBtn" data-notify hidden title="Get a notification when an agent asks you something">🔔 Notify me</button>
     <a class="btn" href="/setup" title="API key, GPU machines, local agents, config">⚙ Setup</a>
-    <button class="btn" id="quitBtn" title="Save everything and close Workforce">⏻ Quit</button>
+    <button class="btn" id="appMenuBtn" data-app-menu aria-haspopup="dialog">Menu</button>
     <button class="btn sbtn" id="searchBtn" aria-label="Search" title="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg></button>
     <span class="conn" id="conn">● offline</span>
     <div id="answerReceipt" hidden>
@@ -168,7 +168,7 @@
       <button class="btn" id="mNotify" data-notify hidden>🔔 Notify me</button>
       <div class="hint" id="notifyHint" hidden></div>
       <button class="btn" id="mSignOut" hidden>Sign out of this device</button>
-      <button class="btn" id="mQuit">Quit Workforce</button>
+      <button class="btn" id="mAppMenu" data-app-menu aria-haspopup="dialog">Workforce menu</button>
     </section>
   </main>
   <!-- phone layout: bottom navigation bar -->
@@ -220,6 +220,7 @@
 <script src="/static/chat.js"></script>
 <script src="/static/import.js"></script>
 <script src="/static/mobile.js"></script>
+<script src="/static/app-menu.js"></script>
 <script src="/static/updates.js"></script>
 <script src="/static/notifications.js"></script>
 <script src="/static/notify.js"></script>

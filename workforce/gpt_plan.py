@@ -14,6 +14,7 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
+from . import errorlog
 from .providers import codex_login
 from .providers.claude_login import kill_tree
 
@@ -166,7 +167,8 @@ def _off_loop(fn, *args) -> asyncio.Future:
     def work() -> None:
         try:
             got = fn(*args)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            errorlog.note("reading the ChatGPT plan", e)
             got = None
         try:
             loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(got))
@@ -196,8 +198,8 @@ def start(org: "Org") -> None:      # tests replace this, so they never start a 
     async def go() -> None:
         try:
             await read(org)
-        except Exception:  # noqa: BLE001 - a meter without a reading says so; it's never worth an error
-            pass
+        except Exception as e:  # noqa: BLE001 - a meter without a reading says so; it's never worth an error
+            errorlog.note("reading the ChatGPT plan", e)
     task = asyncio.get_running_loop().create_task(go())
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -217,8 +219,8 @@ def after_step(org: "Org", limit: bool = False, gap: float | None = None) -> Non
             return
         start(org)
         _last = now
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        errorlog.note("reading the ChatGPT plan", e)
 
 
 def keep_reading(get_org) -> None:
@@ -235,8 +237,8 @@ def keep_reading(get_org) -> None:
             await asyncio.sleep(TICK_S)
             try:
                 after_step(get_org(), gap=PERIOD_S)
-            except Exception:  # noqa: BLE001 - no business is open just now
-                pass
+            except Exception as e:  # noqa: BLE001 - no business is open just now
+                errorlog.note("reading the ChatGPT plan", e)
     _ticker = loop.create_task(tick())
 
 

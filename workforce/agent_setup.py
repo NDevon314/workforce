@@ -27,7 +27,7 @@ from pathlib import Path
 import httpx
 import yaml
 
-from . import installer as inst
+from . import errorlog, installer as inst
 from . import local_models
 from .discover import _have
 from .secrets import scrubbed_env
@@ -370,8 +370,8 @@ async def ensure(cfg: dict, compute, jobs: inst.Jobs, notify, only: list[str] | 
             continue
         try:
             await compute.refresh()
-        except Exception:  # noqa: BLE001 - only a status refresh
-            pass
+        except Exception as e:  # noqa: BLE001 - only a status refresh
+            errorlog.note("status refresh after a model download", e)
 
     for key, job in jobs_for.items():
         use = models[key]
@@ -379,6 +379,7 @@ async def ensure(cfg: dict, compute, jobs: inst.Jobs, notify, only: list[str] | 
         try:
             ok = await (setup_openclaw if key == "openclaw" else setup_hermes)(job, url, use)
         except Exception as e:  # noqa: BLE001 - report, never crash the server
+            errorlog.note("local agent setup", e)
             job.note(f"{type(e).__name__}: {e}")
             ok = False
         name = inst.CATALOG[key]["name"]

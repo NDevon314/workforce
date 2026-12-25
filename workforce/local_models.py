@@ -22,7 +22,7 @@ from pathlib import Path
 import httpx
 import yaml
 
-from . import installer as inst
+from . import errorlog, installer as inst
 from .discover import is_local_url, pick_model
 
 CHOICES_FILE = "models.yaml"
@@ -264,7 +264,8 @@ def card_memory() -> int | None:
     if not _card:
         try:
             _card.append(_read_card())
-        except Exception:  # noqa: BLE001 - only a hint on the Setup page
+        except Exception as e:  # noqa: BLE001 - only a hint on the Setup page
+            errorlog.note("reading the graphics card's memory", e)
             _card.append(None)
     return _card[0]
 

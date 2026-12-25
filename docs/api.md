@@ -28,6 +28,8 @@ Topics: [Live state](#live-state-and-settings), [Businesses](#businesses), [Staf
 | GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |
 | POST | `/api/gpu/reserve` | `{minutes, why?}` holds local model and image jobs that long (0 ends it); see [Reserving the GPU](how-it-works.md#reserving-the-gpu) |
 | POST | `/api/quit` | `{keep_helpers?}` saves everything and closes Workforce, and Ollama and ComfyUI unless `keep_helpers` |
+| GET | `/api/whats-new` | `{version, unseen, entries: [{version, date, items}]}` from `CHANGELOG.md` |
+| POST | `/api/whats-new/seen` | the owner has seen this version's news |
 | GET | `/`, `/static/...`, `/sw.js`, `/manifest.webmanifest` | the dashboard's own files |
 | GET | `/docs`, `/redoc`, `/openapi.json` | FastAPI's generated reference |
 

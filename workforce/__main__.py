@@ -11,6 +11,8 @@ from .server import create_app
 
 
 def main() -> None:
+    from .app import wait_for_previous_copy
+    wait_for_previous_copy()
     ap = argparse.ArgumentParser(prog="workforce", description="Run the Workforce AI company and its dashboard.")
     ap.add_argument("--config", help="Path to config.yaml (default: ./config.yaml if present)")
     ap.add_argument("--mock", action="store_true", help="Demo mode: scripted brains, no API keys or GPU needed")
@@ -30,7 +32,9 @@ def main() -> None:
     cfg["fresh"] = args.fresh
     cfg["config_path"] = str(Path(args.config).resolve()) if args.config else str(ROOT / "config.yaml")
     from . import running
-    only = -1 if args.mock else running.only_copy(Path(cfg["workspace_root"]).resolve().parent / "running.json")
+    from .app import focus_window
+    marker = Path(cfg["workspace_root"]).resolve().parent / "running.json"
+    only = -1 if args.mock else running.only_copy(marker, focus=focus_window if args.app else None)
     if args.local:
         cfg["brain_mode"] = "local"
     if getattr(args, "cloud", False):

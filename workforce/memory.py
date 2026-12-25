@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import lesson_history
+from . import errorlog, lesson_history
 from .models import new_id
 from .secrets import redact
 
@@ -631,6 +631,7 @@ async def run_forever(org) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as e:     # say so once, keep checking
+            errorlog.note("memory clean-up", e)
             if _state(org).last_note != f"Failed: {e}":
                 _state(org).last_note = f"Failed: {e}"
                 org._feed("alert", f"Memory clean-up failed: {e}", from_id="system")
@@ -660,6 +661,7 @@ def start_now(org) -> asyncio.Task:
         except CleanupError as e:
             org._feed("system", f"Memory clean-up: {e}", from_id="system")
         except Exception as e:
+            errorlog.note("memory clean-up", e)
             org._feed("alert", f"Memory clean-up failed: {e}", from_id="system")
 
     st.task = asyncio.get_running_loop().create_task(go())

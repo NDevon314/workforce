@@ -602,6 +602,9 @@ def test_quit_ignores_own_launch_pair_and_project_path(monkeypatch):
     rows = [(101, cmd), (100, cmd), (102, r'python.exe tool.py "C:\My PC\workforce"')]
     assert not discover._other_workforce(rows)
     assert discover._other_workforce(rows + [(103, cmd)])
+    for desktop in (r'python.exe scripts\desktop.py --app', r'python.exe "C:\My PC\scripts\desktop.py" --app'):
+        assert discover._other_workforce(rows + [(103, desktop)])
+        assert not discover._other_workforce(rows + [(103, desktop + " --mock")])
 
     assert discover._other_workforce(rows + [(104, "/usr/bin/python /opt/workspace/bin/workforce --app")])
 

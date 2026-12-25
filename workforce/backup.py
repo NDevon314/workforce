@@ -32,7 +32,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__, history, tables, templates
+from . import __version__, errorlog, history, tables, templates
 from .companies import NAME_MAX, Companies, _unlock
 from .config import ROOT
 from .org import Org
@@ -48,7 +48,7 @@ CHECK_S = 600                       # how often to look for businesses that are 
 MAX_LOG = 20 * 1024 ** 2            # a log or an imported upload over this is left out
 MAX_UNPACKED = 20 * 1024 ** 3
 MAX_ENTRIES = 200_000
-STATE_SKIP = {"trash"}              # the "Recently deleted" bin
+STATE_SKIP = {"trash", "resume"}    # the "Recently deleted" bin, and conversations kept over a restart
 NOISE = ("audit.jsonl", "events-recent")       # these changing alone is no reason to back up again
 ZIP_NAME = re.compile(r"state-\d{4}-\d{2}-\d{2}\.zip")
 BUNDLE_NAME = re.compile(r"files(-[0-9a-f]{16})?\.bundle")
@@ -96,7 +96,8 @@ def _state(cfg: dict, data: bytes) -> dict | None:
             return state if any(a.alive for a in org.agents.values()) else None
     except OSError:
         raise                   # a full or locked drive says nothing about the backup
-    except Exception:           # noqa: BLE001 - whatever is wrong with it, a business wouldn't open either
+    except Exception as e:           # noqa: BLE001 - whatever is wrong with it, a business wouldn't open either
+        errorlog.note("checking a backup", e)
         return None
 
 
@@ -196,7 +197,8 @@ def _masked(data: bytes) -> bytes | None:
         kept = {k: raw[k] for k in ("id", "slug", "name", "description", "columns", "created_ts", "updated_ts", "by")
                 if k in raw}
         return json.dumps({**kept, "rows": rows}, ensure_ascii=False).encode("utf-8")
-    except Exception:       # noqa: BLE001 - whatever is wrong with it, the raw file is never the answer
+    except Exception as e:       # noqa: BLE001 - whatever is wrong with it, the raw file is never the answer
+        errorlog.note("copying a table for a backup", e)
         return None
 
 
@@ -610,6 +612,7 @@ class Backups:
             dest.parent.mkdir(exist_ok=True)
             info = await _aside(write_backup, self.companies.cfg, dict(m), self.companies._abs(m["workspace"]), dest)
         except Exception as e:      # noqa: BLE001 - one business's trouble never stops the others
+            errorlog.note("automatic backup", e)
             why = _plain(e)
             if why != self.errors.get(cid):
                 self._audit(org, "system", "backup_failed", {"business": m["name"], "why": why})

@@ -22,6 +22,7 @@ import re
 import struct
 from pathlib import Path
 
+from . import errorlog
 from .tools.base import ToolError, safe_path
 
 KINDS = ("exists", "glob", "image_min", "pdf_pages_min", "text_contains")
@@ -168,7 +169,8 @@ def image_size(p: Path) -> tuple[int, int] | None:
     try:
         with Image.open(p) as im:
             return im.size
-    except Exception:
+    except Exception as e:
+        errorlog.note("reading an image", e)
         return None
 
 
@@ -188,8 +190,8 @@ def pdf_pages(p: Path) -> int:
     if PdfReader is not None:
         try:
             return len(PdfReader(str(p)).pages)
-        except Exception:
-            pass
+        except Exception as e:
+            errorlog.note("reading a PDF", e)
     return len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", p.read_bytes()))
 
 

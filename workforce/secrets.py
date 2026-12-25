@@ -64,14 +64,17 @@ NOT_SECRET_NAME = _re.compile(r"(_FILE|_PATH|_DIR)$", _re.I)
 _extra_names: set[str] = {"ANTHROPIC_API_KEY", "BRAVE_API_KEY"}
 
 # Well-known credential formats (used by the scanner and as a last-resort redaction).
+# Each starts with its fixed letters and only then looks back for a word boundary: Python jumps straight to those letters,
+# while a pattern starting with \b tries every place. All of a business's saved state goes through these every few seconds.
 SECRET_PATTERNS = [
     ("Anthropic API key", _re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("OpenAI-style key", _re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}")),
-    ("GitHub token", _re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}")),
-    ("AWS access key", _re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
-    ("Google API key", _re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
-    ("Hugging Face token", _re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
-    ("Slack token", _re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}")),
+    ("OpenAI-style key", _re.compile(r"sk-(?<!\wsk-)(?:proj-)?[A-Za-z0-9_\-]{32,}")),
+    ("GitHub token", _re.compile(r"gh[pousr]_(?<!\wgh[pousr]_)[A-Za-z0-9]{30,}")),
+    ("GitHub token", _re.compile(r"github_pat_(?<!\wgithub_pat_)[A-Za-z0-9_]{40,}")),
+    ("AWS access key", _re.compile(r"A[KS]IA(?<!\wA[KS]IA)[A-Z0-9]{16}\b")),
+    ("Google API key", _re.compile(r"AIza(?<!\wAIza)[0-9A-Za-z_\-]{35}\b")),
+    ("Hugging Face token", _re.compile(r"hf_(?<!\whf_)[A-Za-z0-9]{30,}\b")),
+    ("Slack token", _re.compile(r"xox[baprs]-(?<!\wxox[baprs]-)[A-Za-z0-9\-]{10,}")),
     ("Private key block", _re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("Assigned secret", _re.compile(
         r"(?i)\b[A-Z0-9_]*(?:api[_-]?key|secret|token|password)[A-Z0-9_]*\s*[:=]\s*['\"]?([A-Za-z0-9_\-/+]{24,})")),

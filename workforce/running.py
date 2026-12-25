@@ -76,7 +76,7 @@ def _responds(url: str) -> bool:
         return False
 
 
-def only_copy(file: Path, wait_s: float = 60, silent_s: float = 20) -> int:
+def only_copy(file: Path, wait_s: float = 60, silent_s: float = 20, *, focus=None) -> int:
     """Call before loading any business: two copies on one folder would run every agent twice and overwrite each other.
     Returns what to release() once everything is saved. If another Workforce has this folder, opens that one and exits;
     one that is still saving as it closes is waited for, then this one starts."""
@@ -87,10 +87,14 @@ def only_copy(file: Path, wait_s: float = 60, silent_s: float = 20) -> int:
         if d.get("pid") and d["pid"] == _read(lockfile).get("pid"):   # not one left by an earlier crash
             url = f"http://{d.get('host') or '127.0.0.1'}:{d.get('port')}"
             if _responds(url):
+                if _read(file).get("pid") != d["pid"]:
+                    continue  # started closing while we checked
+                if focus and focus(d["pid"]):
+                    raise SystemExit(0)
                 print(f"Workforce is already open, so this opens it in your browser: {url}")
                 try:
                     webbrowser.open(url)
-                except Exception:
+                except (webbrowser.Error, OSError):
                     pass
                 raise SystemExit(0)
             silent_since = silent_since or now

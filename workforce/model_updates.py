@@ -29,7 +29,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import installer, local_models, model_picker
+from . import errorlog, installer, local_models, model_picker
 from .config import GPT, PAID, ROOT, real_provider, tier_available
 
 FILE = "model_versions.yaml"
@@ -528,8 +528,8 @@ class Updates:
             while True:
                 try:
                     await self.check()
-                except Exception:  # noqa: BLE001 - a missed look is never worth an error
-                    pass
+                except Exception as e:  # noqa: BLE001 - a missed look is never worth an error
+                    errorlog.note("looking for new models", e)
                 await asyncio.sleep(EVERY_S if self.seen.get("claude") else RETRY_S)
         self.task = asyncio.get_running_loop().create_task(daily())
 

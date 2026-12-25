@@ -32,6 +32,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import errorlog
+
 
 @dataclass
 class Host:
@@ -688,8 +690,8 @@ class ComputePool:
                             await c.post(f"{h.url}/free", json={"unload_models": True, "free_memory": True})
                         except httpx.HTTPError:
                             pass
-        except Exception:     # clearing the card is best effort; the job itself reports real failures
-            pass
+        except Exception as e:     # clearing the card is best effort; the job itself reports real failures
+            errorlog.note("clearing the graphics card", e)
         finally:
             if work == "free":
                 async with self._cond:
@@ -883,8 +885,8 @@ class ComputePool:
         while True:
             try:
                 await self.watch_once()
-            except Exception:
-                pass
+            except Exception as e:
+                errorlog.note("watching the graphics card", e)
             await asyncio.sleep(self._gpu_cfg()["watch_s"])
 
     def note_our_prompt(self, prompt_id: str) -> None:
@@ -1002,7 +1004,8 @@ class ComputePool:
         g.host_checked = now
         try:
             g.ollama_mem = await self.gpu_memory_probe()
-        except Exception:
+        except Exception as e:
+            errorlog.note("reading graphics memory", e)
             g.ollama_mem = None
         mem = g.ollama_mem
         g.host_backed = bool(mem and (mem[1] > mem[0] or len(g.ps_seen) > 1 and mem[1] >= 1.5))
@@ -1077,6 +1080,8 @@ class ComputePool:
             await asyncio.gather(*(self._check(c, h) for h in self.hosts), return_exceptions=True)
             # Not where the config says? Look on the other usual local ports (ComfyUI Desktop uses 8000).
             await asyncio.gather(*(self._relocate(c, h) for h in self.hosts if h.up is False), return_exceptions=True)
+        for h in self.hosts:
+            self._note_state(h)
         if not self.cfg.get("mock_mode"):
             await self._ask_card()
             from .discover import adapt
@@ -1159,12 +1164,30 @@ class ComputePool:
             self._ensure_watcher()
             try:
                 await self.refresh()
-            except Exception:
-                pass
+            except Exception as e:
+                errorlog.note("checking the computers", e)
             await asyncio.sleep(every_s)
+
+    def _note_state(self, h: Host) -> None:
+        """A line in the error log when a computer goes offline or comes back, and only then."""
+        noted = self.__dict__.setdefault("_noted_up", {})      # what the error log last said, by computer
+        was = noted.get(id(h))
+        if h.up is None or h.up == was:
+            return
+        noted[id(h)] = h.up
+        if was is None and h.up:
+            return
+        if h.up:
+            text, safe = f"{h.kind} host {h.name} is back online", f"{h.kind} is back online"
+        else:
+            why = re.match(r"(\w+(?:Error|Timeout|Exception))\b", h.error)
+            text = f"{h.kind} host {h.name} went offline: {h.error}"
+            safe = f"{h.kind} went offline" + (f" ({why[1]})" if why else "")
+        errorlog.warn("compute host", text, safe=safe, key=text)
 
     def mark_down(self, h: Host, err: str) -> None:
         h.up, h.error = False, err[:200]
+        self._note_state(h)
         self.on_change()
 
     # ------------------------------------------------------------------ routing

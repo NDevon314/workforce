@@ -23,6 +23,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from . import errorlog
 from .secrets import redact
 
 EVERY = {"off": 0, "1h": 3600, "2h": 7200, "4h": 14400, "daily": 86400}
@@ -260,6 +261,7 @@ async def _worded(org, f: dict, base: dict) -> dict | None:
     try:
         reply, _ = await asyncio.wait_for(_call(org, tier, SYSTEM, src, "Briefing"), MODEL_TIMEOUT_S)
     except Exception as e:  # noqa: BLE001 - the plain version goes out instead
+        errorlog.note("writing a briefing", e)
         gpt_backup.step_failed(org, tier, e) if hasattr(e, "limit") else None
         return None
     return parse(reply.text, src)
@@ -338,6 +340,7 @@ async def run_forever(org) -> None:
         try:
             await tick(org)
         except Exception as e:  # noqa: BLE001 - keep checking; say so once, not every time
+            errorlog.note("briefings check", e)
             if getattr(org, "_briefings_error", "") != str(e):
                 org._briefings_error = str(e)
                 org._feed("alert", f"Couldn't write a briefing: {e}", from_id="system")

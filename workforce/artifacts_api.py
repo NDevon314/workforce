@@ -8,7 +8,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import artifacts, guardrails
+from . import artifacts, errorlog, guardrails
 from .org import OrgError
 
 FINDINGS_BUDGET_S = 2.0     # time the gallery listing spends scanning files it hasn't scanned before
@@ -63,7 +63,8 @@ def artifacts_router(cur_org, same_site) -> APIRouter:
                     late = time.monotonic() > deadline
                     out.append([] if v["kind"] == "image" else
                                guardrails.file_findings(org, v["path"], rules, cached_only=late))
-                except Exception:   # noqa: BLE001 - the gallery still lists it
+                except Exception as e:   # noqa: BLE001 - the gallery still lists it
+                    errorlog.note("guardrail check for the gallery", e)
                     out.append([])
             return out
 

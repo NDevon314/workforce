@@ -283,12 +283,23 @@ def test_not_ready_fails_clearly_and_keeps_the_notes(tmp_path, codex, monkeypatc
 
 
 @pytest.mark.parametrize("how", ["hold", "cancel", "stop", "timeout"])
-def test_stopping_kills_the_run(tmp_path, codex, how):
+def test_stopping_kills_the_run(tmp_path, codex, how, monkeypatch):
     program, plan, calls = codex
     plan("slow")
 
     async def go():
-        org, [w] = await _org(tmp_path, program, agent_timeout_s=2 if how == "timeout" else 60)
+        org, [w] = await _org(tmp_path, program, agent_timeout_s=60)
+        if how == "timeout":
+            # Allow slow startup. Shorten the real read timeout only once the fake tool is running.
+            left = codex_agent._left
+
+            def remaining(until):
+                seconds = left(until)
+                if seconds is not None and _logs(org, w, "tool"):
+                    return min(seconds, 0.5)
+                return seconds
+
+            monkeypatch.setattr(codex_agent, "_left", remaining)
         org.cfg["limits"]["auto_recover"] = False
         t = _assign(org, w)
         rt = org.runtimes[w.id]

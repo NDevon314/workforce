@@ -4,7 +4,9 @@ $shell = New-Object -ComObject WScript.Shell
 foreach ($dir in @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("Programs"))) {
   if (-not $dir -or -not (Test-Path $dir)) { continue }
   $lnk = $shell.CreateShortcut((Join-Path $dir "Workforce.lnk"))
-  $lnk.TargetPath = Join-Path $root "scripts\Workforce.bat"
+  $lnk.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+  $lnk.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $root "scripts\launch.ps1") + '"'
+  $lnk.WindowStyle = 7
   $lnk.WorkingDirectory = $root
   $lnk.IconLocation = (Join-Path $root "static\workforce.ico") + ",0"
   $lnk.Description = "Update and start Workforce"

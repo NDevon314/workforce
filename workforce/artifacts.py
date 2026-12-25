@@ -17,6 +17,7 @@ import re
 import time
 from pathlib import Path
 
+from . import errorlog
 from .models import OrgError
 
 MAX_ARTIFACTS = 2000
@@ -103,8 +104,8 @@ def record_from_tool(rt, path) -> None:
         t = getattr(rt, "current_task", None)
         task_id = getattr(t, "id", None) or getattr(agent, "current_task_id", None)
         record(rt.org, path, getattr(agent, "id", "") or "", task_id)
-    except Exception:   # noqa: BLE001 - bookkeeping must never break the work itself
-        pass
+    except Exception as e:   # noqa: BLE001 - bookkeeping must never break the work itself
+        errorlog.note("recording a written file", e)
 
 
 def view(org, a: dict) -> dict:

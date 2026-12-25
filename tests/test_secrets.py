@@ -77,3 +77,12 @@ def test_ordinary_env_values_are_not_treated_as_secrets():
     names = secret_env_names(env)
     assert "DB_PASSWORD" in names and "OTHER_AUTH_TOKEN" in names
     assert not names & {"GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "SESSION_TOKEN_FILE", "MY_SERVICE_TOKEN"}
+
+
+def test_redact_looks_for_whole_keys_only():
+    from workforce.secrets import redact
+    tail = "Ab3" * 14
+    for start in ("sk-", "sk-proj-", "ghp_", "github_pat_", "hf_", "xoxb-"):
+        assert redact(f"key: {start}{tail}.") == "key: [REDACTED]."
+        assert redact(f"ta{start}{tail}") == f"ta{start}{tail}", "part of a longer word is not a key"
+    assert redact("AKIA" + "A1" * 8) == redact("AIza" + "b2" * 17 + "c") == "[REDACTED]"

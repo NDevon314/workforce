@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from . import errorlog
 from .config import GPT, METERED, cloud_ready, real_provider, resolve_cloud, tier_available
 from .models import quoted
 
@@ -177,7 +178,8 @@ def claude_room(org: "Org", a: "Agent | None" = None) -> str:
     cap = float(lim.get("spill_max_plan_pct") or 0)
     try:
         windows = org.ledger.plan_view()["windows"]
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        errorlog.note("reading the Claude plan limits", e)
         windows = {}
     used = max([float(w["pct"]) for w in windows.values() if w.get("pct") is not None] or [0.0])
     if cap and used >= cap:

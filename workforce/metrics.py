@@ -8,6 +8,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
+from . import errorlog
 from .config import METERED, real_provider
 
 if TYPE_CHECKING:
@@ -56,8 +57,8 @@ class Metrics:
                 tick += 1
                 if tick % 2 == 0:  # every ~4s
                     self.org.bus.emit("metrics", self.compute())
-            except Exception:  # metrics must never take the company down
-                pass
+            except Exception as e:  # metrics must never take the company down
+                errorlog.note("activity figures", e)
 
     def utilization(self, agent_id: str) -> float | None:
         s = self.samples.get(agent_id)

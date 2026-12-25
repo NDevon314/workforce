@@ -199,3 +199,84 @@ def _shutdown(server: uvicorn.Server, thread: threading.Thread) -> None:
     if thread.is_alive():
         from .discover import quit_log
         quit_log("Desktop stopped waiting after 45 seconds. Helper shutdown may be incomplete.")
+
+
+def start_new_copy() -> None:
+    """Hand off to a replacement which waits for this process before loading any state."""
+    import subprocess
+    import sys
+
+    frozen = getattr(sys, "frozen", False)
+    command = [sys.executable] if frozen else [sys.executable, "-m", "workforce"]
+    if not frozen and os.path.basename(sys.argv[0]) == "desktop.py":
+        command = [sys.executable, os.path.abspath(sys.argv[0])]
+    # --fresh is a one-time instruction, never discard saved work on restart.
+    command.extend(arg for arg in sys.argv[1:] if arg != "--fresh")
+    env = dict(os.environ, WORKFORCE_WAIT_PID=str(os.getpid()))
+    if frozen:
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    subprocess.Popen(command, env=env, creationflags=flags, start_new_session=os.name != "nt",
+                     stdin=subprocess.DEVNULL)
+
+
+def wait_for_previous_copy() -> None:
+    pid = int(os.environ.pop("WORKFORCE_WAIT_PID", "0"))
+    if pid <= 0:
+        return
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            if ctypes.get_last_error() == 87:  # process already exited
+                return
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if kernel.WaitForSingleObject(ctypes.c_void_p(handle), 180000) == 0:
+                return
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    else:
+        until = time.monotonic() + 180
+        while time.monotonic() < until:
+            if os.getppid() != pid:
+                return
+            time.sleep(0.2)
+    raise SystemExit("The previous Workforce is still closing. Please open Workforce again once it finishes.")
+
+
+def focus_window(pid: int) -> bool:
+    """Restore only the native dashboard owned by the verified running copy."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes as win
+
+    user = ctypes.WinDLL("user32")
+    callback = ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+    user.GetWindowThreadProcessId.argtypes = [win.HWND, ctypes.POINTER(win.DWORD)]
+    user.IsWindowVisible.argtypes = user.IsIconic.argtypes = user.SetForegroundWindow.argtypes = [win.HWND]
+    user.GetWindowTextW.argtypes = [win.HWND, win.LPWSTR, ctypes.c_int]
+    user.ShowWindowAsync.argtypes = [win.HWND, ctypes.c_int]
+    found = False
+
+    @callback
+    def visit(hwnd, _):
+        nonlocal found
+        owner = win.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            title = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, title, len(title))
+            if title.value == "Workforce":
+                if user.IsIconic(hwnd):
+                    user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
+                user.SetForegroundWindow(hwnd)
+                found = True
+                return False
+        return True
+
+    user.EnumWindows(visit, 0)
+    return found

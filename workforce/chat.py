@@ -28,7 +28,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import budgets, decisions, gpt_backup, kickoff, model_picker, plain, plans, roadmaps
+from . import budgets, decisions, errorlog, gpt_backup, kickoff, model_picker, plain, plans, roadmaps
 from .config import GPT, METERED, real_provider, resolve_local
 from .evals import CHAT_PROVIDERS, OneShot, chat_tiers, claude_blocked
 from .models import ACTING, THINKING, NotAsked, OrgError, new_id
@@ -137,6 +137,8 @@ def state(org, a) -> dict:
         return {"can_send": True, "typing": False, "note": f"This business is paused. {a.name} will answer once you unpause it."}
     if paused:
         return {"can_send": True, "typing": False, "note": f"{a.name} is paused and will answer once resumed."}
+    if org.ledger.restarting and not live["typing"]:
+        return {"can_send": True, "typing": False, "note": f"{a.name} will answer after the restart."}
     return {"can_send": True, "typing": live["typing"], "note": live["note"]}
 
 
@@ -779,8 +781,8 @@ async def reply(org, a) -> None:
                     "role": "user", "content": f"{NOTE}that answer says you'll act, or have acted, but you didn't call hand_over_work"
                     f"{' or change_model' if org._is_comms(a.id) else ''}, so nothing will happen. If the boss asked for work, answer "
                     "again and call it. If not, answer again without the promise.)"}])
-            except Exception:  # noqa: BLE001
-                pass                                # the first answer stands, with the line below
+            except Exception as e:  # noqa: BLE001
+                errorlog.note("asking a message reply again", e)   # the first answer stands, with the line below
     except Exception as e:  # noqa: BLE001 - whatever went wrong, say so and wait before trying again
         live["typing"] = False
         _failed(org, a, e)
@@ -939,7 +941,7 @@ def _tick(org, jobs: dict) -> None:
             job.cancel()
         elif free:
             settle_notes(org, a)
-            if not busy and now >= live["retry"] and unanswered(c):
+            if not busy and not org.ledger.restarting and now >= live["retry"] and unanswered(c):
                 jobs[aid] = asyncio.get_running_loop().create_task(reply(org, a), name=f"chat-{aid}")
         if free and not org.halted and not busy and now >= live.get("follow_check", 0):
             live["follow_check"] = now + 60
@@ -975,6 +977,7 @@ async def run_forever(org) -> None:
                 _reap(org, jobs)                    # before the tick, which would start the same reply again at once
                 _tick(org, jobs)
             except Exception as e:  # noqa: BLE001 - one bad conversation never stops the others
+                errorlog.note("messages", e)
                 print(f"Messages: {type(e).__name__}: {e}")
             try:
                 await asyncio.wait_for(org.chat_wake.wait(), TICK_S)

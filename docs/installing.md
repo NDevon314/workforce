@@ -77,6 +77,8 @@ Workforce uses the Ollama and ComfyUI you already have.
 
 `config.yaml` is never changed by this. To set environment variables for the Ollama that Workforce starts, use `env:` under `ollama:` (a blank value removes one).
 
+**If something goes wrong,** Workforce writes its own errors to `~/.workforce/logs/errors.log`. For a bug report, open `/api/problem-report` on the dashboard's address: it gives a short text with no keys, names or folders in it. Read it through before you send it.
+
 ## OpenClaw and Hermes Agent
 
 These are free agent programs that work with your local models. Install them from Setup ([above](#installing-agents-and-models-from-workforce)) or yourself. Once Workforce finds one, your team can hire it.
@@ -140,6 +142,10 @@ You can add these after `python -m workforce`, `scripts\Workforce.bat` or `./scr
 | `--host`, `--port` | Change where the dashboard is served. |
 
 Your work is saved in `<workspace>/.workforce/`. Interrupted tasks are picked up again after a restart.
+
+### Making a release
+
+Raise `__version__` in `workforce/__init__.py`, and add a `## version - date` section with plain lines about what people will notice at the top of `CHANGELOG.md`. A test checks that the two match.
 
 ### Other command-line agents
 

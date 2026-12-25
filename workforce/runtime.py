@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import codex_agent, gpt_backup, hermes_run, local_models, model_picker, plain, prompts, research, ultra
+from . import codex_agent, errorlog, gpt_backup, hermes_run, local_models, model_picker, plain, prompts, research, resume, ultra
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -81,6 +81,8 @@ class BaseRuntime:
                 "{limit}", str(int(self.cfg["tools"]["shell_timeout_s"]))))
         self.jobs: dict = {}             # background commands of the current task (tools/workspace.py)
         self.jobs_warned = False         # finish was refused once because one was running
+        self.queued = False              # waiting for its turn on the graphics card or a program
+        self.held = False                # stopped between steps for a restart (restart.py)
 
     # ---- lifecycle ----
     def start(self) -> None:
@@ -178,7 +180,8 @@ class BaseRuntime:
         cap = float(lim.get("spill_max_plan_pct") or 0)
         try:
             windows = org.ledger.plan_view()["windows"]
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            errorlog.note("reading the Claude plan limits", e)
             windows = {}
         used = max([float(w["pct"]) for w in windows.values() if w.get("pct") is not None] or [0.0])
         if cap and used >= cap:
@@ -222,6 +225,7 @@ class BaseRuntime:
 
     def note_wait(self, text: str) -> None:
         """Queued for a GPU: show it, and count it as activity so the watchdog doesn't call it stuck."""
+        self.queued = True
         self.agent.activity = text[:300]
         self.org.touch(self.agent)
 
@@ -245,13 +249,41 @@ class BaseRuntime:
         self.jobs_warned = False
 
     async def checkpoint(self, messages: list | None = None) -> None:
-        if self.paused:
-            await self.resume_evt.wait()
+        while True:
+            if self.paused:
+                await self.resume_evt.wait()
+            if not (self.org.ledger.restarting and self.agent.kind == "worker"):
+                break
+            await self._hold_for_restart()
         if self.pending_notes and messages is not None:
             notes = self.take_notes()
             text = "\n".join(notes)
             messages.append({"role": "user", "content": f"[New message(s) arrived]\n{text}"})
             self.org.log(self.agent, "note", f"Received: {text}")
+
+    async def _hold_for_restart(self) -> None:
+        """A restart is waiting: a worker stops between steps. It goes on from here if the restart is called off."""
+        prev, self.held = self.shadow_status, True
+        self.set_status(WAITING, "Stopped here for the restart")
+        try:
+            while self.org.ledger.restarting:
+                await asyncio.sleep(0.2)
+        finally:
+            self.held = False
+            self.set_status(prev)
+
+    def busy_with(self) -> str:
+        """What a restart is still waiting for this one to finish, in plain words. "" when it can be stopped now: it has
+        nothing running, or it only waits (for an answer, an OK, its turn on the graphics card)."""
+        if any(j.running() for j in self.jobs.values()):
+            return "Running a command"
+        if not self.job or self.job.done():
+            return ""
+        if self.paused or self.held or self.shadow_status == BLOCKED:
+            return ""
+        if self.queued and not getattr(self, "turn_tools", None):     # a leader who already did something finishes the turn
+            return ""
+        return self.agent.activity or "Working"
 
     def tool_specs(self) -> list[dict]:
         """The tools offered to the model this step. Some are left out while they can't be used, to keep small
@@ -282,6 +314,7 @@ class BaseRuntime:
         attempt = 0
         while attempt < 3:
             use = gpt_backup.cover(self.org, tier, agent=self.agent) or tier      # GPT while the Claude plan is at its limit
+            self.queued = False
             try:
                 reply = await self.provider_for(use).chat(system, messages, specs)
                 self.agent.steps += 1
@@ -331,6 +364,7 @@ class BaseRuntime:
 
     async def exec_tool(self, call) -> dict:
         a = self.agent
+        self.queued = False
         tool, left = self.tools.get(call.name), ""
         sig = call.name + json.dumps(call.args, sort_keys=True, default=str)
         if call.name not in BENIGN_REPEATS:
@@ -365,6 +399,7 @@ class BaseRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # tool bug: surface to the model, keep going
+                errorlog.note("a staff tool", e)
                 content, err = f"ERROR: {type(e).__name__}: {e}", True
         limit = int(self.cfg["limits"]["repeat_call_limit"])
         if repeats >= limit and call.name not in ("report_progress",):
@@ -422,6 +457,7 @@ class BaseRuntime:
                     raise
                 # an aborted job can surface here; keep the agent alive
             except Exception as e:  # never let an agent's loop die silently
+                errorlog.note("a staff member's loop", e)
                 self.org.log(self.agent, "error", f"Runtime crashed: {type(e).__name__}: {e}")
                 self.set_status(ERROR)
                 self.org.flag_stuck(self.agent, f"Runtime crash: {e}")
@@ -477,6 +513,8 @@ class LeaderRuntime(BaseRuntime):
             while self.agent.inbox and not self.stopped:
                 if self.paused:
                     await self.resume_evt.wait()
+                if self.org.ledger.restarting:
+                    break                    # what arrived waits in the inbox
                 events = list(self.agent.inbox)
                 self.agent.inbox.clear()
                 self.current_events = events     # set before the turn starts, so a quit right now puts them back
@@ -628,6 +666,7 @@ class WorkerRuntime(BaseRuntime):
         self._loop_task_id: str | None = None      # the task Workforce's own tool loop is running
         self._hold: tuple[str, str] | None = None   # (task id, why): a run stopped on purpose, to be queued again
         self._ends_itself = False    # a Hermes run: its job ends it the clean way when it's cancelled
+        self.run: dict | None = None    # the tool loop's conversation and counts, to keep if it's stopped (resume.py)
 
     def finish_task(self, result: str, ok: bool) -> None:
         self._finish = (result, ok)
@@ -731,6 +770,8 @@ class WorkerRuntime(BaseRuntime):
             while self.agent.queue and not self.stopped:
                 if self.paused:
                     await self.resume_evt.wait()
+                if self.org.ledger.restarting:
+                    break
                 tid = next((i for i in self.agent.queue if not (i in self.org.tasks and
                                                                 holds_start(self.org, self.org.tasks[i]))), None)
                 if tid is None:      # all of it waits for the boss's Go on a roadmap, which wakes us
@@ -753,6 +794,7 @@ class WorkerRuntime(BaseRuntime):
                     else:
                         self.org.log(self.agent, "system", f"Task {t.id} was taken away (cancelled or reassigned).")
                 except Exception as e:
+                    errorlog.note("a task", e)
                     if t.open and t.assignee_id == self.agent.id:
                         self.org.complete(t.id, by=self.agent.id, result=f"Crashed: {type(e).__name__}: {e}", ok=False)
                 finally:
@@ -763,7 +805,8 @@ class WorkerRuntime(BaseRuntime):
                     self.end_jobs()
             if self.shadow_status != ERROR:
                 self.agent.progress = None
-                self.set_status(IDLE, "Waiting for your Go on the roadmap" if self.agent.queue else "Idle: waiting for work")
+                self.set_status(IDLE, "Idle: waiting for work" if not self.agent.queue else "Waiting for the restart"
+                                if self.org.ledger.restarting else "Waiting for your Go on the roadmap")
 
     async def run_task(self, t: "Task") -> None:
         if t.run_tier and t.run_tier in self.cfg["tiers"]:     # an automatic recovery moved this task to a stronger tier
@@ -778,6 +821,8 @@ class WorkerRuntime(BaseRuntime):
                 tier = self._whole_tier = gpt or tier
                 self.effective_tier()
             backend = self.cfg["tiers"][tier]["provider"]
+            if backend in ("claude_code", "cli_agent"):
+                resume.drop(self.org, t.id)       # a whole program starts fresh
             if backend == "claude_code":
                 await self._run_claude_code(t, tier)
                 if t.infra_service == "claude" and t.status in ("blocked", "failed"):
@@ -802,21 +847,46 @@ class WorkerRuntime(BaseRuntime):
         nudges = 0
         self.compact_reason, self._loop_task_id = None, t.id
         self._looked = self._failed_looks = 0
+        saved = resume.take(self.org, a, t)
+        if saved:
+            messages = saved["messages"]
+            self._carry_on(saved)
+        self.run = {"messages": messages, "steps": saved["steps"] if saved else 0, "nudges": saved["nudges"] if saved else nudges,
+                    "held": saved["held"] if saved else 0, "ended": saved["ended"] if saved else "",
+                    "worked": saved["worked"] if saved else [], "told": len(self.task_notes)}
         try:
-            await self._tool_loop_steps(t, system, messages, max_steps, nudges)
+            await self._tool_loop_steps(t, system, messages, max_steps, self.run)
         finally:
-            self._loop_task_id = None
+            self._loop_task_id = self.run = None
             self.compact_reason = None
 
-    async def _tool_loop_steps(self, t: "Task", system: str, messages: list[dict], max_steps: int, nudges: int) -> None:
+    def _carry_on(self, saved: dict) -> None:
+        """Take up the counts of a run that was stopped, and don't hand it again the notes it has already read."""
         a = self.agent
-        held, ended = 0, ""       # ended: the result of a finish that was held back
-        worked: list[str] = []    # this run's tool calls that did something, for a run that ends without finish
-        for step in range(max_steps):
+        for k in resume.COUNTS:
+            if k in saved["counts"]:
+                setattr(a, k, saved["counts"][k])
+        self._looked, self._failed_looks = saved["looked"], saved["failed_looks"]
+        self.recent_sigs.extend(saved["recent_sigs"])
+        self.compact_reason = saved.get("compact")
+        notes = list(a.notes)        # stopping put them back for a fresh start
+        for n in saved["notes"]:
+            if n in notes:
+                notes.remove(n)
+        self.pending_notes, self.task_notes = notes, list(saved["notes"])
+        self.org.log(a, "system", "Carrying on where the last run stopped.")
+
+    async def _tool_loop_steps(self, t: "Task", system: str, messages: list[dict], max_steps: int, run: dict) -> None:
+        a = self.agent
+        nudges, held, ended = run["nudges"], run["held"], run["ended"]     # ended: the result of a finish that was held back
+        worked: list[str] = run["worked"]    # this run's tool calls that did something, for a run that ends without finish
+        first = min(run["steps"], max_steps - 1)
+        for step in range(first, max_steps):
             if self.compact_reason:
-                messages = await self._compact(t, messages)
+                messages = run["messages"] = await self._compact(t, messages)
             await self.checkpoint(messages)
-            self.set_status(THINKING, f"Working on: {t.title}" if step == 0 else None)
+            run["told"] = len(self.task_notes)     # everything noted so far is in the conversation
+            self.set_status(THINKING, f"Working on: {t.title}" if step == first else None)
             try:
                 reply = await self.llm(system, messages)
             except ProviderError as e:
@@ -825,10 +895,11 @@ class WorkerRuntime(BaseRuntime):
                 self.org.complete(t.id, by=a.id, result=f"Could not run: {e}", ok=False)
                 return
             messages.append({"role": "assistant", "text": reply.text, "tool_calls": [c.to_dict() for c in reply.tool_calls]})
+            run["steps"] = step + 1
             if reply.text:
                 self.org.log(a, "thought", reply.text)
             if not reply.tool_calls:
-                nudges += 1
+                nudges = run["nudges"] = nudges + 1
                 if nudges >= 3 or (nudges >= 2 and not self.provider.supports_tools_well):
                     if ended:       # it had finished, and has now read what failed: its leader gets both
                         self.org.complete(t.id, by=a.id, result=f"{ended}\n\n{reply.text}".strip(), ok=True)
@@ -838,14 +909,19 @@ class WorkerRuntime(BaseRuntime):
                 messages.append({"role": "user", "content": "That reply had no tool call, so nothing happened. Use your tools "
                                  f"to do the work. When finished, call the finish tool with your summary. {self.provider.how_to_call}"})
                 continue
-            results = [await self.exec_tool(c) for c in reply.tool_calls]
+            results: list[dict] = []
+            messages.append({"role": "tool", "results": results})      # filled as they come: a stop keeps what was done
+            for c in reply.tool_calls:
+                r = await self.exec_tool(c)
+                results.append(r)
+                run["told"] = len(self.task_notes)
+                if not r.get("is_error") and not c.name.startswith(LOOKING) and c.name not in BENIGN_REPEATS:
+                    worked.append(describe_call(c.name, c.args))
             if self._finish is not None and self._finish[1] and step + 1 < max_steps and self._unseen(reply.tool_calls, results, held):
                 ended, self._finish, held = self._finish[0], None, held + 1
             else:
                 held = 0
-            worked += [describe_call(c.name, c.args) for c, r in zip(reply.tool_calls, results)
-                       if not r.get("is_error") and not c.name.startswith(LOOKING) and c.name not in BENIGN_REPEATS]
-            messages.append({"role": "tool", "results": results})
+            run["held"], run["ended"] = held, ended
             if self._finish is not None:
                 result, ok = self._finish
                 self.org.complete(t.id, by=a.id, result=result, ok=ok)
@@ -1062,6 +1138,7 @@ class WorkerRuntime(BaseRuntime):
         try:
             async with self.org.compute.hold_gpu(who=self.agent.name, on_wait=self.note_wait, model=model, ctx=ctx,
                                                  named=named):
+                self.queued = False
                 await self._run_cli_agent_once(t, tier_name, str(watched or ""))
         except LocalModelUnavailable as exc:
             if t.open:

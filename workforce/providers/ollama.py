@@ -117,6 +117,8 @@ class OllamaProvider(Provider):
                 who = getattr(getattr(self.rt, "agent", None), "name", "") or ""
                 async with pool.use("ollama", self.model, pin=self.pin, on_wait=self._on_wait, exclude=tried, who=who,
                                     ctx=self.num_ctx) as host:
+                    if self.rt:
+                        self.rt.queued = False
                     started = getattr(self.rt, "model_started", None)
                     if started:          # an eval run times the model call apart from the wait for the GPU
                         started()

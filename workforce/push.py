@@ -26,7 +26,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from . import auth
+from . import auth, errorlog
 from .secrets import redact
 
 DEFAULT_CONTACT = "mailto:noreply@example.com"   # VAPID "sub"; set push.contact in config.yaml to use your own
@@ -309,7 +309,8 @@ class PushHub:
             return 0
         try:
             vapid_public_key()        # makes the key pair if it's missing
-        except Exception:
+        except Exception as e:
+            errorlog.note("phone alerts", e)
             return 0
         data, key_file, sent = json.dumps(payload), str(vapid_path()), 0
         for did, dev in self.store.devices().items():
@@ -322,6 +323,8 @@ class PushHub:
             try:
                 self.sender(dev["subscription"], data, key_file, {"sub": self.contact()}, ttl, urgency)
             except Exception as e:
+                # The type only: the message can hold the device's address.
+                errorlog.warn("phone alerts", f"sending failed: {type(e).__name__}", safe=f"sending failed: {type(e).__name__}")
                 status = _status_of(e)
                 if status in (404, 410):
                     self.store.remove(device_id=did)   # the browser dropped this subscription

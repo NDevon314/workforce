@@ -18,6 +18,7 @@ $vpy = ".\.venv\Scripts\python.exe"
 if ($LASTEXITCODE -ne 0) {
   Write-Host "Native window support (pywebview) didn't install; continuing without it (the app opens in your browser)."
   & $vpy -m pip install -e .
+  if ($LASTEXITCODE -ne 0) { throw "Could not install Workforce dependencies." }
 }
 if (-not (Test-Path "config.yaml")) { Copy-Item "config.example.yaml" "config.yaml" }
 

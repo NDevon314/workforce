@@ -44,12 +44,14 @@ async def ask_local_model(rt, args):
     try:
         async with rt.org.compute.use("ollama", model, on_wait=rt.note_wait, who=_who(rt),
                                       ctx=oc.get("num_ctx", 16384)) as host:
+            rt.queued = False
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
                     # A model load or long answer can take minutes: keep showing it, so it isn't taken for stuck.
                     req, t0 = asyncio.ensure_future(c.post(f"{host.url}/api/generate", json=payload)), time.monotonic()
                     while not (await asyncio.wait({req}, timeout=15))[0]:
                         rt.note_wait(f"Waiting for the local model {model} on {host.name} ({int(time.monotonic() - t0)} s)")
+                        rt.queued = False       # it has the card: this is its own work
                     r = req.result()
                     r.raise_for_status()
                     data = r.json()
@@ -368,6 +370,7 @@ async def generate_image(rt, args):
     try:
         async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt)) as host:
             base = host.url
+            rt.queued = False
             rt.note_activity(f"Rendering on {host.name}")
             async with httpx.AsyncClient(timeout=30) as c:
                 r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": getattr(pool, "client_id", uuid.uuid4().hex)})

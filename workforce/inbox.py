@@ -29,6 +29,7 @@ from email.utils import formatdate, make_msgid, parseaddr
 from hashlib import sha256
 from html import unescape
 
+from . import errorlog
 from .models import Question, new_id
 from .secrets import read_secrets, redact
 from .yesno import picked
@@ -283,7 +284,7 @@ def _close(conn) -> None:
     for step in ("close", "logout"):
         try:
             getattr(conn, step)()
-        except Exception:
+        except (OSError, imaplib.IMAP4.error):
             pass
 
 
@@ -422,8 +423,8 @@ async def run_forever(org) -> None:
         await asyncio.sleep(POLL_S)
         try:
             await poll(org)
-        except Exception:      # never let the loop die; poll() reports its own errors
-            pass
+        except Exception as e:      # never let the loop die; poll() reports its own errors
+            errorlog.note("email inbox check", e)
 
 
 # ---------------------------------------------------------------- replying (always with the boss's approval)
@@ -537,7 +538,7 @@ def send_smtp(settings: dict, password: str, msg: EmailMessage) -> None:
 def _quit(conn) -> None:
     try:
         conn.quit()
-    except Exception:
+    except (OSError, smtplib.SMTPException):
         pass
 
 

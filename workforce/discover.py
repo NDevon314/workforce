@@ -518,7 +518,7 @@ def start_comfy(install: dict, hidden: bool = False) -> str:
 
 
 # --------------------------------------------------------------------------- stopping things (quitting Workforce)
-_WORKFORCE_CMD = re.compile(r"(?:-m\s+workforce|/bin/workforce|[\\/]workforce(?:\.exe|-script\.py)[\"']?)(?=\s|$)", re.I)
+_WORKFORCE_CMD = re.compile(r"""(?:-m\s+workforce|(?:^|[\s"'/\\])scripts[\\/]desktop\.py["']?|/bin/workforce|[\\/]workforce(?:\.exe|-script\.py)[\"']?)(?=\s|$)""", re.I)
 
 
 def quit_log(message: str) -> None:

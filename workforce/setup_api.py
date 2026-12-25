@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_setup, discover, gpt_plan, local_models
+from . import agent_setup, discover, errorlog, gpt_plan, local_models
 from . import installer as inst
 from .compute import Host
 from .providers import claude_login, codex_login
@@ -256,8 +256,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         try:
             from .providers import anthropic as anth
             anth.configure(org.cfg)
-        except Exception:
-            pass
+        except Exception as e:
+            errorlog.note("applying the Claude key", e)
         for o in all_orgs():
             o.claude_via = "api"
             if getattr(o, "claude_key_missing", False):
@@ -756,6 +756,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             if cfg.get("auto_setup_agents", True):
                 await agent_setup.ensure(cfg, org.compute, jobs, notify_all)
         except Exception as e:  # noqa: BLE001 - never stop Workforce from starting
+            errorlog.note("startup check", e)
             org.compute.notes.append(f"Startup check: {type(e).__name__}: {e}")
             tried.pop("ollama", None)
             if not comfy_asked:
@@ -795,6 +796,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 org.compute.on_alert("Workforce started ComfyUI, but it isn't answering after 3 minutes. Its log is "
                                      "~/.workforce/logs/comfyui.log.")
         except Exception as e:  # noqa: BLE001
+            errorlog.note("starting ComfyUI", e)
             org.compute.notes.append(f"Starting ComfyUI: {type(e).__name__}: {e}")
         finally:
             org.compute._autostart_ts.pop("comfyui", None)

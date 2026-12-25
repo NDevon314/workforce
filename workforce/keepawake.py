@@ -11,6 +11,8 @@ import subprocess
 import sys
 import threading
 
+from . import errorlog
+
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 
@@ -47,5 +49,6 @@ def start(cfg: dict) -> str:
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return "Keeping this computer awake while Workforce runs."
     except Exception as e:   # never stop Workforce from starting over this
+        errorlog.note("keeping the computer awake", e)
         return f"Couldn't keep the computer awake: {e}"
     return ""

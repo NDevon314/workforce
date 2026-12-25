@@ -242,7 +242,8 @@ def _cfg(**over):
 
 def test_quit_closes_this_computers_helpers(ended):
     assert discover.stop_helpers(_cfg(), LOCAL) == ["Ollama", "ComfyUI"]
-    assert ended == ["ollama", 11, 12, 17], "only the ComfyUI on Workforce's port, not other Python programs"
+    portable = [17] if os.name == "nt" else []      # the portable ComfyUI is Windows only, with its backslashes
+    assert ended == ["ollama", 11, 12, *portable], "only the ComfyUI on Workforce's port, not other Python programs"
 
 
 def test_quit_leaves_other_machines_and_opted_out_programs(ended):
