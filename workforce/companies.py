@@ -24,6 +24,7 @@ from .shared_playbook import SharedPlaybook
 
 COLORS = ["#4f8cff", "#34d399", "#f59e0b", "#f472b6", "#a78bfa", "#22d3ee", "#f87171", "#a3e635"]
 NAME_MAX = 60
+FIRST_NAMES = ("My company", "Demo company")     # what the first business is called until the boss names it
 
 
 class CompanyError(Exception):
@@ -91,6 +92,7 @@ class Companies:
         self.no_default = bool(data.get("no_default"))       # the boss deleted the configured workspace's business
         self.last_open = str(data.get("last_open") or "")    # the business the boss looked at last, on any device
         self.view = "advanced" if data.get("view") == "advanced" else "simple"     # how much the dashboard shows
+        self.welcomed = bool(data.get("welcomed"))           # the welcome screen was skipped (welcome.py)
         for m in data.get("companies", []):
             if m.get("id") and m.get("workspace"):
                 self.meta[m["id"]] = m
@@ -98,7 +100,7 @@ class Companies:
         running = any(not m.get("archived") for m in self.meta.values())
         if not (self.no_default and running) and not any(self._abs(m["workspace"]) == self.default_root for m in self.meta.values()):
             cid = self._unique_id(slugify(self.default_root.name))
-            name = "Demo company" if self.cfg.get("mock_mode") else "My company"
+            name = FIRST_NAMES[1 if self.cfg.get("mock_mode") else 0]
             self.meta = {cid: {"id": cid, "name": name, "workspace": self._rel(self.default_root),
                                "color": COLORS[0], "created": time.time(), "archived": False}, **self.meta}
         self._save_registry()
@@ -107,6 +109,7 @@ class Companies:
         self.base.mkdir(parents=True, exist_ok=True)
         tmp = self.registry.with_suffix(".tmp")
         tmp.write_text(json.dumps({"version": 1, "last_open": self.last_open, "view": self.view, "no_default": self.no_default,
+                                   "welcomed": self.welcomed,
                                    "deleting": self.deleting, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
         os.replace(tmp, self.registry)
 
@@ -202,6 +205,19 @@ class Companies:
         if view != self.view:
             self.view = view
             self._save_registry()
+
+    def untouched(self) -> str | None:
+        """The one business of a new owner who hasn't asked for anything yet: they get the welcome screen."""
+        if self.welcomed or len(self.meta) != 1:
+            return None
+        cid, m = next(iter(self.meta.items()))
+        org = self.orgs.get(cid)
+        new = org and not org.directives and not org.tasks and not org.chats and m["name"] in FIRST_NAMES
+        return cid if new else None
+
+    def skip_welcome(self) -> None:
+        self.welcomed = True
+        self._save_registry()
 
     def summary(self, cid: str) -> dict:
         m = dict(self.meta[cid])

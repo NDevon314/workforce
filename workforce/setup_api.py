@@ -261,9 +261,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         for o in all_orgs():
             o.claude_via = "api"
             if getattr(o, "claude_key_missing", False):
-                o.claude_key_missing = False
-                if o.local_only:
-                    o.set_local_only(False, "API key added")
+                o._claude_found("API key added")
             o.bus.emit("settings", o.settings())
         return {"ok": True, "saved_to": str(path), "key_hint": "…" + key[-4:]}
 
@@ -343,11 +341,11 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
 
     @r.post("/api/setup/gpt", dependencies=[Depends(same_site)])
     async def put_gpt(body: GPTIn):
-        """Whether GPT covers when Claude hits its limit. Applies right away to every business; saved in codex.yaml."""
+        """Whether GPT covers when Claude hits its limit or isn't connected. Applies right away to every business; saved in codex.yaml."""
         cfg = get_org().cfg
         for c in {id(o.cfg): o.cfg for o in [get_org(), *all_orgs()]}.values():
             c.setdefault("codex", {})["backup"] = body.backup
-        _codex_file(cfg).write_text("# Saved from the Setup page: GPT covers when Claude hits its limit. Overrides config.yaml.\n"
+        _codex_file(cfg).write_text("# Saved from the Setup page: GPT covers when Claude hits its limit or isn't connected. Overrides config.yaml.\n"
                                     + yaml.safe_dump({"backup": body.backup}), encoding="utf-8")
         return {"ok": True, "backup": body.backup}
 

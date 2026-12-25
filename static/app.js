@@ -3310,6 +3310,7 @@ function setupInboxHistory() {
 async function renderInbox() {
   const el = $("#view-inbox");
   if (!el) return;
+  if (window.welcomeInbox && await window.welcomeInbox(el)) return;
   if (!$("#ibxBody", el)) {
     el.innerHTML = `<div class="ibx">
       <div class="inboxTitle"><h2 id="inboxTitle">Questions for you</h2>

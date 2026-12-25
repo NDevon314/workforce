@@ -248,13 +248,14 @@ def parse(text: str, source: str) -> dict | None:
 async def _worded(org, f: dict, base: dict) -> dict | None:
     """The lines in plain words from one short model call, or None: switched off, over budget, at its limit, or no answer."""
     from . import gpt_backup
-    from .config import real_provider
+    from .config import PAID, real_provider
     from .evals import GpuBusy, _call
     tier = str((org.cfg.get("briefings") or {}).get("tier") or "")
     if org.halted or tier not in org.cfg["tiers"] or org._over_budget(None):
         return None
     tier = org.effective_for(tier)
-    if gpt_backup.limited_until(org, tier=tier) and gpt_backup.on_plan(org, tier):
+    if (gpt_backup.missing(org) and real_provider(org.cfg["tiers"].get(tier, {})) in PAID
+            or gpt_backup.limited_until(org, tier=tier) and gpt_backup.on_plan(org, tier)):
         tier = gpt_backup.cover(org, tier) or ""
     if not tier or real_provider(org.cfg["tiers"][tier]) in ("claude_code", "codex_agent", "cli_agent"):
         return None                                 # a whole agent is far too much for three lines

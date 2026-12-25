@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (claude_sessions, codex_agent, errorlog, gpt_backup, hermes_run, local_models, model_picker, plain, prompts,
+from . import (claude_sessions, codex_agent, errorlog, gpt_backup, guardrails, hermes_run, local_models, model_picker, plain, prompts,
                research, resume, ultra)
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
@@ -154,7 +155,10 @@ class BaseRuntime:
         new = None if shown == tier else shown
         if self.agent.effective_tier != new:
             self.agent.effective_tier = new
-            why = "GPT is covering for Claude" if new and new == gpt else f"{self.org.brain_mode} mode"
+            why = f"{self.org.brain_mode} mode"
+            if new and new == gpt:
+                why = ("GPT is covering for Claude" if real_provider(self.cfg["tiers"][gpt]) in GPT else
+                       "the ChatGPT plan's limit is reached")
             self.org.log(self.agent, "system", f"Now running on {shown}" + (f" ({why})" if new else ""))
             self.org.emit_agent(self.agent)
         return eff
@@ -330,13 +334,21 @@ class BaseRuntime:
                 self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
                 if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier, agent=self.agent):
                     continue                  # the Claude plan's limit: the same step again, on GPT
+                if e.limit == "gpt" and gpt_backup.missing(self.org):     # no Claude either
+                    if gpt_backup.cover(self.org, tier, agent=self.agent) not in (None, use):
+                        continue              # a local model takes this step
+                    break
                 if e.limit == "gpt" and use == tier or (
                         use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier, agent=self.agent)):
                     break                     # GPT is at its limit too: trying again won't help
                 attempt += 1
                 if attempt < 3:
                     await asyncio.sleep(3 * attempt ** 2)
-        fb = resolve_local(self.cfg, tier) if self.cfg["limits"].get("fallback_on_error") else None
+        fb = None
+        if self.cfg["limits"].get("fallback_on_error"):
+            # With no Claude, only a local model that can answer: a down one would hide why the step failed.
+            fb = (gpt_backup.local_model(self.org, tier) if gpt_backup.missing(self.org)
+                  else resolve_local(self.cfg, tier))
         if fb and real_provider(self.cfg["tiers"][fb]) not in ("cli_agent",):
             self.org.log(self.agent, "system", f"{tier} is unavailable; running this step on local fallback {fb}.")
             reply = await self.provider_for(fb).chat(system, messages, specs)
@@ -782,8 +794,14 @@ class WorkerRuntime(BaseRuntime):
                 if tid is None:      # all of it waits for the boss's Go on a roadmap, which wakes us
                     await asyncio.sleep(0)      # whatever woke us, the rest of Workforce gets its turn
                     break
-                self.agent.queue.remove(tid)
                 t = self.org.tasks.get(tid)
+                if t and t.status == "queued":
+                    # start_task needs this look through the workspace. Here first, so nobody else waits for it.
+                    with contextlib.suppress(Exception):      # start_task tries again, and reports it
+                        await asyncio.to_thread(guardrails.snapshot_start, self.org, t)
+                    if tid not in self.agent.queue or self.paused or self.stopped or self.org.ledger.restarting:
+                        continue      # things changed meanwhile: look again
+                self.agent.queue.remove(tid)
                 if not t or t.status != "queued" or t.assignee_id != self.agent.id:
                     continue
                 self.org.start_task(t, self.agent)

@@ -224,6 +224,10 @@ class Org:
         self.ultra_resting = False           # ...and the feed said it's resting, and hasn't said it's back
         self.gpt_cover_said: dict = {}       # the feed said GPT covers for Claude, and hasn't said Claude is back yet
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
+        self.claude_key_missing = False      # ...and it's None although staff need it
+        self.gpt_standin = False             # the feed said staff run on the ChatGPT plan because Claude isn't connected
+        self._standin_unsettled = False      # ...Codex hasn't said yet whether it can
+        self._claude_look = 0.0              # when to look for Claude again while GPT stands in
         # GPU machines and the Claude budget are shared when several companies run side by side.
         self.owns_compute = compute is None
         self._restarting: set[str] = set()     # agents with an automatic context restart scheduled
@@ -285,6 +289,7 @@ class Org:
         except Exception as e:      # copies for reading: they never stop a business from opening
             self.log_watchdog_error("chat", e)
         await history.ensure(self)           # before anyone starts, so what's there now can be had back
+        await self._ask_codex()
         for a in self.agents.values():
             if a.alive:
                 self._spawn(a)
@@ -1664,7 +1669,8 @@ class Org:
 
     def _check_claude_access(self) -> None:
         """How the Claude API tiers reach Claude: an API key, else your Claude subscription through a signed-in
-        Claude Code, else nothing (warn, and run locally instead of failing every call)."""
+        Claude Code. With neither, GPT stands in (gpt_backup.py), else warn and run locally instead of failing every
+        call."""
         if self.cfg.get("mock_mode"):
             return
         from .config import real_provider
@@ -1676,22 +1682,89 @@ class Org:
             return
         self.claude_via = route(self.cfg)
         if self.claude_via:
-            self.claude_key_missing = False
-            if self.local_only and "no claude api key" in (self.local_reason or "").lower():
-                # Local mode was only forced because Claude was unreachable; now it isn't.
-                how = "your API key" if self.claude_via == "api" else "your Claude subscription (Claude Code sign-in)"
-                self.set_brain_mode("auto", f"Claude is available through {how}")
+            how = "your API key" if self.claude_via == "api" else "your Claude subscription (Claude Code sign-in)"
+            self._claude_found(f"Claude is available through {how}")
             self.bus.emit("settings", self.settings())
             return
-        env = self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
         self.claude_key_missing = True
-        if self.local_only:
-            return  # Already running locally (saved from an earlier start, or chosen): nothing changes, so no alert.
-        self.set_local_only(True, reason=f"no Claude API key found in {env}")
-        self._feed("system", f"No Claude API key ({env}) and no signed-in Claude Code found, so everyone runs on local "
-                             f"models. To use Claude without a key, install Claude Code and sign in (Setup page), "
-                             f"then restart; or add an API key in Setup.",
-                   from_id="system")
+        self._settle_without_claude(first=True)
+
+    async def _ask_codex(self) -> None:
+        """With no Claude, hear whether Codex is signed in before anyone starts: it decides where they run."""
+        from .providers import anthropic as anth, codex_login
+        from .providers.claude_login import route
+        if self.cfg.get("mock_mode") or not codex_login.still_asking(self.cfg):
+            return
+        anth.configure(self.cfg)
+        if not route(self.cfg):
+            await asyncio.to_thread(codex_login.login_status, self.cfg)
+
+    def _forced_local(self) -> bool:
+        """Local mode that was only turned on because Claude couldn't be reached."""
+        return self.local_only and "no claude api key" in (self.local_reason or "").lower()
+
+    def _claude_found(self, reason: str) -> None:
+        self.claude_key_missing = self._standin_unsettled = False
+        if self._forced_local():
+            self.set_brain_mode("auto", reason)
+        if self.gpt_standin:
+            self.gpt_standin, self._dirty = False, True
+            if not self.local_only:
+                self._feed("system", "Claude is connected, so your staff are back on it.", from_id="system")
+            for rt in self.runtimes.values():
+                rt.effective_tier()
+
+    def _settle_without_claude(self, first: bool = False) -> None:
+        """Claude is missing: GPT stands in when it can, else everyone runs locally. A Local mode you chose, or a budget
+        set, stays. After the first look, only a change in what GPT can do moves anything."""
+        ready = gpt_backup.can_stand_in(self)
+        first = first or self._standin_unsettled
+        self._standin_unsettled = ready is None
+        if ready is None:
+            return
+        env = self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")
+        if ready:
+            line = "Claude isn't connected, so your staff run on your ChatGPT plan."
+            if self._forced_local():
+                self.gpt_standin = True
+                self.set_brain_mode("auto", "Claude isn't connected",
+                                    say=f"{line} To keep them on local models, choose Local.")
+            elif not self.local_only and not self.gpt_standin:
+                self.gpt_standin = True
+                self._feed("system", line, from_id="system")
+            else:
+                return
+        elif first or self.gpt_standin:
+            was, self.gpt_standin = self.gpt_standin, False
+            if self.local_only:
+                return  # Already running locally (saved from an earlier start, or chosen): nothing changes, so no alert.
+            self.set_brain_mode("local", f"no Claude API key found in {env}", say=(
+                "Claude isn't connected and GPT can't stand in for it now, so everyone runs on free models on this computer."
+                if was else "Claude isn't connected, so everyone runs on free models on this computer. You can connect "
+                            "Claude or ChatGPT in Setup."))
+        else:
+            return
+        self._dirty = True
+        for rt in self.runtimes.values():
+            rt.effective_tier()
+        self.bus.emit("settings", self.settings())
+
+    def _watch_claude(self, now: float) -> None:
+        """While Claude is missing: follow a ChatGPT sign-in or sign-out, and see once a minute whether Claude is back."""
+        if self.cfg.get("mock_mode") or not self.claude_key_missing:
+            return
+        self._settle_without_claude()
+        if now >= self._claude_look and gpt_backup.can_stand_in(self):
+            self._claude_look = now + 60
+            self._looking = asyncio.get_running_loop().create_task(self._look_for_claude())
+
+    async def _look_for_claude(self) -> None:
+        from .providers.claude_login import route
+        try:
+            if await asyncio.to_thread(route, self.cfg):     # may start a program: off the event loop
+                self._check_claude_access()
+        except Exception as e:  # noqa: BLE001
+            errorlog.note("looking for Claude", e)
 
     # ------------------------------------------------------------------ settings: brain mode, Claude budget
     @property
@@ -1707,12 +1780,14 @@ class Org:
             return resolve_cloud(self.cfg, tier) or tier
         return tier
 
-    def set_brain_mode(self, mode: str, reason: str = "Set by the boss") -> None:
+    def set_brain_mode(self, mode: str, reason: str = "Set by the boss", say: str = "") -> None:
         if mode not in ("auto", "local", "cloud"):
             raise OrgError("brain_mode must be auto, local or cloud")
         if mode == "cloud" and getattr(self, "claude_key_missing", False):
             raise OrgError("Cloud mode needs a Claude API key. Add one in Setup first.")
         if self.brain_mode == mode:
+            if mode == "local" and reason == "Set by the boss":     # now your own choice, not a forced one
+                self.local_reason, self._dirty = reason, True
             return
         self.audit("human" if reason == "Set by the boss" else "system", "brain_mode", "company",
                    {"before": self.brain_mode, "after": mode, "reason": reason})
@@ -1723,6 +1798,7 @@ class Org:
         msg = {"local": f"LOCAL mode ({reason}): paid Claude tiers now run on their local fallbacks.",
                "cloud": f"CLOUD mode ({reason}): everything runs on Claude for speed; local tiers are upgraded.",
                "auto": f"AUTO mode ({reason}): each person runs on their own tier; leadership picks local when it's good enough."}[mode]
+        msg = say or msg
         self._feed("alert" if mode == "local" and "budget" in reason.lower() else "system", msg, from_id="system")
         for top in self.top_leaders():
             self.notify(top.id, {"kind": "system", "text": msg}, wake=False)
@@ -3141,7 +3217,8 @@ class Org:
             self.check_idle_capacity(now)
             self.retry_blocked(now)
             self.resume_held(now)
-            for name, tick in (("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
+            for name, tick in (("GPT standing in", lambda: self._watch_claude(now)),
+                               ("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
                                ("roadmap", lambda: roadmaps.tick(self, now)),
                                ("wide research", self._research_tick),
                                ("waiting work", lambda: self.check_waiting_work(now)),
@@ -3455,6 +3532,7 @@ class Org:
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
                          "gpt_plan": self.ledger.gpt_plan, "gpt_usage": self.ledger.gpt_usage,
                          "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
+                         "gpt_standin": self.gpt_standin,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "kickoff_next": self.kickoff_next,
                          "always_allowed": sorted([t, k] for t, k in self.always_allowed)},
@@ -3531,6 +3609,7 @@ class Org:
             self.ledger.merge_saved_gpt_plan(st.get("gpt_plan"))
             self.ledger.claude_limit = self.ledger.claude_limit or st.get("claude_limit") or {}
             self.gpt_cover_said = st.get("gpt_cover_said") or {}
+            self.gpt_standin = bool(st.get("gpt_standin"))
             self.kickoff_next = bool(st.get("kickoff_next"))
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]

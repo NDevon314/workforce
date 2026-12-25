@@ -28,12 +28,20 @@ work, check it and report back.
 
 ## Quick start
 
-You need Python 3.11 or newer.
+1. **Get it.** On this page click **Code**, then **Download ZIP**, and unzip it where you want to keep it. If you use git,
+   clone it instead: then Workforce also updates itself each time it opens.
+2. **Open it.** The first time takes a few minutes.
+3. **Follow the welcome page.** Connect one AI (Claude, ChatGPT, or a free one on your computer), then say what your
+   business is in a sentence.
 
-**Windows:** double-click `scripts\Workforce.bat`. It installs what's needed, fetches updates each time it runs, and
-opens the dashboard. The first run puts a **Workforce** shortcut on your Desktop and in the Start menu.
+**Windows:** double-click **Start Workforce**. If Python is missing, it offers to install it. You also get a **Workforce**
+shortcut on your Desktop and in the Start menu. If Windows warns about a downloaded file, choose **More info**, then
+**Run anyway**.
 
-**macOS / Linux:**
+**Mac:** double-click **Start Workforce.command**. The first time, macOS blocks it, because it comes from the internet: the
+steps to allow it are in [Installing and running](docs/installing.md#mac). Mac support is new, so please report what goes wrong.
+
+**Linux** (needs Python 3.11 or newer):
 
 ```bash
 ./scripts/install.sh
@@ -43,8 +51,8 @@ opens the dashboard. The first run puts a **Workforce** shortcut on your Desktop
 ./scripts/run.sh
 ```
 
-Workforce opens in its own window, or in your browser. It doesn't need Claude Desktop. Open **⚙ Setup** to add a Claude API key (optional), add GPU
-machines, and see which local agents and models were found.
+Workforce opens in its own window, or in your browser. It doesn't need Claude Desktop. Everything you connect can be changed
+later in **⚙ Setup**.
 
 New here? Read [Getting started](docs/getting-started.md), one page.
 

@@ -18,9 +18,10 @@ Workforce reaches Claude in this order:
 
 1. **API key.** If `ANTHROPIC_API_KEY` is set (or saved in Setup), it uses the Claude API, billed per token.
 2. **Your Claude Pro or Max subscription.** With no key, install Claude Code and sign in (run `claude`, then `/login`). Use counts against your plan's limits. Staff don't get your own Claude Code files, plugins or connectors.
-3. **Neither.** The company starts in Local mode.
+3. **Neither, but signed in to ChatGPT.** The Claude roles run on [GPT](#gpt-through-your-chatgpt-account) until Claude is connected.
+4. **None of these.** The company starts in Local mode.
 
-If Local mode was turned on only because Claude couldn't be reached, it returns to Auto once a key or sign-in is found. A Local mode you chose yourself stays.
+If Local mode was turned on only because Claude couldn't be reached, it returns to Auto once a key, a Claude sign-in or a ChatGPT sign-in is found. A Local mode you chose yourself stays.
 
 Settings under `claude_code:` in `config.yaml`:
 
@@ -86,7 +87,7 @@ Optional. GPT staff run through OpenAI's `codex` program on your ChatGPT sign-in
 
 1. In **⚙ Setup → Agents and models**, click **Install** on the Codex card.
 2. Click **Sign in with ChatGPT** and sign in yourself. Workforce never sees your password.
-3. Choose whether to keep **Let GPT cover when Claude hits its limit** on.
+3. Choose whether to keep **Let GPT cover when Claude hits its limit or isn't connected** on.
 
 | Role | Default model | Covers for |
 |---|---|---|
@@ -97,6 +98,13 @@ Optional. GPT staff run through OpenAI's `codex` program on your ChatGPT sign-in
 While you're signed in, leaders can hire GPT or Claude, whichever suits the job. Tell your Chief of Staff if you want more of one.
 
 **Cover.** When your Claude plan hits its limit, work on it moves to the GPT role above until Claude resets. If only one Claude model is limited, only that model's work moves. Nobody's own setting changes. Cover needs Codex signed in, and doesn't happen in Local mode or for work billed to an API key.
+
+**No Claude at all.** A ChatGPT plan is enough. With no Claude key or sign-in, the Claude roles run on the GPT roles above, and the feed says so once. Choose **Local** to keep your plan out of it.
+
+- Sign in to Claude later and work moves back to Claude. Sign out of ChatGPT and the company goes Local.
+- At the ChatGPT limit, a local model takes over if one is ready. If not, work waits until the limit resets.
+- With the cover switch off, GPT doesn't do Claude's work, so the company runs Local.
+- Without Claude Code installed, new engineers are hired on `gpt_coder`, not `coder`.
 
 **Limits.** Treat GPT as a helper or short backup. Your ChatGPT plan has 5-hour and weekly limits, shared with your own use, and each Workforce step counts as a message. Smaller models go much further ([current numbers](https://learn.chatgpt.com/docs/pricing)). At the limit, Workforce waits until it resets.
 

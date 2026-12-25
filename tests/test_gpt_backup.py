@@ -13,6 +13,7 @@ from workforce.config import real_provider
 from workforce.models import ERROR
 from workforce.org import ClaudeLedger, Org
 from workforce.providers import ProviderError, Reply, ToolCall, codex_login
+from workforce.providers import claude_login
 from workforce.providers.claude_login import ClaudeLoginProvider
 
 LIMIT = ("Claude Code (subscription) failed: You've hit your 5-hour limit · resets 3:40pm (America/Vancouver) · "
@@ -366,3 +367,189 @@ def test_reading_the_limit(tmp_path):
     with pytest.raises(ProviderError) as e:
         p._parse(json.dumps({"type": "result", "is_error": True, "result": "Opus is not on your plan"}), "", 1, [])
     assert e.value.limit == ""
+
+
+# ---------------------------------------------------------------------------------------------- no Claude at all
+LINE = "Claude isn't connected, so your staff run on your ChatGPT plan."
+
+
+@pytest.fixture
+def no_claude(world, monkeypatch):
+    """No key and no Claude sign-in; `world.via` and `world.signed_in` are what's connected."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    world.via, world.signed_in = None, True
+    monkeypatch.setattr(claude_login, "route", lambda cfg: world.via)
+    monkeypatch.setattr(codex_login, "login_ready", lambda cfg: world.signed_in)
+    monkeypatch.setattr(codex_login, "gpt_ready", lambda cfg: world.signed_in and not codex_login.limited_until())
+    return world
+
+
+async def _start(tmp_path, load=False, **codex):
+    cfg = make_cfg(tmp_path, mock=False)
+    cfg["codex"].update(codex)
+    cfg["limits"].update(auto_recover=False, infra_retry_s=0)
+    org = Org(cfg)
+    await org.start(load=load)
+    return org, org.top_leaders()[0]
+
+
+def _ollama_up(org):
+    hosts = [h for h in org.compute.hosts if h.kind == "ollama"]
+    hosts[0].up, hosts[0].models = True, [org.cfg["tiers"]["local_lead"]["model"], org.cfg["tiers"]["local"]["model"]]
+
+
+def test_with_only_chatgpt_the_claude_tiers_run_on_gpt(tmp_path, no_claude):
+    async def go():
+        org, ceo = await _start(tmp_path)
+        assert not org.local_only and ceo.tier == "executive" and ceo.effective_tier == "gpt_lead"
+        assert gpt_backup.cover(org, "coder") == "gpt_coder" and gpt_backup.cover(org, "junior") == "gpt_senior"
+        assert (await _step(org, ceo)).text == "ok" and no_claude.calls == ["gpt"]
+        org._watch_claude(time.time())
+        assert len(_said(org, LINE)) == 1 and not _said(org, "LOCAL mode") and not _said(org, "everyone runs on free models")
+        org.save_state()
+        await org.stop()
+        again, _ = await _start(tmp_path, load=True)
+        assert again.gpt_standin and len(_said(again, LINE)) <= 1   # said before the restart, not again
+        await again.stop()
+    run(go())
+
+
+def test_sign_ins_and_sign_outs_while_running(tmp_path, no_claude):
+    async def go():
+        no_claude.signed_in = False
+        org, ceo = await _start(tmp_path)
+        assert org.local_only and _said(org, "everyone runs on free models") and not _said(org, "ChatGPT plan")
+        no_claude.signed_in = True                          # the owner signs in to ChatGPT
+        org._watch_claude(time.time())
+        assert not org.local_only and ceo.effective_tier == "gpt_lead" and len(_said(org, LINE)) == 1
+        assert _said(org, "choose Local")
+        no_claude.signed_in = False
+        org._watch_claude(time.time())
+        assert org.local_only and _said(org, "GPT can't stand in")
+        no_claude.signed_in = True
+        org._watch_claude(time.time())
+        assert not org.local_only
+        no_claude.via = "login"                             # ...and later signs in to Claude
+        org._claude_look = 0
+        org._watch_claude(time.time())
+        assert await wait_for(lambda: not org.claude_key_missing)
+        assert not org.local_only and ceo.effective_tier is None and _said(org, "your staff are back on it")
+        no_claude.calls.clear()
+        await _step(org, ceo)
+        assert no_claude.calls == ["claude"]
+        await org.stop()
+    run(go())
+
+
+def test_your_own_local_mode_and_a_budget_stay(tmp_path, no_claude):
+    async def go():
+        no_claude.signed_in = False
+        org, ceo = await _start(tmp_path)
+        org.set_local_only(True)                            # pressed while it was only forced: now it's chosen
+        no_claude.signed_in = True
+        org._watch_claude(time.time())
+        assert org.local_only and not _said(org, "ChatGPT plan") and gpt_backup.cover(org, "executive") is None
+        org.set_brain_mode("auto")
+        org.set_local_only(True, reason="Daily Claude budget of 5 tokens reached")
+        org._watch_claude(time.time())
+        no_claude.via = "api"
+        org._check_claude_access()
+        assert org.local_only
+        await org.stop()
+    run(go())
+
+
+def test_saved_forced_local_moves_to_gpt_and_says_so(tmp_path, no_claude):
+    async def go():
+        no_claude.signed_in = False
+        org, _ = await _start(tmp_path)
+        org.save_state()
+        await org.stop()
+        no_claude.signed_in = True
+        again, _ = await _start(tmp_path, load=True)
+        assert not again.local_only and len(_said(again, LINE)) == 1 and _said(again, "choose Local")
+        await again.stop()
+    run(go())
+
+
+def test_cover_switch_off_means_local_without_claude(tmp_path, no_claude):
+    async def go():
+        org, ceo = await _start(tmp_path, backup=False)
+        assert org.local_only and gpt_backup.cover(org, "executive") is None and not _said(org, "ChatGPT plan")
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_start_waits_for_codex_to_say_whether_it_is_signed_in(tmp_path, no_claude, monkeypatch, answer):
+    asked = []
+    no_claude.signed_in = False
+
+    def status(cfg, fresh=False):
+        asked.append(1)
+        no_claude.signed_in = answer
+        return {"loggedIn": answer}
+    monkeypatch.setattr(codex_login, "still_asking", lambda cfg: not asked)
+    monkeypatch.setattr(codex_login, "login_status", status)
+
+    async def go():
+        org, _ = await _start(tmp_path)
+        assert asked and org.local_only is not answer
+        assert len(_said(org, LINE)) == answer and bool(_said(org, "everyone runs on free models")) is not answer
+        await org.stop()
+    run(go())
+
+
+def test_chatgpt_at_its_limit_uses_a_ready_local_model(tmp_path, no_claude, monkeypatch):
+    async def go():
+        org, ceo = await _start(tmp_path)
+        _ollama_up(org)
+
+        def make(tc, cfg, rt):
+            who = real_provider(tc)
+
+            class P:
+                async def chat(self, system, messages, tools):
+                    no_claude.calls.append(who)
+                    if who == "codex":
+                        codex_login.note_limit(time.time() + 3600)
+                        raise codex_login.GPTLimit("The ChatGPT plan's limit is reached.", time.time() + 3600)
+                    return Reply(text="local", tokens_in=1, tokens_out=1)
+            return P()
+        monkeypatch.setattr(runtime_mod, "make_provider", make)
+        assert (await _step(org, ceo)).text == "local" and no_claude.calls == ["codex", "ollama"]
+        assert gpt_backup.cover(org, "executive") == "local_lead" and not org.local_only
+        await org.stop()
+    run(go())
+
+
+def test_chatgpt_at_its_limit_with_no_local_model_makes_work_wait(tmp_path, no_claude):
+    async def go():
+        org, ceo = await _start(tmp_path)
+        w = org.hire(kind="worker", tier="senior", title="Writer", specialty="", parent_id=ceo.id, by="human")
+        no_claude.gpt = codex_login.GPTLimit("The ChatGPT plan's limit is reached.")
+        codex_login.note_limit(time.time() + 3600)
+        t = org.assign(by="human", assignee_id=w.id, title="Write", instructions="Write it")
+        assert await wait_for(lambda: t.status == "blocked")
+        assert t.infra_service == "gpt" and no_claude.calls == ["gpt"] and not w.times_stuck
+        assert w.stuck_infra == "the ChatGPT plan's usage limit"    # held for the plan, as at a Claude limit
+        assert not org.retry_blocked(time.time() + 7200)    # still at the limit: nothing goes round
+        codex_login._limited_until, no_claude.gpt = 0.0, None
+        no_claude.script = lambda who: Reply(tool_calls=[ToolCall("1", "finish", {"result": "done"})])
+        assert org.retry_blocked(time.time() + 7200) == [t]
+        assert await wait_for(lambda: t.status == "done")
+        await org.stop()
+    run(go())
+
+
+def test_an_owner_with_claude_sees_no_change(tmp_path, no_claude):
+    async def go():
+        no_claude.via = "login"
+        org, ceo = await _start(tmp_path)
+        org._watch_claude(time.time())
+        assert not org.local_only and not org.claude_key_missing and ceo.effective_tier is None
+        assert gpt_backup.cover(org, "executive") is None and not org.gpt_standin
+        await _step(org, ceo)
+        assert no_claude.calls == ["claude"] and not _said(org, "ChatGPT") and not _said(org, "isn't connected")
+        await org.stop()
+    run(go())

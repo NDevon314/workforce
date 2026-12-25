@@ -61,6 +61,20 @@ try {
     $python = Join-Path $root ".venv\Scripts\python.exe"
     $stamp = ".venv\workforce-rev"
     if (!(Test-Path $python) -or ($rev -and (!(Test-Path $stamp) -or (Get-Content $stamp -First 1) -ne $rev))) {
+        . (Join-Path $PSScriptRoot "find_python.ps1")
+        if (!(Test-Path $python) -and !(Find-Python)) {
+            $ask = "Workforce needs Python, a free program from python.org.`n`nInstall it now? It takes a minute or two, and accepts Python's license for you."
+            if ([Windows.Forms.MessageBox]::Show($form, $ask, "Workforce", "YesNo", "Question") -ne "Yes") { exit 0 }
+            if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+                $null = Invoke-LaunchStep "winget.exe" "install --id Python.Python.3.13 --exact --source winget --scope user --silent --accept-package-agreements --accept-source-agreements" "Installing Python..."
+                # This window started before Python was there: look at the PATH again.
+                $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
+            }
+            if (!(Find-Python)) {
+                Start-Process "https://www.python.org/downloads/"
+                throw "Python has to be installed first. Get it from the page that just opened, tick 'Add python.exe to PATH', and start Workforce again."
+            }
+        }
         $code = Invoke-LaunchStep "powershell.exe" '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "scripts\install.ps1"' "Installing Workforce. This may take a few minutes..."
         if ($code -ne 0 -or !(Test-Path $python)) { throw "Installation did not finish." }
         if ($rev) { Set-Content $stamp $rev -Encoding ascii }

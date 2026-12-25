@@ -2,13 +2,8 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
-$py = $null
-foreach ($cand in @("py -3", "python", "python3")) {
-  try {
-    $ver = & cmd /c "$cand -c ""import sys; print('%d.%d' % sys.version_info[:2])""" 2>$null
-    if ($LASTEXITCODE -eq 0 -and [version]$ver -ge [version]"3.11") { $py = $cand; break }
-  } catch {}
-}
+. (Join-Path $PSScriptRoot "find_python.ps1")
+$py = Find-Python
 if (-not $py) { Write-Error "Python 3.11+ is required. Install it from https://www.python.org/downloads/ (tick 'Add to PATH') and re-run."; exit 1 }
 
 if (-not (Test-Path ".venv")) { & cmd /c "$py -m venv .venv" }

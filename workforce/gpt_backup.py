@@ -4,7 +4,9 @@ The limit is noted on the shared ledger, because every business on this computer
 each step on a Claude tier runs on the GPT tier that stands in for it (`gpt_backup_for`). A limit on one model only
 moves the tiers on that model. Nobody's own tier changes, and
 the choice is made again at every step, so work is back on Claude as soon as it resets. When GPT can't take it, the
-Claude error stands and the work is parked as it is without a backup."""
+Claude error stands and the work is parked as it is without a backup.
+
+The same stand-ins work while Claude can't be reached at all (no API key, no sign-in): see `missing`."""
 from __future__ import annotations
 
 import os
@@ -12,6 +14,7 @@ import time
 from typing import TYPE_CHECKING
 
 from . import infra
+from .compute import _model_match
 from .config import GPT, PAID, real_provider
 from .providers import ProviderError, codex_login
 
@@ -88,7 +91,7 @@ def run_failed(org: "Org", tier: str, result: str) -> None:
 def claude_error(org: "Org") -> ProviderError | None:
     """The limit error Claude gave, for a step GPT couldn't do either: the general limit's when there is one."""
     limits = _active(org) or org.ledger.claude_limit.get("limits") or {}
-    if not limits:
+    if not limits or missing(org):
         return None
     lim = limits.get("") or max(limits.values(), key=lambda x: x["until"])
     e = ProviderError(lim["text"])
@@ -96,21 +99,67 @@ def claude_error(org: "Org") -> ProviderError | None:
     return e
 
 
+# ---------------------------------------------------------------------------------------------- no Claude at all
+def missing(org: "Org") -> bool:
+    """No API key and no Claude Code sign-in (org._check_claude_access)."""
+    return bool(getattr(org, "claude_key_missing", False))
+
+
+def can_stand_in(org: "Org") -> bool | None:
+    """May GPT do Claude's work while Claude is missing? The switch is on and Codex is signed in; a reached limit doesn't
+    change that. None: Codex hasn't said yet."""
+    if not org.cfg.get("codex", {}).get("backup") or not any(
+            real_provider(tc) in GPT and tc.get("gpt_backup_for") for tc in org.cfg["tiers"].values()):
+        return False
+    ready = codex_login.login_ready(org.cfg)        # also asks Codex again when the answer is old
+    return None if not ready and codex_login.still_asking(org.cfg) else ready
+
+
+def local_model(org: "Org", tier: str) -> str | None:
+    """A local fallback of this tier that can answer now: its model is on an Ollama machine that's up."""
+    fallbacks = org.cfg["tiers"].get(tier, {}).get("local_fallback") or []
+    for name in [fallbacks] if isinstance(fallbacks, str) else fallbacks:
+        tc = org.cfg["tiers"].get(name, {})
+        model = str(tc.get("model") or "")
+        if (real_provider(tc) == "ollama" and org.cfg["ollama"].get("enabled") and not org.compute.reserved()
+                and any(h.up and h.models and _model_match(model, h.models)
+                        for h in org.compute.candidates("ollama", model, tc.get("host")))):
+            return name
+    return None
+
+
 # ---------------------------------------------------------------------------------------------- GPT instead
+def _stand_in(org: "Org", tier: str) -> str | None:
+    return next((n for n, tc in org.cfg["tiers"].items()
+                 if real_provider(tc) in GPT and tier in (tc.get("gpt_backup_for") or [])), None)
+
+
 def cover(org: "Org", tier: str, now: float | None = None, agent=None) -> str | None:
-    """The GPT tier standing in for this Claude tier right now, or None: no limit, switched off, or GPT can't run."""
-    if (not limited_until(org, now, tier, agent) or org.brain_mode == "local" or not on_plan(org, tier)
-            or not org.cfg.get("codex", {}).get("backup")):
+    """The GPT tier standing in for this Claude tier right now, or None: no limit, switched off, or GPT can't run.
+    With Claude missing it's there for as long as that lasts; while GPT is at its own limit, a local model that can
+    answer goes first, else the GPT tier says when it's back and the work waits for that."""
+    if org.brain_mode == "local" or not org.cfg.get("codex", {}).get("backup"):
         return None
-    gpt = next((n for n, tc in org.cfg["tiers"].items()
-                if real_provider(tc) in GPT and tier in (tc.get("gpt_backup_for") or [])), None)
+    if missing(org):
+        if real_provider(org.cfg["tiers"].get(tier, {})) not in PAID or not can_stand_in(org):
+            return None
+        gpt = _stand_in(org, tier)
+        if gpt and codex_login.gpt_ready(org.cfg):
+            return gpt
+        return local_model(org, tier) or gpt
+    if not limited_until(org, now, tier, agent) or not on_plan(org, tier):
+        return None
+    gpt = _stand_in(org, tier)
     return gpt if gpt and codex_login.gpt_ready(org.cfg) else None
 
 
 def picks_up(org: "Org", a: "Agent | None", tier: str, key: str, why: str, stopped_ts: float, now: float) -> bool:
     """Can GPT take over work the Claude limit stopped? Straight away the first time. If that fails too, again after 2
     minutes, 8, 32 and so on, so a GPT that doesn't work can't send the same work round and round."""
-    if not a or not a.alive or not infra.plan_limit(why) or not cover(org, org.effective_for(tier), now, a):
+    if not a or not a.alive or not infra.plan_limit(why):
+        return False
+    gpt = cover(org, org.effective_for(tier), now, a)
+    if not gpt or real_provider(org.cfg["tiers"][gpt]) not in GPT:
         return False
     picks = org.ledger.claude_limit["picks"]
     n = picks.get(key, 0)
@@ -134,7 +183,7 @@ def tick(org: "Org") -> None:
     for rt in list(org.runtimes.values()):
         rt.effective_tier()
     active = _active(org, now)
-    if not active:
+    if not active or missing(org):       # with no Claude at all, a saved limit of its plan is no news
         return
     from .model_picker import route
     covered = {model_of(org, t, a) for a in org.agents.values() if a.alive

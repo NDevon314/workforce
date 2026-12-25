@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.5 - 2026-12-25
+
+- New here? A welcome page helps you connect one AI, name your business and say what you want.
+- On Windows, double-click Start Workforce. If Python is missing, it offers to install it.
+- A ChatGPT plan alone is enough: when Claude isn't connected, your staff run on GPT.
+- When someone starts a task in a business with many files, everyone else keeps working.
+
 ## 0.2.4 - 2026-12-25
 
 - On a Mac, double-click Start Workforce to install it and to open it. This is new: nobody has tried it on a real Mac yet.

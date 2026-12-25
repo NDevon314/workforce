@@ -13,11 +13,11 @@ How to start and stop Workforce, and how to add the agent programs and models it
 
 ### Easiest: the installer and the desktop app
 
-You need Python 3.11 or newer.
+Workforce needs Python 3.11 or newer.
 
-**Windows:** double-click `scripts\Workforce.bat`. It installs what's needed and opens the dashboard. The first run takes a few minutes and adds a **Workforce** shortcut to your Desktop and Start menu. After that, use the shortcut.
+**Windows:** double-click **Start Workforce**. If Python is missing, it offers to install it. The first run takes a few minutes and adds a **Workforce** shortcut to your Desktop and Start menu. After that, use the shortcut.
 
-Each start also fetches updates, if you got Workforce with git. Keep the black window open: closing it stops Workforce.
+Each start also fetches updates, if you got Workforce with git. A copy you downloaded as a ZIP doesn't update itself.
 
 **macOS:** see [Mac](#mac) below.
 

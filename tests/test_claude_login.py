@@ -133,12 +133,14 @@ def test_forced_local_mode_lifts_once_claude_login_works(tmp_path, monkeypatch, 
         org = Org(_cfg(tmp_path, monkeypatch))
         await org.start(load=False)
         assert org.local_only and org.settings()["claude_via"] is None and org.settings()["claude_key_missing"]
-        assert any("no signed-in Claude Code" in f.text for f in org.feed)
+        assert any("everyone runs on free models" in f.text for f in org.feed)
         await org.stop()
         # a company saved before local-mode reasons were kept: the reason is read back from the feed
         state = org.meta / "state.json"
         data = json.loads(state.read_text(encoding="utf-8"))
         data["settings"].pop("local_reason", None)
+        said = next(f for f in data["feed"] if "everyone runs on free models" in f["text"])
+        said["text"] = "LOCAL mode (no Claude API key found in ANTHROPIC_API_KEY): paid Claude tiers now run on their local fallbacks."
         state.write_text(json.dumps(data), encoding="utf-8")
 
         monkeypatch.delenv("FAKE_SIGNED_OUT")

@@ -4,14 +4,16 @@ One page: what you do, what your staff do, and where to look.
 
 ## 1. Open Workforce
 
-On Windows, double-click the **Workforce** shortcut on your Desktop. The first time, run `scripts\Workforce.bat` instead: it
-installs what's needed and makes the shortcut. On a Mac, double-click **Start Workforce.command** in the Workforce folder, the first time and every time.
-More, and Linux: [Installing and running](installing.md).
+On Windows, double-click **Start Workforce** in the Workforce folder. It installs what's needed and puts a **Workforce**
+shortcut on your Desktop to use from then on. On a Mac, double-click **Start Workforce.command** there, every time. More, and
+Linux: [Installing and running](installing.md).
 
-Staff need at least one AI to think with: Claude, GPT through your ChatGPT account, or a free model on your own computer.
-**⚙ Setup** shows what was found. See [Brains and tokens](brains-and-tokens.md).
+The first time, a welcome page helps you connect an AI for your staff to think with: Claude, ChatGPT, or a free model on your
+own computer. One is enough. Then you name your business and say what you want. That's all: go to step 3.
 
-## 2. Start a business
+You can change what's connected later in **⚙ Setup**. See [Brains and tokens](brains-and-tokens.md).
+
+## 2. Start another business
 
 1. Click the business name at the top left, then **+ New business**.
 2. Give it a name.

@@ -268,7 +268,7 @@ def test_missing_api_key_runs_locally(tmp_path, monkeypatch):
         org = Org(make_cfg(tmp_path, mock=False))
         await org.start(load=False)
         assert org.local_only and org.settings()["claude_key_missing"]
-        assert any("No Claude API key" in f.text for f in org.feed)
+        assert any("Claude isn't connected" in f.text for f in org.feed)
         assert org.top_leaders()[0].effective_tier == "local_lead"
         await org.stop()
     run(go())
@@ -284,7 +284,7 @@ def test_missing_api_key_message_not_repeated_on_restart(tmp_path, monkeypatch):
         org2 = Org(make_cfg(tmp_path, mock=False))
         await org2.start()
         assert org2.local_only and org2.settings()["claude_key_missing"]
-        assert sum("No Claude API key" in f.text for f in org2.feed) == 1, "second start posted the message again"
+        assert sum("Claude isn't connected" in f.text for f in org2.feed) == 1, "second start posted the message again"
         await org2.stop()
     run(go())
 

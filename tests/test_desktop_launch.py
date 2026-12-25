@@ -56,6 +56,25 @@ def test_wait_for_windows_exit(monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell and console inheritance")
+def test_no_python_is_asked_about_and_no_installs_nothing(tmp_path):
+    from pathlib import Path
+
+    source, scripts = Path(__file__).resolve().parents[1] / "scripts", tmp_path / "scripts"
+    scripts.mkdir()
+    text = (source / "launch.ps1").read_text(encoding="utf-8").replace("$form.Show()", "$form.CreateControl()")
+    ask = '[Windows.Forms.MessageBox]::Show($form, $ask, "Workforce", "YesNo", "Question")'
+    assert text.count(ask) == 1 and text.count('"winget.exe" "install') == 1
+    text = text.replace(ask, '$(Write-Output $ask | Out-Host; "No")').replace('"winget.exe" "install', '"nothing.exe" "install')
+    (scripts / "launch.ps1").write_text(text, encoding="utf-8")
+    (scripts / "find_python.ps1").write_text("function Find-Python {}")
+    (scripts / "install.ps1").write_text("New-Item ran.txt")
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                        str(scripts / "launch.ps1")], cwd=tmp_path, env=dict(os.environ, USERPROFILE=str(tmp_path / "profile")),
+                       capture_output=True, text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert r.returncode == 0 and "Workforce needs Python" in r.stdout and not (tmp_path / "ran.txt").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell and console inheritance")
 def test_hidden_launcher_with_fake_app(tmp_path):
     """Run the launch chain in isolation. No real installer, app, windows or shortcuts."""
     from pathlib import Path
@@ -70,6 +89,7 @@ def test_hidden_launcher_with_fake_app(tmp_path):
     script = scripts / "launch.ps1"
     script.write_text(launcher, encoding="utf-8")
     (scripts / "install.ps1").write_text("Write-Output 'test only'; exit 1")
+    (scripts / "find_python.ps1").write_text("function Find-Python { 'python' }")
     env = dict(os.environ, USERPROFILE=str(tmp_path / "profile"), PYTHONUTF8="0")
     cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
            str(script), "--config", "a b.yaml"]

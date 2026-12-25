@@ -479,3 +479,14 @@ def test_rules_compile_the_same_with_or_without_the_regex_package(monkeypatch, w
         guardrails.compile_rule({"words": [], "patterns": ["(?P<a>x)|(?P<a>y)"]})
     rx = guardrails.compile_rule({"words": ["boom"], "patterns": [r"code \d+"]})
     assert [m.group(0) for m in guardrails._finditer(rx, "Boom! use CODE 20")] == ["Boom", "CODE 20"]
+
+
+def test_the_walk_finds_what_the_rules_look_at(tmp_path):
+    org = type("O", (), {"root": tmp_path, "meta": tmp_path / ".workforce", "company_name": "Kites"})()
+    for rel in ("listing.md", "site/index.html", "site/app.js", "notes/plan.txt", "pics/a.png", "node_modules/x/index.html"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x", encoding="utf-8")
+    s = guardrails.load(org)
+    s["rules"] = [guardrails.clean_rule({"name": "no js", "words": ["x"], "globs": ["*.js"], "severity": "warn", "why": "y"})]
+    every = [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()]
+    assert sorted(r for r, *_ in guardrails.walk_customer_files(org, s)) == sorted(r for r in every if guardrails.applies(org, r, s))

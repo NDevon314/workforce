@@ -34,6 +34,7 @@ the optional `regex` package installed every custom-rule scan has a time limit.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import os
@@ -424,6 +425,7 @@ def _finditer(rx, text: str):
     return rx.finditer(text)
 
 
+@functools.lru_cache(maxsize=2000)
 def _glob_rx(g: str) -> re.Pattern:
     g = g.replace("\\", "/").strip()
     if g.startswith("./"):
@@ -652,16 +654,18 @@ def walk_customer_files(org, s: dict, deadline: float | None = None, state: dict
     base = Path(org.root).resolve()
     seen = 0
     state = state if state is not None else {}
+    globs = {tuple(r["globs"]) for r in rules(org, s) if r["enabled"]}      # as applies(), worked out once
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         d = Path(dirpath)
+        here = d.relative_to(base).as_posix()
         dirnames[:] = sorted(n for n in dirnames if n.lower().rstrip(". ") not in SKIP_DIRS and not _is_link(d / n))
         for name in sorted(filenames):
             if deadline and time.monotonic() > deadline:
                 state["cut"] = True
                 return
             p = d / name
-            rel = p.relative_to(base).as_posix()
-            if not applies(org, rel, s) or _is_link(p):
+            rel = name if here == "." else f"{here}/{name}"
+            if not any(path_matches(rel, g) for g in globs) or _is_link(p):
                 continue
             seen += 1                          # only customer-facing files count toward the cap
             if seen > WALK_FILES:
