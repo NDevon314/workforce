@@ -58,6 +58,9 @@ MAX_LINES = 6000          # both versions together; longer ones count as changed
 MAX_LINE = 170
 MAX_ROWS, MAX_PART = 40, 600     # what a change's card shows: how many changes, and characters of one
 MIN_TEXT = 40             # characters; less is an empty start
+# A file's time comes from a clock that moves in steps (16 ms on Windows, up to 10 ms behind time.time() on Linux), so it and
+# a task's or a card's time this close together happened at once: neither one is known to be first.
+TICK = 0.02
 EXTS = {".md", ".markdown", ".txt", ".rst", ".html", ".htm"}
 DIRS_OFF = SKIP_DIRS | {"archive", "archived", "old", "backup", "backups", "templates", "examples", "vendor",
                         "third_party", "addons", "site-packages"}
@@ -490,7 +493,7 @@ def _said(org, rel: str) -> list[list[str]]:
     """What the boss has said since they approved this file, sentence by sentence: their answers and requests. Never a
     question, and nothing too short to mean much by itself."""
     try:
-        since = _copy(org, rel, "ok").stat().st_mtime
+        since = _copy(org, rel, "ok").stat().st_mtime - TICK
     except OSError:
         return []
     texts = [f"{q.answer}\n{q.owner_note}" for q in org.questions.values()
@@ -526,14 +529,14 @@ def _began(t) -> float:
 
 def _running(org, at: float, root, but=None) -> list:
     """The tasks that were under way at that moment for anything other than this boss directive."""
-    return [x for x in org.tasks.values() if x is not but and _began(x) and _began(x) <= at and (x.open or x.updated_ts >= at)
+    return [x for x in org.tasks.values() if x is not but and _began(x) and _began(x) <= at + TICK and (x.open or x.updated_ts >= at)
             and _root(org, org.directives.get(x.directive_id or "")) is not root]
 
 
 def _wrote(org, t, rel: str, at: float) -> str:
     """Did this finishing task write the file? "sure": it was written during the task, with no work for anything else
     running then. "maybe": something else was, but only this task is about the roadmap. "" when that can't be told."""
-    if not _began(t) - 0.5 <= at <= time.time() + 0.5:
+    if not _began(t) - TICK <= at <= time.time() + 0.5:
         return ""
     others = _running(org, at, _root(org, org.directives.get(t.directive_id or "")), t)
     if not others:
@@ -545,6 +548,8 @@ def _wrote(org, t, rel: str, at: float) -> str:
 def _tie(org, rec: dict, t, how: str) -> None:
     """The roadmap is this task's. Its directive is only sure when no other one had it before."""
     rec["settled"] = True
+    if how == "sure":
+        rec["writer"] = t.id
     d = org.directives.get(t.directive_id or "")
     had = [_root(org, x) for x in (_link(org, rec), org.directives.get(rec.get("was") or "")) if x is not None and x.status == "open"]
     same = all(x is _root(org, d) for x in had)
@@ -560,7 +565,7 @@ def _owner(org, rec: dict):
     enough, if nothing else was being worked on when it was written. Else None."""
     if rec.get("sure"):
         return _root(org, _link(org, rec))
-    old = [x for x in org.directives.values() if x.status == "open" and _root(org, x) is x and x.ts <= rec.get("left", rec["since"])]
+    old = [x for x in org.directives.values() if x.status == "open" and _root(org, x) is x and x.ts <= rec.get("left", rec["since"]) + TICK]
     return old[0] if len(old) == 1 and not _running(org, rec.get("wrote") or rec["since"], old[0]) else None
 
 
@@ -608,7 +613,9 @@ def scan(org, task=None) -> list[str]:
     done = []
     for rel, at in found.items() if task else ():
         rec = files.get(rel)
-        if rec and rec["state"] in ("new", "pending") and (how := _wrote(org, task, rel, rec.get("wrote", at))):
+        # Once it's sure who wrote it, no other task takes it over. A "maybe" still gives way to better evidence.
+        if (rec and rec["state"] in ("new", "pending") and rec.get("writer", "") in ("", task.id)
+                and (how := _wrote(org, task, rel, rec.get("wrote", at)))):
             _tie(org, rec, task, how)
             done += [rel] if state(org, rec) == "new" else []
     return done
@@ -700,7 +707,7 @@ def _judge(org, rel: str, raw: bytes, at: float, task=None) -> None:
     sent = _kept(org, rel, "sent") if st not in ("new", "approved") else ""
     if sent and (_same(sent, text) if st == "changes" else not changed(sent, text)):
         return           # still the version the boss has, or turned down
-    rec.update(state="new", since=time.time(), wrote=at, settled=False, words={}, back=asked, task="")
+    rec.update(state="new", since=time.time(), wrote=at, settled=False, words={}, back=asked, task="", writer="")
     if st == "approved" or "left" not in rec:
         rec["left"] = at
     if st == "approved":       # whoever changed it may work for another directive than the one it came from
@@ -804,7 +811,7 @@ def gate(org, by: str, d, research_only: bool, parent=None, text: str = "") -> N
                    "directive_id; if it's for a task the boss gave you, give its for_task_id.")
     for rel, rec in _files(org).items():
         if rec["state"] == "stopped" and _names(org, text, rel) and not (
-                root is not None and root.ts > rec.get("stopped_ts", 0)       # the boss asked for it again
+                root is not None and root.ts >= rec.get("stopped_ts", 0)      # the boss asked for it again
                 and (_names(org, root.text, rel) or re.search(r"(?i)\bthe (?:roadmap|business plan)\b", root.text))):
             raise _err(f"The boss stopped the roadmap {rel}: no building work for it goes out. If they want it after all, have "
                        "it changed (research_only=true) and it goes to them again.")
@@ -1183,7 +1190,7 @@ def _go(org, rel: str, rec: dict) -> None:
     back before this one was written: this is the rewrite."""
     owner = _likely(org, rec)
     for r, x in _files(org).items():
-        if x["state"] == "changes" and owner is not None and _likely(org, x) is owner and x.get("asked_ts", 0) < rec.get("wrote", 0):
+        if x["state"] == "changes" and owner is not None and _likely(org, x) is owner and x.get("asked_ts", 0) <= rec.get("wrote", 0) + TICK:
             _keep(org, r, "sent", _bytes(Path(org.root) / r) or b"")
             x.update(state="replaced", by_file=rel)
             org._feed("system", f"{rel}, which you approved, takes the place of {r}, which you had sent back.", from_id="system")
@@ -1379,7 +1386,7 @@ def tick(org, now: float) -> None:
             _send_due(org, rel, rec, now)
         elif st == "changes" and now - rec.get("asked_ts", 0) >= NUDGE_S and rec.get("nudges", 0) < NUDGES:
             if now - rec["asked_ts"] < 4 * NUDGE_S and any(
-                    t.open and t.research_only and t.created_ts >= rec["asked_ts"] for t in org.tasks.values()):
+                    t.open and t.research_only and t.created_ts > rec["asked_ts"] for t in org.tasks.values()):     # not one from before
                 continue      # somebody is on it
             rec.update(asked_ts=now, nudges=rec.get("nudges", 0) + 1)
             org._dirty = True

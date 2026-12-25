@@ -134,7 +134,7 @@ class Restarter:
 
 
 class RestartWhenIn(BaseModel):
-    minutes: float = Field(10, ge=0, le=1440)     # 0: now
+    minutes: float = Field(5, ge=0, le=1440)     # 0: now
     start_again: bool = True
 
 

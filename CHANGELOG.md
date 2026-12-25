@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.2 - 2026-12-25
+
+- A restart gives staff 5 minutes to reach a stopping point, not 10.
+- A roadmap stays with the task that wrote it, even when another task starts in the same instant.
+- Search results come in the same order on every computer.
+
 ## 0.2.1 - 2026-12-25
 
 - When someone searches a big folder, everyone else keeps working. Before, Workforce could stand still for a minute.

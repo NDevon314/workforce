@@ -105,8 +105,8 @@ async def search_files(rt, args):
 def _searchable(root, base) -> list[str]:
     out = []
     for dirpath, dirnames, filenames in ([(str(base.parent), [], [base.name])] if base.is_file() else os.walk(base)):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-        for f in filenames:
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)      # sorted: the file system's order differs
+        for f in sorted(filenames):
             fp = os.path.join(dirpath, f)
             # Not the boss's saved answers: read_file shows them as given.
             if os.path.splitext(f)[1].lower() not in _BINARY_EXT and not is_record(os.path.relpath(fp, root)):

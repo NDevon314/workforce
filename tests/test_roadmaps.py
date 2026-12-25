@@ -53,9 +53,13 @@ def _write(org, text=MAP, rel=REL):
     """The way Claude Code or Codex writes: straight to disk, no Workforce tool involved."""
     p = org.root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
+    # Real work takes seconds. Here everything happens within one step of the file clock, where nothing can say what came
+    # first: so the write stands clearly after what came before it, and clearly before what follows.
+    time.sleep(2 * roadmaps.TICK)
     p.write_text(text, encoding="utf-8")
-    now = time.time_ns()     # Linux stamps files with a coarser clock than time.time(): a write could seem older than its task
-    os.utime(p, ns=(now, now + len(text) * 1000))   # two quick writes still differ
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + len(text) * 1000))   # two quick writes still differ
+    time.sleep(2 * roadmaps.TICK)
 
 
 async def _call(org, agent, tool, args):
@@ -478,6 +482,35 @@ def test_a_roadmap_belongs_to_the_task_that_wrote_it(tmp_path):
         org.complete(named.id, by=w.id, result="ok", ok=True)
         rec = org.roadmaps["files"]["art/roadmap.md"]
         assert rec["directive"] == game.id and not rec["sure"] and rec["settled"]
+        await org.stop()
+    run(go())
+
+
+def test_a_task_that_starts_right_after_a_write_doesnt_take_it_over(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        game, site = org.directive("Make the game.", to_id=ceo.id), org.directive("Make the site.", to_id=ceo.id)
+        _draft(org, ceo, w, game)
+        later = _start(org, ceo, w, site, "Notes")           # well within the slack a coarse file time gets
+        org.complete(later.id, by=w.id, result="ok", ok=True)
+        assert org.roadmaps["files"][REL]["directive"] == game.id
+        await org.stop()
+    run(go())
+
+
+def test_a_reviewer_who_starts_just_after_the_write_doesnt_claim_it(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        game, site = org.directive("Make the game.", to_id=ceo.id), org.directive("Make the site.", to_id=ceo.id)
+        writer = _start(org, ceo, w, game, "Plan the game")
+        reader = _hire(org, ceo, "Reader")
+        review = _assign(org, ceo, reader, site, f"Review {REL}", research_only=True)
+        _write(org)
+        time.sleep(0.1)
+        org.start_task(review, reader)
+        org.complete(review.id, by=reader.id, result="ok", ok=True)
+        org.complete(writer.id, by=w.id, result="ok", ok=True)
+        assert org.roadmaps["files"][REL]["directive"] == game.id
         await org.stop()
     run(go())
 

@@ -120,7 +120,7 @@
     }
   }
   restart.onclick = () => {
-    if (confirm("Restart Workforce? Staff have up to 10 minutes to reach a stopping point.")) refresh("POST", 10);
+    if (confirm("Restart Workforce? Staff have up to 5 minutes to reach a stopping point.")) refresh("POST", 5);
   };
   cancel.onclick = () => refresh("DELETE");
   force.onclick = () => {
