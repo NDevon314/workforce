@@ -2691,6 +2691,9 @@ class Org:
         scope = {"group": bool(groups), "several": len(people) > 1}
         answered = [q for q in self.questions.values() if q.from_id == by and q.request_id == d.id
                     and q.status == "answered" and q.answered_by == "human"]
+        choices = {a.id: (model_picker.chosen(self.cfg, a), r) for a, r in zip(people.values(), rows)}
+        if all(r and r["id"] and r["label"] == now for now, r in choices.values()):      # nothing to change, so nothing to ask
+            return {"changed": [], "same": list(people.values()), "no": []}
         if not (any(model_picker.asked_for(x, model, **scope) for x in [*said, *(q.answer for q in answered)])
                 or any(model_picker.said_yes(q.answer) and model_picker.asked_for(q.text, model, question=True, **scope)
                        for q in answered)):

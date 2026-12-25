@@ -763,6 +763,63 @@ def test_onward_brief_worker_and_quiet_update(tmp_path):
     run(go())
 
 
+def test_quiet_updates_say_what_why_and_only_once(tmp_path, monkeypatch):
+    async def go():
+        org = await company(tmp_path)
+        a, w = org.comms_agent(), worker(org)
+        ceo = next(x for x in org.top_leaders() if x.id != a.id)
+        chat.hand_over(org, ceo, _msg("Build a garden"), "Plan the garden", "", False)
+        d = list(org.directives.values())[-1]
+        c, start = org.chats[ceo.id], time.time()
+        n = [0]
+
+        def later():                      # each look is 3 hours after the last one
+            n[0] += 1
+            before = len(said(org, ceo, "workforce"))
+            chat.follow_through(org, ceo, c, start + n[0] * 10800)
+            return said(org, ceo, "workforce")[before:]
+
+        moving = [False]
+        monkeypatch.setattr(org, "directive_moving", lambda d: moving[0])
+        moving[0] = True
+        assert later() == [], "their team is busy: 'nobody is working on it' would be wrong"
+        moving[0] = False
+        line, = later()
+        assert "Nothing is happening with your request \"Build a garden\"" in line and ceo.name in line and "tell them" in line
+        assert later() == later() == [], "the same thing isn't said again"
+        t = org.assign(by=ceo.id, assignee_id=w.id, title="Dig the pond", instructions="Dig.", directive_id=d.id)
+        for r in org.runtimes.values():
+            r.pause()
+        org.runtimes[ceo.id].paused = org.runtimes[a.id].paused = False
+        w.status, w.current_task_id, t.status = "acting", t.id, "in_progress"
+        line, = later()
+        assert line.startswith("Your request \"Build a garden\"") and f"{w.name} is working on \"Dig the pond\"" in line
+        assert later() == []
+        w.status, w.current_task_id, t.status, t.infra_service = "idle", None, "blocked", "ollama"
+        line, = later()
+        assert "held up" in line and "carries on by itself" in line
+        org.report_to_boss(ceo.id, "Which pond?", directive_id=d.id, needs_reply=True)
+        line, = later()
+        assert "waiting for your answer" in line and "Inbox" in line
+        assert org.chats[ceo.id]["told"] == {d.id: "asked"}
+        t.updated_ts = start + (n[0] + 1) * 10800 - 60
+        assert later() == later() == [], "recent activity in between doesn't make it news again"
+
+        # Where briefings arrive, only work nobody is doing is worth a line of its own.
+        chat.hand_over(org, a, _msg("Paint the fence"), "Paint the fence", "", False)
+        f = list(org.directives.values())[-1]
+        c2 = org.chats[a.id]
+        org.assign(by=ceo.id, assignee_id=w.id, title="Buy paint", instructions="Buy.", directive_id=f.id)
+        had = said(org, a, "workforce")
+        chat.follow_through(org, a, c2, start + 90000)
+        assert said(org, a, "workforce") == had
+        org.boss_briefs["every"] = "off"
+        chat.follow_through(org, a, c2, start + 90000)
+        assert "Buy paint" in said(org, a, "workforce")[-1]
+        await org.stop()
+    run(go())
+
+
 def test_chat_answers_only_ordinary_unambiguous_questions(tmp_path, monkeypatch):
     async def go():
         org = await company(tmp_path)

@@ -84,7 +84,10 @@ def find(rows, said):
     return hits[0] if len(hits) == 1 else None
 
 
-MANY = r"\b(all|every\w*|staff|agents|team|people|them|workers|leaders|both|models|claude|gpt|local)\b"
+MANY = (r"\b(all|every\w*|staff|agents|team|people|them|workers|leaders|both|models|claude|gpt|local)\b"
+        # "the team lead" is one person; so is whoever comes after "only" or "just" in "use it as much as possible, only for..."
+        r"(?! (?:team )?(?:lead|leader|manager|head|director|engineer|developer|designer|writer|researcher|analyst|assistant)\b)"
+        r"|^(?!.*\b(?:only|just)\b).*\b(?:maximi[sz]e|as much as possible|everywhere|wherever)\b")
 BACK = r"\b((?:put|switch|change|move|set|go|turn)\b[^.]*\bback|default|usual|normal|undo|revert|restore)\b"
 
 

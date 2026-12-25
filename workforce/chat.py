@@ -69,7 +69,8 @@ def load(raw) -> dict:
         msgs = [m for m in (c.get("msgs") or []) if isinstance(m, dict) and m.get("id") and "text" in m] if isinstance(c, dict) else []
         if msgs:
             out[str(aid)] = {"msgs": msgs[-MAX_KEPT:], "read": float(c.get("read") or 0),
-                             "last_update": float(c.get("last_update") or 0)}
+                             "last_update": float(c.get("last_update") or 0),
+                             "told": {str(k): str(v) for k, v in told.items()} if isinstance(told := c.get("told"), dict) else {}}
     return out
 
 
@@ -686,30 +687,77 @@ async def reply(org, a) -> None:
 
 
 # ------------------------------------------------------------------ the loop
+def _progress(org, a, c, now):
+    """[(ts, key, kind, line)] for the work this conversation started, one per request of the boss's: what it is in their
+    words, what is happening to it, and whether they have to do anything."""
+    from .audit_api import directive_family
+    out, seen = [], set()
+    for d in list(org.directives.values()):
+        root = org.directives.get(d.origin_id or "") or d
+        if d.chat_id != a.id or d.status != "open" or root.id in seen:
+            continue
+        seen.add(root.id)
+        fam = directive_family(org, root.id)
+        briefs = [x for x in map(org.directives.get, fam) if x.status == "open"]
+        tasks = [t for t in org.tasks.values() if t.directive_id in fam and t.open and not t.fanout_of]
+        lead = org.agents.get((briefs[-1] if briefs else root).to_id)
+        last = max([x.ts for x in [root, *briefs]] + [t.updated_ts for t in org.tasks.values() if t.directive_id in fam])
+        out.append((last, root.id, plain.request_title(org, root), tasks, lead,
+                    any(q.status == "open" and q.to_id == "human" and {q.request_id, q.plan_for, q.kickoff_for} & set(fam)
+                        for q in org.questions.values()) or any(roadmaps.with_boss(org, x) for x in briefs),
+                    any(org.directive_moving(x) for x in briefs)))
+    for t in org.tasks.values():
+        if t.open and t.chat_id == a.id and not t.directive_id and not t.fanout_of:
+            out.append((t.updated_ts, t.id, "", [t], org.agents.get(t.assignee_id), False, True))
+    # Recent work, or a paused lead: open, with nothing to say about it now (no kind).
+    return [(ts, key, *(_say(org, title, tasks, lead, asked, moving) if now - ts >= 2700 and lead and lead.alive
+                        and not getattr(org.runtimes.get(lead.id), "paused", False) else ("", "")))
+            for ts, key, title, tasks, lead, asked, moving in out]
+
+
+def _say(org, title, tasks, lead, asked, moving):
+    """title: the request in the boss's words, or "" for a task they gave one person themself."""
+    about = f"{title[0].upper()}{title[1:]}: " if title else ""
+    at_it = [(p, t) for t in tasks if (p := org.agents.get(t.assignee_id)) and p.current_task_id == t.id
+             and p.status in (THINKING, ACTING)]
+    if asked:
+        return "asked", f"{about}waiting for your answer. The question is in your Inbox."
+    if at_it:
+        p, t = max(at_it, key=lambda x: x[1].updated_ts)
+        more = f" {len(tasks) - 1} more open." if len(tasks) > 1 else ""
+        return "working", f"{about}{p.name} is working on \"{t.title[:80]}\".{more} You don't need to do anything."
+    if held := [t for t in tasks if t.status == "blocked"]:
+        why = {"ollama": "Ollama", "comfyui": "ComfyUI"}.get(held[0].infra_service, "something it needs")
+        return "blocked", f"{about}\"{held[0].title[:80]}\" is held up, waiting for {why}. It carries on by itself."
+    if tasks:
+        who = org.agents.get(tasks[0].assignee_id or "", lead).name
+        return "queued", f"{about}{who} hasn't started \"{tasks[0].title[:80]}\" yet. It's in line. You don't need to do anything."
+    if moving:
+        return "", ""                   # their team is busy, but not with a task of this request: nothing sure to say
+    return "idle", (f"Nothing is happening with {title} any more, but {lead.name} hasn't closed it. If it's done, "
+                    f"tell them to close it. If not, tell them what's missing.")
+
+
 def follow_through(org, a, c, now):
-    """One quiet-work update per conversation, with no model call."""
+    """One update per conversation about work that has been quiet for a while, with no model call. Only when it says
+    something new: the same state isn't repeated, and where briefings arrive they already say who is doing what."""
     if org.halted or now - c.get("last_update", 0) < 7200 or unanswered(c):
         return
-    last = max((m["ts"] for m in c["msgs"]), default=0)
-    if now - last < 2700:
+    if now - max((m["ts"] for m in c["msgs"]), default=0) < 2700:
         return
-    work = [(t.updated_ts, t.assignee_id, t.title, t.status) for t in org.tasks.values()
-            if t.open and t.chat_id == a.id and not t.fanout_of]
-    work += [(d.ts, d.to_id, d.text.splitlines()[0] if d.text else "Request", d.status)
-             for d in org.directives.values() if d.chat_id == a.id and d.status == "open"]
-    if not work or now - max(x[0] for x in work) < 2700:
+    from . import boss_brief
+    told = c.get("told") if isinstance(c.get("told"), dict) else {}
+    briefed = a.role_tag == "comms" and boss_brief.every(org) != "off"
+    rows = _progress(org, a, c, now)
+    c["told"] = {key: told[key] for _, key, _, _ in rows if key in told}       # finished ones are forgotten
+    new = [r for r in rows if r[2] and told.get(r[1]) != (r[3] if r[2] == "working" else r[2]) and not (briefed and r[2] != "idle")]
+    if not new:
         return
-    at_it = [x for x in work if (p := org.agents.get(x[1])) and p.status in (THINKING, ACTING)]
-    _, who, title, status = max(at_it or work, key=lambda x: x[0])
-    owner = org.agents.get(who)
-    if not owner or not owner.alive or getattr(org.runtimes.get(who), "paused", False):
-        return
-    activity = owner.activity if at_it else {"blocked": "Waiting to resume.", "queued": "Waiting to start."}.get(
-        status, "Still open, but nobody is working on it right now.")
-    if match := re.match(r"^([\w.]+)\(", activity):
-        activity = plain.doing(org, match[1], {})
+    order = ("asked", "blocked", "idle", "working", "queued")
+    ts, key, kind, line = min(new, key=lambda r: (order.index(r[2]), -r[0]))
+    c["told"][key] = line if kind == "working" else kind
     c["last_update"] = now
-    emit(org, a, [add(org, a, "workforce", f"{owner.name} has \"{title[:80]}\". {activity[:150]}")])
+    emit(org, a, [add(org, a, "workforce", line)])
 
 
 def _tick(org, jobs: dict) -> None:

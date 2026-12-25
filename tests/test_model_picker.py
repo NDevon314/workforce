@@ -190,6 +190,8 @@ def test_chief_of_staff_changes_models_when_the_boss_asks(tmp_path):
 
             org.directives["dr_boss"].text = "Change Claude agents to opus 5. 6 for now."
             assert "Nothing was changed" in await change(who=["claude"], model="Opus 5.6"), "typed or spoken loosely"
+            org.directives["dr_boss"].text = "make the staff smarter"
+            assert "Already on it" in await change(who=["claude"], model="Opus 5.6"), "no need to ask the boss about nothing"
             org.directives["dr_boss"].text = "Use Opus 99 for the helper"
             assert "Not possible" in await change(who=[helper.id], model="Opus 99") and not helper.model_choice
             org.directives["dr_boss"].text = asked
@@ -218,12 +220,14 @@ def test_model_names_as_people_say_them():
 
 def test_what_counts_as_asking_for_a_model():
     from workforce.model_picker import asked_for, said_yes
-    for text in ("Change Claude agents to opus 5. 6 for now.", "switch agents to opus 5.6", "can you put everyone on opus?",
+    for text in ("Change Claude agents to opus 5. 6 for now.", "Maximise usage of opus 5.6 for now as well",
+                 "use opus as much as possible", "switch agents to opus 5.6", "can you put everyone on opus?",
                  "Move everyone from Opus 5.5 to Opus 5.6", "Have everyone use Opus 5.6", "move the team from haiku to opus",
                  "When you get a chance switch everyone to opus 5.6", "don't use haiku anymore put everyone on opus 5.6",
                  "the staff are not smart enough put them on opus 5.6", "all staff on opus v5.6"):
         assert asked_for(text, "Claude Opus 5.6", group=True), text
-    for text in ("stop using opus for everyone", "take everyone off opus", "tell me how many staff are on opus 5.6",
+    for text in ("Put only the studio manager on Opus 5.6", "put the team lead on opus", "move the Claude engineer to opus 5.6",
+                 "use opus as much as possible but only for the writer", "stop using opus for everyone", "take everyone off opus", "tell me how many staff are on opus 5.6",
                  "should the staff be on opus 5.6?", "would opus 5.6 be better for the team?", "use opus version 5.5 for everyone",
                  "Don't put the staff on Opus", "don't ever use opus for the staff", "restore all the product photos",
                  "make everyone's usual report shorter", "Put all staff back on default", "Move everyone from Opus 5.6 to Haiku"):
