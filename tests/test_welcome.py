@@ -25,7 +25,8 @@ def test_a_new_owner_names_the_business_and_says_what_they_want(tmp_path, monkey
         got = c.get("/api/state").json()
         assert [x["name"] for x in got["companies"]] == ["Kite Shop"], "the business that was there, not a second one"
         said = [d["text"] for d in got["directives"]]
-        assert len(said) == 1 and said[0].startswith("Sell kites."), "staff may have added their first questions already"
+        # On a slow computer the Chief of Staff has already briefed the CEO: that's a second one, in other words.
+        assert said.count("Sell kites.") == 1
         assert not c.get("/api/welcome").json()["show"]
         assert c.post("/api/welcome/start", json={"name": "Again", "brief": "x"}).status_code == 409
 
@@ -84,6 +85,6 @@ def test_two_tabs_starting_at_once_start_one_business(tmp_path, monkeypatch):
             got = await asyncio.gather(*(c.post("/api/welcome/start", json={"name": n, "brief": "Sell kites."}) for n in "AB"))
         monkeypatch.setitem(cfg, "mock_mode", True)
         assert sorted(r.status_code for r in got) == [200, 409]
-        assert sum(len(o.directives) for o in companies.orgs.values()) == 1
+        assert sum(d.text == "Sell kites." for o in companies.orgs.values() for d in o.directives.values()) == 1
         await companies.stop()
     run(go())
