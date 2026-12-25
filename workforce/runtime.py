@@ -10,6 +10,7 @@ import signal
 import subprocess
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,7 @@ from .roadmaps import holds_start
 from .secrets import redact, scrubbed_env
 from .tools import ToolError, tools_for
 from .tools import approval as gates
+from .tools.workspace import kill_tree
 
 IS_WINDOWS = os.name == "nt"
 CLI_LOOK_S = 5.0      # how often a whole local agent's run is looked at (hermes_run.py)
@@ -40,7 +42,8 @@ LOOKING = ("read_", "search_", "list_", "view_", "team_status", "company_overvie
 LOOKUPS = ("web_search", "fetch_url")      # what a research task has a set number of (prompts.lookups)
 UNSEEN_RETRIES = 2      # times in a row an ending is held back because a call sent along with it failed
 NOT_REPEATED = ("ERROR: The boss said no", "ERROR: The boss didn't answer", "ERROR: unknown tool")   # repeating is pointless
-BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish"}
+BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish",
+                  "command_status"}
 
 
 def describe_call(name: str, args: dict) -> str:
@@ -73,6 +76,11 @@ class BaseRuntime:
         self._cover_err: ProviderError | None = None   # ...and the Claude limit error GPT is covering for in it
         self._proc: asyncio.subprocess.Process | None = None
         self.tools = {t.name: t for t in tools_for(agent.kind, self.cfg, agent.role_tag)}
+        if cmd := self.tools.get("run_command"):
+            self.tools[cmd.name] = replace(cmd, description=cmd.description.replace(
+                "{limit}", str(int(self.cfg["tools"]["shell_timeout_s"]))))
+        self.jobs: dict = {}             # background commands of the current task (tools/workspace.py)
+        self.jobs_warned = False         # finish was refused once because one was running
 
     # ---- lifecycle ----
     def start(self) -> None:
@@ -82,6 +90,7 @@ class BaseRuntime:
     def stop(self) -> None:
         self.stopped = True
         self.kill_process()
+        self.end_jobs()
         for t in (self.job, self.main):
             if t and not t.done():
                 t.cancel()
@@ -226,22 +235,14 @@ class BaseRuntime:
         self._finished = False   # set when the run reports its final result
 
     def kill_process(self) -> None:
-        p = self._proc
-        if p and p.returncode is None:
-            if IS_WINDOWS:  # kill the whole process tree (cmd.exe shims spawn children)
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
-                try:
-                    p.kill()
-                except (ProcessLookupError, OSError):
-                    pass
-                return
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                try:
-                    p.kill()
-                except ProcessLookupError:
-                    pass
+        kill_tree(self._proc)
+
+    def end_jobs(self) -> None:
+        """The task is over, however it ended: end its background commands and everything they started."""
+        for job in self.jobs.values():
+            job.end()
+        self.jobs.clear()
+        self.jobs_warned = False
 
     async def checkpoint(self, messages: list | None = None) -> None:
         if self.paused:
@@ -270,6 +271,7 @@ class BaseRuntime:
                 and (t.name != "check_in" or checkins.on(self.org))
                 and (t.name != "settle_check_in" or checkins.can_settle(self.org, self.agent.id))
                 and (t.name != "send_roadmap" or roadmaps_on(self.org))
+                and (t.name != "command_status" or self.jobs)
                 and not (spent and t.name in LOOKUPS)
                 and ("needs_tables" not in t.tags or has_tables)]
 
@@ -758,6 +760,7 @@ class WorkerRuntime(BaseRuntime):
                     self.current_task = None
                     self._hold = None
                     self.kill_process()
+                    self.end_jobs()
             if self.shadow_status != ERROR:
                 self.agent.progress = None
                 self.set_status(IDLE, "Waiting for your Go on the roadmap" if self.agent.queue else "Idle: waiting for work")

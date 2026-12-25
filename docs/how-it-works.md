@@ -64,7 +64,7 @@ Leaders are the CEO, heads of departments and managers. They don't do hands-on w
 A worker takes one task at a time and works until it reports the result. Depending on your settings, it can:
 
 - Read, write, edit and search files in the business's folder.
-- Run commands there (`tools.allow_shell`).
+- Run commands there (`tools.allow_shell`). Long ones can run in the background until their task ends.
 - Use local models (Ollama) and make images (ComfyUI). See [GPUs and images](gpu-and-images.md).
 - Search the web and read pages (see [Internet research](#internet-research)).
 - Search what the business already has (tasks, answers, files, saved facts and lessons) before redoing it.

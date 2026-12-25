@@ -356,7 +356,8 @@ def _log_file(name: str) -> Path:
 
 def ollama_env(cfg: dict) -> dict:
     """The environment to start Ollama with: this one plus `ollama: env:` from the config (a blank value removes that
-    variable). Keep one model resident by default on a single local card."""
+    variable). Keep one model resident by default on a single local card, and give programs that call Ollama themselves
+    (staff's own scripts) the size Workforce uses: asked for in another size, the same model is loaded all over again."""
     extra = (cfg.get("ollama") or {}).get("env") or {}
     names = {str(k).upper() for k in extra}
     env = {k: v for k, v in os.environ.items() if k.upper() not in names}
@@ -367,6 +368,9 @@ def ollama_env(cfg: dict) -> dict:
         visible = next((v for k, v in env.items() if k.upper() in devices and v), "")
         if (visible and "," not in visible) or (not visible and not _multiple_cards()):
             env[limit] = "1"
+    size, ctx = "OLLAMA_CONTEXT_LENGTH", (cfg.get("ollama") or {}).get("num_ctx")
+    if ctx and size not in names and size not in {k.upper() for k in env}:
+        env[size] = str(int(ctx))
     return env
 
 

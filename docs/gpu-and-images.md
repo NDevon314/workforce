@@ -26,7 +26,7 @@ Waiting staff say so on their card ("Waiting for the GPU…"). That doesn't coun
 
 A typical card holds one Ollama model at a time, and each swap is slow. The same model with a different context size also counts as a swap. Workforce groups requests for the same model. If it warns that models are loading too often, put those roles on one model and one context size.
 
-When Workforce starts Ollama on a single card, it sets `OLLAMA_MAX_LOADED_MODELS=1`, unless you've set it yourself.
+When Workforce starts Ollama on a single card, it sets `OLLAMA_MAX_LOADED_MODELS=1`, unless you've set it yourself. On Windows and Linux it also sets `OLLAMA_CONTEXT_LENGTH` to `ollama.num_ctx`, so scripts that call Ollama without a size share the model that's already loaded. A context length set in the Ollama app, in a model's own file or in the request comes first.
 
 ### Settings
 

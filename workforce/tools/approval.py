@@ -10,6 +10,7 @@ import re
 from ..config import METERED, real_provider
 from ..secrets import redact
 from ..yesno import picked, plain_yes, words
+from .improve import said_yes
 
 # Category -> the tools it covers. Some categories have no tool yet; they still mean something for Claude Code
 # workers (shell) or are kept so a config that names them stays valid.
@@ -126,6 +127,8 @@ def action_key(name: str, args: dict) -> str:
     picked = {k: _norm(args.get(k), keep_case=exact) for k in keys if args.get(k) not in (None, "")}
     if exact:
         picked["cwd"] = _norm(args.get("cwd") or ".", keep_case=True).strip("/\\") or "."
+        if said_yes(args.get("background")):     # "always" for a short run doesn't cover one that keeps running
+            picked["background"] = True
     return json.dumps(picked, sort_keys=True, default=str)
 
 

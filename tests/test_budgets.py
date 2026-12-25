@@ -256,7 +256,7 @@ def test_budget_stop_kills_a_claude_code_run_and_requeues_its_task(tmp_path, mon
         rt = org.runtimes[w.id]
         assert await wait_for(lambda: rt.paused and t.status == "queued", timeout=15), (t.status, rt.paused)
         assert t.open and t.status != "failed" and w.tasks_failed == 0 and w.queue[0] == t.id
-        assert rt._proc is None or rt._proc.returncode is not None, "the subprocess was killed"
+        assert await wait_for(lambda: rt._proc is None or rt._proc.returncode is not None, timeout=15), "the subprocess was killed"
         assert "stopped partway" in t.handoff_notes
         assert any("Stopped 1 run(s) in progress" in f.text for f in _alerts(org, "BUDGET REACHED"))
         org.answer(_budget_question(org).id, by="human", answer="B")

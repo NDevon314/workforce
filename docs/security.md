@@ -39,6 +39,8 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
 
 - Workers run real shell commands (`run_command`) and edit files in the workspace, on your computer. Commands start in
   the workspace but are not sandboxed. Set `tools.allow_shell: false` to turn the shell off.
+  A command is ended after `tools.shell_timeout_s`. Longer work runs with `run_command`'s background option, which
+  opens no windows and is ended, with everything it started, when the task ends (or after 2 hours).
 - Claude Code workers can't answer permission prompts. With `tools.allow_shell` on (the default) they may run shell
   commands (`--allowedTools Bash,PowerShell`). Set `claude_code.allowed_tools` to narrow that (for example
   `["Bash(python *)"]`), or to `[]` for none.

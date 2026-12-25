@@ -48,6 +48,11 @@ async def withdraw_question(rt, args):
        "lesson": S("Optional: one reusable lesson for the company playbook (a pitfall, a better approach)."),
        "lesson_for_all_businesses": B(ALL_BUSINESSES)}, ["result"])
 async def finish(rt, args):
+    running = [j.id for j in getattr(rt, "jobs", {}).values() if j.running()]
+    if running and not rt.jobs_warned:
+        rt.jobs_warned = True
+        raise ToolError(f"Still running: {', '.join(running)}. Finishing ends it, and its unfinished work is lost. Wait with "
+                        "command_status, or call finish again to end it.")
     if args.get("lesson") and args["lesson"] != getattr(rt, "last_lesson", None):     # a finish can come twice (runtime._unseen)
         rt.last_lesson = args["lesson"]
         rt.org.record_lesson(rt.agent.id, rt.agent.title, args["lesson"])

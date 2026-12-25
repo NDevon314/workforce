@@ -552,6 +552,17 @@ def test_comfy_autostart_defaults_on():
     assert DEFAULTS["comfyui"]["autostart"] is True
 
 
+def test_ollama_gives_every_program_the_size_workforce_uses(monkeypatch):
+    size = "OLLAMA_CONTEXT_LENGTH"
+    monkeypatch.delenv(size, raising=False)
+    assert size not in discover.ollama_env({})
+    assert discover.ollama_env({"ollama": {"num_ctx": 16384}})[size] == "16384"
+    assert discover.ollama_env({"ollama": {"num_ctx": 16384, "env": {size: 8192}}})[size] == "8192"
+    assert size not in discover.ollama_env({"ollama": {"num_ctx": 16384, "env": {size: ""}}})
+    monkeypatch.setenv(size, "32768")
+    assert discover.ollama_env({"ollama": {"num_ctx": 16384}})[size] == "32768"
+
+
 def test_ollama_starts_with_the_configs_environment(monkeypatch):
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
     monkeypatch.setenv("KEEP_ME", "yes")

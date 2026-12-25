@@ -434,7 +434,7 @@ def test_model_reloads_are_counted_and_reported(box):
         lease = pool.status()[0]["gpu_lease"]
         assert lease["reloads_last_hour"] == 5
         assert len(notes) == 1 and "4 times in the last hour" in notes[0], "noted as soon as it passes the limit"
-        assert "gemma4:12b" in notes[0] and "mimo:9b" in notes[0]
+        assert "gemma4:12b" in notes[0] and "mimo:9b" in notes[0] and "same model" in notes[0]
         await pool.watch_once()
         assert len(notes) == 1, "at most one note an hour"
     run(go())
@@ -938,3 +938,45 @@ def test_the_card_counts_as_empty_only_when_every_model_is_gone():
         assert await ask(failed(ExceptionGroup("addresses", [refused, unreachable]))) is False
         assert await ask(failed(ExceptionGroup("addresses", [refused, refused]))) is True
     run(asyncio.wait_for(go(), 5))
+
+
+def test_the_same_model_loaded_again_and_again_asks_nothing_of_the_owner(box):
+    async def go():
+        notes: list[str] = []
+        pool = _shared_pool(reload_alert_per_hour=2)
+        pool.on_alert = notes.append
+        for _ in range(3):
+            for loaded in (["gemma4:12b"], []):
+                box.loaded = loaded
+                await pool.watch_once()
+        assert len(notes) == 1 and "gemma4:12b 3 times" in notes[0] and "nothing you need to do" in notes[0]
+    run(go())
+
+
+def test_one_late_answer_is_not_offline():
+    import httpx
+
+    from workforce.compute import ComputePool, Host
+
+    class Client:
+        def __init__(self, *answers):
+            self.answers = list(answers)
+
+        async def get(self, url):
+            a = self.answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return httpx.Response(200, json={"models": []}, request=httpx.Request("GET", url))
+
+    async def go():
+        pool, late, gone = ComputePool({}), httpx.ReadTimeout("late"), httpx.ConnectError("refused")
+        h = Host(name="main", url="http://localhost:11434", kind="ollama")
+        c, seen = Client(1, late, 1, late, late, late, 1, gone), []
+        while c.answers:
+            await pool._check(c, h)
+            seen.append(h.up)
+        assert seen == [True, True, True, True, False, False, True, False]
+        new = Host(name="main", url="http://localhost:11434", kind="ollama")
+        await pool._check(Client(late), new)
+        assert new.up is False and "no answer" in new.error, "never seen running: nothing to give the benefit of the doubt"
+    run(go())

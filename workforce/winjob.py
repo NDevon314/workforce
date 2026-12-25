@@ -1,0 +1,70 @@
+"""Windows job objects: a process and everything it starts, ended together.
+
+taskkill /T follows parents, so it loses the children of a launcher that has already exited. A job object doesn't, and
+Windows ends what's in it when the last handle closes, so nothing outlives Workforce either, even if it crashes."""
+from __future__ import annotations
+
+import ctypes
+import os
+
+KILL_ON_CLOSE = 0x2000
+ACCOUNTING, EXTENDED_LIMITS = 1, 9
+SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
+
+
+class _Limits(ctypes.Structure):            # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", ctypes.c_uint32),
+                ("min_set", ctypes.c_size_t), ("max_set", ctypes.c_size_t), ("active", ctypes.c_uint32),
+                ("affinity", ctypes.c_size_t), ("priority", ctypes.c_uint32), ("scheduling", ctypes.c_uint32),
+                ("io", ctypes.c_uint64 * 6), ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                ("peak_process", ctypes.c_size_t), ("peak_job", ctypes.c_size_t)]
+
+
+class _Accounting(ctypes.Structure):        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    _fields_ = [("times", ctypes.c_int64 * 4), ("faults", ctypes.c_uint32), ("total", ctypes.c_uint32),
+                ("active", ctypes.c_uint32), ("terminated", ctypes.c_uint32)]
+
+
+def _kernel():
+    k, h = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.c_void_p
+    k.CreateJobObjectW.restype = k.OpenProcess.restype = h
+    k.CreateJobObjectW.argtypes = [h, ctypes.c_wchar_p]
+    k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k.SetInformationJobObject.argtypes = [h, ctypes.c_int, h, ctypes.c_uint32]
+    k.QueryInformationJobObject.argtypes = [h, ctypes.c_int, h, ctypes.c_uint32, h]
+    k.AssignProcessToJobObject.argtypes = [h, h]
+    k.TerminateJobObject.argtypes = [h, ctypes.c_uint32]
+    k.CloseHandle.argtypes = [h]
+    return k
+
+
+def hold(pid: int) -> int | None:
+    """Put a process that just started in its own job. None when that isn't possible (then kill_tree is all there is)."""
+    if os.name != "nt":
+        return None
+    k = _kernel()
+    job, process = k.CreateJobObjectW(None, None), k.OpenProcess(SET_QUOTA_AND_TERMINATE, False, pid)
+    limits = _Limits(flags=KILL_ON_CLOSE)
+    ok = (job and process and k.SetInformationJobObject(job, EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))
+          and k.AssignProcessToJobObject(job, process))
+    if process:
+        k.CloseHandle(process)
+    if job and not ok:
+        k.CloseHandle(job)
+    return job if ok else None
+
+
+def active(job: int | None) -> int:
+    """How many processes in the job are still running."""
+    a = _Accounting()
+    if not job or not _kernel().QueryInformationJobObject(job, ACCOUNTING, ctypes.byref(a), ctypes.sizeof(a), None):
+        return 0
+    return a.active
+
+
+def end(job: int | None) -> None:
+    """End everything in the job. Call it once: the handle is closed."""
+    if job:
+        k = _kernel()
+        k.TerminateJobObject(job, 1)
+        k.CloseHandle(job)

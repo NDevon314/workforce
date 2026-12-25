@@ -3,17 +3,30 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import signal
+import subprocess
+import time
+import uuid
+from dataclasses import dataclass
 
+from .. import winjob
 from ..artifacts import record_from_tool
 from ..decisions import is_record, record_id, record_text
 from ..secrets import redact, scrubbed_env
 from .base import B, I, S, ToolError, make_registry, refuse_boss_answers, safe_path
+from .improve import said_yes
 
 READ_TOOLS, tool = make_registry()
 WRITE_TOOLS, wtool = make_registry()
 SHELL_TOOLS, stool = make_registry()
 
 SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv"}
+IS_WINDOWS = os.name == "nt"
+MAX_JOBS = 3                 # background commands one worker can have running
+JOB_MAX_S = 2 * 3600
+TREE_LOOK_S = 0.5            # how often what a launcher left running is looked at
+STATUS_WAIT_S = 30           # a status check waits this long for the end, so polling costs few model steps
+JOB_DIR = ".cache/jobs"      # in the workspace so read_file works; history, search and finished work skip .cache
 
 
 @tool("list_files", "List files and folders in the shared company workspace.",
@@ -178,11 +191,102 @@ async def edit_file(rt, args):
             + guard)
 
 
-@stool("run_command", "Run a shell command in the workspace (or a subfolder). Returns exit code and output.",
-       {"command": S("Shell command."), "cwd": S("Subfolder to run in. Default '.'"), "timeout_s": I("Timeout in seconds.")},
-       ["command"])
+def kill_tree(p, group: bool = False) -> None:
+    """End a process and what it started. group: also what's left of its group after it has exited (not on Windows)."""
+    if not p or (p.returncode is not None and (IS_WINDOWS or not group)):
+        return
+    if IS_WINDOWS:  # kill the whole process tree (cmd.exe shims spawn children)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+        try:
+            p.kill()
+        except (ProcessLookupError, OSError):
+            pass
+        return
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            p.kill()
+        except ProcessLookupError:
+            pass
+
+
+@dataclass
+class Job:
+    """A background command. It belongs to the task that started it (BaseRuntime.end_jobs)."""
+    id: str
+    proc: asyncio.subprocess.Process
+    log: str
+    started: float
+    watcher: asyncio.Task | None = None
+    ended: float = 0.0
+    note: str = ""
+    held: int | None = None      # Windows: the job object with everything it started
+
+    def running(self) -> bool:
+        """The command, or anything it started and left behind (a launcher script)."""
+        return not self.ended
+
+    def left(self) -> bool:
+        if IS_WINDOWS:
+            return winjob.active(self.held) > 0
+        try:
+            os.killpg(self.proc.pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def end(self) -> None:
+        kill_tree(self.proc, group=True)
+        held, self.held = self.held, None
+        winjob.end(held)
+
+
+async def _watch(job: Job) -> None:
+    async def over():
+        await job.proc.wait()
+        while job.left():
+            await asyncio.sleep(TREE_LOOK_S)
+    try:
+        await asyncio.wait_for(over(), JOB_MAX_S)
+    except asyncio.TimeoutError:
+        job.note = f" (ended: over the {JOB_MAX_S}s limit)"
+        job.end()
+        await job.proc.wait()
+    job.end()       # nothing is left: this closes the job object
+    job.ended = time.time()
+
+
+async def _start_job(rt, command: str, cwd) -> str:
+    running = [j.id for j in rt.jobs.values() if j.running()]
+    if len(running) >= MAX_JOBS:
+        raise ToolError(f"{MAX_JOBS} background commands are already running ({', '.join(running)}). "
+                        "Wait for one, or stop it with command_status.")
+    job_id = f"job_{uuid.uuid4().hex[:6]}"
+    rel = f"{JOB_DIR}/{job_id}.log"
+    log = safe_path(rt.org.root, rel)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    # A hidden console that children share. A detached process has none, so each program it starts opens a window.
+    own = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if IS_WINDOWS
+           else {"start_new_session": True})
+    with open(log, "wb") as out:
+        proc = await asyncio.create_subprocess_shell(
+            command, cwd=str(cwd), stdin=asyncio.subprocess.DEVNULL, stdout=out, stderr=asyncio.subprocess.STDOUT,
+            env={**scrubbed_env(), "PYTHONUNBUFFERED": "1"}, **own)
+    job = rt.jobs[job_id] = Job(job_id, proc, rel, time.time(), held=winjob.hold(proc.pid))
+    job.watcher = asyncio.create_task(_watch(job))
+    return f"Started {job_id} (pid {proc.pid}). Output goes to {rel}. It ends when your task does."
+
+
+@stool("run_command", "Run a shell command in the workspace (or a subfolder). Returns exit code and output. It's ended "
+       "after {limit}s: use background=true for longer work. Never start a detached process yourself; that opens windows "
+       "on the owner's screen.",
+       {"command": S("Shell command."), "cwd": S("Subfolder to run in. Default '.'"), "timeout_s": I("Timeout in seconds."),
+        "background": B("Return at once with a job id and log file; see command_status.")}, ["command"])
 async def run_command(rt, args):
     cwd = safe_path(rt.org.root, args.get("cwd", "."))
+    if said_yes(args.get("background")):
+        return await _start_job(rt, args["command"], cwd)
     limit = int(rt.cfg["tools"]["shell_timeout_s"])
     timeout = min(int(args.get("timeout_s", limit)), limit)
     proc = await asyncio.create_subprocess_shell(
@@ -193,8 +297,32 @@ async def run_command(rt, args):
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         rt.kill_process()
-        raise ToolError(f"Command timed out after {timeout}s.")
+        more = f" The limit here is {limit}s: run longer work with background=true." if timeout >= limit else ""
+        raise ToolError(f"Command timed out after {timeout}s.{more}")
     finally:
         rt.attach_process(None)
     text = out.decode(errors="replace")
     return f"exit code {proc.returncode}\n{text}"
+
+
+@stool("command_status", "A background command's state and the end of its log. Waits up to 30s while it runs.",
+       {"job": S("Job id."), "stop": B("True to end it.")}, ["job"])
+async def command_status(rt, args):
+    job = rt.jobs.get(str(args["job"]).strip())      # this worker's own, of this task
+    if not job:
+        raise ToolError(f"No job {args['job']}. Yours: {', '.join(rt.jobs) or 'none (they end with their task)'}.")
+    if said_yes(args.get("stop")):
+        if job.running():
+            job.note = " (stopped)"
+        job.end()
+        await asyncio.wait({job.watcher}, timeout=5)
+    elif job.running():
+        await asyncio.wait({job.watcher}, timeout=STATUS_WAIT_S)
+    state = "running" if job.running() else f"exit code {job.proc.returncode}{job.note}"
+    try:
+        with open(safe_path(rt.org.root, job.log), "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 2000))
+            tail = f.read().decode(errors="replace")
+    except OSError as e:
+        tail = f"(log unreadable: {e})"
+    return f"{job.id}: {state}, {(job.ended or time.time()) - job.started:.0f}s. Log {job.log}, end:\n{tail}"

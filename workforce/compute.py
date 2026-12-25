@@ -51,6 +51,7 @@ class Host:
     error: str = ""
     served: int = 0
     last_check: float = 0.0
+    slow: bool = False        # the last check got no answer in time
     checkpoints: list[str] = field(default_factory=list)   # ComfyUI image models installed there
     unets: list[str] = field(default_factory=list)         # ComfyUI diffusion models (Krea 2, Flux 2, ...)
     found_at: str = ""        # set when Workforce found it on a different local port than configured
@@ -1048,9 +1049,11 @@ class ComputePool:
             if limit and len(recent) > limit and time.time() - g.reload_alerted > 3600:
                 g.reload_alerted = time.time()
                 top = [m for m, _ in Counter(recent).most_common(2)]
-                text = (f"Ollama loaded models {len(recent)} times in the last hour on GPU {g.key}, mostly "
-                        f"{' and '.join(top)}. Each load reads several GB from disk. Putting those tiers on one model "
-                        f"(and one context size) stops the swapping.")
+                text = f"Local models are slow right now: Ollama loaded {' and '.join(top)} {len(recent)} times in the last hour. "
+                text += ("Staff use more than one local model, and they take turns on the graphics card. Giving those staff the "
+                         "same model on their profiles stops it." if len(top) > 1 else
+                         "It's the same model each time: it was asked for with other settings, or taken off the card to make "
+                         "room. Nothing is broken, and there's nothing you need to do.")
                 if self.on_alert:
                     self.on_alert(text)
 
@@ -1138,7 +1141,12 @@ class ComputePool:
                         h.unets = parse_checkpoint_list(un.json(), "UNETLoader", "unet_name")
                 except (httpx.HTTPError, ValueError):
                     pass
-            h.up, h.error = True, ""
+            h.up, h.error, h.slow = True, "", False
+        except httpx.TimeoutException as e:
+            # A busy computer answers late, and a model or a picture in the making is no reason to call it offline.
+            if not (h.up and not h.slow):
+                h.up, h.error = False, f"{type(e).__name__}: no answer in time"
+            h.slow = True
         except httpx.HTTPStatusError as e:
             h.up = False
             h.error = (comfyui_restart_msg(h, e.response.status_code) if h.kind == "comfyui" and e.response.status_code >= 500

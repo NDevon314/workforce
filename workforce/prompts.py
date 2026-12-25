@@ -449,6 +449,13 @@ HISTORY_NOTE = ("This business's folder has its own git history, which Workforce
                 "clean, switch branches or push.")
 
 
+# A detached program has no console, so on Windows each program it starts opens a new, visible terminal window.
+NO_WINDOWS = ("Never open terminal windows on the owner's screen. To leave a script running in the background, start it with "
+              "subprocess.CREATE_NO_WINDOW (0x08000000) in Python, or Start-Process -WindowStyle Hidden in PowerShell. Never "
+              "use DETACHED_PROCESS (0x8) or CREATE_NEW_CONSOLE (0x10): then every program the script starts opens a window. "
+              "Fix any script you reuse that does.")
+
+
 def _assist_lines(org: "Org", a: "Agent", hand_over: str) -> list[str]:
     """What a worker is told about who they assist, or who assists them."""
     lines = []
@@ -479,6 +486,9 @@ def worker_system(org: "Org", a: "Agent") -> str:
     if os.name == "nt":
         extras.append("- This computer runs Windows: run_command uses cmd.exe, so use Windows commands "
                       "(dir, type, copy, python, git), not bash.")
+        if org.cfg["tools"].get("allow_shell"):
+            extras.append("- For anything longer than a command may take, use run_command with background=true: it opens no "
+                          "windows and ends with your task. " + NO_WINDOWS)
     if org.cfg["comfyui"].get("enabled"):
         extras.append("- For images, use generate_image (ComfyUI). Write rich visual prompts and save under your department's folder. "
                       "Before planning art that depends on a LoRA or model, call list_image_models. Never download a LoRA "
@@ -598,6 +608,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     from .tools.approval import shell_gated
     if org.history_on and org.cfg["tools"].get("allow_shell") and not shell_gated(org.cfg):
         parts.append(HISTORY_NOTE)
+    if os.name == "nt":
+        parts.append(NO_WINDOWS)
     if stale_task_note(org, t):
         parts.append(stale_task_note(org, t))
     if t.handoff_notes:
