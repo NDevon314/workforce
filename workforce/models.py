@@ -149,6 +149,7 @@ class Task:
     blocked_ts: float = 0.0
     waiting_for: str = ""     # parked (parked.py): "blocked" until these task or question ids, or what's written, arrive
     reminded: bool = False    # the one reminder about a parked task has gone out
+    freed: str = ""           # folders it waited for that Workforce found free and gave it, once ("a/, b/")
     retries: int = 0          # automatic retries after infrastructure came back
     tokens: int = 0           # tokens spent on it
     restarts: int = 0         # times its worker was restarted with a fresh context

@@ -261,3 +261,72 @@ def test_the_leader_hears_what_closing_would_cancel_and_that_it_did(tmp_path):
         assert t.status == "cancelled" and any(t.id in e["text"] and "not done" in e["text"] for e in ceo.inbox)
         await org.stop()
     run(go())
+
+
+def test_the_last_editor_named_by_a_finished_task_has_released_them(tmp_path):
+    async def go():
+        org, ceo, w, other = await _org(tmp_path)
+        last = _task(org, ceo, other, "Sew kites/")
+        t = _wait_for_files(org, ceo, w, f"the Binder ({last.id}) to release kites/")
+        assert not org.retry_blocked()
+        last.status = "done"                      # ended before this one was parked, so it's no news that resumes it
+        last.updated_ts = t.blocked_ts - 5
+        assert org.retry_blocked() == [t]
+        await org.stop()
+    run(go())
+
+
+def _wait_for_files(org, ceo, w, wait="the Binder to confirm that `kites/` is released", text="Correct kites/tail.md."):
+    t = org.assign(by=ceo.id, assignee_id=w.id, title="Fix the tail", instructions=text)
+    w.queue.remove(t.id)
+    org.start_task(t, w)
+    org.complete(t.id, by=w.id, result=f"WAITING FOR: {wait}\nNothing changed.", ok=False)
+    return t
+
+
+def test_files_nobody_is_using_need_no_release(tmp_path):
+    async def go():
+        org, ceo, w, other = await _org(tmp_path)
+        busy = org.assign(by=ceo.id, assignee_id=other.id, title="Sew", instructions="Write kites/sewing.md")
+        t = _wait_for_files(org, ceo, w)
+        assert not org.retry_blocked() and t.status == "blocked", "the Binder has work there"
+        other.queue.remove(busy.id)
+        org.start_task(busy, other)
+        assert not org.retry_blocked()
+        org.complete(busy.id, by=other.id, result="Sewn.", ok=True)
+        assert org.retry_blocked() == [t] and t.status == "queued" and not t.waiting_for
+        assert "no other task is using kites/" in t.handoff_notes and not _reminders(ceo)
+        w.queue.remove(t.id)
+        org.start_task(t, w)
+        org.complete(t.id, by=w.id, result="WAITING FOR: the last editor to release kites/\nStill.", ok=False)
+        assert not org.retry_blocked() and t.status == "blocked", "told once, never in a loop"
+        org.retry_blocked(time.time() + 1000)
+        assert len(_reminders(ceo)) == 1
+        await org.stop()
+    run(go())
+
+
+def test_two_who_wait_for_the_same_files_go_one_at_a_time(tmp_path):
+    async def go():
+        org, ceo, w, other = await _org(tmp_path)
+        a, b = (_wait_for_files(org, ceo, x, f"the {who} to release {path}", "Correct the tail.")
+                for x, who, path in ((w, "Binder", "./kites/"), (other, "Painter", "kites/")))     # named only here
+        a.reminded = b.reminded = True                # parked before Workforce could settle this
+        assert org.retry_blocked() == [a] and b.status == "blocked"
+        org.cancel_task(a.id, by="human", reason="Not needed")
+        assert org.retry_blocked() == [b]
+        await org.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("wait", ["the boss to release kites/", "the CEO to release kites/ for test runs",
+                                  "approval to release kites/", "the new release version of kites/", "the go-ahead", "release of kites/",
+                                  "legal sign-off before release of kites/", "the owner's sign-off to release kites/",
+                                  "the Binder's review before release of kites/"])
+def test_a_permission_is_never_settled_by_workforce(tmp_path, wait):
+    async def go():
+        org, ceo, w, _ = await _org(tmp_path)
+        t = _wait_for_files(org, ceo, w, wait)
+        assert not org.retry_blocked() and t.status == "blocked"
+        await org.stop()
+    run(go())

@@ -1,7 +1,10 @@
 """Parked tasks: work that must wait (for the boss, another task, or until the leader says) is neither done nor failed.
 
 It stays "blocked" with what it waits for. It resumes by itself once the tasks and questions it named are done and
-answered; when that can't happen, or nothing it named is on its way, whoever assigned it is reminded once."""
+answered; when that can't happen, or nothing it named is on its way, whoever assigned it is reminded once.
+
+Waiting for a colleague to "release" files is settled here: Workforce knows who is working where, and someone whose task
+has ended can't be asked."""
 from __future__ import annotations
 
 import re
@@ -12,6 +15,17 @@ _MARK = re.compile(r"\W{0,4}WAITING FOR:[ \t]*(.+)")
 _ID = re.compile(r"\b(?:tk|q)_[0-9a-f]{6}\b")
 HOW = ("If the work has to wait (for the boss, another task, or you were told to pause), don't report it done or "
        "failed: start your summary with a line `WAITING FOR: <task or question ids, or what must happen>`.")
+
+
+# For everyone who works on files or hands out such work.
+FREE = ("Files are free once no other open task is using them: a finished or parked one isn't. Never wait for, or ask "
+        "for, someone to release or hand over files.")
+_RELEASE = re.compile(r"\breleas(?:e[ds]?|ing)\b|\bownership\b", re.I)
+_HOLDER = re.compile(r"\b(?:editors?|owners?|subagents?|colleagues?)\b", re.I)
+# "Release" can also be a permission, which is never Workforce's to give.
+_PERMISSION = re.compile(r"\b(?:runs?|running|boss|approv\w*|permi\w*|go-?ahead|allow\w*|publish\w*|launch\w*|version|legal|"
+                         r"sign(?:ed)?[- ]?off|decisions?|decides?|reviews?|clearance)\b", re.I)
+_FOLDER = re.compile(r"(?<![\w:/.])((?:[\w.-]+/)+)")
 
 
 _NOTHING = {"", "none", "n/a", "na", "nothing", "no", "-"}     # a form filled in, not a wait
@@ -104,6 +118,47 @@ def _ids(t) -> list[str]:
     return [i for i in _ID.findall(t.waiting_for) if i not in (t.id, t.parent_task_id)]
 
 
+def _folders(text: str) -> set[str]:
+    return {m.lower().removeprefix("./") for m in _FOLDER.findall(str(text or "").replace("\\", "/"))} - {""}
+
+
+def _from_an_editor(org, text: str) -> bool:
+    """Is it a colleague who worked on the files that this waits for? Only that is Workforce's to settle."""
+    low = text.lower()
+    return bool(_HOLDER.search(text)) or any(
+        a.kind == "worker" and any(n and re.search(rf"(?<!\w){re.escape(n.lower())}(?!\w)", low) for n in (a.name, a.title))
+        for a in org.agents.values())
+
+
+def _free(org, t) -> str:
+    """The folders a parked task waits to be released, when nobody is using them: "a/, b/". Else ""."""
+    if t.freed or not _RELEASE.search(t.waiting_for) or not _from_an_editor(org, t.waiting_for):
+        return ""
+    titles = sorted((a.title for a in org.agents.values() if a.kind == "worker" and a.title), key=len, reverse=True)
+    names = "|".join(map(re.escape, titles))
+    if _PERMISSION.search(re.sub(names, "", t.waiting_for, flags=re.I) if names else t.waiting_for):    # "Review Engineer"
+        return ""
+    if any(_coming(org, i, {t.id}) == "coming" for i in _ids(t)):
+        return ""
+    want = _folders(t.waiting_for) or _folders(f"{t.title}\n{t.instructions}") or _folders(t.result)
+    for x in org.tasks.values():
+        a = org.agents.get(x.assignee_id or "")
+        if x.id != t.id and x.status in ("queued", "in_progress") and a and a.kind == "worker":
+            used = _folders(f"{x.title}\n{x.instructions}\n{x.freed}")
+            if any(f.startswith(w) or w.startswith(f) for f in used for w in want):
+                return ""
+    return ", ".join(sorted(want))
+
+
+def _resume(org, t, a, news: str, log: str) -> bool:
+    news = (f"You parked this waiting for {t.waiting_for}. {news}\nYour report then:\n"
+            f"{t.result[:1500]}\nCheck the workspace for partial work and continue.")
+    t.handoff_notes = news + ("\n\n" + t.handoff_notes if t.handoff_notes else "")     # first: prompts clip the end
+    org.log(a, "system", f"Resuming {t.id}: {log}")
+    org._deliver(t, a)
+    return True
+
+
 def park(org, t, result: str, waiting_for: str):
     t.status, t.result, t.waiting_for, t.reminded = "blocked", result, waiting_for, False
     t.infra = t.infra_service = ""
@@ -143,12 +198,12 @@ def check(org, t, now: float) -> bool:
     a = org.agents.get(t.assignee_id or "")
     if ids and all(s == "arrived" for s in states) and fresh and a and a.alive:
         news = "\n".join(f"- {i}: " + (_news(q) if (q := org.questions.get(i)) else org.tasks[i].result)[:1500] for i in ids)
-        news = (f"You parked this waiting for {t.waiting_for}. It has arrived:\n{news}\nYour report then:\n"
-                f"{t.result[:1500]}\nCheck the workspace for partial work and continue.")
-        t.handoff_notes = news + ("\n\n" + t.handoff_notes if t.handoff_notes else "")     # first: prompts clip the end
-        org.log(a, "system", f"Resuming {t.id}: what it waited for has arrived.")
-        org._deliver(t, a)
-        return True
+        return _resume(org, t, a, f"It has arrived:\n{news}", "what it waited for has arrived.")
+    if a and a.alive and (free := _free(org, t)):
+        t.freed = free          # once: if something else holds it up, the reminder is next
+        return _resume(org, t, a, f"Workforce checked: no other task is using {free}, so the files are free and you can "
+                       "edit them now. This is only about who is using the files. Anything you still need permission "
+                       "for, you still need. If files change that you didn't change, stop and say so.", f"nobody else is using {free}.")
     if t.reminded:
         return False
     stuck = "lost" in states or (ids and all(s == "arrived" for s in states))     # waiting longer won't help

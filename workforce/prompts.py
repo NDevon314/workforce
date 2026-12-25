@@ -228,6 +228,7 @@ Worker tiers:
   document twice when you could ship the work itself. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
 {_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+- {parked.FREE} To keep two people out of the same files, give the second task after the first ends.
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
 - Anything the boss wants done regularly (a daily summary, a weekly check) is a routine (create_routine), not something to remember to assign.
@@ -499,6 +500,7 @@ Rules:
 - When done, call finish with a concise summary: files produced, key decisions, open issues.
   If you can't complete the task, call finish with success=false and explain what blocked you.
   If it only has to wait (for the boss, another task, or you were told to pause), call finish with waiting_for instead.
+- {parked.FREE}
 - Messages from your manager or the boss can arrive mid-task. Follow them.
 - If you learn something reusable (a pitfall, a better approach), pass it as `lesson` when you finish.
 {chr(10).join(extras)}{_guidance_block(a)}"""
@@ -614,7 +616,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
         parts.append(ULTRA_WORKER)
     parts.append("Do the work, verify it (run tests if relevant), and finish with a concise summary of what you changed "
                  "(files), how you verified it, and any open issues. If you could not complete it, start your summary with FAILED:. "
-                 + parked.HOW)
+                 + parked.HOW + " " + parked.FREE)
     return "\n\n".join(parts)
 
 

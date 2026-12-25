@@ -1,6 +1,7 @@
 """Standalone desktop mode: the server runs in the background and the dashboard opens in its own window."""
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
 import threading
@@ -29,12 +30,63 @@ def port_free(port: int, host: str = "127.0.0.1") -> bool:
 class Server(uvicorn.Server):
     """uvicorn's server, but one page that is closing just now can't break the shutdown. Closing the window closes the
     page's live connection; uvicorn then failed on that connection and skipped the rest: stopping the businesses and
-    closing Ollama and ComfyUI."""
+    closing Ollama and ComfyUI.
+
+    It also keeps listening. On Windows, Python closes the listening socket for good when a device drops off while it is
+    connecting (WinError 64: a phone that locks or changes network). The app went on working with nobody able to open it."""
+    _where: list[tuple] = []        # the addresses it listens on, as they really are (port 0 becomes a number)
+    _reopen_failed = False
+
+    async def startup(self, sockets=None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started and sockets is None:
+            self._where = [s.getsockname()[:2] for server in self.servers for s in server.sockets]
+
+    async def on_tick(self, counter: int) -> bool:
+        if counter % 10 == 0 and self._where and not self.should_exit and not self._listening():
+            await self._listen_again()
+        return await super().on_tick(counter)
+
+    def _listening(self) -> bool:
+        open_ = [s for server in self.servers for s in server.sockets if s.fileno() != -1]
+        return len(open_) >= len(self._where)
+
+    async def _listen_again(self) -> None:
+        """Open the same addresses again. Pages that are connected stay connected."""
+        for server in self.servers:
+            server.close()
+        self.servers = []
+        config = self.config
+
+        def protocol():
+            return config.http_protocol_class(config=config, server_state=self.server_state, app_state=self.lifespan.state)
+        try:
+            for host, port in self._where:
+                self.servers.append(await asyncio.get_running_loop().create_server(
+                    protocol, host=host, port=port, ssl=config.ssl, backlog=config.backlog))
+        except OSError as e:            # tried again in a second
+            if not self._reopen_failed:
+                _note(f"Stopped listening and couldn't start again yet: {e}")
+            self._reopen_failed = True
+            return
+        self._reopen_failed = False
+        _note("A dropped connection closed the port. Listening again on "
+              + ", ".join(f"{host}:{port}" for host, port in self._where) + ".")
 
     async def shutdown(self, sockets=None) -> None:
         for c in list(self.server_state.connections):
             c.shutdown = _forgiving(c, c.shutdown)
         await super().shutdown(sockets=sockets)
+
+
+def _note(message: str) -> None:
+    """The desktop app has no console, so this goes in a file: ~/.workforce/logs/server.log."""
+    from .discover import _log_file
+    try:
+        with _log_file("server").open("a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} {message}\n")
+    except OSError:
+        pass
 
 
 def _forgiving(connection, shutdown):
