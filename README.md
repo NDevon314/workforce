@@ -4,7 +4,7 @@ A self-managing AI company that runs on your own machine. You say what you want;
 work, check it and report back.
 
 <p align="center">
-  <img src="docs/images/dashboard.png" alt="The Workforce dashboard in demo mode: a made-up coffee business, its org chart, the directive box and the feed" width="900">
+  <img src="docs/images/dashboard.png" alt="Simple view: the Inbox with a question about paper from Willow Studio, a made-up business" width="900">
 </p>
 
 ## What it does
@@ -12,9 +12,11 @@ work, check it and report back.
 - **Runs a company of agents.** A CEO and the leaders under it hire, fire and restructure their own teams, to any
   depth. Workers write files, run commands, search the web and generate images.
 - **Takes plain requests.** A Chief of Staff turns what you type into a clear brief, and turns the reports back into
-  short summaries. It asks you one short question only when the answer would change the outcome.
+  short summaries.
+- **Lets you steer.** Staff look into things first, then bring you 2 to 4 real options at the choices that matter. Answer
+  with one tap or in your own words; what you decide reaches everyone it affects.
 - **Uses whatever brains you have.** The Claude API (Opus, Sonnet, Haiku), your Claude Pro/Max subscription through
-  Claude Code, free local models on Ollama (on one or more machines), Claude Code as a headless engineer, and the free
+  Claude Code, GPT through your ChatGPT account, free local models on Ollama (on one or more machines), Claude Code as a headless engineer, and the free
   local agents OpenClaw and Hermes Agent. Images come from ComfyUI.
 - **Watches its staff.** Stuck or stalled agents are caught and re-woken, replaced or reported. Failures caused by your
   setup (Ollama down, GPU busy, rate limit) are retried instead of blamed on the worker.
@@ -44,6 +46,8 @@ opens the dashboard. The first run puts a **Workforce** shortcut on your Desktop
 Workforce opens in its own window, or in your browser. It doesn't need Claude Desktop. Open **⚙ Setup** to add a Claude API key (optional), add GPU
 machines, and see which local agents and models were found.
 
+New here? Read [Getting started](docs/getting-started.md), one page.
+
 **Try the demo first.** Demo mode uses scripted brains, so it needs no keys, GPU or network:
 
 ```bash
@@ -54,7 +58,7 @@ pip install -r requirements.txt
 python -m workforce --mock
 ```
 
-Then open http://127.0.0.1:8765 and send a directive.
+Then open http://127.0.0.1:8765 and ask for something.
 
 No API key? If Claude Code is installed and signed in, the Claude tiers run on your subscription. If not, the company
 runs on local models. Manual install, command-line flags and stopping Workforce are in
@@ -99,6 +103,8 @@ Or edit it in **⚙ Setup**, which checks it before saving. The settings people 
 
 ## Features and docs
 
+**[Getting started →](docs/getting-started.md)**: one page on starting a business and steering it.
+
 **[Every feature explained →](docs/features.md)**: every button, number and setting in the dashboard, and what it does.
 
 **[How it compares →](docs/comparison.md)**: Workforce next to Paperclip, CrewAI, MetaGPT, Devin and others.
@@ -119,7 +125,7 @@ All docs: [docs/](docs/README.md).
 
 ## Phone access
 
-Workforce works in your phone's browser, with a phone layout (Org, Tasks, Files, Talk, More).
+Workforce works in your phone's browser, with a phone layout (Updates, Inbox, Tasks, Messages, Docs, Org, More).
 
 1. On the PC, open **Setup → 4 · Phone and remote access**, choose a password and turn on remote access.
 2. Restart Workforce.

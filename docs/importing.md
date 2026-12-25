@@ -11,12 +11,13 @@ conversations.
 
 - **Claude Code sessions** are read from the transcripts Claude Code saves on the computer running Workforce
   (`~/.claude/projects`, or `%USERPROFILE%\.claude\projects` on Windows; `CLAUDE_CONFIG_DIR` moves it). Nimbalyst runs
-  Claude Code underneath, so Claude sessions started in Nimbalyst appear in the same list (its own board data isn't imported).
+  Claude Code underneath, so Claude sessions started in Nimbalyst appear in the same list (Nimbalyst's own board data isn't imported).
   Sessions are grouped by project folder, newest first, with a search box. For each one:
   - **Continue as a task** sends it to the company as a directive: the original goal, where it left off, the files it
     touched and the project folder. It includes a `[resume-claude-session: <id> cwd: <folder>]` line. A Claude Code (coder)
     worker whose task carries that line runs `claude --resume <id>` in that folder, so it continues the exact session with
-    its history. Only the first coding task of that directive resumes it.
+    its history. Only the first coding task of that directive resumes it. A restarted task starts a fresh session in the
+    same folder.
   - **Lessons…** suggests lessons from the corrections you made in the session (and how it ended). Tick and edit them, then
     save them to the playbook.
   - **Copy transcript** saves a readable Markdown copy under `imports/claude-code/` in the workspace.
@@ -30,10 +31,11 @@ conversations.
   This needs Workforce to reach `share.nimbalyst.com`. Deleted or expired shares, and a link copied without its key, get a
   plain error.
 - **claude.ai conversations:** on claude.ai, open Settings, then Privacy, and choose Export data. Upload the `.zip` you're
-  emailed (or the `conversations.json` inside it). Each conversation can be copied to `imports/claude-ai/` or mined for lessons.
+  emailed, or the `conversations.json` inside it (up to 300 MB). For each conversation you can choose **Copy to
+  workspace** (saved in `imports/claude-ai/`), **Lessons…** or **Start a business**.
 
-Everything shown or saved passes through secret redaction, session ids are checked before any file is read, and only
-files inside the Claude projects folder are opened.
+Keys are redacted from what is shown or saved. Session ids are checked before any file is read, and session transcripts
+are only opened from inside the Claude projects folder.
 
 ## Start a business from a session
 

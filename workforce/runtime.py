@@ -915,7 +915,11 @@ class WorkerRuntime(BaseRuntime):
         await self.checkpoint()
         self.set_status(ACTING, f"Working on: {t.title}")
         a.progress = None
-        env = dict(os.environ)
+        # Its shell sees what it gets here: no email passwords or other services' keys, only what Claude Code signs in with.
+        cloud = [keys for name, keys in (("BEDROCK", "AWS_"), ("VERTEX", "GOOGLE_APPLICATION_CREDENTIALS"), ("FOUNDRY", "AZURE_"))
+                 if os.environ.get("CLAUDE_CODE_USE_" + name, "").strip().lower() in ("1", "true", "yes", "on")]
+        env = scrubbed_env({k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE_", *cloud))}
+                           | {self.cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")})
         if cc.get("lean", True) and Path(run_cwd).resolve() == Path(self.org.root).resolve():
             # Staff work from Workforce's prompt, not from your own CLAUDE.md, memory, skills, plugins, MCP servers and
             # hooks. A session imported from your own project keeps them: it is your session, in your folder.

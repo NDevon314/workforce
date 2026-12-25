@@ -127,6 +127,26 @@ async def give_to_maker(rt, args):
             f"the directive.{paused}")
 
 
+@mtool("change_model",
+       "Change which model staff run on, when the boss asks for it ('put everyone on Claude on Opus 5.6', 'give the designer "
+       "Haiku'). Only then, and only for the people and the model the boss meant; it works like the model menu on their "
+       "profiles. The result says what each had before: pass that on to the boss, and note it if it's only for now.",
+       {"who": A("Agent ids, or one of: 'claude' (everyone who runs on Claude), 'gpt', 'local', 'everyone'."),
+        "model": S("The model, e.g. 'Opus 5.6', 'Sonnet 5.6', or 'default' for their role's usual one."),
+        "origin_directive_id": S("The boss's directive id (auto-filled if only one is open).")}, ["who", "model"])
+@_org_err
+async def change_model(rt, args):
+    got = rt.org.change_models(rt.agent.id, id_list(args["who"]), args["model"], args.get("origin_directive_id"))
+    out = [f"- {a.name} ({a.id}): {old} -> {new}" for a, old, new in got["changed"]]
+    out = ["Changed, from their next step or task on:", *out] if out else ["Nothing was changed."]
+    if got["same"]:
+        out.append("Already on it: " + ", ".join(a.name for a in got["same"]) + ".")
+    out += [f"Not possible for {a.name}, who can use: {', '.join(names) or 'nothing else'}." for a, names in got["no"]]
+    if got["changed"] and rt.org.brain_mode == "local":
+        out.append("The business is in Local mode, so Claude and GPT choices only take effect when the boss leaves it.")
+    return "\n".join(out)
+
+
 @mtool("company_overview", "The whole organization: every department, who's in it, status and open work.")
 async def company_overview(rt, args):
     return "\n".join(f"{t.name} ({t.id}) {t.title}\n{rt.org.render_subtree(t.id, 1)}" for t in rt.org.top_leaders()) or "(empty)"

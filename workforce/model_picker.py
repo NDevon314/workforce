@@ -61,6 +61,89 @@ def label(tc):
     return model or "Default model"
 
 
+def chosen(cfg, a):
+    """The name of the model this person is set to, leaving out any that covers for it at the moment."""
+    return label(settings(cfg, a, route(cfg, a)))
+
+
+def family(cfg, a):
+    kind = real_provider(cfg["tiers"].get(route(cfg, a), {}))
+    return "claude" if kind in PAID else "gpt" if kind in GPT else "local"
+
+
+def find(rows, said):
+    """The option meant by "Opus 5.6", "claude-opus-5-6", "opus" or "default", or None if it's none or several of them."""
+    def plain(s):
+        s = re.sub(r"(?<=\d)-(?=\d)", ".", s.strip().lower())
+        return s.replace("-", " ").removeprefix("claude ").strip()
+    want = plain(said)
+    if want in ("default", "use default"):
+        return next(r for r in rows if not r["id"])
+    rows = [r for r in rows if r["id"]]
+    hits = [r for r in rows if plain(r["label"]) == want] or [r for r in rows if plain(r["label"]).startswith(want + " ")]
+    return hits[0] if len(hits) == 1 else None
+
+
+MANY = r"\b(all|every\w*|staff|agents|team|people|them|workers|leaders|both|models|claude|gpt|local)\b"
+BACK = r"\b((?:put|switch|change|move|set|go|turn)\b[^.]*\bback|default|usual|normal|undo|revert|restore)\b"
+
+
+_GPT = re.compile(r"\bgpt\W*(?=\d)")
+
+
+def asked_for(text, model, group=False, several=False, question=False):
+    """Do these words of the boss's ask for this model? They name it, or, for "default", say to put people or models back;
+    not a question about it, and not "don't". Unclear is a no: the boss is asked then, and a yes is enough. This only stops
+    a request about something else; what the boss meant is the Chief of Staff's to read, as with any request. group: it's
+    for everyone or everyone on Claude; several: for more than one named person; question: the text is one the boss said yes to."""
+    names = [w for w in re.findall(r"[a-z]{3,}", model.lower()) if w not in ("claude", "gpt", "use", "latest")]
+    name = r"\b(" + "|".join(map(re.escape, names or [_GPT.sub("gptv", model.strip().lower())])) + ")"
+    claude = any(n in HINTS for n in names)
+    version = re.search(r"\d+(?:[.-]\d+)+", model) if claude else None
+    default = model.strip().lower() in ("default", "use default")
+    # "Claude Opus" and "GPT 6" name a model, not the people who run on Claude or GPT.
+    text = re.sub(r"\bclaude(?=\W+(?:" + "|".join(HINTS) + r")\b)", "", _GPT.sub("gptv", text.lower().replace("\u2019", "'")))
+    for s in re.split(r"(?<=[.!?;])\s+(?!\d)|\n+", text):
+        if not question and re.match(r"\W*(how|which|what|who|why|tell me|should|would|is|are)\b", s):
+            continue
+        hits = [] if not claude and _another(s, _GPT.sub("gptv", model.lower())) else list(re.finditer(name, s))
+        if default:                 # "the default currency" isn't about staff: people, a model, or "back to default" must be there
+            about = re.search(MANY + r"|\bmodel\b|\b(?:to|on) (?:the |their |its )?(?:default|normal|usual)\b", s)
+            hits = [*hits, *re.finditer(BACK, s)] if about else []
+        if any(_wanted(s, h, version) for h in hits) and (
+                not (group or several) or re.search(MANY, text) or (several and re.search(r"\band\b|&", s))):
+            return True
+    return False
+
+
+def _another(s, model):
+    """Do these words name another GPT version, or another version or size of a local model ("qwen2.5-coder:7b")?"""
+    line = re.match(r"\W*([a-z]+)", model)
+    for number in ((re.escape(line[1]) + r"\W?(\d+(?:\.\d+)*)",) if line else ()) + (r"(\d+(?:\.\d+)?)b\b",):
+        ours, theirs = re.findall(number, model), re.findall(number, s)
+        if ours and theirs and not set(ours) & set(theirs):
+            return True
+    return False
+
+
+def _wanted(s, hit, version):
+    """Is this mention of a model the one asked for: not refused, not the one to move away from, no other version?"""
+    before = s[:hit.start()]
+    if re.search(r"\b(don't|dont|do not|never|not|no|nobody|without|stop|avoid)\b(?:\W+\w+){1,2}"
+                 r"(?:(?!\b(?:put|switch|move|change|use|give)\b)[^,;:])*$"
+                 r"|\b(don't|dont|not|no|never|without|stop|avoid|from|off|than|over|instead of)\W+$", before):
+        return False
+    theirs = re.match(r"\W*(?:v|version)?\W*(\d+(?:[ .-]+\d+)*)", s[hit.end():])
+    return not (version and theirs) or re.findall(r"\d+", theirs[1]) == re.findall(r"\d+", version[0])
+
+
+def said_yes(answer):
+    """A plain yes to a question, with no conditions: "Yes", "ok do it", "A) Yes, all of them"."""
+    s = re.sub(r"^\W*(?:\w\W*[).:\u00b7]\s*)?", "", answer.strip().lower())
+    return bool(re.match(r"(y|yes|yep|ya|yeah|yup|ok|okay|sure|correct|fine|go|go ahead|go for it|do it|please do|sounds good)\b", s)) \
+        and not re.search(r"\b(but|except|only|not|don'?t|later|wait|until|if|unless|instead)\b", s)
+
+
 def options(org, a):
     cfg = org.cfg
     tiers, hiring = cfg["tiers"], cfg["hiring"]
@@ -72,6 +155,8 @@ def options(org, a):
 
     add("", "Use default", "Follow the role's model, currently " + label(tiers.get(a.tier, {})) + ".")
     seen = set()
+    if real_provider(tiers.get(route(cfg, a), {})) == "codex_agent":      # an engineer stays one when they move to Claude
+        names = sorted(names, key=lambda n: real_provider(tiers.get(n, {})) != "claude_code")
     for name in dict.fromkeys([route(cfg, a), a.tier, *names]):
         if not tier_available(cfg, name):
             continue

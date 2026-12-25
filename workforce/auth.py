@@ -18,7 +18,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 ITERATIONS = 310_000
 MIN_PASSWORD = 8
@@ -284,9 +284,28 @@ def allowed(scope) -> bool:
     return is_local(scope) or is_signed_in(scope)
 
 
+def from_other_site(scope) -> bool:
+    """Is another website open in the browser asking for a change, or for the live connection? This computer needs no
+    sign-in, so without this check any page could do it. Programs send no Origin and pass; so do webhooks (own token)."""
+    if is_hook_call(scope) or (scope["type"] == "http" and scope.get("method") in ("GET", "HEAD", "OPTIONS")):
+        return False
+    headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+    origin = headers.get("origin")
+    if not origin:
+        return False
+    try:
+        o, here = urlparse(origin), urlparse("//" + headers.get("host", ""))
+        if o.netloc and o.netloc == here.netloc:
+            return False
+        mine = ("127.0.0.1", "localhost", "::1")        # two names for this computer, but another port is another site
+        return not (o.hostname in mine and here.hostname in mine and (o.port or 80) == (here.port or 80))
+    except ValueError:
+        return True
+
+
 # ---------------------------------------------------------------- the gate in front of every route
 class AuthMiddleware:
-    """Lets this computer through, and requires a signed-in session from anywhere else."""
+    """Lets this computer through, and requires a signed-in session from anywhere else. Refuses other websites."""
 
     def __init__(self, app):
         self.app = app
@@ -294,6 +313,13 @@ class AuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
+        if from_other_site(scope):
+            if scope["type"] == "websocket":
+                await receive()
+                return await send({"type": "websocket.close", "code": 1008, "reason": "Another website"})
+            await send({"type": "http.response.start", "status": 403, "headers": [(b"content-type", b"application/json")]})
+            return await send({"type": "http.response.body",
+                               "body": b'{"detail": "Refused: this request came from another website."}'})
         path = scope.get("path", "/")
         if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES) or is_hook_call(scope) or allowed(scope):
             return await self.app(scope, receive, send)

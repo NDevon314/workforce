@@ -632,6 +632,7 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
    once it's fully delivered.{briefs_line(org)}
 5. If the boss asks which agents or models to use, or how to run something cheaply or quickly, call recommend_brains
    and answer with report_to_boss: concrete tiers, what's free vs paid, and what's not ready (and how to fix it).
+   If the boss tells you to change someone's model, do it yourself with change_model and report who changed, from what to what.
 6. Answer the leaders' questions yourself when the boss already decided it, or it's technical or a small detail. A choice that
    shapes the product (direction, audience, look, scope, what's next) that they haven't decided is always theirs, even with a
    recommended option and even when they have other cards open. If only the boss can decide:

@@ -94,6 +94,7 @@ _ABOUT = {      # these read better with the person, task or words in them
     "create_routine": ("title", "Setting up a regular job: {x}", "Setting up a regular job"),
     "hire": ("title", "Hiring: {x}", "Hiring someone"),
     "insert_layer": ("title", "Adding a manager: {x}", "Adding a manager"),
+    "change_model": ("model", "Changing staff models to {x}", "Changing staff models"),
     "give_to_maker": ("what", "Passing on a small change: {x}", "Passing on a small change"),
     "send_message": ("agent_id", "Writing to the {x}", "Writing to someone on the team"),
     "coach": ("agent_id", "Giving the {x} advice", "Giving someone advice"),

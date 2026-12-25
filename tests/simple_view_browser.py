@@ -50,6 +50,12 @@ def exercise(browser, width):
             assert r.request.headers["x-company"] == "demo"
             changes.append(r.request.post_data_json)
             return r.fulfill(json={"ultra": {"on": changes[-1]["ultra"], "resting": False, "why": ""}})
+        if path == "/api/directives":
+            assert r.request.post_data_json["plan"]
+            return r.fulfill(json={"id": "d_sample", "to_id": "demo"})
+        if path == "/api/directives/d_sample/tree":
+            return r.fulfill(json={"directive": {"text": "Review sample", "to": "Example", "briefs": []},
+                                   "totals": {"done": 0, "tasks": 0}, "tasks": []})
         if path == "/api/view":
             prefs.update(r.request.post_data_json)
         data = {"/api/playbook": {"shared": [lesson]}, "/api/guardrails": {"default_globs": [], "allow": [], "auto_allow": [], "pending": [], "rules": [], "severities": []}, "/api/companies": prefs, "/api/decisions": {"count": 1, "questions": [question], "businesses": [biz]}}
@@ -106,6 +112,18 @@ def exercise(browser, width):
         if width < 760:
             page.tap("#mnav [data-mview=feed]")
             assert page.is_visible("#dirText") and page.is_visible("#feed")
+        page.fill("#dirText", "Review sample")
+        page.check("#dirPlan")
+        page.click("#dirSend")
+        page.wait_for_selector("#dirReceipt")
+        assert "Sent to Example" in page.inner_text("#dirReceipt")
+        page.click("#dirProgress")
+        page.wait_for_selector(".dtree")
+        assert "Review sample" in page.inner_text(".dtree")
+        page.click(".dtree [data-close]")
+        page.click("#dirDismiss")
+        assert not page.is_visible("#dirReceipt")
+        if width < 760:
             page.tap("#mnav [data-mview=inbox]")
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         assert page.is_visible(".priorityLines") and "$14" in page.inner_text(".priorityLines")

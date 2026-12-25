@@ -2095,15 +2095,19 @@ async function sendDirective() {
   if (!text) { field.focus(); return; }
   const company = UI.company;
   const target = $("#dirTarget");
+  $("#dirReceipt").hidden = true;
   button.disabled = field.readOnly = target.disabled = plan.disabled = true;
   button.textContent = "Sending...";
   try {
-    await post("/api/directives", { text, to_id: target.value || null, plan: plan.checked });
+    const sent = await post("/api/directives", { text, to_id: target.value || null, plan: plan.checked });
     if (company !== UI.company) return;
     field.value = "";
     plan.checked = false;
     autogrow(field, 320);
-    toast("Request sent. Follow progress in Updates.", "report");
+    const owner = S.agents[sent.to_id]?.name;
+    $("#dirReceipt span").textContent = owner ? `Sent to ${owner}.` : "Request sent.";
+    $("#dirProgress").dataset.dtree = sent.id;
+    $("#dirReceipt").hidden = false;
   } catch {
     // api() displays the error. Keep the draft and approval choice for retry.
   } finally {
@@ -2112,6 +2116,7 @@ async function sendDirective() {
     sendLabel();
   }
 }
+$("#dirDismiss").onclick = () => { $("#dirReceipt").hidden = true; };
 $("#dirSend").onclick = sendDirective;
 $("#dirText").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -2209,6 +2214,7 @@ function switchCompany(id) {
   $("#fileHistory").close();
   $("#needsList").close();
   $("#answerReceipt").hidden = true;
+  $("#dirReceipt").hidden = true;
   $("#answerRecord").close();
   $("#reviewNeeds").hidden = true;
   UI.company = id || null;
@@ -4191,8 +4197,10 @@ function treeNode(n) {
   return `<details class="tnode ${esc(n.status)}" open><summary>${head} <span class="muted">· ${kids.length} sub</span></summary>${kids.map(treeNode).join("")}</details>`;
 }
 async function openDirectiveTree(id) {
+  const company = UI.company;
   let r;
   try { r = await api("GET", `/api/directives/${encodeURIComponent(id)}/tree`); } catch { return; }
+  if (company !== UI.company) return;
   const d = r.directive, tot = r.totals;
   const m = $("#modal");
   m.innerHTML = `<div class="mbox wide dtree"><h3>Directive task tree</h3>

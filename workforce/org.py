@@ -2660,22 +2660,79 @@ class Org:
         a = self.live(agent_id)
         return {"choices": model_picker.options(self, a), "current": a.model_label}
 
-    def set_model(self, agent_id: str, choice: str) -> Agent:
-        """Human dashboard only. Shared tier settings and running calls are untouched."""
+    def change_models(self, by: str, who: list[str], model: str, origin_id: str | None = None) -> dict:
+        """The Chief of Staff changes staff models because the boss asked: the same personal choice the boss can make on a
+        profile. who: ids, or "claude", "gpt", "local" or "everyone". Returns {changed: [(agent, before, after)], same,
+        no: [(agent, their choices)]}. Nothing changes when a name or the request is wrong."""
+        if not self._is_comms(by):
+            raise OrgError("Only the Chief of Staff can do this.")
+        mine = [d for d in self.directives.values() if d.to_id == by and d.status == "open" and d.from_id == "human"]
+        d = self.directives.get(origin_id or "") if origin_id else mine[0] if len(mine) == 1 else None
+        if d not in mine:
+            raise OrgError("Only when the boss asks for it. Which of the boss's requests is this? Give origin_directive_id"
+                           + (": " + ", ".join(f"{x.id} ({x.text[:60]})" for x in mine) if mine else "; none is open."))
+        if not (model or "").strip():
+            raise OrgError("Say which model, e.g. 'Opus 5.6', or 'default'.")
+        # A request from a chat has a title and a summary that staff wrote (chat.py): only the boss's own words count.
+        said = [re.split(r"\n\n[^\n]+'s summary of that chat ", re.split(r"The boss's own words, from a chat with [^\n]*:\n",
+                                                                       d.text, maxsplit=1)[-1])[0]]
+        people = {}
+        for w in who:
+            group = w.strip().lower()
+            for a in ([x for x in self.agents.values() if x.alive and group in ("everyone", model_picker.family(self.cfg, x))]
+                      if group in ("everyone", "claude", "gpt", "local") else [self.live(w.strip())]):
+                people[a.id] = a
+        if not people:
+            raise OrgError("That's nobody. Give agent ids, or 'claude', 'gpt', 'local' or 'everyone'.")
+        groups = [w for w in who if w.strip().lower() in ("everyone", "claude", "gpt", "local")]
+        # The version they'd really get, for "opus" too: the boss may have named another one.
+        rows = [model_picker.find(model_picker.options(self, a), model) for a in people.values()]
+        model = next((r["label"] for r in rows if r), model)
+        scope = {"group": bool(groups), "several": len(people) > 1}
+        answered = [q for q in self.questions.values() if q.from_id == by and q.request_id == d.id
+                    and q.status == "answered" and q.answered_by == "human"]
+        if not (any(model_picker.asked_for(x, model, **scope) for x in [*said, *(q.answer for q in answered)])
+                or any(model_picker.said_yes(q.answer) and model_picker.asked_for(q.text, model, question=True, **scope)
+                       for q in answered)):
+            whom = ", ".join(groups or [a.name for a in people.values()])
+            raise OrgError(f"The boss's own words in {d.id} don't clearly ask for {model} for {whom}, so nothing was changed. If "
+                           f"you think they want it, ask them first: report_to_boss with needs_reply=true and directive_id {d.id}, "
+                           "a yes-or-no question naming the model and who gets it. After a yes, call this again.")
+        out = {"changed": [], "same": [], "no": []}
+        for a in people.values():
+            rows = model_picker.options(self, a)
+            row = model_picker.find(rows, model)
+            before = model_picker.chosen(self.cfg, a)
+            if row is None:
+                out["no"].append((a, [r["label"] for r in rows if r["id"]]))
+            elif row["id"] == a.model_choice or (row["id"] and row["label"] == before):
+                out["same"].append(a)
+            else:
+                self.set_model(a.id, row["id"], by=by)
+                out["changed"].append((a, before, model_picker.chosen(self.cfg, a)))
+        if out["changed"]:
+            self._feed("hr", f"{self.name_of(by)} changed models, as the boss asked: "
+                       + "; ".join(f"{a.name} from {old} to {new}" for a, old, new in out["changed"]) + ".", from_id=by)
+        return out
+
+    def set_model(self, agent_id: str, choice: str, by: str = "human") -> Agent:
+        """The boss's pick, from the dashboard or through change_models. Shared tier settings and running calls are
+        untouched."""
         a = self.live(agent_id)
         selected = next((row for row in model_picker.options(self, a) if row["id"] == choice), None)
         if not selected:
             raise OrgError("That model is unavailable for this person. Reopen the list and choose another.")
-        old = model_picker.label(model_picker.settings(self.cfg, a, model_picker.route(self.cfg, a)))
+        old = model_picker.chosen(self.cfg, a)
         a.model_choice = choice
         rt = self.runtimes[a.id]
         rt._providers.clear()
         tier = rt.effective_tier()
         if rt._pinned_tier and not self.whole_agent(a, tier) and not self.whole_agent(a, rt._pinned_tier):
             rt._pinned_tier = tier
-        new = model_picker.label(model_picker.settings(self.cfg, a, model_picker.route(self.cfg, a)))
-        self.log(a, "system", f"The boss chose {new}." if choice else f"The boss restored the default model, {new}.")
-        self.audit("human", "model", a.id, {"before": old, "after": new, "default": not choice})
+        new = model_picker.chosen(self.cfg, a)
+        who = "The boss" if by == "human" else f"{self.name_of(by)}, as the boss asked,"
+        self.log(a, "system", f"{who} chose {new}." if choice else f"{who} restored the default model, {new}.")
+        self.audit(by, "model", a.id, {"before": old, "after": new, "default": not choice})
         self.emit_agent(a)
         return a
 

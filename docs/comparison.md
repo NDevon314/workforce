@@ -14,7 +14,7 @@ and OpenClaw.
 
 | System | Open source | Runs where | Org chart | How the human steps in | Spending limits | Local models |
 |---|---|---|---|---|---|---|
-| **Workforce** | Yes | Your PC | Yes: CEO, Chief of Staff, leaders, workers | A questions panel with one-tap options and picture approvals; stale questions are withdrawn | Team token budgets, a daily Claude cap that switches to local brains | Ollama, OpenClaw, Hermes, plus Claude |
+| **Workforce** | Yes | Your PC | Yes: CEO, Chief of Staff, leaders, workers | A questions panel with one-tap options and picture approvals; stale questions are withdrawn | Team and company budgets (tokens, optional dollar cap); a daily Claude cap that switches to local models | Ollama, OpenClaw, Hermes, plus Claude and GPT |
 | [Paperclip](https://github.com/paperclipai/paperclip) | Yes | Self-hosted (Node + Postgres) | Yes | Board approvals | Monthly dollar budgets with a hard stop | Through agent CLIs |
 | [OneManCompany](https://arxiv.org/html/2604.22446v1) | Yes | Local | Yes, with HR and COO agents | The CEO approves hires | Total budget pauses work | Some |
 | [ChatDev 2.0](https://github.com/OpenBMB/ChatDev) | Yes | Local | Workflow graph | At set steps | – | Yes |
@@ -31,42 +31,41 @@ and OpenClaw.
 
 - **One graphics card for both text and pictures.** Ollama and ComfyUI take turns on the same GPU. Models are unloaded
   between them, and image jobs you start yourself are left alone. None of the others manage local hardware.
-- **Free local brains when the Claude plan runs low.** Each tier picks a brain: Claude API, your Claude subscription
-  through Claude Code, Ollama, OpenClaw or Hermes. A daily cap moves the company to local models instead of stopping it.
-- **A boss who isn't swamped.** A single Chief of Staff talks to you, and questions come with buttons and pictures. Stale
-  questions are withdrawn. Your past answers are shown to every leader, so you aren't asked twice.
+- **Free local models when the Claude plan runs low.** Each tier picks a model: the Claude API, your Claude
+  subscription through Claude Code, GPT through your ChatGPT account, Ollama, OpenClaw or Hermes. A daily cap moves the
+  company to local models instead of stopping it. GPT can cover when Claude hits its limit.
+- **A boss who isn't swamped.** Reports come to you through one Chief of Staff, and questions come with buttons and
+  pictures. Out-of-date questions can be withdrawn. What you decide reaches the leaders it affects.
 - **The company runs itself.** Leaders hire, fire and restructure. Staff get health scores and coaching notes. Outages
   aren't blamed on the worker, and long conversations are compacted automatically.
-- **One program, nothing else to install.** Workforce also works from your phone, keeps the PC awake, and starts Ollama
-  and ComfyUI for you.
+- **One Python program.** No database server to set up. Workforce works from your phone, keeps the PC awake, and starts
+  Ollama and ComfyUI for you.
 
 ## What others have that Workforce has added
 
-✅ means done and live; 🔜 means next.
-
-1. ✅ **Routines** (Paperclip): recurring work on a schedule, skipped while the last run is still open.
-2. ✅ **Audit log** (Paperclip): hires, fires, coaching, tier changes, restarts, directives and answers, with a filter
+1. **Routines** (Paperclip): recurring work on a schedule, skipped while the last run is still open.
+2. **Audit log** (Paperclip): hires, fires, coaching, tier changes, restarts, directives and answers, with a filter
    and CSV export.
-3. ✅ **Why does this task exist?** (Paperclip): every task carries its directive, and a directive opens into its tree.
-4. ✅ **Approval gates** (OpenAI Agents SDK, Paperclip, Relevance AI) for shell commands, deleting files and the like.
-5. ✅ **Budgets that pause work** (Paperclip, Devin, OpenHands): per team and per business, by tokens or dollars, by day,
-   week, month or in total. At 100% the team pauses and the boss is asked.
-6. ✅ **Phone notifications** with answer buttons (Relevance AI).
-7. ✅ **Company templates** (Paperclip, Letta): export a business and start new ones from it.
-8. ✅ **Shared knowledge** (Lindy, Relevance AI knowledge bases): the Brain, facts every agent reads.
-9. ✅ **An outputs gallery** with approve and reject (Devin, Sintra).
-10. ✅ **Improvement plans before firing, and automatic recovery of failed tasks** (OneManCompany's HR agent).
-11. ✅ **Definition-of-done checks** on tasks, and keyword-triggered lessons (CrewAI's expected outputs).
-12. ✅ **Memory clean-up** on a free local model (Letta).
-13. ✅ **Webhooks and a watched email inbox** as triggers (Lindy, Relevance AI), with every reply approved by the boss.
-14. ✅ **Plan approval** (Devin): for a big directive the leader sends a plan first, and work waits for
+3. **Why does this task exist?** (Paperclip): every task carries its directive, and a directive opens into its tree.
+4. **Approval gates** (OpenAI Agents SDK, Paperclip, Relevance AI) for shell commands, hiring, firing and moving staff to paid models.
+5. **Budgets that pause work** (Paperclip, Devin, OpenHands): per team and per business, in tokens with an optional dollar cap, by
+   day, week, month or in total. At 100% the team pauses and the boss is asked.
+6. **Phone notifications** with answer buttons (Relevance AI).
+7. **Company templates** (Paperclip, Letta): export a business and start new ones from it.
+8. **Shared knowledge** (Lindy, Relevance AI knowledge bases): the Brain, facts every agent reads.
+9. **An outputs gallery** with approve and reject (Devin, Sintra).
+10. **Improvement plans before firing, and automatic recovery of failed tasks** (OneManCompany's HR agent).
+11. **Definition-of-done checks** on tasks, and keyword-triggered lessons (CrewAI's expected outputs).
+12. **Memory clean-up** on a free local model (Letta).
+13. **Webhooks and a watched email inbox** as triggers (Lindy, Relevance AI), with every reply approved by the boss.
+14. **Plan approval** (Devin): for a big directive the leader sends a plan first, and work waits for
     your Go.
-15. ✅ **Wide-research fan-out** (Manus): one question asked about many items at once, merged into one table.
-16. ✅ **Eval sets** (LangSmith, OpenAI Evals, Braintrust): saved test cases per role with graders, re-run on demand,
+15. **Wide-research fan-out** (Manus): one question asked about many items at once, merged into one table.
+16. **Eval sets** (LangSmith, OpenAI Evals, Braintrust): saved test cases per role with graders, re-run on demand,
     each run compared with the last so a regression shows before you trust a change.
-17. ✅ Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
-18. ✅ **Records tables** (Airtable, Relevance AI knowledge tables, Lindy tables): typed columns, private columns hidden
+17. Business goals and KPIs, company-wide search and output guardrails (for example trademark checks).
+18. **Records tables** (Airtable, Relevance AI knowledge tables, Lindy tables): typed columns, private columns hidden
     from workers, filters and sorting for agents, an editable grid, and CSV export and import with a preview.
-19. ✅ **Lesson version history** (Letta and MemGPT memory edits, Claude skills with history): every playbook lesson keeps
+19. **Lesson version history** (Letta and MemGPT memory edits, Claude skills with history): every playbook lesson keeps
     its versions with who changed it and a word diff, reverts one lesson without undoing anything else, and can be
     pinned so the memory clean-up never merges it.

@@ -73,7 +73,7 @@ def test_other_websites_cannot_trigger_installs(tmp_path, monkeypatch):
         assert r.status_code == 403
         r = c.post("/api/setup/api_key", json={"key": "x" * 30}, headers={"Origin": "https://evil.example"})
         assert r.status_code == 403
-        ok = c.post("/api/install/redetect", headers={"Origin": "http://127.0.0.1:8765"})
+        ok = c.post("/api/install/redetect", headers={"Origin": "http://127.0.0.1:8765", "Host": "127.0.0.1:8765"})
         assert ok.status_code == 200
 
 
