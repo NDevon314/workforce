@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.7 - 2026-12-25
+
+- On a Mac, Ollama starts with your Workforce settings, so models aren't loaded twice.
+- On a Mac, Workforce notices when memory runs low and slows down.
+- On a Mac, starting Workforce twice brings its window forward.
+
 ## 0.2.6 - 2026-12-25
 
 - Emails your business sends no longer carry this computer's name in their hidden part.

@@ -1,8 +1,27 @@
-"""Small, read-only Windows counters. Never change the page file or power settings."""
+"""Small, read-only system counters. Never change the page file or power settings."""
 import ctypes as ct
 import os
+import re
 import shutil
+import subprocess
 import sys
+
+
+def _mac_available_gb():
+    """Approximate reclaimable memory, including inactive cache. Page size varies by CPU."""
+    text = subprocess.check_output(["/usr/bin/vm_stat"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+    header = re.search(r"page size of (\d+) bytes", text)
+    pages = dict(re.findall(r"^Pages (free|inactive|speculative):\s*(\d+)\.", text, re.M))
+    if not header or not int(header[1]) or not {"free", "inactive"} <= pages.keys():
+        raise ValueError("Incomplete vm_stat output")
+    return round(sum(map(int, pages.values())) * int(header[1]) / 1e9, 1)
+
+
+def _mac_pressure() -> int:
+    """What macOS itself says: 1 normal, 2 a warning, 4 critical. A small Mac always has little free memory, so the
+    amount alone would keep local models waiting for ever."""
+    return int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], text=True,
+                                       timeout=2, stderr=subprocess.DEVNULL))
 
 
 def sample():
@@ -12,6 +31,15 @@ def sample():
         result.update(disk_free=round(disk.free / 1e9, 1), disk_total=round(disk.total / 1e9, 1))
     except OSError:
         pass
+    if sys.platform == "darwin":
+        try:
+            result["ram_free"] = _mac_available_gb()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # missing counters must not trigger a low-memory warning
+        try:
+            result["pressure"] = _mac_pressure()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result["pressure"] = None     # not known: never a reason to wait
     if sys.platform != "win32":
         return result
 
@@ -49,6 +77,10 @@ class RamPressure:
         self.previous_low = False
 
     def observe(self, stats):
+        if "pressure" in stats:           # a Mac's own word
+            low = (stats["pressure"] or 0) >= 4
+            self.short, self.previous_low = low and (self.short or self.previous_low), low
+            return
         free = stats.get("ram_free")
         if free is None:
             return

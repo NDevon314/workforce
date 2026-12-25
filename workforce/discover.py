@@ -393,14 +393,16 @@ def start_ollama(found: dict | None = None, env: dict | None = None) -> str:
     if IS_WINDOWS and found.get("app"):
         subprocess.Popen([found["app"]], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True, env=env)
         return "Ollama app"
-    if sys.platform == "darwin" and found.get("app"):
-        subprocess.Popen(["open", "-a", "Ollama"])
+    # Launch Services may discard the configured environment. Prefer the CLI
+    # (also bundled inside Ollama.app) when we need to pass settings.
+    if sys.platform == "darwin" and found.get("app") and (env is None or not found.get("bin")):
+        subprocess.Popen(["open", "-a", found["app"]])
         return "Ollama app"
     if not found.get("bin"):
         raise FileNotFoundError("Ollama isn't installed.")
-    log = open(_log_file("ollama"), "ab")  # noqa: SIM115 - handed to the child process
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {"start_new_session": True}
-    subprocess.Popen([found["bin"], "serve"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, **kw)
+    with open(_log_file("ollama"), "ab") as log:
+        subprocess.Popen([found["bin"], "serve"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, **kw)
     return "ollama serve"
 
 

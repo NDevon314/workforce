@@ -105,6 +105,8 @@ class _FakeOllama(BaseHTTPRequestHandler):
 
 
 def test_model_download_through_ollama_api(tmp_path, monkeypatch):
+    from workforce import local_models
+    monkeypatch.setattr(local_models, "card_memory", lambda: 16 * local_models.GIB)   # a small Mac is offered no 12b
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOllama)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}"

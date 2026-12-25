@@ -24,7 +24,8 @@ def test_a_new_owner_names_the_business_and_says_what_they_want(tmp_path, monkey
         assert c.post("/api/welcome/start", json={"name": "Kite Shop", "brief": "Sell kites."}).json()["name"] == "Kite Shop"
         got = c.get("/api/state").json()
         assert [x["name"] for x in got["companies"]] == ["Kite Shop"], "the business that was there, not a second one"
-        assert [d["text"] for d in got["directives"]] == ["Sell kites."]
+        said = [d["text"] for d in got["directives"]]
+        assert len(said) == 1 and said[0].startswith("Sell kites."), "staff may have added their first questions already"
         assert not c.get("/api/welcome").json()["show"]
         assert c.post("/api/welcome/start", json={"name": "Again", "brief": "x"}).status_code == 409
 

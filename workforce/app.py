@@ -252,6 +252,18 @@ def wait_for_previous_copy() -> None:
 
 def focus_window(pid: int) -> bool:
     """Restore only the native dashboard owned by the verified running copy."""
+    if pid <= 0:
+        return False
+    if sys.platform == "darwin":
+        try:
+            import AppKit  # optional, installed with the Cocoa webview
+            target = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if target is None or target.activationPolicy() != AppKit.NSApplicationActivationPolicyRegular:
+                return False
+            options = AppKit.NSApplicationActivateAllWindows | AppKit.NSApplicationActivateIgnoringOtherApps
+            return bool(target.activateWithOptions_(options))
+        except Exception:  # unavailable native window: only_copy falls back to the browser
+            return False
     if os.name != "nt":
         return False
     import ctypes
