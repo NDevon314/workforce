@@ -7,7 +7,7 @@ import time
 import httpx
 import pytest
 
-from conftest import make_cfg, run
+from conftest import make_cfg, run, wait_for
 
 from workforce import infra, local_models
 from workforce.compute import ComputePool, model_key, same_model
@@ -391,6 +391,7 @@ def test_requests_for_the_loaded_model_go_first(box):
         for n in ("g1", "g2"):
             go_[n].set()
             await _settle()
+        await wait_for(lambda: "m1" in order, 5)     # unloading gemma takes a moment (_make_room looks again after 0.25 s)
         assert order == ["g1", "g2", "m1"], "gemma's queued request ran before the switch to mimo"
         assert pool.status()[0]["gpu_lease"]["loaded_model"] == "mimo-v2.6-ctx64k:9b (ctx 65536)"
         go_["m1"].set()
@@ -415,6 +416,7 @@ def test_a_waiting_model_switches_in_after_the_limit(box):
         t.append(asyncio.ensure_future(ask("g2", "gemma4:12b")))
         await _settle()
         rel["g1"].set()
+        await wait_for(lambda: "m1" in order, 5)     # the loaded model leaves first
         await _settle()
         assert order == ["g1", "m1"], "after waiting model_switch_after_s, the other model gets its turn"
         rel["m1"].set(), rel["g2"].set()

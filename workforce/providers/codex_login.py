@@ -450,7 +450,8 @@ class CodexLoginProvider(Provider):
         turns = _per_loop("brains", lambda: asyncio.Semaphore(max(1, int(self.cx.get("brain_max_concurrent", 3)))))
         while True:
             try:
-                await asyncio.wait_for(turns.acquire(), 15)
+                async with asyncio.timeout(15):      # not wait_for: on 3.11 it can swallow a Stop
+                    await turns.acquire()
                 break
             except asyncio.TimeoutError:
                 self._beat("Waiting for a turn on GPT")   # still alive: not stuck

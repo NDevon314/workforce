@@ -114,7 +114,7 @@ While you're signed in, leaders can hire GPT or Claude, whichever suits the job.
 | `elevated` | One-time setup as administrator |
 | `""` | Codex decides |
 
-**Other settings** under `codex:`: `enabled` (`true`; `false` never uses GPT), `backup` (`true`; the Setup switch wins), `brain_max_concurrent` and `agent_max_concurrent` (`3` each), `brain_timeout_s` (`600`), `agent_timeout_s` (`3600`).
+**Other settings** under `codex:`: `enabled` (`true`; `false` never uses GPT), `backup` (`true`; the Setup switch wins), `brain_max_concurrent` and `agent_max_concurrent` (`3` each), `brain_timeout_s` (`600`), `agent_timeout_s` (`3600`), `resume_agents` (`false`; `true` lets an engineer cut off by a restart carry on where they stopped, but Codex then keeps those sessions on this computer).
 
 **Terms.** As we read OpenAI's pages, this suits one person's own local use with their own sign-in, not selling, hosting or sharing it. This isn't legal advice; check [OpenAI's terms](https://openai.com/policies/row-terms-of-use/).
 

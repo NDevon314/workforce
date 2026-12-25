@@ -129,6 +129,8 @@ codex:
   agent_max_concurrent: 3              # gpt_coder engineers working at once, in all businesses together
   brain_timeout_s: 600
   agent_timeout_s: 3600                # longest one gpt_coder task may take
+  resume_agents: false                 # true = a gpt_coder task that a restart cut off carries on where it stopped. Codex then
+                                       # keeps those sessions in its own folder on this computer; Workforce doesn't delete them
   extra_args: []                       # only -c with model_verbosity, model_reasoning_summary, service_tier or
                                        # cli_auth_credentials_store, e.g. [-c, cli_auth_credentials_store=keyring]
   windows_sandbox: unelevated          # Codex's file sandbox on Windows: unelevated | elevated | mxc | "" (Codex decides).

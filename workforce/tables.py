@@ -595,7 +595,7 @@ def _coerce(col: dict, v, root=None):
             return s.replace("\\", "/")
         from .tools.base import ToolError, safe_path
         try:
-            p = safe_path(Path(root), s)
+            p = safe_path(Path(root), s.replace("\\", "/"))     # "\" is no separator on Linux
         except ToolError as e:
             raise _err(f"{name} links to a workspace file: {e}")
         return p.relative_to(Path(root).resolve()).as_posix()

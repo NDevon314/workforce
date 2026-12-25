@@ -34,7 +34,10 @@ def item(stage, **it):
     say(type="item." + stage, item={"id": "item_1", **it})
 plans = os.environ["FAKE_PLAN"].split(",")
 plan = plans[min(n, len(plans) - 1)]
-say(type="thread.started", thread_id="t1")
+if plan == "missing":
+    sys.stderr.write("thread/resume failed: no rollout found for thread id")
+    sys.exit(1)
+say(type="thread.started", thread_id="11111111-1111-4111-8111-111111111111")
 say(type="turn.started")
 if plan == "nomodel":
     say(type="turn.failed", error={"message": "The 'gpt-x' model is not supported when using Codex with a ChatGPT account."})
@@ -381,3 +384,53 @@ def test_infra_patterns():
     assert infra.service_of("Codex stopped: exceeded retry limit, last status: 429 Too Many Requests") == "gpt"
     assert infra.service_of("Claude AI usage limit reached|1734567890") == "claude"
     assert infra.service_of("The GPT notes say Claude's usage limit was reached") == "claude"
+
+
+@pytest.mark.parametrize("case", ["same", "changed", "expired", "disabled", "missing"])
+def test_codex_restart_claim(tmp_path, codex, case):
+    program, plan, calls = codex
+    plan("slow,missing,ok" if case == "missing" else "slow,ok")
+
+    async def go():
+        enabled = case != "disabled"
+        org, [w] = await _org(tmp_path, program, resume_agents=enabled)
+        t = _assign(org, w)
+        assert await wait_for(lambda: _logs(org, w, "tool"), timeout=15)
+        path = codex_agent._claim_path(org.runtimes[w.id], t)
+        await org.stop()
+        assert path.exists() == enabled
+        if case == "expired":
+            data = json.loads(path.read_text())
+            data["ts"] -= 90000
+            path.write_text(json.dumps(data))
+        other = Org(org.cfg)
+        assert other.load_state()
+        if case == "changed":
+            other.tasks[t.id].instructions += " New requirements."
+        other.load_state = lambda: True
+        await other.start()
+        try:
+            await _finish(other, other.tasks[t.id])
+            assert other.tasks[t.id].status == "done"
+            args = calls()[1]["args"]
+            assert ("--ephemeral" in args) == (not enabled)
+            assert ("resume" in args) == (case in ("same", "missing"))
+            if "resume" in args:
+                assert args[-3:] == ["resume", "11111111-1111-4111-8111-111111111111", "-"]
+                assert "--sandbox" in args and "workspace-write" in args
+            if case == "missing":
+                assert len(calls()) == 3 and "resume" not in calls()[2]["args"]
+            assert not path.exists()
+        finally:
+            await other.stop()
+    run(go())
+
+
+def test_nothing_that_can_be_stopped_waits_with_wait_for():
+    """On Python 3.11 asyncio.wait_for can swallow a Stop that lands as the wait ends: use asyncio.timeout there."""
+    import inspect
+
+    from workforce import chat, compute, runtime
+    for where in (codex_agent, chat, runtime.BaseRuntime, runtime.WorkerRuntime._summarize, runtime.WorkerRuntime.ask_and_wait,
+                  compute.ComputePool.use):
+        assert "asyncio.wait_for(" not in inspect.getsource(where), where

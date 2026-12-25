@@ -232,7 +232,16 @@ def create_app(cfg: dict) -> FastAPI:
             running.release(app.state.only_copy)   # businesses are saved, a waiting copy may start
             errorlog.stop()
 
-    app = FastAPI(title="Workforce", lifespan=lifespan)
+    @asynccontextmanager
+    async def watched(app: FastAPI):
+        done = errorlog.watch_freezes(asyncio.get_running_loop())
+        try:
+            async with lifespan(app):
+                yield
+        finally:
+            done.set()
+
+    app = FastAPI(title="Workforce", lifespan=watched)
     app.state.companies = companies
     app.state.keep_helpers = False
     app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too

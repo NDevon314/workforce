@@ -409,7 +409,7 @@ def test_only_an_unread_answer_is_worth_a_notification(tmp_path, monkeypatch):
         hub.ready, hub.send = (lambda: True), (lambda payload, **kw: sent.append(payload))
         hub.attach(org)
         reading = [True]
-        org.bus.listeners.append(lambda t, d: t == "chat" and d["unread"] and reading[0] and chat.mark_read(org, w, time.time()))
+        org.bus.listeners.append(lambda t, d: t == "chat" and d["unread"] and reading[0] and chat.mark_read(org, w, org.chats[w.id]["msgs"][-1]["ts"]))
         chat.send(org, w.id, "Hi")
         assert await wait_for(lambda: said(org, w, "agent"))
         await asyncio.sleep(0.4)

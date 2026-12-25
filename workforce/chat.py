@@ -980,7 +980,8 @@ async def run_forever(org) -> None:
                 errorlog.note("messages", e)
                 print(f"Messages: {type(e).__name__}: {e}")
             try:
-                await asyncio.wait_for(org.chat_wake.wait(), TICK_S)
+                async with asyncio.timeout(TICK_S):      # not wait_for: on 3.11 it can swallow a stop
+                    await org.chat_wake.wait()
             except asyncio.TimeoutError:
                 pass
     finally:

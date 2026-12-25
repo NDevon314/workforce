@@ -120,11 +120,13 @@ def test_pool_routes_by_model_load_and_health():
                 assert {h1.name, h2.name} == {"main", "gpu-box"}
                 # both busy: a third caller queues until one frees up
                 waits = []
-                third = asyncio.ensure_future(pool.use("ollama", on_wait=waits.append).__aenter__())
+                held = pool.use("ollama", on_wait=waits.append)      # kept: a dropped one gives its slot straight back
+                third = asyncio.ensure_future(held.__aenter__())
                 await asyncio.sleep(0.1)
                 assert not third.done() and waits
             got = await asyncio.wait_for(third, 6)
             assert got.inflight == 1
+            await held.__aexit__(None, None, None)
         # a down machine is skipped
         box.up = False
         assert [h.name for h in pool.candidates("ollama")] == ["main"]

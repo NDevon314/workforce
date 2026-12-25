@@ -7,12 +7,15 @@ used at all: the task runs in Workforce's own tool loop on a GPT brain, where ea
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from . import gpt_plan, plain, prompts, resume, ultra
 from .models import ACTING
@@ -68,7 +71,8 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         if turns.locked():
             rt.note_wait("Waiting for another GPT engineer to finish")
         try:
-            await asyncio.wait_for(turns.acquire(), 15)
+            async with asyncio.timeout(15):      # not wait_for: on 3.11 it can swallow a Stop
+                await turns.acquire()
         except asyncio.TimeoutError:
             continue
         rt.queued = False
@@ -88,6 +92,58 @@ def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:
     if flag:
         rt.org.flag_stuck(rt.agent, flag)
     rt.org.complete(t.id, by=rt.agent.id, result=why, ok=False)
+
+
+# Opt-in only: without --ephemeral the signed-in Codex profile keeps the transcript
+# independently of Workforce's one-day deadline. Never trust a thread ID from the workspace.
+def _digest(*values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _claim_path(rt, t):
+    key = _digest(str(rt.org.root.resolve()), t.id)
+    return Path.home() / ".workforce" / "codex-resume" / (key + ".json")
+
+
+def _identity(rt, t, cmd, handoff):
+    return _digest(rt.agent.id, t.assignee_id, t.id, t.title, t.instructions, t.done_checks, handoff,
+                   rt.agent.guidance, cmd, os.environ.get("CODEX_HOME"))
+
+
+def _remember(rt, t, identity, thread):
+    if not thread or not rt.stopped or not t.open or rt.agent.current_task_id != t.id or rt._hold:
+        return
+    try:
+        path = _claim_path(rt, t)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": time.time(), "identity": identity, "thread": thread}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        rt.org.log(rt.agent, "system", "Could not save the Codex session reference. Next run starts fresh.")
+
+
+def _claim(rt, t, cmd, enabled):
+    try:
+        path = _claim_path(rt, t)
+        taken = path.with_suffix(".taken")
+        os.replace(path, taken)
+        try:
+            if not enabled or taken.stat().st_size > 1024:
+                return None
+            data = json.loads(taken.read_text(encoding="utf-8"))
+            if not 0 <= time.time() - data["ts"] <= resume.MAX_AGE_S:
+                return None
+            for marker in (resume.RESTARTED, resume.PAUSED_MID):
+                if t.handoff_notes.endswith(marker):
+                    before = t.handoff_notes[:-len(marker)].removesuffix("\n\n")
+                    if data["identity"] == _identity(rt, t, cmd, before):
+                        return str(UUID(data["thread"]))
+        finally:
+            taken.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
 
 
 async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
@@ -115,10 +171,25 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     deadline = time.monotonic() + limit_s if limit_s else None
     rt.set_status(ACTING, f"Working on: {t.title}")
     rt.agent.progress = None
+    # Rebuild the normal command on every retry so policy and model settings still apply.
+    persistent = cx.get("resume_agents") is True and not rt._cover_err
+    first = True
     while True:
+        cmd = command(cfg, run_tier, status["path"], str(rt.org.root), extra)
+        if persistent:
+            cmd.remove("--ephemeral")
+        thread = _claim(rt, t, cmd, persistent) if first else None
+        first = False
+        identity = _identity(rt, t, cmd, t.handoff_notes) if persistent else None
         turn = _Turn(rt, tier_name)
         try:
-            await turn.go(command(cfg, run_tier, status["path"], str(rt.org.root), extra), prompt, deadline)
+            if thread:
+                cmd[-1:] = ["resume", thread, "-"]
+            await turn.go(cmd, (resume.CARRY_ON + "\n\n" if thread else "") + prompt, deadline)
+        except asyncio.CancelledError:
+            if persistent and not turn.done:
+                _remember(rt, t, identity, turn.thread_id)
+            raise
         except FileNotFoundError:
             return _fail(rt, t, f"Codex ('{status['path']}') is not installed. Install it from Setup.", "Codex is not installed")
         except asyncio.TimeoutError:
@@ -126,6 +197,9 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
             return _fail(rt, t, f"Codex was still working after {limit_s / 60:.0f} minutes, so Workforce stopped it.")
         if rt._hold:         # stopped on purpose (a budget ran out): it goes back in the queue, not failed
             return
+        if thread and not turn.thread_id and not turn.worked and not turn.done and "no rollout found for thread id" in turn.error:
+            rt.org.log(rt.agent, "system", "Codex no longer has this session. Starting fresh.")
+            continue
         if turn.done or turn.worked or not codex_login.model_refused(tier, turn.error):
             break
         rt.org.log(rt.agent, "system", f"Your ChatGPT account can't use {tier['model']} in Codex; trying Codex's own "
@@ -167,6 +241,7 @@ class _Turn:
         self.rt, self.tier = rt, tier_name
         self.done = self.worked = False     # worked: it used a tool or answered
         self.reply = self.error = self.sandbox_error = ""
+        self.thread_id = None
         self.rc: int | None = None
         self.close_by: float | None = None  # set when the work is done
 
@@ -190,21 +265,24 @@ class _Turn:
                 try:
                     while await self._line(proc, self.close_by or deadline):
                         pass
-                    self.rc = await asyncio.wait_for(proc.wait(), _left(self.close_by or deadline))
+                    async with asyncio.timeout(_left(self.close_by or deadline)):     # as in _line
+                        self.rc = await proc.wait()
                 except asyncio.TimeoutError:
                     if not self.done:
                         raise
                     self.rt.org.log(self.rt.agent, "note", "Codex finished but stayed open; closed it.")
                     self.rt.kill_process()
                 if not self.done and not self.error:
-                    self.error = (await asyncio.wait_for(stderr, _left(deadline))).decode(errors="replace").strip()[-600:]
+                    async with asyncio.timeout(_left(deadline)):
+                        self.error = (await stderr).decode(errors="replace").strip()[-600:]
             finally:
                 stderr.cancel()
         self.rt.attach_process(None)
 
     async def _line(self, proc, until: float | None) -> bool:
         """Handle the next line of output. False when there are no more."""
-        raw = await asyncio.wait_for(proc.stdout.readline(), _left(until))
+        async with asyncio.timeout(_left(until)):     # not wait_for: a line already there swallows a Stop (3.11)
+            raw = await proc.stdout.readline()
         line = raw.decode(errors="replace").strip()
         if line:
             try:
@@ -222,6 +300,10 @@ class _Turn:
     def _event(self, ev: dict) -> None:
         rt, a, kind = self.rt, self.rt.agent, ev.get("type")
         if kind == "thread.started":
+            try:
+                self.thread_id = str(UUID(str(ev.get("thread_id"))))
+            except ValueError:
+                self.thread_id = None
             self.starting()       # it has its sign-in: the next Codex may start
             rt.org.log(a, "system", "Codex session started (model "
                           f"{codex_login.wants_model(rt.cfg['tiers'][self.tier]) or 'default'})")

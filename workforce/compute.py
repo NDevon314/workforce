@@ -836,7 +836,9 @@ class ComputePool:
                     for g in leases:
                         self._ask_turn(g, key, since)
                     try:
-                        await asyncio.wait_for(self._cond.wait(), timeout=5)
+                        # Not wait_for: on Python 3.11 it swallows a Stop that lands just as the wait ends.
+                        async with asyncio.timeout(5):
+                            await self._cond.wait()
                     except asyncio.TimeoutError:
                         pass
                 work = [(g, self._take(g, "llm", label, long=True, key=key, own=not named)) for g in leases]
@@ -1268,7 +1270,9 @@ class ComputePool:
                         on_wait((self.memory_wait if any(is_local_url(h.url) for h in cands) else "") or why or f"Waiting for a free GPU ({', '.join(h.name for h in cands)} busy)")
                     self.on_change()
                     try:
-                        await asyncio.wait_for(self._cond.wait(), timeout=5)
+                        # Not wait_for: on Python 3.11 it swallows a Stop that lands just as the wait ends.
+                        async with asyncio.timeout(5):
+                            await self._cond.wait()
                     except asyncio.TimeoutError:
                         pass
             finally:

@@ -11,6 +11,9 @@ import uvicorn
 
 from workforce import app as desktop
 
+# Elsewhere Python leaves the listening socket open, and uvicorn may run uvloop, which has no way to drop it from outside.
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="only Windows closes the port")
+
 
 async def hello(scope, receive, send):
     if scope["type"] == "http":
@@ -62,6 +65,7 @@ def lose_port(server):
     assert done.wait(5)
 
 
+@windows_only
 def test_a_closed_port_opens_again_at_the_same_address(running):
     server, port, notes = running
     with httpx.Client() as page:                    # an open page keeps its connection to the port all along
@@ -74,6 +78,7 @@ def test_a_closed_port_opens_again_at_the_same_address(running):
         assert page.get(f"http://127.0.0.1:{port}/").text == "ok"
 
 
+@windows_only
 def test_a_taken_port_is_tried_again_until_its_free(running, monkeypatch):
     server, port, notes = running
     loop = server.servers[0].get_loop()
@@ -99,7 +104,7 @@ def test_stopping_doesnt_open_the_port_again(running):
     assert not answers(port) and not notes
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="only Windows closes the port")
+@windows_only
 def test_devices_that_drop_while_connecting(running):
     """The real thing: connect and reset at once, while the server is busy, until Windows closes the port."""
     server, port, notes = running

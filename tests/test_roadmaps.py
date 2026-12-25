@@ -54,8 +54,8 @@ def _write(org, text=MAP, rel=REL):
     p = org.root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")
-    st = p.stat()
-    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + len(text) * 1000))   # two quick writes still differ
+    now = time.time_ns()     # Linux stamps files with a coarser clock than time.time(): a write could seem older than its task
+    os.utime(p, ns=(now, now + len(text) * 1000))   # two quick writes still differ
 
 
 async def _call(org, agent, tool, args):

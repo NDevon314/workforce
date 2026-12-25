@@ -240,3 +240,21 @@ def test_server_start_logs_to_the_private_home(tmp_path):
         c.portal.call(go)
         errorlog.note("a place", boom(ValueError("kept")))
     assert "ValueError: kept" in read() and errorlog.log_path() != REAL_LOG
+
+
+def test_a_freeze_is_noted_with_the_place(monkeypatch):
+    import time
+
+    async def go():
+        done = errorlog.watch_freezes(asyncio.get_running_loop(), every_s=0.05, limit_s=0.3)
+        await asyncio.sleep(0.2)
+        assert not errorlog.entries()
+        time.sleep(1)                   # nobody else gets a turn
+        await asyncio.sleep(0.2)
+        time.sleep(0.1)                 # short: not worth a word
+        await asyncio.sleep(0.2)
+        done.set()
+
+    run(go())
+    (e,) = errorlog.entries()
+    assert e["where"] == "freeze" and e["message"].startswith("stood still for over") and e["count"] == 1

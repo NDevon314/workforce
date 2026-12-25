@@ -33,4 +33,7 @@ jobs:
       - name: Test
         shell: bash
         # Every second test file, so the two parts run side by side.
-        run: python -m pytest -q -ra --durations=10 $(ls tests/test_*.py | awk 'NR % 2 == ${{ matrix.part }} - 1')
+        # A test stuck for 3 minutes ends the run and says where, instead of the job being cancelled without a word.
+        run: |
+          python -m pytest -q -ra --durations=10 -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true \
+            $(ls tests/test_*.py | awk 'NR % 2 == ${{ matrix.part }} - 1')

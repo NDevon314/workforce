@@ -118,7 +118,8 @@ def entries() -> list[dict]:
     """The different errors, latest first. Not cleaned: only problem_report.py shows them."""
     with _lock:
         _flush(time.time())
-        return sorted((dict(e) for e in _seen.values()), key=lambda e: e["last"], reverse=True)
+        # _seen already runs oldest to latest, which settles a tie: Windows' clock on Python 3.11 moves only every 16 ms.
+        return sorted((dict(e) for e in reversed(_seen.values())), key=lambda e: e["last"], reverse=True)
 
 
 def _plain_message(e: BaseException) -> str:
@@ -236,6 +237,41 @@ def watch_server() -> None:
         loop.set_exception_handler(failed)
     except Exception:       # as above
         pass
+
+
+def watch_freezes(loop, every_s: float = 1.0, limit_s: float = 5.0) -> threading.Event:
+    """Everything in Workforce takes turns on one thread. When something keeps it for more than limit_s, everybody
+    waits: note where it was, while it's still there. Set the event to stop watching."""
+    ident, done, beat = threading.get_ident(), threading.Event(), [time.monotonic()]
+
+    def tick():
+        beat[0] = time.monotonic()
+
+    def look():
+        said, before = False, time.monotonic()
+        while not done.wait(every_s):
+            now = time.monotonic()
+            before, slept = now, now - before > every_s + 3
+            if slept:                       # the whole computer was asleep, or this thread didn't get a turn either
+                beat[0] = now
+            if now - beat[0] > limit_s + every_s:
+                if not said:
+                    said = True
+                    frame = sys._current_frames().get(ident)
+                    stack = traceback.extract_stack(frame)[-12:] if frame else []
+                    ours = next((f for f in reversed(stack) if Path(f.filename).is_relative_to(PACKAGE)), None)
+                    place = f"{Path(ours.filename).name}:{ours.lineno} in {ours.name}" if ours else ""
+                    warn("freeze", f"Workforce stood still for over {limit_s:.0f} s\n{''.join(traceback.format_list(stack))}",
+                         safe=f"stood still for over {limit_s:.0f} s" + (f", at {place}" if place else ""))
+                continue
+            said = False
+            try:
+                loop.call_soon_threadsafe(tick)
+            except RuntimeError:        # closed
+                return
+
+    threading.Thread(target=look, name="freeze-watch", daemon=True).start()
+    return done
 
 
 class Middleware:

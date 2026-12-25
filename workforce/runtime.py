@@ -433,7 +433,9 @@ class BaseRuntime:
         prev = self.shadow_status
         self.set_status(BLOCKED, f"Waiting for your OK: {plain.doing(self.org, name, args)}")
         try:
-            ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
+            # Not wait_for: on 3.11 a Stop landing with the answer would be swallowed, and the tool would still run.
+            async with asyncio.timeout(float(self.cfg["limits"]["question_timeout_s"])):
+                ans = await asyncio.shield(q.future)
         except asyncio.TimeoutError:
             self.org.expire_question(q.id)
             raise ToolError(f"The boss didn't answer in time, so {name} was not run. Carry on without it, or ask "
@@ -720,7 +722,8 @@ class WorkerRuntime(BaseRuntime):
                       "blockers. Say nothing was written yet if that's so. No preamble.")
             user = f"Task: {t.title}\n{t.instructions[:1500]}\n\nWork so far (most recent part):\n{transcript}"
             try:
-                reply = await asyncio.wait_for(self.provider_for(use).chat(system, [{"role": "user", "content": user}], []), 60 if n else 180)
+                async with asyncio.timeout(60 if n else 180):      # not wait_for: on 3.11 it can swallow a Stop
+                    reply = await self.provider_for(use).chat(system, [{"role": "user", "content": user}], [])
             except Exception as e:     # the worker's own brain is out: the local one writes it
                 err = err or e
                 continue
@@ -754,7 +757,8 @@ class WorkerRuntime(BaseRuntime):
         prev = self.shadow_status
         self.set_status(BLOCKED, f"Waiting for answer: {question[:100]}")
         try:
-            ans = await asyncio.wait_for(asyncio.shield(q.future), timeout=float(self.cfg["limits"]["question_timeout_s"]))
+            async with asyncio.timeout(float(self.cfg["limits"]["question_timeout_s"])):     # see the approval wait above
+                ans = await asyncio.shield(q.future)
             self.task_notes.append(f"You asked: {question[:300]}\n{self.org.name_of(q.answered_by)} answered: {ans}")
             return f"Answer from {self.org.name_of(q.answered_by)}: {ans}"
         except asyncio.TimeoutError:

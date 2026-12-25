@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.1 - 2026-12-25
+
+- When someone searches a big folder, everyone else keeps working. Before, Workforce could stand still for a minute.
+- If Workforce ever stands still, the error log says where.
+- Stopping someone who waits for the graphics card now always works on Python 3.11.
+- On Linux, links to files in tables are saved the right way round.
+
 ## 0.2.0 - 2026-12-25
 
 - A Simple view shows four tabs, shorter cards and only what needs you. Advanced view still has everything.

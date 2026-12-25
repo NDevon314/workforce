@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import os
 import re
 import signal
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -12,6 +15,7 @@ from dataclasses import dataclass
 from .. import errorlog, winjob
 from ..artifacts import record_from_tool
 from ..decisions import is_record, record_id, record_text
+from ..search import _BINARY_EXT
 from ..secrets import redact, scrubbed_env
 from .base import B, I, S, ToolError, make_registry, refuse_boss_answers, safe_path
 from .improve import said_yes
@@ -22,6 +26,7 @@ SHELL_TOOLS, stool = make_registry()
 
 SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv"}
 IS_WINDOWS = os.name == "nt"
+SEARCH_MAX_S = 60
 MAX_JOBS = 3                 # background commands one worker can have running
 JOB_MAX_S = 2 * 3600
 TREE_LOOK_S = 0.5            # how often what a launcher left running is looked at
@@ -84,30 +89,81 @@ async def read_file(rt, args):
 async def search_files(rt, args):
     base = safe_path(rt.org.root, args.get("path", "."))
     try:
-        rx = re.compile(args["pattern"])
+        re.compile(args["pattern"])
     except re.error as e:
         raise ToolError(f"Bad regex: {e}")
     if not base.exists():
         raise ToolError(f"{args['path']} doesn't exist.")       # "No matches" would read as "it isn't in there"
-    hits: list[str] = []
+    files = await asyncio.to_thread(_searchable, rt.org.root, base)
+    hits, cut = await _scan_apart(args["pattern"], files, str(rt.org.root))
+    if cut:
+        hits.append(f"(Stopped after {SEARCH_MAX_S} s, before every file was read. Search a smaller folder, or for something "
+                    "simpler.)")
+    return "\n".join(hits) or "No matches."
+
+
+def _searchable(root, base) -> list[str]:
+    out = []
     for dirpath, dirnames, filenames in ([(str(base.parent), [], [base.name])] if base.is_file() else os.walk(base)):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for f in filenames:
             fp = os.path.join(dirpath, f)
-            if is_record(os.path.relpath(fp, rt.org.root)):
-                continue        # the boss's saved answers: read_file shows them as given
-            try:
-                if os.path.getsize(fp) > 2_000_000:
-                    continue
-                with open(fp, encoding="utf-8", errors="ignore") as fh:
-                    for i, line in enumerate(fh, 1):
-                        if rx.search(line):
-                            hits.append(f"{os.path.relpath(fp, rt.org.root)}:{i}: {line.rstrip()[:200]}")
-                            if len(hits) >= 200:
-                                return "\n".join(hits) + "\n... (truncated)"
-            except OSError:
+            # Not the boss's saved answers: read_file shows them as given.
+            if os.path.splitext(f)[1].lower() not in _BINARY_EXT and not is_record(os.path.relpath(fp, root)):
+                out.append(fp)
+    return out
+
+
+def _scan(pattern, files, root):
+    """The matching lines. Its source also runs as a program of its own (_scan_apart), so it imports what it needs."""
+    import os
+    import re
+    rx, n = re.compile(pattern), 0
+    for fp in files:
+        try:
+            if os.path.getsize(fp) > 2_000_000:
                 continue
-    return "\n".join(hits) or "No matches."
+            with open(fp, encoding="utf-8", errors="ignore") as fh:
+                for i, line in enumerate(fh, 1):
+                    if rx.search(line):
+                        yield f"{os.path.relpath(fp, root)}:{i}: {line.rstrip()[:200]}"
+                        n += 1
+                        if n >= 200:
+                            yield "... (truncated)"
+                            return
+        except OSError:
+            continue
+
+
+async def _scan_apart(pattern: str, files: list[str], root: str) -> tuple[list[str], bool]:
+    """(lines, stopped early). In a process of its own: a big folder, or a pattern that never ends, would keep everyone in
+    Workforce waiting, and a thread can't be stopped."""
+    if getattr(sys, "frozen", False):       # the packaged app has no Python to start
+        return await asyncio.to_thread(lambda: list(_scan(pattern, files, root))), False
+    code = (inspect.getsource(_scan) + "import json, sys\nfor x in _scan(**json.load(sys.stdin)): print(json.dumps(x), flush=True)")
+    p = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-c", code, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, **({"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WINDOWS else {}))
+    hits: list[str] = []
+
+    async def talk():
+        p.stdin.write(json.dumps({"pattern": pattern, "files": files, "root": root}).encode())
+        p.stdin.close()
+        async for line in p.stdout:
+            hits.append(json.loads(line))
+        await p.wait()
+    try:
+        async with asyncio.timeout(SEARCH_MAX_S):      # not wait_for: on 3.11 it can swallow a Stop
+            await talk()
+    except asyncio.TimeoutError:
+        return hits, True
+    finally:
+        if p.returncode is None:
+            p.kill()
+            await p.wait()
+    if p.returncode:
+        raise ToolError("The search didn't run. Try again, or read the files directly.")
+    return hits, False
 
 
 def _refuse_claude_settings(rt, p) -> None:
@@ -295,7 +351,8 @@ async def run_command(rt, args):
         start_new_session=True, env=scrubbed_env())
     rt.attach_process(proc)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        async with asyncio.timeout(timeout):       # as above
+            out, _ = await proc.communicate()
     except asyncio.TimeoutError:
         rt.kill_process()
         more = f" The limit here is {limit}s: run longer work with background=true." if timeout >= limit else ""

@@ -46,7 +46,8 @@ DEFAULTS: dict = {
     # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
     # its limit, that work runs on GPT until Claude is back.
     "codex": {"enabled": True, "bin": "codex", "backup": True, "brain_max_concurrent": 3, "brain_timeout_s": 600,
-              "agent_max_concurrent": 3, "agent_timeout_s": 3600, "windows_sandbox": "unelevated", "extra_args": []},
+              "agent_max_concurrent": 3, "agent_timeout_s": 3600, "resume_agents": False,
+              "windows_sandbox": "unelevated", "extra_args": []},
     # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.
     "cli_agents": {
         "openclaw": {"bin": "openclaw", "args": ["agent", "exec", "--message-file", "-", "--cwd", "{workspace}", "--json"],

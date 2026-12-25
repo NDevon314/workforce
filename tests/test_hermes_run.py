@@ -138,6 +138,7 @@ def test_a_tier_model_that_ollama_doesnt_have_is_not_watched(tmp_path, home):
 def test_an_agent_whose_model_is_off_waits_for_the_stand_in(tmp_path, home):
     async def go():
         cfg = make_cfg(tmp_path, mock=False)
+        cfg["detected_agents"] = {"openclaw": "x"}      # it never runs here, so it needn't be installed
         cfg["ollama"]["models_off"] = ["old:7b"]
         tier, pool_up = cfg["tiers"]["openclaw"], []
         tier["model"] = "ollama/old:7b"
@@ -335,6 +336,7 @@ def test_openclaws_failed_cleanup_doesnt_lose_its_finished_work(tmp_path, out, e
         cook = org.hire(kind="worker", tier="openclaw", title="Cook", specialty="", parent_id=None, by="human")
         rt = org.runtimes[cook.id]
         t = org.assign(by="human", assignee_id=cook.id, title="Menu", instructions="Write it", done_checks=checks)
+        cook.queue.remove(t.id)     # else their own loop runs it too, and that second run is cut off as the test ends
         await rt._run_cli_agent_once(t, "openclaw")
         assert t.status == status, t.result
         if status == "done":
