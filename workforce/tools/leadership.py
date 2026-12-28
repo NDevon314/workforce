@@ -118,7 +118,7 @@ async def research_many(rt, args):
       "(except research_only tasks).",
       {"directive_id": S("The directive this plan is for (auto-filled if only one needs a plan)."),
        "steps": {"type": "array", "items": {"type": "string"},
-                 "description": "3-8 short lines: who does what, and what gets built, e.g. "
+                 "description": "3-8 short lines, under 160 characters each: who does what, and what gets built, e.g. "
                                 "'Designer: 3 cover mockups in art/covers/'."},
        "risks": S("Optional: the main risk or open question, one line."),
        "cost_estimate": S("Optional: rough cost, e.g. '~2h of local models, no Claude'.")},

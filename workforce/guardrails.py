@@ -991,7 +991,7 @@ def ask_exception(org, from_id: str, word: str, question: str = ""):
     why = f" (caught by: {', '.join(hits)})" if hits else ""
     asker = org.agents.get(from_id)
     who = f"{asker.name} ({asker.title})" if asker else "Your team"
-    reason = " ".join(str(question or "").split())[:600]
+    reason = " ".join(str(question or "").split())
     text = "\n".join([f"Guardrail exception: {who} asks to use \"{w}\" in this business's customer-facing files{why}.",
                       *([f"Why: {reason}"] if reason else []),
                       *(f"{k}) {label}" for k, label in EXCEPTION.items())])

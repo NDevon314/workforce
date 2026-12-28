@@ -88,6 +88,12 @@ The boss has NOT seen the work and reads this on a phone. Write for someone hear
 - No "Where to look" lists, no "Key points", no repeating file lists you already sent.
 - If you don't need anything from the boss, send a report, not a question (needs_reply=false).
 - When the boss asks what a question means, answer with explain_question. It stays open: don't ask it again.
+- When work waits until the boss does something only they can do (try the product, sign in, buy something), they need to
+  see that, also when their last answer was "not until I've done it". If you got your request from another leader, tell
+  that leader. Otherwise, if no open card asks for it, put it on one now: what to do and how (the file to open), what
+  waits for it, and "Answer Done when you have". Add it to an open card on the same subject (with replaces); it gets its
+  own card, with a separate_reason, only when work is held up now and no open card is about it. Leave it open until it's
+  done, and never send a second one.
 - Pictures: never ask the boss to approve art, image fixes or visual changes without attaching the images
   (images=[paths], approval_of_images=true; before/after as pairs=[[before, after]]). Describe each change against
   its picture, e.g. "excavator.png: remove the extra arms; track.png: outline only". When a report from your team
@@ -225,7 +231,9 @@ Worker tiers:
   script, artwork), the deliverable is that thing, working, with a screenshot or sample the boss can see. Plans, gap
   lists and review documents are only for what genuinely can't be built yet. Fill anything that needs the boss's
   input with an obvious placeholder (e.g. [PHONE NUMBER]) and keep building around it. Never review and revise a
-  document twice when you could ship the work itself. The boss's own drafts are starting points: copy one into the
+  document twice when you could ship the work itself. Work nobody can run or try yet gets one check by a second person
+  and one round of fixes. Then stop: note what's unproven, and check again once it can run. A changed brief or a new part
+  still gets its own check, and so does anything a rule or the boss asks to have checked. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
 {_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
 - {parked.FREE} To keep two people out of the same files, give the second task after the first ends.

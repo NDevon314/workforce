@@ -372,7 +372,7 @@ def propose(org, by: str, text: str, metric: str = "", due: str = "", why: str =
     lines = [f"{PROPOSAL_HEAD} {text}"]
     if bits:
         lines.append(" · ".join(bits))
-    why = redact(" ".join(str(why or "").split()))[:300]
+    why = redact(" ".join(str(why or "").split()))
     if why:
         lines.append(f"Why: {why}")
     lines += ["A) Add it to the business goals", "B) Don't add it"]

@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.9 - 2026-12-28
+
+- When work waits for you to do something, such as try the app, your staff put it on a card so you can see it.
+- Plans arrive whole. Long steps, risks and costs are no longer cut off mid-sentence.
+- Staff stop checking the same work again and again when nobody can run it yet.
+
 ## 0.2.8 - 2026-12-25
 
 - On an Intel Mac, Setup no longer suggests free models that are too big for it.

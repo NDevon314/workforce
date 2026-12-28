@@ -3168,6 +3168,7 @@ function ibxForm(e) {
   return `<div class="ibform">${rows}</div>`;
 }
 const IBX_LONG = 1500;   // a question written by the rules (prompts.TO_THE_BOSS) fits: only longer ones are folded
+const ibxLong = (e, rest) => rest.length > IBX_LONG && e.kind !== "plan";   // a plan is what they're approving: always in full
 function planHeading(text) {
   return text.replace(/\s+\(dr_[\w-]+\):?\s*$/, "");
 }
@@ -3184,7 +3185,7 @@ const ibxRoadmap = (e) => /^The roadmap changed: /.test(e.text || "") && (e.road
 function ibxAsked(e, { head, rest }, checkin, revision) {
   return `<div class="qfirst">${mdInline(head.replace(/^#+\s*/, ""), e.business_id)}</div>
     ${revisionLabel(revision)}
-    ${ibxRoadmap(e) ? `${roadmapChanges(e, e.business_id)}<details class="ibmore"><summary>The whole roadmap in short</summary><div class="qbody md">${md(roadmapRest(rest), e.business_id)}</div></details>` : !rest ? "" : rest.length <= IBX_LONG && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
+    ${ibxRoadmap(e) ? `${roadmapChanges(e, e.business_id)}<details class="ibmore"><summary>The whole roadmap in short</summary><div class="qbody md">${md(roadmapRest(rest), e.business_id)}</div></details>` : !rest ? "" : !ibxLong(e, rest) && !e.items.length && !checkin ? `<div class="qbody md">${md(rest, e.business_id)}</div>` : `<details class="ibmore"><summary>${e.items.length ? "The question as they wrote it" : "Full question"}</summary><div class="qbody md">${md(rest, e.business_id)}</div></details>`}
     ${ibxRoadmap(e) ? "" : roadmapChanges(e, e.business_id)}
     ${gallery(checkin ? checkin.extras : e.images, null, true, e.business_id)}`;
 }
@@ -3204,7 +3205,7 @@ function ibxCard(e) {
   const kind = IBX_KIND[e.kind];
   const checkin = ibxCheckin(e);
   // The original text can be folded on long questions and check-ins.
-  const folded = ibxRoadmap(e) || rest.length > IBX_LONG || e.items.length || checkin;
+  const folded = ibxRoadmap(e) || ibxLong(e, rest) || e.items.length || checkin;
   const priority = folded && rest.split("\n").filter(line =>
     /[$£€¥]|\b(?:costs?|budget|spend|price|USD|GBP|EUR|blocked|blocker|failed|failure|risk)\b/i.test(line)).join("\n");
   const opts = checkin || e.items.length ? "" : e.options.map((o) => {

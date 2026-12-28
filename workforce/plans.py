@@ -26,7 +26,7 @@ from .secrets import redact
 MODES = ("off", "big", "always")
 PLAN_HEAD = "Plan for"
 MIN_STEPS, MAX_STEPS = 3, 8
-MAX_STEP = 160
+MAX_STEP, MAX_RISKS, MAX_COST = 480, 900, 480       # longer is sent back to be shortened: the boss never gets half a sentence
 MAX_RESEARCH = 3                 # research tasks open at once for a directive whose plan isn't approved yet
 WAITING = ("needed", "pending", "changes")   # no work goes out in these states
 NOTE_MAX = 2000                              # characters of the boss's note on a plan
@@ -211,7 +211,7 @@ def directive_note(org, d) -> str:
     if st == "changes":
         return f"  Boss wants plan changes: {(d.plan.get('note') or '')[:NOTE_MAX]}. Revise, then submit_plan again."
     if st == "approved" and d.plan.get("steps"):
-        return "  Approved plan: " + "; ".join(d.plan["steps"])[:500]
+        return "  Approved plan: " + clip_text("; ".join(d.plan["steps"]), 1600)
     return ""
 
 
@@ -225,6 +225,14 @@ def stall_note(org, a, d) -> str:
 
 
 # ------------------------------------------------------------------ submitting
+def _whole(text, most: int, what: str) -> str:
+    t = redact(" ".join(str(text or "").split()))
+    if len(t) > most:
+        raise _err(f"{what} is too long for a phone ({len(t)} characters, at most {most}): \"{t[:60]}…\". Shorten it, "
+                   "and keep what the boss needs to decide.")
+    return t
+
+
 def clean_steps(steps) -> list[str]:
     if isinstance(steps, str):
         try:                             # local models often send the list as JSON text
@@ -236,7 +244,7 @@ def clean_steps(steps) -> list[str]:
     for s in steps or []:
         s = re.sub(r"^\s*(?:[-*•]|\d+[.)]|step\s*\d+\s*[:.)-])\s*", "", " ".join(str(s or "").split()), flags=re.I)
         if s:
-            out.append(redact(s[:MAX_STEP]))
+            out.append(_whole(s, MAX_STEP, f"Step {len(out) + 1}"))
     if not MIN_STEPS <= len(out) <= MAX_STEPS:
         raise _err(f"A plan is {MIN_STEPS}-{MAX_STEPS} short steps (you gave {len(out)}). Each: who does what, and "
                    "what gets built, e.g. 'Designer: 3 cover mockups in art/covers/'.")
@@ -280,8 +288,8 @@ def submit(org, by: str, directive_id: str = "", steps=None, risks: str = "", co
     if checkins.first_due(org, d) and not d.plan_first:
         raise _err(f"The boss chooses the direction of a new business first. {checkins.HOW}")
     clean = clean_steps(steps)
-    risks = redact(" ".join(str(risks or "").split()))[:300]
-    cost = redact(" ".join(str(cost_estimate or "").split()))[:120]
+    risks = _whole(risks, MAX_RISKS, "The risks line")
+    cost = _whole(cost_estimate, MAX_COST, "The cost line")
     old = org.questions.get((d.plan or {}).get("qid") or "")
     if old and old.status == "open":   # a revision before the boss answered: one card, the newest
         org.withdraw_question(old.id, by="system", reason="replaced by a revised plan")
