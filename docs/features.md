@@ -85,7 +85,7 @@ When everything is done, a **Finished.** note shows the last report.
 | **Simple / Advanced** | Switches [view](#simple-and-advanced). |
 | **Needs you** | Simple view: suggested facts or lessons waiting for approval. |
 | **Ultra** | Turns on [Ultra mode](#ultra-mode). |
-| **⏸ Pause** | Stops everyone in this business until you unpause. You can still answer and send messages. |
+| **⏸ Pause** | Stops everyone in this business until you unpause. You can still send messages. Its open questions are hidden, with no notifications for them, until you unpause; they're kept. |
 | **Search everything** | See [Search](#search). |
 | Bell | Past notifications. The number is unread ones. |
 | **🔔 Notify me** | Alerts on this computer or phone. See [Notifications](phone.md#notifications). |

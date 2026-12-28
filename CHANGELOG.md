@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.10 - 2026-12-28
+
+- A paused business keeps its questions to itself and shows them again when you resume it.
+- Business facts and goals are no longer cut off. One that's too long asks you to shorten it, and your own answers are always kept whole.
+- After a restart, engineers give ComfyUI and Ollama time to open before they call them closed.
+- Leaders know which jobs a GPT engineer can't do, such as downloads and installs.
+
 ## 0.2.9 - 2026-12-28
 
 - When work waits for you to do something, such as try the app, your staff put it on a card so you can see it.

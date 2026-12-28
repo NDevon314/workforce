@@ -23,7 +23,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import errorlog
+from . import decisions, errorlog
 from .secrets import redact
 
 EVERY = {"off": 0, "1h": 3600, "2h": 7200, "4h": 14400, "daily": 86400}
@@ -128,8 +128,7 @@ def facts(org, now: float, since: float) -> dict:
              and (g["status"] == "met" or g["current"]) and before.get(g["id"]) != [g["current"], g["status"]]]
     doing = [t for t in tasks if t.status == "in_progress"]
     coming = sorted((t for t in tasks if t.status in ("queued", "pending")), key=lambda t: t.created_ts)
-    waiting = sorted((q for q in org.questions.values() if q.status == "open" and q.to_id in (None, "", "human")),
-                     key=lambda q: q.ts)
+    waiting = decisions.shown_questions(org)
     sig = "|".join(sorted(x.id for x in [*doing, *coming, *waiting]))
     return {"ended_ids": [t.id for t in ended], "done": _top([t for t in fresh if t.status == "done"]),
             "failed": _top([t for t in fresh if t.status == "failed"]), "goals": moved,

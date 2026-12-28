@@ -55,7 +55,10 @@ def _clean_text(text) -> str:
     text = " ".join(str(text or "").split())
     if not text:
         raise _err("A goal needs some text, e.g. '10 sales in January'.")
-    return redact(text[:MAX_TEXT])
+    text = redact(text)
+    if len(text) > MAX_TEXT:
+        raise _err(f"Goal is too long ({len(text)} characters, at most {MAX_TEXT}). Please shorten it.")
+    return text
 
 
 def _clean_metric(metric) -> str:

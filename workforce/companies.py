@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import decisions
 from .compute import ComputePool
 from .metrics import Metrics
 from .org import ClaudeLedger, Org
@@ -228,7 +229,7 @@ class Companies:
                 "staff": len(alive),
                 "working": sum(1 for a in alive if a.status in ("thinking", "acting")),
                 "stuck": sum(1 for a in alive if a.stuck),
-                "questions": sum(1 for q in org.questions.values() if q.status == "open" and q.to_id in (None, "", "human")),
+                "questions": len(decisions.shown_questions(org)),
                 "open_tasks": sum(1 for t in org.tasks.values() if t.open),
                 "tokens": sum(a.tokens_in + a.tokens_out for a in org.agents.values()),
                 "brain_mode": org.brain_mode,

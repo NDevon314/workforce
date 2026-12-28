@@ -54,6 +54,11 @@ def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
     return "\n## Company playbook: lessons relevant to you\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls) + "\n"
 
 
+# Codex's sandbox. Here rather than in the tier's use_for, which an older config.yaml may have in its own words.
+CODEX_LIMITS = (" For workspace edits and local tests: its commands can't go online. Route downloads, installs, ComfyUI "
+                "calls and writes outside the workspace to another capable engineer.")
+
+
 def tier_table(org: "Org", names: list[str]) -> str:
     from .config import GPT, PAID
     rows = []
@@ -61,7 +66,8 @@ def tier_table(org: "Org", names: list[str]) -> str:
         t = org.cfg["tiers"][n]
         brain = t.get("real_provider", t["provider"])
         cost = "PAID" if brain in PAID else "PAID, on the ChatGPT plan" if brain in GPT else "free/local"
-        rows.append(f"- `{n}` ({cost}): {t.get('label', n)}, {brain}:{t.get('model', '')}. {t.get('use_for', '')}")
+        rows.append(f"- `{n}` ({cost}): {t.get('label', n)}, {brain}:{t.get('model', '')}. {t.get('use_for', '')}"
+                    + (CODEX_LIMITS if brain == "codex_agent" else ""))
     return "\n".join(rows)
 
 
@@ -605,8 +611,18 @@ ULTRA_WORKER = ("## Ultra mode\n"
                 "you finish. No busywork and nothing done twice.")
 
 
-def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: bool = False) -> str:
-    """subagents: Claude Code or Codex, which can run their own."""
+def waking_note(org: "Org") -> str:
+    """For an engineer who can reach them: ComfyUI and Ollama open after Workforce does."""
+    names = " and ".join(org.compute.waking())
+    if not names:
+        return ""
+    return (f"Workforce has only just started, and {names} may still be opening. If the task needs it and it doesn't "
+            "answer, keep trying for three minutes before you call it down.")
+
+
+def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: bool = False,
+                       sandboxed: bool = False) -> str:
+    """subagents: Claude Code or Codex, which can run their own. sandboxed: Codex, which can't reach ComfyUI or Ollama."""
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
@@ -621,6 +637,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
         parts.append(HISTORY_NOTE)
     if os.name == "nt":
         parts.append(NO_WINDOWS)
+    if not sandboxed and waking_note(org):
+        parts.append(waking_note(org))
     if stale_task_note(org, t):
         parts.append(stale_task_note(org, t))
     if t.handoff_notes:

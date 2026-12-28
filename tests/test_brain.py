@@ -62,7 +62,8 @@ def test_prompt_block_is_capped_newest_and_pinned_first(tmp_path):
         assert "Fact number 0:" in facts[0], "pinned first"
         assert "Fact number 29:" in facts[1] and "Fact number 28:" in facts[2], "then newest first"
         assert "Fact number 1:" not in block and "older facts left out" in block
-        assert len(brain.add(org, "y" * 900)["text"]) == brain.MAX_TEXT
+        with pytest.raises(OrgError, match="shorten it"):
+            brain.add(org, "y" * 900)
         await org.stop()
     run(go())
 
@@ -264,5 +265,56 @@ def test_typing_the_suggested_fact_also_replaces_but_never_a_pinned_one(tmp_path
         brain.update(org, b["id"], pinned=True)         # pinned since the suggestion
         brain.add(org, "We sell soap.")
         assert a not in org.brain and b in org.brain
+        await org.stop()
+    run(go())
+
+
+def test_manual_limits_and_long_owner_answers(tmp_path):
+    from types import SimpleNamespace
+    from workforce import goals, checkins
+
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        fact = brain.add(org, "f" * 300)
+        goal = goals.add(org, "g" * 200)
+        for attempt in (
+            lambda: brain.add(org, "f" * 301, source="boss answer"),
+            lambda: brain.update(org, fact["id"], text="x" * 301),
+            lambda: goals.add(org, "g" * 201),
+            lambda: goals.update(org, goal["id"], text="x" * 201),
+            lambda: goals.propose(org, ceo.id, "x" * 201),
+        ):
+            with pytest.raises(OrgError, match="shorten it"):
+                attempt()
+        assert fact["text"] == "f" * 300 and goal["text"] == "g" * 200
+        assert len(org.brain) == len(org.goals) == 1 and not org.goal_proposals
+        words = "keep this " * 400 + "including the end"
+        q = SimpleNamespace(text=brain.gap_text(org), to_id="human", answer=words, checkin={})
+        assert brain.on_answer(org, q)[0]["text"] == words
+        checkins._remember(org, None, q, {0: words}, "human")
+        assert brain.get(org, q.checkin["facts"][0])["text"].endswith(words)
+        assert fact["text"] in brain.prompt_block(org)
+        await org.stop()
+    run(go())
+
+
+def test_long_answers_have_bounded_previews_and_full_lookup(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        ordinary = [brain.add(org, f"Regular fact {i}.") for i in range(10)]
+        answers = [brain.add(org, "word " * (size // 5 - 1) + "final", automatic=True)
+                   for size in (5000, 2000)]
+        for ids in (False, True):
+            block = brain.prompt_block(org, ids=ids)
+            assert all(c["text"] in block for c in ordinary)
+            assert len(block) < brain.PROMPT_CAP
+            for card in answers:
+                line = next(x for x in block.splitlines() if card["id"] in x)
+                assert "word… (full: search_company query=" in line
+                assert len(line.split("] ", 1)[1]) <= brain.MAX_TEXT
+        for card, size in zip(answers, (5000, 2000)):
+            assert len(card["text"]) == size
+            result = await _call(org, ceo, "search_company", {"query": card["id"]})
+            assert result.endswith(card["text"])
         await org.stop()
     run(go())

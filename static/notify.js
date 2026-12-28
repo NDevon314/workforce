@@ -144,7 +144,7 @@
       const tag = `wf-q-${ui.company || ""}-${d.id}`;
       if (d.status !== "open") { closeTag(tag); return; }   // answered here, on another device, or withdrawn
       if (N.known) { if (N.known.has(d.id)) return; N.known.add(d.id); }
-      if (N.push || !away()) return;
+      if (N.push || !away() || (typeof questionsHeld === "function" && questionsHeld())) return;
       const answers = (typeof quickReplies === "function" ? quickReplies(d) : []).slice(0, Math.min(2, Notification.maxActions || 2));
       show(clip(`${who(d.from_id)} asks · ${company}`, 80), {
         body: clip(plain(d.text), 240), tag,

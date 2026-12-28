@@ -7,9 +7,9 @@
   dialog.setAttribute("aria-label", "Document reader");
   document.body.append(dialog);
   const groups = ["Plan", "Pitch", "Design", "Art", "Reports"];
-  const needs = d => !d.older && (d.qid || /^(Needs|Changed)/.test(d.state));
+  const needs = d => !d.older && !d.held && (d.qid || /^(Needs|Changed)/.test(d.state));
   const date = ts => new Date(ts * 1000).toLocaleString([], {dateStyle:"medium", timeStyle:"short"});
-  const tag = d => `<span class="docTag ${needs(d) ? "attention" : d.state === "Approved" ? "approved" : ""}">${esc(d.state)}</span>`;
+  const tag = d => `<span class="docTag ${needs(d) ? "attention" : d.state === "Approved" ? "approved" : ""}">${esc(d.held ? "Waiting until you resume" : d.state)}</span>`;
   const glyph = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h5"/></svg>`;
   let biz, rows = [], seq = 0, page = 0, group = "", timer, current, order, selection = "";
   const drafts = new Map();
@@ -50,6 +50,18 @@
       const data = await api("GET", "/api/documents", null, co0);
       if (seq !== id || co0 !== UI.company) return;
       rows = data.documents;
+      // A pause in another window can change the decision while the reader stays open.
+      if (dialog.open && current?.biz === co0 && current.qid) {
+        const row = rows.find(r => r.path === current.path && r.qid === current.qid);
+        if (row && row.held !== current.held) {
+          remember();
+          const scroll = $(".docScroll", dialog).scrollTop;
+          const typing = document.activeElement === $("textarea", dialog);
+          render({...current, held:row.held});
+          $(".docScroll", dialog).scrollTop = scroll;
+          if (typing) $("textarea", dialog).focus({preventScroll:true});
+        }
+      }
       if (!rows.some(d => d.group === group)) group = "";
       const count = rows.filter(needs).length;
       document.querySelectorAll("[data-doc-count]").forEach(el => {
@@ -133,7 +145,7 @@
       <div class="docBy">${tag(d)} ${esc(d.author)} · ${date(d.ts)}</div>
       <h2>${esc(d.title)}</h2><div class="docPath">${esc(d.path)} · <a href="${esc(co("/api/file/download?path="+encodeURIComponent(d.path),d.biz))}" download>Download</a></div>
       ${changes(d)}
-      ${d.question ? `<details class="docDecision"><summary>Original question</summary><p>${esc(d.question)}</p></details>` : ""}
+      ${d.question && !d.held ? `<details class="docDecision"><summary>Original question</summary><p>${esc(d.question)}</p></details>` : ""}
       <div class="docText"></div>
       ${d.history.length ? `<section class="docHistory"><h3>Review history</h3>${d.history.map(e=>`<small>${date(e.ts)}</small><p>${esc(e.text)}</p>`).join("")}</section>` : ""}
       </div></div>
@@ -143,7 +155,7 @@
         <textarea rows="1" maxlength="1900" aria-label="Review note" placeholder="Write a comment or describe a change"></textarea>
         <button class="btn small" data-quote hidden>Quote selection</button>
         <button class="btn small" data-review-doc="comment">Comment</button>
-        ${d.card_only ? '<button class="btn primary small" data-card>Review on card</button>' : `<button class="btn small" data-review-doc="change">Ask for a change</button>
+        ${d.held ? '<span>Paused. You can decide this when you resume.</span>' : d.card_only ? '<button class="btn primary small" data-card>Review on card</button>' : `<button class="btn small" data-review-doc="change">Ask for a change</button>
         ${d.state==="Approved" || unavailable ? "" : '<button class="btn primary small" data-review-doc="approve">Approve</button>'}`}
         </div><div role="status"></div></div>`}`;
     const box = $(".docText",dialog);

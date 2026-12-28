@@ -47,11 +47,14 @@ def _changed(org) -> None:
     org.bus.emit("brain", {"list": list(org.brain)})
 
 
-def _clean_text(text: str) -> str:
+def _clean_text(text: str, *, automatic: bool = False) -> str:
     text = " ".join(str(text or "").split())
     if not text:
         raise _err("A Brain fact needs some text.")
-    return redact(text[:MAX_TEXT])
+    text = redact(text)
+    if not automatic and len(text) > MAX_TEXT:
+        raise _err(f"Brain fact is too long ({len(text)} characters, at most {MAX_TEXT}). Please shorten it.")
+    return text
 
 
 def _clean_cat(category: str | None) -> str:
@@ -80,8 +83,9 @@ def to_replace(org, ids) -> list[dict]:
 
 
 def add(org, text: str, category: str = "other", source: str = "boss", by: str = "human",
-        suggested: bool = False, pinned: bool = False, replaces=()) -> dict:
-    text = _clean_text(text)
+        suggested: bool = False, pinned: bool = False, replaces=(), *, automatic: bool = False) -> dict:
+    # Only internal answer savers may exceed the manual limit. Source is user-controlled.
+    text = _clean_text(text, automatic=automatic)
     for c in org.brain:   # the same fact twice is one card
         if c["text"].lower() == text.lower():
             if c["status"] == "suggested" and not suggested:   # the boss typed what a leader suggested: approve it
@@ -114,7 +118,7 @@ def update(org, card_id: str, *, by: str = "human", text: str | None = None, cat
            pinned: bool | None = None, approved: bool | None = None) -> dict:
     c = get(org, card_id)
     before = dict(c)
-    if text is not None:
+    if text is not None and text != c["text"]:
         c["text"] = _clean_text(text)
     if category is not None:
         c["category"] = _clean_cat(category)
@@ -177,9 +181,16 @@ def prompt_block(org, cap: int = PROMPT_CAP, ids: bool = False) -> str:
         return ""
     lines, used = [], 0
     for c in facts:
-        line = f"- [{c.get('category', 'other')}] {c['text']}" + (f" ({c['id']})" if ids else "")
+        text = c["text"]
+        if len(text) > MAX_TEXT:
+            suffix = f"… (full: search_company query={c['id']})"
+            prefix = text[:MAX_TEXT - len(suffix)]
+            text = (prefix.rpartition(" ")[0] or prefix).rstrip() + suffix
+        elif ids:
+            text += f" ({c['id']})"
+        line = f"- [{c.get('category', 'other')}] {text}"
         if used + len(line) + 1 > cap:
-            break
+            continue
         lines.append(line)
         used += len(line) + 1
     left = len(facts) - len(lines)
@@ -251,12 +262,12 @@ def on_answer(org, q) -> list[dict]:
         if ":" in p and head in labels:
             cat = labels[head]
         try:
-            out.append(add(org, p, cat, source="boss answer", by="human"))
+            out.append(add(org, p, cat, source="boss answer", by="human", automatic=True))
         except Exception as e:
             errorlog.note("saving an answer in the Brain", e)
     if len(parts) > len(asked) and asked:   # more lines than asked: keep the rest together
         try:
-            out.append(add(org, " ".join(parts[len(asked):]), "other", source="boss answer", by="human"))
+            out.append(add(org, " ".join(parts[len(asked):]), "other", source="boss answer", by="human", automatic=True))
         except Exception as e:
             errorlog.note("saving an answer in the Brain", e)
     return out

@@ -138,7 +138,7 @@ def test_own_words_and_half_an_answer(tmp_path):
     async def go():
         org, _, cos = await _org(tmp_path)
         d = org.directive(SHORT)
-        words = "Keep it tiny, go with your picks but make it paper cut-outs"
+        words = "Keep it tiny, go with your picks but make it paper cut-outs" + " and use paper" * 24
         org.answer(kickoff.ask(org, cos.id, QS).id, by="human", answer=words)
         said = d.kickoff["answer"]
         assert said.startswith(f"In the boss's words: {words}") and "What should it look like? Soft watercolour" in said

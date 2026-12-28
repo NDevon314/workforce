@@ -168,7 +168,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                             f"{datetime.fromtimestamp(back).strftime('%b %d, %H:%M')}.")
 
     notes = rt.take_notes()
-    prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes, subagents=True)
+    prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes, subagents=True, sandboxed=True)
     run_tier = ultra.codex_tier(rt.org, tier)
     limit_s = float(cx.get("agent_timeout_s") or 0)
     deadline = time.monotonic() + limit_s if limit_s else None

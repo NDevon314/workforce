@@ -6,6 +6,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from . import decisions
 from .secrets import redact
 
 
@@ -58,17 +59,28 @@ class History:
                 self.add(company, name, key, text)
         org.bus.listeners.append(event)
 
+    def _shown(self, row):
+        """Not a removed business's, and not a paused one's open question: that one comes back, unread, on resume."""
+        org = self.companies.orgs.get(row["company"])
+        if not org:
+            return False
+        q = org.questions.get(row["target"]) if row["kind"] == "question" else None
+        return not (q and decisions.held(org, q))
+
     def unread(self):
         with closing(self.connect()) as db:
-            return sum(r["n"] for r in db.execute(
-                "SELECT company, COUNT(*) n FROM notices WHERE seen=0 GROUP BY company")
-                if r["company"] in self.companies.orgs)
+            return sum(map(self._shown, db.execute("SELECT company, kind, target FROM notices WHERE seen=0")))
 
     def rows(self):
         with closing(self.connect()) as db:
             return [dict(row, business=self.companies.meta.get(row["company"], {}).get("name", "Workforce"))
-                    for row in db.execute("SELECT * FROM notices ORDER BY id DESC")
-                    if row["company"] in self.companies.orgs]
+                    for row in db.execute("SELECT * FROM notices ORDER BY id DESC") if self._shown(row)]
+
+    def read(self, through):
+        with closing(self.connect()) as db, db:
+            seen = [(r["id"],) for r in db.execute("SELECT * FROM notices WHERE id<=? AND seen=0", (through,))
+                    if self._shown(r)]
+            db.executemany("UPDATE notices SET seen=1 WHERE id=?", seen)
 
 
 def notification_router(companies, same_site):
@@ -94,8 +106,7 @@ def notification_router(companies, same_site):
 
     @router.post("/read", dependencies=[Depends(same_site)])
     def read(body: Seen):
-        with closing(history.connect()) as db, db:
-            db.execute("UPDATE notices SET seen=1 WHERE id<=? AND seen=0", (body.through,))
+        history.read(body.through)
         return {"ok": True}
 
     return router

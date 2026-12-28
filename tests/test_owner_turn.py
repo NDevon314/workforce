@@ -3,6 +3,8 @@ import pytest
 
 from conftest import make_cfg, run
 from workforce import plans, prompts
+from workforce.compute import Host
+from workforce.models import Task
 from workforce.org import Org, OrgError
 
 
@@ -35,5 +37,47 @@ def test_a_plan_reaches_the_boss_whole_or_goes_back(tmp_path):
         with pytest.raises(OrgError, match="Step 2 is too long.*Shorten it"):
             plans.submit(org, boss.id, d.id, steps=[steps[0], "x " * 400, steps[1]])
         assert q.status == "open"          # the card the boss has stays until a new one can replace it
+        await org.stop()
+    run(go())
+
+
+def test_leaders_know_what_a_gpt_engineer_cannot_reach(tmp_path):
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["tiers"]["mine"] = {"provider": "codex_agent", "model": "x", "label": "Mine", "use_for": "My own words."}
+        org = Org(cfg)
+        await org.start(load=False)
+        mine, coder = prompts.tier_table(org, ["mine", "coder"]).splitlines()
+        assert "My own words." in mine and "Route downloads" in mine and "Route downloads" not in coder
+        await org.stop()
+    run(go())
+
+
+def test_an_engineer_knows_comfyui_may_still_be_opening(tmp_path):
+    async def go():
+        cfg = make_cfg(tmp_path)
+        org = Org(cfg)
+        await org.start(load=False)
+        a = org.hire(kind="worker", tier="coder", title="Music Engineer", specialty="x", parent_id=org.top_leaders()[0].id, by="human")
+        t = Task(id="t1", title="x", instructions="y", assigned_by=a.parent_id, assignee_id=a.id)
+        pool = org.compute
+        pool.hosts = [Host("main", "http://127.0.0.1:1", "comfyui")]
+
+        def told():
+            return "ComfyUI may still be opening" in prompts.claude_code_prompt(org, a, t, [])
+        assert not told()                      # nothing starts it here, so waiting wouldn't help
+        pool.autostart, cfg["comfyui"]["autostart"] = (lambda kind: None), True
+        assert told()
+        assert "still be opening" not in prompts.claude_code_prompt(org, a, t, [], sandboxed=True)   # it can never reach it
+        pool.hosts[0].url = "http://192.0.2.7:8188"
+        assert not told()                      # another computer's: Workforce doesn't start that one
+        pool.hosts[0].url = "http://127.0.0.1:1"
+        cfg["comfyui"]["autostart"] = False
+        assert not told()
+        cfg["comfyui"]["autostart"] = True
+        pool.hosts[0].up = True
+        assert not told()
+        pool.hosts[0].up, pool.started = False, pool.started - pool.WAKE_S - 1
+        assert not told()                      # long after the start it's simply down
         await org.stop()
     run(go())

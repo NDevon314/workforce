@@ -269,6 +269,8 @@ class PushHub:
         if type_ == "question":
             if data.get("to_id") != "human" or data.get("status") != "open" or data.get("thread"):
                 return      # with a thread: the boss has already seen it and asked about it
+            if org.halted:
+                return      # a paused business keeps its questions to itself (decisions.held)
             key = f"{org.company_id}/{data.get('id')}"
             if key in self._seen:
                 return

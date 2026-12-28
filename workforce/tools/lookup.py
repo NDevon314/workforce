@@ -31,6 +31,12 @@ async def search_company(rt, args):
         bad = [k for k in kinds if k not in search.KINDS]
         if bad:
             raise ToolError(f"Unknown kind {', '.join(map(str, bad))}. Kinds: {', '.join(search.KINDS)}.")
+    # A shortened prompt fact points here. Ordinary search returns only a snippet.
+    if query.startswith("bf_") and (not kinds or "brain" in kinds):
+        from .. import brain
+        for card in brain.active(rt.org):
+            if card["id"] == query:
+                return f"Brain fact {query}: {brain.redact(card['text'])}"
     # Walk the files off the event loop (only when files are searched).
     files = await asyncio.to_thread(search.workspace_files, rt.org.root) if not kinds or "file" in kinds else {}
     hits = search.search(rt.org, query, kinds, TOP, files=files)

@@ -409,7 +409,7 @@ def _finish(org, d, answer: str, said: bool) -> None:
     for i, part in enumerate(kept, 1):   # first, so a full Brain never loses them; numbered, since cards aren't kept in order
         try:
             brain.add(org, own + (f"({i}/{len(kept)}) " if len(kept) > 1 else "") + part, "rules", source="kickoff answer",
-                      by="human", pinned=True)
+                      by="human", pinned=True, automatic=True)
         except Exception:  # noqa: BLE001
             break
     facts = [((TOPICS[it["topic"]][0] or it["question"]) + ": " + got[n], TOPICS[it["topic"]][1])
@@ -418,7 +418,7 @@ def _finish(org, d, answer: str, said: bool) -> None:
         facts = [(ln, "other") for ln in answer.splitlines() if ln.strip()][:MAX_ITEMS]
     for text, cat in facts:
         try:
-            brain.add(org, text, cat, source="kickoff answer", by="human")
+            brain.add(org, text, cat, source="kickoff answer", by="human", automatic=True)
         except Exception:  # noqa: BLE001 - a full Brain never holds up the start
             break
     _changed(org, d)

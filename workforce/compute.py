@@ -309,6 +309,17 @@ class ComputePool:
     IMAGE_ROOM_S = 120    # the same before an image job while memory is short; then the job runs anyway
     MAKE_ROOM_S = 600     # longest wait for another model's current answer before declining a second load
 
+    WAKE_S = 180          # after a start, a program that doesn't answer yet is probably still opening
+
+    def waking(self) -> list[str]:
+        """ComfyUI or Ollama on this computer, when Workforce opens them itself and has only just started."""
+        if not self.autostart or time.time() - self.started > self.WAKE_S:
+            return []
+        from .discover import is_local_url
+        return [name for kind, name in (("comfyui", "ComfyUI"), ("ollama", "Ollama"))
+                if (self.cfg.get(kind) or {}).get("autostart", True)
+                and (here := [h for h in self.hosts if h.kind == kind and is_local_url(h.url)]) and not any(h.up for h in here)]
+
     def __init__(self, cfg: dict, on_change=None):
         self.cfg = cfg
         self.on_change = on_change or (lambda: None)
@@ -331,6 +342,7 @@ class ComputePool:
         self.on_alert = None      # set by the owner: a one-line note for the feed (e.g. too many model reloads)
         self.gpu_memory_probe = windows_gpu_memory   # async () -> (dedicated, shared) GB of Ollama's runners, or None
         self._watcher: asyncio.Task | None = None
+        self.started = time.time()
         self.last_busy = time.time()   # when local model or image work last ran or waited (memory.py waits for quiet)
         self.local_runs = 0            # local agent runs (OpenClaw, Hermes) on a card that isn't shared
         self.reserved_until = 0.0      # the boss (or Claude for them) reserved the GPUs for outside work: hold local jobs

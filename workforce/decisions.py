@@ -681,6 +681,16 @@ def open_questions(org) -> list:
     return sorted((q for q in org.questions.values() if q.status == "open" and q.to_id in BOSS), key=lambda q: q.ts)
 
 
+def held(org, q) -> bool:
+    """The one rule for a business the boss paused: its open questions to them are kept, and can still be answered, but
+    aren't shown or announced until it resumes. A budget stop pauses staff, not the business, so its question shows."""
+    return org.halted and q.status == "open" and q.to_id in BOSS
+
+
+def shown_questions(org) -> list:
+    return [q for q in open_questions(org) if not held(org, q)]
+
+
 def _choices(org, q, letter: bool, parsed: dict) -> dict:
     """What a card shows to choose from, the same while the question is open and once it's answered."""
     return {
@@ -868,12 +878,13 @@ def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dic
     meta = meta or {}
     out, groups = [], []
     for org in orgs:
-        open_qs = open_questions(org)
+        open_qs = shown_questions(org)
+        kept = len(open_questions(org)) - len(open_qs)
         biz = business_of(org, meta.get(org.company_id))
         handled = _handled(org) if open_qs else {}
         rows = [entry(org, q, open_qs, now, handled, biz) for q in reversed(open_qs)]
         out += rows
-        groups.append({**biz, "count": len(rows), "stale": sum(r["stale"] for r in rows),
+        groups.append({**biz, "count": len(rows), "held": kept, "stale": sum(r["stale"] for r in rows),
                        "ready": sum(r["ready"] for r in rows)})
     return {"count": len(out), "stale": sum(r["stale"] for r in out), "businesses": groups, "questions": out}
 

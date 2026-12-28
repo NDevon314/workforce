@@ -241,13 +241,14 @@ def catalog(org) -> list[dict]:
             state = _CHANGED if ts > item["approved_at"] else "Approved"
         elif rel in approved and art.get("status") == "new":
             state = _CHANGED
+        held = bool(qid in org.questions and decisions.held(org, org.questions[qid]))
         if qid:
             if state != _CHANGED:
                 state = _NEEDS
             older = False
         result.append(dict(path=rel, title=title, summary=summary or f"{group} from {author}", group=group,
                            ts=ts, author=author, agent_id=aid, state=state, older=older, qid=qid,
-                           version=version, artifact=bool(art), roadmap=tracked, card_only=qid in card_only))
+                           version=version, artifact=bool(art), roadmap=tracked, card_only=qid in card_only, held=held))
     # Explicitly numbered revisions of the same title, unlike numbered art alternatives.
     latest = {}
     for row in result:

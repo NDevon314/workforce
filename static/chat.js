@@ -86,6 +86,7 @@
   function questionLink(id) {
     const q = S.questions[id];
     if (!q) return "";
+    if (q.status === "open" && q.to_id === "human" && questionsHeld()) return "Waiting until you resume";
     return q.status === "open" ? `<button type="button" class="linkbtn" data-mquestion="${esc(id)}">Open the question</button>`
       : q.status === "answered" ? "Answered" : "Closed";
   }
@@ -215,6 +216,10 @@
   }
   function event(ev) {
     const d = ev.data || {};
+    if (ev.type === "companies") {
+      body.querySelectorAll("[data-mstatus]").forEach(el => { el.innerHTML = questionLink(el.dataset.mstatus); });
+      return;
+    }
     if (ev.type === "question") {
       body.querySelectorAll(`[data-mstatus="${CSS.escape(d.id)}"]`).forEach(el => { el.innerHTML = questionLink(d.id); });
       return;

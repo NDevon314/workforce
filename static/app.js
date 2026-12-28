@@ -120,6 +120,7 @@ function loadSnapshot(d) {
   if (window.wfChat) window.wfChat.snapshot();
   if (UI.view === "brain" && typeof renderBrain === "function") renderBrain();   // the switch drew it before the data came
   if (UI.view === "goals" && typeof renderGoals === "function") renderGoals();
+  if (UI.view === "inbox") renderInbox();   // paused or resumed: the list changes without a question event
   if (UI.pendingHit && UI.pendingHit.company_id === UI.company) {   // a search result from another business
     const h = UI.pendingHit; UI.pendingHit = null; setTimeout(() => openHit(h), 0);
   }
@@ -163,7 +164,16 @@ function apply(ev) {
       break;
     case "settings": S.settings = d; break;
     case "config": S.config = d; break;
-    case "companies": UI.companies = d.list || []; renderCompanies(); renderQPanel(); break;
+    case "companies": {
+      const held = questionsHeld();
+      UI.companies = d.list || [];
+      renderCompanies(); renderQPanel();
+      if (held !== questionsHeld()) {
+        window.wfChat?.event(ev);
+        window.wfDocuments?.refresh();
+      }
+      break;
+    }
     case "reload": connect(); break;   // paused or unpaused: much changed at once, so fetch everything afresh
     case "compute": S.compute = d.hosts || []; break;
     case "metrics": S.metrics = d; break;
@@ -466,7 +476,7 @@ function renderStats() {
   const tok = as.reduce((s, a) => s + a.tokens_in + a.tokens_out, 0);
   const cost = as.reduce((s, a) => s + (a.cost_usd || 0), 0);
   const stuck = c((a) => a.stuck);
-  const openQ = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").length;
+  const openQ = openQuestions().length;
   updateInboxCount();
   $("#stats").innerHTML = [
     `<span class="stat">Staff <b>${live.length}</b></span>`,
@@ -877,17 +887,21 @@ function qCard(q) {
     ${threadHtml(q)}
     ${answerRow(q, "Your answer, or a question back…")}</div>`;
 }
-const openQuestions = () => Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").sort((a, b) => b.ts - a.ts);
+// A business you paused keeps its questions, and shows them when you resume it (decisions.py: held).
+const questionsHeld = () => !!(UI.companies || []).find((c) => c.id === UI.company)?.paused;
+const toYou = () => Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human");
+const openQuestions = () => (questionsHeld() ? [] : toYou().sort((a, b) => b.ts - a.ts));
+const heldLine = (n) => `Paused. ${n === 1 ? "1 question is" : `${n} questions are`} waiting for when you resume.`;
 function renderQuestions() {
   const qs = openQuestions();
-  const el = $("#questions");
-  $("#qsec").hidden = !qs.length;
-  $("#qcount").innerHTML = `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
+  const el = $("#questions"), held = questionsHeld() ? toYou().length : 0;
+  $("#qsec").hidden = !qs.length && !held;
+  $("#qcount").innerHTML = held ? "Questions for you" : `<span class="qn">${qs.length}</span> question${qs.length === 1 ? "" : "s"} for you`;
   renderQPanel(qs);
-  const key = qs.map((q) => q.id + threadKey(q) + (S.directives[q.plan_for]?.plan?.version || "") + (q.roadmap_changes?.length ? JSON.stringify(q.roadmap_changes).length : "")).join(",");
+  const key = held + ":" + qs.map((q) => q.id + threadKey(q) + (S.directives[q.plan_for]?.plan?.version || "") + (q.roadmap_changes?.length ? JSON.stringify(q.roadmap_changes).length : "")).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
-  drawCards(el, qs.map(qCard).join(""));
+  drawCards(el, held ? `<div class="hint">${heldLine(held)}</div>` : qs.map(qCard).join(""));
 }
 // The questions-only panel, opened from the red "questions for you" bubble on any tab (and the phone's Talk badge).
 function renderQPanel(qs = openQuestions()) {
@@ -897,10 +911,12 @@ function renderQPanel(qs = openQuestions()) {
   const more = others.reduce((n, c) => n + c.questions, 0);
   $("#qpTitle").textContent = qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} for you` : "No questions for you";
   $("#qpOther").innerHTML = more ? `<button class="linkbtn" data-qpco="${esc(others[0].id)}">${more} more in ${others.length > 1 ? "other businesses" : esc(others[0].name)} →</button>` : "";
-  const list = $("#qpList"), key = qs.map((q) => q.id + threadKey(q)).join(",") || "-";
+  const held = questionsHeld() ? toYou().length : 0;
+  if (held) $("#qpTitle").textContent = "Questions for you";
+  const list = $("#qpList"), key = qs.map((q) => q.id + threadKey(q)).join(",") || "-" + held;
   if (list.dataset.k === key) return;
   list.dataset.k = key;
-  drawCards(list, qs.length ? qs.map(qCard).join("") : `<div class="empty">All answered. Nothing is waiting on you here.</div>`);
+  drawCards(list, qs.length ? qs.map(qCard).join("") : `<div class="empty">${held ? heldLine(held) : "All answered. Nothing is waiting on you here."}</div>`);
 }
 function openQPanel() {
   const box = $("#qpanel");
@@ -975,7 +991,8 @@ function renderFeed() {
   renderFinishedWork();
   const el = $("#feed");
   const F = { all: () => true, reports: (f) => ["directive", "brief", "report", "question", "withdrawn", "alert", "briefing", "system"].includes(f.kind), hr: (f) => f.kind === "hr" || f.kind === "alert" };
-  const items = S.feed.filter(F[UI.feedFilter]).slice(-250).reverse();
+  const kept = new Set(questionsHeld() ? toYou().map((q) => q.id) : []);
+  const items = S.feed.filter((f) => F[UI.feedFilter](f) && !(f.kind === "question" && kept.has(f.question_id))).slice(-250).reverse();
   const latest = UI.feedFilter === "reports" ? S.feed.findLast((f) => f.kind === "briefing") : null;
   if (latest) {
     const index = items.indexOf(latest);
@@ -2309,7 +2326,7 @@ function renderPaused(cur) {
   bar.hidden = !cur.paused;
   renderFinishedWork();
   document.body.classList.toggle("co-paused", !!cur.paused);
-  const html = cur.paused ? `<b>⏸ ${esc(cur.name)} is paused.</b> <span>Nobody is working. You can still answer questions and send messages: they wait until you unpause.</span> <button class="btn primary" data-copause="${esc(cur.id)}"${busy ? " disabled" : ""}>▶ Unpause</button>` : "";
+  const html = cur.paused ? `<b>⏸ ${esc(cur.name)} is paused.</b> <span>Nobody is working. You can still send messages: they wait until you unpause.</span> <button class="btn primary" data-copause="${esc(cur.id)}"${busy ? " disabled" : ""}>▶ Unpause</button>` : "";
   if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }   // redrawn only when it changes, so a click always lands
 }
 async function togglePause(id) {
@@ -2788,7 +2805,7 @@ const BRAIN_LABEL = { brand: "Brand voice", product: "Product", rules: "Rules", 
 function brainFactForm({ title, text = "", category = "other", source = "boss", id = null, submit = "Save" }) {
   form({ title, submit, fields: [
     { type: "info", text: "One short fact (up to 300 characters). Every agent reads it in every prompt." },
-    { name: "text", type: "textarea", label: "Fact", value: String(text).slice(0, 300) },
+    { name: "text", type: "textarea", label: "Fact", value: String(text) },
     { name: "category", type: "select", label: "About", value: category, options: BRAIN_CATS.map((c) => ({ value: c, label: BRAIN_LABEL[c] })) }],
     onSubmit: (v) => {
       if (!v.text) { toast("Type the fact first.", "error"); throw new Error("empty"); }
@@ -2814,7 +2831,7 @@ function renderBrain() {
     el.innerHTML = `<div class="brain"><p class="muted">Facts about this business that every agent reads before it works: brand voice, what you sell, prices, customers, house rules. Type them once. Pinned facts come first; agents see up to about 2,500 characters.</p>
       <form class="bform" id="brainForm"><span class="section-h">Add a fact</span>
         <select id="brainCat">${BRAIN_CATS.map((c) => `<option value="${c}">${esc(BRAIN_LABEL[c])}</option>`).join("")}</select>
-        <input id="brainText" maxlength="300" placeholder="e.g. We sound warm and plain; no jargon.">
+        <input id="brainText" placeholder="e.g. We sound warm and plain; no jargon.">
         <button class="btn primary">Add</button></form><div id="brainBody"></div><div id="guardBody"></div></div>`;
     UI.guardCo = undefined;
     $("#brainForm").onsubmit = async (e) => {
@@ -2862,7 +2879,7 @@ async function renderGuardrails() {
     <div class="gallow">${g.allow.map((w) => `<span class="chip">${esc(w)} <button class="x" data-grunallow="${esc(w)}" title="Remove">×</button></span>`).join("") || `<span class="muted">None yet.</span>`}</div>
     ${g.auto_allow.length ? `<div class="hint">Always allowed: ${esc(g.auto_allow.join(", "))} (the business's name, and contact details in its shared facts).</div>` : ""}
     <form class="bform gform" id="grAllowForm"><input id="grAllowWord" maxlength="120" placeholder="e.g. a brand you're licensed to use"><button class="btn">Allow</button></form>
-    ${g.pending.length ? `<div class="hint">Waiting for your answer in Questions: ${g.pending.map((p) => esc(p.word)).join(", ")}</div>` : ""}
+    ${g.pending.length && !questionsHeld() ? `<div class="hint">Waiting for your answer in Questions: ${g.pending.map((p) => esc(p.word)).join(", ")}</div>` : ""}
     <details class="gtry"><summary>Try some text</summary><textarea id="grTry" placeholder="Paste a listing or page text"></textarea><button class="btn small" id="grTryBtn">Check</button><div id="grTryOut"></div></details></section>`;
 }
 function guardRuleForm() {
@@ -3054,7 +3071,7 @@ document.addEventListener("click", (e) => {
 const IBX_KIND = { plan: "plan", goal: "goal proposal", eval: "eval case", exception: "guardrail exception", multi: "several decisions" };
 // Header chip: open questions across every business (this one live, the others from the business list).
 function inboxCount() {
-  const here = Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human").length;
+  const here = openQuestions().length;
   return here + (UI.companies || []).filter((c) => c.id !== UI.company && !c.archived).reduce((n, c) => n + (c.questions || 0), 0);
 }
 function updateInboxCount() {
@@ -3233,13 +3250,13 @@ function ibxCard(e) {
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
 }
 function inboxHtml(d) {
-  if (!d.count) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
-  return d.businesses.filter((b) => b.count).map((b) => {
+  if (!d.count && !d.businesses.some((b) => b.held)) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
+  return d.businesses.filter((b) => b.count || b.held).map((b) => {
     const rows = d.questions.filter((e) => e.business_id === b.id);
     return `<section class="ibgroup" data-ibbiz="${esc(b.id)}"><div class="ibhead"><span class="codot" style="background:${esc(ibxColor(b.color))}"></span>
-      <h3 class="section-h">${esc(b.name)} <span class="muted">· ${esc(b.count)}</span></h3>
+      <h3 class="section-h">${esc(b.name)}${b.held ? "" : ` <span class="muted">· ${esc(b.count)}</span>`}</h3>
       ${b.ready ? `<button class="btn primary" data-ibbulk="${esc(b.id)}">✓ Accept recommended (${esc(b.ready)})</button>` : ""}</div>
-      ${rows.map(ibxCard).join("")}</section>`;
+      ${b.held ? `<div class="empty">${heldLine(b.held)}</div>` : ""}${rows.map(ibxCard).join("")}</section>`;
   }).join("");
 }
 function historyCard(q) {

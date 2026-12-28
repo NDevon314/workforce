@@ -38,7 +38,7 @@ def pending(client, org):
     (org.root / MAP).write_text("# The orchard\n\n## Milestone 1: Plant trees\n- Plant six trees.\n", encoding="utf8")
     qid = client.post("/api/files/ask_approval", json={"path": MAP}).raise_for_status().json()["question_id"]
     doc = read(client, MAP)
-    assert doc["qid"] == qid and doc["state"] == "Needs your OK"
+    assert doc["qid"] == qid and doc["state"] == "Needs your OK" and doc["held"]        # the business is paused
     return doc, org.questions[qid]
 
 

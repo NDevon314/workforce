@@ -605,8 +605,7 @@ def _remember(org, root, q, facts: dict[int, str], by: str) -> None:
         try:
             for old in [c for c in org.brain if n and c.get("source") == SOURCE and c["text"].startswith(head)]:
                 brain.delete(org, old["id"], by="system")
-            ids.append(brain.add(org, text if len(text) <= brain.MAX_TEXT else text[:brain.MAX_TEXT - 1].rsplit(" ", 1)[0] + "…",
-                      TOPICS[it["topic"]], source=SOURCE, by=by)["id"])
+            ids.append(brain.add(org, text, TOPICS[it["topic"]], source=SOURCE, by=by, automatic=True)["id"])
         except Exception as e:  # noqa: BLE001 - a full Brain never holds up the work
             errorlog.note("saving a check-in answer", e)
             break

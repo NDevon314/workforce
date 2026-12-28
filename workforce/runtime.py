@@ -1058,7 +1058,7 @@ class WorkerRuntime(BaseRuntime):
             self.org.log(a, "system", "Carrying on where the last run stopped.")
             if f"# Task {t.id}: " in said:       # it has the task: only say what's new
                 new = [n for n in notes if n not in said]
-                prompt = "\n\n".join([resume.CARRY_ON, *(["## Messages from management\n" + "\n".join(new)] if new else [])])
+                prompt = "\n\n".join([resume.CARRY_ON, *filter(None, [prompts.waking_note(self.org)]), *(["## Messages from management\n" + "\n".join(new)] if new else [])])
         if not IS_WINDOWS:
             cmd.insert(2, prompt)
         carry = False

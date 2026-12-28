@@ -396,3 +396,29 @@ def test_a_page_that_is_closing_does_not_skip_the_rest_of_the_shutdown():
         await asyncio.wait_for(job, 5)
     run(go())
     assert done == ["saved and closed"] and closed == [1]
+
+
+def test_a_paused_businesss_questions_are_kept_but_not_shown(tmp_path):
+    with TestClient(create_app(make_cfg(tmp_path, think_min_s=30, think_max_s=30))) as c:
+        companies = c.app.state.companies
+        cid = companies.default_id
+        org, h = companies.orgs[cid], {"x-company": cid}
+        q = org.ask(org.top_leaders()[0].id, "Sell the Bucketbop mugs in blue?", to_id="human")
+
+        def shown():
+            box = c.get("/api/decisions").json()
+            group = next(b for b in box["businesses"] if b["id"] == cid)
+            bell = c.get("/api/notifications").json()
+            assert c.get("/api/notifications?count=true").json()["unread"] == bell["unread"]
+            return (box["count"], group["held"], companies.summary(cid)["questions"],
+                    sum(n["kind"] == "question" for n in bell["items"]))
+
+        assert shown() == (1, 0, 1, 1)
+        assert c.post(f"/api/companies/{cid}/pause", headers=h).status_code == 200
+        assert shown() == (0, 1, 0, 0)
+        # Reading the bell meanwhile doesn't mark the hidden one as read.
+        assert c.post("/api/notifications/read", json={"through": 10**9}).status_code == 200
+        assert q.status == "open"
+        assert c.post(f"/api/companies/{cid}/unpause", headers=h).status_code == 200
+        assert shown() == (1, 0, 1, 1)
+        assert c.get("/api/notifications").json()["unread"] >= 1
