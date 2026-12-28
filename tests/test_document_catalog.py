@@ -33,12 +33,14 @@ def test_approval_lifecycle_and_versions(tmp_path):
     org = Org(make_cfg(tmp_path))
     path = org.root / "design.md"
     path.write_text("# Fox design")
+    written = path.stat().st_mtime - 5       # Windows' clock ticks in 15 ms: an approval in the same tick looks older than the file
+    os.utime(path, (written, written))
     artifacts.record(org, path)
     artifacts.approve(org, ["design.md"])
     first = catalog(org)[0]
     assert first["state"] == "Approved"
     path.write_text("# Fox design\nRevised.")
-    os.utime(path, (first["ts"] + 3, first["ts"] + 3))
+    os.utime(path, (first["ts"] + 8, first["ts"] + 8))
     assert catalog(org)[0]["state"] == "Changed since you approved it"
     artifacts.record(org, path)
     row = catalog(org)[0]
