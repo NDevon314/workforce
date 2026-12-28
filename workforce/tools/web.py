@@ -1,24 +1,52 @@
 """Internet access for research: web_search and fetch_url.
 
 Search backends: duckduckgo (free, no key; default), searxng (self-hosted, free, private), brave (API key).
-Fetches return readable text, and refuse private/LAN addresses unless allowed."""
+Fetches return readable text, and refuse private/LAN addresses unless allowed. A page that is nearly empty until its scripts
+have run is read again in a real browser when Crawl4AI is installed (crawl_page.py). A site that refuses programs is left
+alone: we say who we are, and look for the answer elsewhere."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
+import json
 import os
 import re
 import socket
+import subprocess
+import time
 from html import unescape
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
-from .. import errorlog
-from .base import I, S, ToolError, make_registry
+from .. import __version__, errorlog, winjob
+from ..secrets import scrubbed_env
+from .base import B, I, S, ToolError, make_registry
+from .improve import said_yes
+from .workspace import kill_tree
 
 WEB_TOOLS, tool = make_registry()
-UA = "Mozilla/5.0 (compatible; WorkforceResearch/0.1)"
+UA = f"Mozilla/5.0 (compatible; Workforce/{__version__})"
+# These ask programs for a way to reach whoever runs them, and refuse those without one:
+# https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+WIKIMEDIA = ("wikipedia.org", "wikimedia.org", "wiktionary.org", "wikidata.org", "wikivoyage.org", "wikibooks.org",
+             "wikisource.org", "wikiquote.org", "wikiversity.org", "mediawiki.org")
+REFUSED = (401, 403, 429, 451)
+
+DDG_GAP_S = 4.0                       # between searches, for everyone on this computer together
+DDG_REST_S, DDG_REST_MAX_S = 60, 900  # after DuckDuckGo says "too many", doubling while it goes on
+_ddg_next = _ddg_blocked_until = 0.0
+_ddg_rest = DDG_REST_S
+
+FEW_CHARS = 300                       # a page with scripts and less text than this gets a second look in the browser
+BROWSER_S = 90                        # crawl_page.py gives up by itself before this
+BROWSER_KEEP_S = 600                  # reading on (start_char) uses the same copy of the page
+_browser_pages: dict[tuple, tuple[float, dict]] = {}
+THIN = ("\n(Very little text: the page may be incomplete. If it asks visitors to prove they're human, leave this site alone.)")
+_browser_turn: tuple | None = None    # (loop, semaphore): one browser at a time, they are heavy
 
 
 class _Text(HTMLParser):
@@ -87,9 +115,37 @@ def _check_public(url: str, allow_private: bool) -> None:
             raise ToolError(f"{u.hostname} is a private/local address; fetching it is disabled (web.allow_private).")
 
 
+def _ddg_resting() -> None:
+    left = _ddg_blocked_until - time.monotonic()
+    if left > 0:
+        raise ToolError(f"DuckDuckGo is refusing searches from this computer for now (too many at once). This does NOT mean "
+                        f"there are no results, and other wording won't help. Search again in about {max(1, round(left / 60))} "
+                        "min; until then read pages you already know with fetch_url, or go on with what you have and say what "
+                        "you couldn't look up.")
+
+
 async def _ddg(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    global _ddg_next, _ddg_blocked_until, _ddg_rest
+    _ddg_resting()
+    now = time.monotonic()
+    wait, _ddg_next = max(0.0, _ddg_next - now), max(_ddg_next, now) + DDG_GAP_S
+    if wait:
+        await asyncio.sleep(wait)
+        _ddg_resting()                # someone ahead in the line may have been refused meanwhile
     r = await c.post("https://html.duckduckgo.com/html/", data={"q": q}, headers={"User-Agent": UA})
+    hits = 'class="result__a"' in r.text        # the page repeats the query, so go by its markup, not by words in it
+    none = not hits and re.search(r"""class=["'][^"']*\bno-results?\b""", r.text)
+    puzzle = not hits and not none and re.search(r"""class=["'][^"']*\banomaly-modal""", r.text)
+    if r.status_code in (202, 403, 429) or puzzle:      # 202: it wants a person to solve a puzzle
+        now = time.monotonic()
+        if now >= _ddg_blocked_until:         # searches already on their way when the first was refused don't add to the rest
+            _ddg_blocked_until, _ddg_rest = now + _ddg_rest, min(_ddg_rest * 2, DDG_REST_MAX_S)
+        _ddg_resting()
     r.raise_for_status()
+    _ddg_rest = DDG_REST_S
+    if not hits and not none:
+        raise ToolError("Search failed (duckduckgo): it answered with a page that has no result list. This does NOT mean there "
+                        "are no results.")
     out = []
     for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<a[^>]+class="result__a"|$)', r.text, re.S):
         href, title, rest = m.groups()
@@ -144,31 +200,178 @@ async def web_search(rt, args):
     return "\n".join(f"{i}. {x['title']}\n   {x['url']}\n   {x['snippet'][:300]}" for i, x in enumerate(res, 1))
 
 
+def _agent(url: str, w: dict) -> str:
+    """Who we say we are. The owner's contact address goes to Wikipedia and its sister sites only, and only once it's set."""
+    host = (urlparse(url).hostname or "").lower()
+    contact = re.sub(r"[^\x21-\x7e]|[()]", "", str(w.get("contact") or ""))[:200]
+    if contact and any(host == d or host.endswith("." + d) for d in WIKIMEDIA):
+        return f"Workforce/{__version__} ({contact}) httpx/{httpx.__version__}"
+    return UA
+
+
+async def _get(url: str, w: dict, private: bool) -> httpx.Response:
+    """One page. Every redirect is checked before it is followed, and only Wikipedia's own addresses see the contact."""
+    try:
+        async with httpx.AsyncClient(timeout=25, follow_redirects=False) as c:
+            for _ in range(10):
+                r = await c.get(url, headers={"User-Agent": _agent(url, w)})
+                if not r.next_request:
+                    return r
+                url = str(r.next_request.url)
+                _check_public(url, private)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise ToolError(f"Fetch failed: {e}")
+    raise ToolError("Fetch failed: this address keeps sending visitors on to another one.")
+
+
+def browser_python() -> Path | None:
+    """The Python that has Crawl4AI in it: its own folder, apart from Workforce's packages. None when not installed."""
+    home = Path(os.path.expanduser("~")) / ".workforce" / "crawl4ai"
+    p = home / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return p if p.is_file() else None
+
+
+async def _my_turn(rt, turn: asyncio.Semaphore) -> None:
+    """Wait for the browser. Waiting in line isn't being stuck."""
+    if turn.locked():
+        rt.note_activity("Waiting for the browser: someone else is reading a page")
+    while True:
+        try:
+            return await asyncio.wait_for(turn.acquire(), 60)
+        except asyncio.TimeoutError:
+            rt.touch()
+
+
+async def _browse(rt, url: str, allow_private: bool) -> dict:
+    """{"status", "url", "title", "text", "thin"} of a page read in a real browser (crawl_page.py). ToolError when it can't
+    be, or when the site refuses."""
+    global _browser_turn
+    python = browser_python()
+    if not python:
+        raise ToolError("The browser reader isn't installed on this computer.")
+    key = (url, allow_private)
+    loop = asyncio.get_running_loop()
+    if _browser_turn is None or _browser_turn[0] is not loop:
+        _browser_turn = (loop, asyncio.Semaphore(1))
+    turn = _browser_turn[1]
+    await _my_turn(rt, turn)
+    try:
+        rt.touch()
+        now = time.monotonic()
+        for k in [k for k, (at, _) in _browser_pages.items() if now - at > BROWSER_KEEP_S]:
+            del _browser_pages[k]
+        if key in _browser_pages:
+            return _browser_pages[key][1]
+        env = {**scrubbed_env(), "CRAWL4_AI_BASE_DIRECTORY": str(python.parent.parent), "CRAWL4AI_NO_CLOUD_NOTICE": "1",
+               "CRAWL4AI_CHROMIUM_SANDBOX": "true"}       # its default is a browser without the sandbox
+        kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
+        argv = [str(python), "-I", "-X", "utf8", str(Path(__file__).resolve().parent.parent / "crawl_page.py"), url, UA]
+        proc = held = None
+        try:
+            proc = await asyncio.create_subprocess_exec(*argv, *(["--allow-private"] if allow_private else []), env=env,
+                                                        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.DEVNULL, **kw)
+            held = winjob.hold(proc.pid)          # the browser it starts ends with it, whoever has exited first
+            out, _ = await asyncio.wait_for(proc.communicate(), BROWSER_S)
+            page = json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
+        except asyncio.TimeoutError:
+            raise ToolError("The browser reader took too long on this page.")
+        except (OSError, ValueError, IndexError) as e:
+            errorlog.note("the browser reader", e)
+            raise ToolError("The browser reader didn't work on this page.")
+        finally:
+            if proc:
+                kill_tree(proc, group=True)       # also a browser left behind by a reader that has exited
+                winjob.end(held)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(proc.wait(), 5)
+        _check_status(page.get("status") or 0, url)
+        text = str(page.get("text") or "").strip()
+        if str(page.get("url")).startswith("chrome-error:") or not (page.get("ok") or text):
+            raise ToolError(f"The browser couldn't open this page: {str(page.get('error'))[:200]}")
+        page["thin"] = not page.get("ok") or len(text) < FEW_CHARS        # Crawl4AI calls any short page "blocked"
+        while len(_browser_pages) >= 20:
+            del _browser_pages[next(iter(_browser_pages))]
+        _browser_pages[key] = (time.monotonic(), page)
+        return page
+    finally:
+        turn.release()
+
+
+def _check_status(code: int, url: str, headers=None) -> None:
+    h = headers or {}
+    if code in (403, 429) and (h.get("retry-after") or h.get("x-ratelimit-remaining") == "0"):
+        after, reset = str(h.get("retry-after") or ""), str(h.get("x-ratelimit-reset") or "")
+        s = int(after) if after.isdigit() else int(reset) - int(time.time()) if reset.isdigit() else 0
+        raise ToolError(f"HTTP {code} for {url}. Too many requests for now; the site itself is fine. Try again " +
+                        (f"in {s} seconds." if s > 0 else "in a few minutes."))
+    if code in REFUSED:
+        raise ToolError(f"HTTP {code} for {url}. This site refuses automated reading" + (" for now" if code == 429 else "") +
+                        ". Don't try its other pages: find the same facts on another site, or say in your report that this one "
+                        "couldn't be read.")
+    if code >= 400:
+        raise ToolError(f"HTTP {code} for {url}")
+
+
+def _repos(text: str) -> str:
+    """GitHub's repository search, without the hundred addresses it lists for each: whole, it doesn't fit in one answer."""
+    try:
+        d = json.loads(text)
+        return "\n".join([f"{d['total_count']} found"] + [
+            f"- {x['full_name']}: {x['html_url']}\n  licence {(x.get('license') or {}).get('spdx_id') or 'NONE STATED'}, last change "
+            f"{str(x.get('pushed_at'))[:10]}, {x.get('stargazers_count')} stars{', ARCHIVED' if x.get('archived') else ''}\n  "
+            f"{str(x.get('description') or '')[:300]}" for x in d["items"]])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return text
+
+
 @tool("fetch_url", "Fetch a web page and return its readable text (scripts/menus removed). Long pages are truncated; "
-      "use start_char to read further.",
-      {"url": S("http(s) URL."), "start_char": I("Offset into the text. Default 0."), "max_chars": I("Default 12000.")}, ["url"])
+      "use start_char to read further. A page that is almost empty without its scripts is opened in a real browser by itself.",
+      {"url": S("http(s) URL."), "start_char": I("Offset into the text. Default 0."), "max_chars": I("Default 12000."),
+       "browser": B("Open it in a real browser. Slower: only when an earlier read of this page lacked something it should show, "
+                    "such as prices or a list.")}, ["url"])
 async def fetch_url(rt, args):
     w = rt.cfg.get("web", {})
-    url = args["url"].strip()
-    _check_public(url, bool(w.get("allow_private")))
+    url, private = args["url"].strip(), bool(w.get("allow_private"))
+    may_browse = w.get("browser", True) and browser_python()
+    _check_public(url, private)
     rt.note_activity(f"Reading {url[:90]}")
-    try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, headers={"User-Agent": UA}) as c:
-            r = await c.get(url)
-    except httpx.HTTPError as e:
-        raise ToolError(f"Fetch failed: {e}")
-    _check_public(str(r.url), bool(w.get("allow_private")))   # redirects too
-    ctype = r.headers.get("content-type", "")
-    if r.status_code >= 400:
-        raise ToolError(f"HTTP {r.status_code} for {url}")
-    if "html" in ctype:
-        title, text = html_to_text(r.text)
-    elif ctype.startswith("text/") or "json" in ctype or "xml" in ctype:
-        title, text = "", r.text
+    note = ""
+    page = None
+    if said_yes(args.get("browser")):
+        if may_browse:
+            page = await _browse(rt, url, private)
+        else:
+            note = "\n(The browser reader isn't available here, so this is the page without its scripts.)"
+    if page:
+        final, title, text, note = page["url"], page["title"], page["text"], THIN if page["thin"] else ""
     else:
-        return f"{url} is {ctype or 'binary'} ({len(r.content)} bytes); not readable as text."
+        r = await _get(url, w, private)
+        final = str(r.url)
+        _check_status(r.status_code, url, r.headers)
+        ctype = r.headers.get("content-type", "")
+        if "html" in ctype:
+            title, text = html_to_text(r.text)
+            if len(text) < FEW_CHARS and "<script" in r.text.lower() and not note:
+                note = "\n(Almost no text: this page probably needs a real browser. Don't take it as an empty page.)"
+                if may_browse:
+                    rt.note_activity(f"Opening {url[:80]} in a browser")
+                    try:
+                        page = await _browse(rt, url, private)
+                    except ToolError as e:
+                        note = f"\n(Almost no text without the page's scripts. {e})"
+                    else:
+                        note = THIN if page["thin"] else ""
+                        if len(page["text"]) > len(text):
+                            final, title, text = page["url"], page["title"] or title, page["text"]
+        elif ctype.startswith("text/") or "json" in ctype or "xml" in ctype:
+            title, text = "", r.text
+            if final.startswith("https://api.github.com/search/repositories"):
+                text = _repos(text)
+        else:
+            return f"{url} is {ctype or 'binary'} ({len(r.content)} bytes); not readable as text."
     start = max(0, int(args.get("start_char", 0)))
     n = max(500, min(int(args.get("max_chars", w.get("max_fetch_chars", 12000))), 40000))
     chunk = text[start:start + n]
-    more = f"\n…[{len(text) - start - n} more chars; use start_char={start + n}]" if len(text) > start + n else ""
-    return f"# {title or url}\nSource: {r.url}\n\n{chunk}{more}"
+    more = f"\n…[{len(text) - start - n} more chars; use start_char={start + n}{' and browser=true' if page else ''}]" if len(text) > start + n else ""
+    return f"# {title or url}\nSource: {final}{note}\n\n{chunk}{more}"

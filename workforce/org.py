@@ -221,6 +221,7 @@ class Org:
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
         self.local_reason: str | None = "config" if self.brain_mode == "local" else ""   # why local mode is on
         self.ultra = False                   # Ultra mode (ultra.py): many more tokens for faster, better work
+        self.ultra_limited: set[str] = set() # tasks stopped by the limit of the stronger model Ultra gave them
         self.ultra_resting = False           # ...and the feed said it's resting, and hasn't said it's back
         self.gpt_cover_said: dict = {}       # the feed said GPT covers for Claude, and hasn't said Claude is back yet
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
@@ -557,9 +558,18 @@ class Org:
 
     # ------------------------------------------------------------------ emit / log / usage
     def emit_agent(self, a: Agent) -> None:
-        a.model_label = model_picker.label(model_picker.settings(self.cfg, a, a.effective_tier or a.tier))
+        a.model_label = self.label_for(a)
         self.bus.emit("agent", a.to_dict())
         self._dirty = True
+
+    def label_for(self, a: Agent) -> str:
+        return model_picker.label(ultra.settings(self, a, a.effective_tier or a.tier))
+
+    def _refresh_models(self) -> None:
+        """Ultra's stronger models come and go (switched, resting, a limit): show what each person runs on now."""
+        for a in self.agents.values():
+            if a.alive and a.model_label != self.label_for(a):
+                self.emit_agent(a)
 
     def emit_task(self, t: Task) -> None:
         self.bus.emit("task", t.to_dict())
@@ -1231,12 +1241,15 @@ class Org:
             a = self.agents.get(t.assignee_id or "")
             gpt = t.infra_service == "claude" and gpt_backup.picks_up(
                 self, a, t.run_tier or model_picker.route(self.cfg, a) if a else "", t.id, t.result, t.blocked_ts, now)
-            if not gpt and not self._service_back(t, now):
+            usual = t.id in self.ultra_limited
+            if not gpt and not usual and not self._service_back(t, now):
                 continue
+            self.ultra_limited.discard(t.id)
             if not gpt:                           # GPT taking over isn't one of the retries Claude gets
                 t.retries += 1
             t.handoff_notes = (t.handoff_notes + "\n\n" if t.handoff_notes else "") + \
                 (f"The last attempt was stopped by {t.infra}, so GPT is covering." if gpt else
+                 "The last attempt was stopped by the stronger model's own limit, so this one runs on your usual model." if usual else
                  f"Retry {t.retries}: the last attempt was stopped by {t.infra}, which is back now.") + \
                 " Check the workspace for partial work."
             if a and a.alive:
@@ -1813,8 +1826,8 @@ class Org:
         why = ultra.why_resting(self) if on else ""
         self.ultra, self.ultra_resting = on, bool(why)
         if on:
-            msg = ("Ultra mode on: more work side by side, more people, second checks and harder thinking. It uses many "
-                   "more tokens.")
+            msg = ("Ultra mode on: stronger models, more work side by side, more people, second checks and harder thinking. "
+                   "It uses many more tokens.")
             if self.local_only:
                 msg += " It does nothing while Local mode is on."
             elif why:
@@ -1825,10 +1838,12 @@ class Org:
         for top in self.top_leaders():
             self.notify(top.id, {"kind": "system", "text": msg}, wake=False)
         self.bus.emit("settings", self.settings())
+        self._refresh_models()
         self._dirty = True
 
     def check_ultra(self) -> None:
         """Say once when Ultra starts to rest, and once when it's back."""
+        self._refresh_models()
         if not self.ultra or self.local_only:
             return
         why = ultra.why_resting(self)
@@ -1836,7 +1851,7 @@ class Org:
             return
         self.ultra_resting = bool(why)
         self._feed("system", f"Ultra mode is resting: {why} Staff work the normal way until then." if why else
-                   "Ultra mode is back on: staff use the extra effort again.", from_id="system")
+                   "Ultra mode is back on: staff use stronger models and extra effort again.", from_id="system")
         self.bus.emit("settings", self.settings())
         self._dirty = True
 

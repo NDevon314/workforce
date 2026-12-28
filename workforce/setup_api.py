@@ -21,8 +21,9 @@ from . import agent_setup, discover, errorlog, gpt_plan, local_models
 from . import installer as inst
 from .compute import Host
 from .providers import claude_login, codex_login
-from .config import DEFAULTS, ROOT, detect_agents, load_config, validate, write_approvals
+from .config import DEFAULTS, ROOT, detect_agents, load_config, validate, write_approvals, write_reach
 from .tools import approval as gates
+from .tools import reach
 from .secrets import read_secrets, secrets_path, write_secret
 
 STATIC = ROOT / "static"
@@ -47,6 +48,10 @@ class ApprovalsIn(BaseModel):
 
 class GPTIn(BaseModel):
     backup: bool
+
+
+class ReachIn(BaseModel):
+    enabled: bool
 
 
 class InstallIn(BaseModel):
@@ -375,6 +380,33 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
     jobs = inst.Jobs(refuse=lambda model: local_models.no_auto_download(get_org().cfg, model))
     guard = [Depends(same_site)]
 
+    def reach_view(cfg: dict) -> dict:
+        return {"enabled": bool(cfg.get("reach", {}).get("enabled")), "web": bool(cfg.get("web", {}).get("enabled", True)),
+                "installed": bool(cfg.get("mock_mode")) or bool(reach.python())}
+
+    @r.post("/api/setup/reach", dependencies=guard)
+    async def put_reach(body: ReachIn):
+        """Extra research sources for workers. Applies right away to every business; saved in reach.yaml."""
+        org = get_org()
+        orgs = [org, *all_orgs()]
+        for o in orgs:
+            o.cfg.setdefault("reach", {})["enabled"] = body.enabled
+            for rt in o.runtimes.values():
+                reach.offer(rt)
+        write_reach(org.cfg, body.enabled)
+        return reach_view(org.cfg)
+
+    @r.post("/api/setup/reach/install", dependencies=guard)
+    async def install_reach():
+        running = jobs.running("agent", "reach")
+        if running:
+            return {"ok": True, "job": running.to_dict()}
+        job = jobs.new("agent", "reach", "Install Agent Reach")
+        for argv in reach.install_commands():
+            job.note("> " + subprocess.list2cmdline(argv))
+        jobs.spawn(inst.simulate(job) if get_org().cfg.get("mock_mode") else reach.install(job))
+        return {"ok": True, "job": job.to_dict()}
+
     def redetect() -> list[str]:
         """Look for newly installed agents; tell the company about any that appeared."""
         org = get_org()
@@ -439,6 +471,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                                        for m in [too_big(t["model"], card_gb(hosts, local))] if m],
                            "tier_models": tier_models, **local},
                 "gpt": await asyncio.to_thread(gpt_view, org.cfg),
+                "reach": reach_view(org.cfg),
                 "jobs": jobs.list()}
 
     @r.get("/api/install/jobs")

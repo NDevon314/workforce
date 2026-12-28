@@ -69,6 +69,7 @@ _LINES = {
     "bash": "Running a command on this computer",
     "shell": "Running a command on this computer", "powershell": "Running a command on this computer",
     "fetch_url": "Reading a web page", "webfetch": "Reading a web page",
+    "youtube_video": "Reading about a video", "youtube_transcript": "Reading what a video says", "read_feed": "Reading a news feed",
     "todowrite": "Planning the next steps", "task": "Getting help with part of the work",
     "agent": "Getting help with part of the work", "skill": "Looking up how to do this",
     "toolsearch": "Looking up how to do this",
@@ -109,6 +110,7 @@ _ABOUT = {      # these read better with the person, task or words in them
     "complete_task": ("task_id", "Wrapping up a task: {x}", "Wrapping up a task"),
     "web_search": ("query", "Searching the web: {x}", "Searching the web"),
     "websearch": ("query", "Searching the web: {x}", "Searching the web"),
+    "youtube_search": ("query", "Searching YouTube: {x}", "Searching YouTube"),
     "research_many": ("question", "Starting research: {x}", "Starting research"),
 }
 _READING = {"directive": "your request", "kickoff": "your answers", "boss_note": "your note", "answer": "an answer",

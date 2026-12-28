@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from . import reach
 from .base import Tool, ToolError
 from .comms import WORKER_COMMS
 from .improve import COACH_TOOLS, COMMS_TOOLS, LESSON_TOOLS
@@ -34,6 +35,8 @@ def tools_for(kind: str, cfg: dict, role_tag: str = "") -> list[Tool]:
             tools += COMFY_TOOLS
         if cfg.get("web", {}).get("enabled", True):
             tools += WEB_TOOLS
+        if reach.on(cfg):
+            tools += reach.REACH_TOOLS
         # Workers read and write records but don't make tables (table_create is for leaders).
         return tools + WORKER_COMMS + lessons_only + SEARCH_TOOLS + EMAIL_TOOLS + \
             [t for t in TABLE_TOOLS if t.name != "table_create"]

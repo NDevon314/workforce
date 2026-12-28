@@ -48,6 +48,13 @@ web:
   brave_api_key_env: BRAVE_API_KEY
   allow_private: false          # block fetching LAN/localhost addresses
   max_fetch_chars: 12000
+  browser: true                 # open pages that need scripts in a real browser, once Crawl4AI is installed (docs/how-it-works.md)
+  contact: ""                   # a web page or email address of yours. Wikipedia refuses programs without one; only it gets this
+
+# Extra read-only sources for workers: YouTube (through Agent Reach) and news or blog feeds. Never uses a login or cookies.
+# The Setup page's switch saves its choice in reach.yaml, which wins over this.
+reach:
+  enabled: false
 
 # Once a day, look which Claude, GPT and agent program versions are out and recommend the newer ones (AI models in the
 # dashboard). Nothing about you is sent, and nothing switches by itself.

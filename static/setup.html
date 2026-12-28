@@ -199,6 +199,16 @@ comfyui:
       <label><input type="checkbox" id="gptBackup"><span>Let GPT cover when Claude hits its limit or isn't connected</span></label>
       <div class="msg" id="gptMsg"></div>
     </div>
+    <div id="reachBox" class="checks">
+      <div class="section-h">YouTube and news feeds <span id="reachBadge" class="badge">checking…</span></div>
+      <p>Optional. Lets staff search YouTube, read what is said in a video, and read news and blog feeds (RSS).
+        It never uses your logins, cookies or accounts, and never posts. Staff running on an agent program
+        (Claude Code, Codex and the like) use that program's own web tools and don't get these.</p>
+      <label><input type="checkbox" id="reachOn" disabled><span>Let staff use these sources</span></label>
+      <div class="row" id="reachGet" hidden><button class="btn small primary" id="reachInstall">Install</button>
+        <span class="hint">YouTube needs a free program, Agent Reach, in a folder of its own. Feeds work without it.</span></div>
+      <div class="msg" id="reachMsg"></div>
+    </div>
     <div class="section-h">Models for Ollama</div>
     <div class="msg" id="ollamaWarn"></div>
     <div class="models" id="models"></div>

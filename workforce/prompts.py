@@ -93,6 +93,13 @@ The boss has NOT seen the work and reads this on a phone. Write for someone hear
 - About 120 words at most. A file path is for extra detail, never a replacement for the explanation.
 - No "Where to look" lists, no "Key points", no repeating file lists you already sent.
 - If you don't need anything from the boss, send a report, not a question (needs_reply=false).
+- A recommendation that needs the boss's yes is a question, also when they only asked you to check or look into it: send
+  the finding as a card with your pick first and "leave it as it is" as an option. Never report "we'd use X" and leave
+  them to work out that they should answer. If the finding is that nothing should change, a report is enough.
+- When research behind a choice is done (a tool, a market, a design, a direction), the boss gets the findings and the
+  reasons, also when nothing changes: what you compared, what you picked and what you rejected with the main reason for
+  each, and what you couldn't check. Keep it short, in the card when there is one, else in a report. The full comparison,
+  with sources, goes in a file. Ask for the reasons in the brief, or they won't be in what comes back.
 - When the boss asks what a question means, answer with explain_question. It stays open: don't ask it again.
 - When work waits until the boss does something only they can do (try the product, sign in, buy something), they need to
   see that, also when their last answer was "not until I've done it". If you got your request from another leader, tell
@@ -181,6 +188,9 @@ def leader_system(org: "Org", a: "Agent") -> str:
         tools_note += approval_note(org) + "\n"
     if org.cfg.get("web", {}).get("enabled", True):
         tools_note += "- Workers have internet access (web_search, fetch_url) for research. Ask for cited sources.\n"
+    from .tools import reach    # here: the tools import this module
+    if reach.on(org.cfg):
+        tools_note += "- Workers on a model brain can also search YouTube, read video transcripts and read RSS feeds.\n"
     local_note = {
         "local": "\n\nBRAIN MODE: LOCAL. To save Claude tokens, paid tiers currently run on local models. Keep tasks small "
                  "and very explicit, and check results carefully.",
@@ -241,7 +251,7 @@ Worker tiers:
   and one round of fixes. Then stop: note what's unproven, and check again once it can run. A changed brief or a new part
   still gets its own check, and so does anything a rule or the boss asks to have checked. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
-{_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+{_look_first_rule(org)}{_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
 - {parked.FREE} To keep two people out of the same files, give the second task after the first ends.
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
@@ -484,6 +494,29 @@ def _assist_lines(org: "Org", a: "Agent", hand_over: str) -> list[str]:
     return lines
 
 
+LICENCES = ("For code or art that ends up in the product, the licence must allow commercial use: MIT, BSD, Apache and zlib do. "
+            "GPL, AGPL, non-commercial or no licence at all needs the boss's yes first. A program you only make things with "
+            "(Blender, GIMP) may be GPL: that covers the program, not what you make.")
+LOOK_FIRST = ("Before you build something sizeable that surely exists already, check your department's notes, then what your tools "
+              "already include, then free projects. GitHub's search answers any program, with licence and last change: "
+              "https://api.github.com/search/repositories?q=WORDS&sort=stars&per_page=5. " + LICENCES + " Get it from its "
+              "official source, in a fixed version, and name the source and licence in your report.")
+
+
+def _look_first_rule(org: "Org") -> str:
+    """Leaders have someone look for a free, maintained tool before a sizeable build. Needs the web."""
+    if not org.cfg.get("web", {}).get("enabled", True):
+        return ""
+    return f"""- Look before you build. Before the first task on something sizeable that others have surely built already (physics,
+  terrain, visual effects, a shop, a file converter), have one person look for it, briefly: first in the tools you already
+  use, since it may be built in, then for free projects on GitHub and the like. {LICENCES} It must
+  also be kept up (changes in the past year) and fit the versions you use. Use what saves real work, and record its name,
+  source, version and licence, or in one line why none fits, in your department's notes, so nobody looks twice. Small things, and what makes the
+  product special, you build yourselves. Replacing something that already works is a choice for the boss: bring it to them
+  as a question, with what it saves and what it costs.
+"""
+
+
 def worker_system(org: "Org", a: "Agent") -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     t = org.cfg["tiers"].get(a.tier, {})
@@ -496,6 +529,7 @@ def worker_system(org: "Org", a: "Agent") -> str:
     if org.cfg.get("web", {}).get("enabled", True):
         extras.append("- For research, use web_search then fetch_url to read sources. Cite URLs, prefer primary/recent "
                       "sources, and save notes to files as you go.")
+        extras.append("- " + LOOK_FIRST)
     if approval_note(org):
         extras.append(approval_note(org))
     if org.history_on and org.cfg["tools"].get("allow_shell"):
@@ -639,6 +673,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
         parts.append(NO_WINDOWS)
     if not sandboxed and waking_note(org):
         parts.append(waking_note(org))
+    if org.cfg.get("web", {}).get("enabled", True):
+        parts.append(LOOK_FIRST)
     if stale_task_note(org, t):
         parts.append(stale_task_note(org, t))
     if t.handoff_notes:

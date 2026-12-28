@@ -63,7 +63,10 @@ DEFAULTS: dict = {
     "local_only": False,   # legacy switch; true = brain_mode local
     # Internet research for workers. search: duckduckgo (free, no key) | searxng (self-hosted) | brave (API key)
     "web": {"enabled": True, "search": "duckduckgo", "searxng_url": "http://localhost:8080",
-            "brave_api_key_env": "BRAVE_API_KEY", "allow_private": False, "max_fetch_chars": 12000},
+            "brave_api_key_env": "BRAVE_API_KEY", "allow_private": False, "max_fetch_chars": 12000,
+            "browser": True, "contact": ""},
+    # Extra read-only sources for workers (YouTube through Agent Reach, news and blog feeds). Off until switched on in Setup.
+    "reach": {"enabled": False},
     # A Chief of Staff between you and the CEO: turns loose prompts into clear briefs and summarizes reports back.
     "comms": {"enabled": True, "tier": "manager", "title": "Chief of Staff"},
     # Regular briefings to the boss (boss_brief.py): every off | 1h | 2h | 4h | daily, per business in the dashboard.
@@ -222,6 +225,10 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     saved_gates = read_approvals(candidate.parent / APPROVALS_FILE)
     if saved_gates is not None:
         cfg["tools"]["require_approval"] = saved_gates
+    # The Setup page's "extra sources" switch lives in reach.yaml next to the config and wins over config.yaml.
+    saved_reach = read_reach(candidate.parent / REACH_FILE)
+    if saved_reach is not None:
+        cfg["reach"]["enabled"] = saved_reach
     # Ollama models turned off or uninstalled on the Setup page (models.yaml, next to the config).
     from .local_models import CHOICES_FILE, read_choices
     cfg["ollama"].update(read_choices(candidate.parent / CHOICES_FILE))
@@ -266,6 +273,26 @@ def read_approvals(path: Path) -> list[str] | None:
         return None
     got = data.get("require_approval") if isinstance(data, dict) else None
     return [str(x) for x in got] if isinstance(got, list) else None
+
+
+REACH_FILE = "reach.yaml"
+
+
+def read_reach(path: Path) -> bool | None:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    got = data.get("enabled") if isinstance(data, dict) else None
+    return got if isinstance(got, bool) else None
+
+
+def write_reach(cfg: dict, enabled: bool) -> Path:
+    p = cfg.get("config_path")
+    path = (Path(p).parent if p else ROOT) / REACH_FILE
+    path.write_text("# Saved from the Setup page: extra research sources. Overrides config.yaml.\n"
+                    + yaml.safe_dump({"enabled": enabled}), encoding="utf-8")
+    return path
 
 
 def write_approvals(cfg: dict, items: list[str]) -> Path:

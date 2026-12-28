@@ -302,3 +302,93 @@ def test_a_run_with_subagents_is_counted_once_and_ends_with_its_last_word(tmp_pa
         assert contexts == [1000], "a subagent's context isn't theirs"
         await org.stop()
     run(go())
+
+
+def test_staff_run_one_model_stronger_while_on(tmp_path):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        staff = {tier: _hire(org, ceo, tier.title(), tier) for tier in ("junior", "senior", "coder")}
+        picked = _hire(org, ceo, "Picked", "junior")
+        picked.model_choice = "junior:claude-haiku-5-5"
+        def models():
+            got = {k: ultra.settings(org, a, a.tier)["model"] for k, a in {**staff, "ceo": ceo, "picked": picked}.items()}
+            return {**got, "gpt": ultra.settings(org, ceo, "gpt_senior")["model"]}
+        usual = models()
+        org.set_ultra(True)
+        now = models()
+        assert "haiku" in usual["junior"] and "sonnet" in now["junior"] and "opus" in now["senior"] and now["coder"] == "opus"
+        assert now["ceo"] == usual["ceo"] and now["picked"] == usual["picked"]
+        assert now["gpt"] == org.cfg["tiers"]["gpt_lead"]["model"] != usual["gpt"]
+        assert "Opus" in staff["senior"].model_label and "Sonnet" in staff["junior"].model_label      # the cards say so
+        rt = org.runtimes[staff["senior"].id]
+        assert rt.provider_for("senior") is not rt.provider_for("senior", usual=True)
+        _used(org, 95)                          # resting: the usual models
+        org.check_ultra()
+        assert models() == usual and "Sonnet" in staff["senior"].model_label
+        org.ledger.plan["windows"]["five_hour"]["resets_at"] = time.time() - 1
+        assert models() == now
+        org.set_ultra(False)
+        assert models() == usual and "Haiku" in staff["junior"].model_label
+        await org.stop()
+    run(go())
+
+
+def test_the_stronger_models_own_limit_puts_staff_back_on_their_usual_one(tmp_path):
+    async def go():
+        from workforce import gpt_backup
+        org, ceo = await _org(tmp_path)
+        w, eng = _hire(org, ceo, "Writer", "senior"), _hire(org, ceo)
+        org.set_ultra(True)
+        t = org.assign(by=ceo.id, assignee_id=eng.id, title="Kiosk map", instructions="Build it.")
+        t.status, t.infra, t.infra_service, t.result = "blocked", "the Claude limit", "claude", "limit reached"
+        t.blocked_ts = time.time()
+        org._service_back = lambda *a: False          # Opus is out for days
+        gpt_backup.note_limit(org, "Opus limit reached", time.time() + 90000, "opus")
+        assert "sonnet" in ultra.settings(org, w, "senior")["model"] and "sonnet" in ultra.settings(org, eng, "coder")["model"]
+        assert t not in org.retry_blocked()
+        org.ultra_limited.add(t.id)
+        assert t in org.retry_blocked() and "usual model" in t.handoff_notes and not org.ultra_limited
+        await org.stop()
+    run(go())
+
+
+def test_a_step_the_stronger_model_fails_is_done_by_the_usual_one(tmp_path, monkeypatch):
+    async def go():
+        from workforce import runtime
+        from workforce.providers import ProviderError
+        from workforce.providers.base import Reply
+        org, ceo = await _org(tmp_path)
+        w = _hire(org, ceo, "Writer", "senior")
+        org.set_ultra(True)
+        asked = []
+
+        class Brain:
+            def __init__(self, model):
+                self.model = model
+
+            async def chat(self, *a):
+                asked.append(self.model)
+                if "opus" in self.model:
+                    raise ProviderError("overloaded")
+                return Reply(text="ok")
+        monkeypatch.setattr(runtime, "make_provider", lambda tc, cfg, rt: Brain(tc["model"]))
+        real = asyncio.sleep
+        monkeypatch.setattr(runtime.asyncio, "sleep", lambda s: real(0))
+        assert (await org.runtimes[w.id].llm("s", [])).text == "ok"
+        assert ["opus" in m for m in asked] == [True, False]
+        await org.stop()
+    run(go())
+
+
+def test_local_staff_move_to_claude_while_on(tmp_path):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        rt = org.runtimes[_hire(org, ceo, "Drafter", "local").id]
+        org.claude_via = "login"
+        assert rt.spill_tier("local") == "local"
+        org.set_ultra(True)
+        assert rt.spill_tier("local") == "junior"
+        org.claude_via = "api"                 # billed per token: only where the owner allowed it
+        assert rt.spill_tier("local") == "local"
+        await org.stop()
+    run(go())

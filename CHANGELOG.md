@@ -1,5 +1,13 @@
 # What's new
 
+## 0.2.11 - 2026-12-28
+
+- Ultra mode now moves staff to stronger models too. A model you picked for someone stays.
+- When staff research a choice, you get what they found and why. If they need your yes, it comes as a question.
+- Staff look for a good free tool, with a licence that allows business use, before they build something big themselves.
+- Staff read more websites, and don't try to get round a site that refuses.
+- New in Setup, off until you switch it on: Agent Reach, for reading YouTube and news feeds.
+
 ## 0.2.10 - 2026-12-28
 
 - A paused business keeps its questions to itself and shows them again when you resume it.

@@ -133,6 +133,36 @@ if ($("#gptBackup")) $("#gptBackup").onchange = async (e) => {
   } catch (err) { box.checked = !want; msg($("#gptMsg"), err.message, false); }
   box.disabled = false;
 };
+// Extra research sources (YouTube, feeds). Guarded: an old cached setup.html has no such box.
+function renderReach(r, jobs) {
+  if (!$("#reachBox") || !r) return;
+  const job = (jobs || []).find((j) => j.target === "reach"), busy = jobBusy(job);
+  const [text, cls] = !r.web ? ["web access is off in the config", "warn"] : !r.enabled ? ["off", ""]
+    : r.installed ? ["on", "ok"] : ["on · YouTube not installed", "warn"];
+  $("#reachBadge").textContent = text; $("#reachBadge").className = "badge " + cls;
+  $("#reachOn").disabled = false; $("#reachOn").checked = r.enabled;
+  $("#reachGet").hidden = r.installed;
+  $("#reachInstall").disabled = busy;
+  $("#reachInstall").textContent = busy ? "Installing…" : "Install";
+  if (job && job.status === "failed") msg($("#reachMsg"), "The install didn't work: " + job.log.slice(-2).join(" "), false);
+}
+if ($("#reachBox")) {
+  $("#reachOn").onchange = async (e) => {
+    const box = e.target, want = box.checked;
+    box.disabled = true;
+    try {
+      const r = await call("POST", "/api/setup/reach", { enabled: want });
+      renderReach(r, []);
+      msg($("#reachMsg"), !want ? "Saved. Staff don't get these sources." : r.installed ? "Saved. Staff can use these from their next step."
+        : "Saved. Feeds work now; press Install for YouTube.", true);
+    } catch (err) { box.checked = !want; box.disabled = false; msg($("#reachMsg"), err.message, false); }
+  };
+  $("#reachInstall").onclick = async () => {
+    msg($("#reachMsg"), "Installing. This takes a minute or two.", true);
+    try { await call("POST", "/api/setup/reach/install", {}); loadCatalog(); }
+    catch (err) { msg($("#reachMsg"), err.message, false); }
+  };
+}
 let AGENT_MODELS = {}, modelPick = "";   // what Hermes can be set to; what the boss picked but hasn't applied yet
 function modelChooser(key, busy) {
   const c = AGENT_MODELS[key];
@@ -289,6 +319,7 @@ async function loadCatalog() {
   drawAgents();
   loadAgentModels();
   renderGpt(CAT.gpt);
+  renderReach(CAT.reach, CAT.jobs);
   const m = CAT.models, hosts = m.hosts || [];
   const sel = $("#modelHost"), keep = sel.value;
   sel.innerHTML = hosts.map((h) => `<option value="${esc(h.name)}">${esc(hostLabel(h))}</option>`).join("");

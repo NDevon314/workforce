@@ -538,8 +538,13 @@ More: [Brains and tokens](brains-and-tokens.md).
 
 ## Ultra mode
 
-The **Ultra** button lets one business use more tokens for more parallel work and extra checks. It asks you to
-confirm and stays on until you turn it off. Budgets, approvals, plans and each person's model still apply.
+The **Ultra** button lets one business use more tokens for stronger models, more parallel work and extra checks. It asks
+you to confirm and stays on until you turn it off. Budgets, approvals and plans still apply.
+
+- **Stronger models.** Staff on Haiku use Sonnet and staff on Sonnet use Opus. Opus stays Opus. Staff on local models move
+  to Claude when you're signed in with a Claude plan. The lighter GPT staff use the GPT lead's model and think harder.
+- A model you picked for someone yourself stays.
+- When the stronger model reaches its own limit, staff go back to their usual one. The card shows what each person runs on.
 
 It does nothing in Local mode. **Ultra (resting)** means your Claude plan is nearly used up or a budget is spent.
 The reason is shown beside it.
@@ -564,13 +569,17 @@ See [Importing earlier work](importing.md).
 | --- | --- |
 | Claude API key | Optional. Without it, use a signed-in Claude Code or local models. |
 | GPU machines | Start and test Ollama and ComfyUI. |
-| Agents and models | Install or update agent programs, sign in with ChatGPT, download local models. |
+| Agents and models | Install or update agent programs, sign in with ChatGPT, download local models, switch on YouTube and news feeds. |
 | Phone and remote access | Set a password, turn on access, sign out all devices. |
 | [Approvals](#approvals) | Choose what must wait for your yes. |
 | Backups | Choose a folder, back up now, restore. |
 | Advanced settings | Edit and validate `config.yaml`. Restart to apply. |
 
 Guides: [installing](installing.md), [GPUs](gpu-and-images.md), [phone](phone.md).
+
+**YouTube and news feeds** (under Agents and models) is off by default. On, workers can search YouTube, read what is said
+in a video and read RSS feeds. It never uses logins, cookies or accounts. YouTube needs Agent Reach: press **Install**.
+[What it does and doesn't do](how-it-works.md#extra-sources-youtube-and-news-feeds).
 
 Backups are off until you choose a folder, ideally on another drive; then each business that changed is copied
 there once a day, and the newest 7 copies are kept. Restoring makes a new, paused business, with its email turned

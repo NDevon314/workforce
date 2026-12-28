@@ -374,7 +374,7 @@ function renderUltra() {
   button.setAttribute("aria-pressed", String(on));
   button.classList.toggle("resting", !!resting);
   button.textContent = resting ? (state.resting ? "Ultra (resting)" : "Ultra (inactive)") : on ? "Ultra on" : "Ultra";
-  button.title = on ? "Turn Ultra off for this business" : "Use more AI for parallel work and extra checks";
+  button.title = on ? "Turn Ultra off for this business" : "Use stronger models, more parallel work and extra checks";
   reason.hidden = !resting;
   reason.textContent = resting ? state.why || "Waiting for more capacity." : "";
 }
@@ -382,7 +382,7 @@ $("#ultraToggle").onclick = async () => {
   const company = UI.company, state = S.settings?.ultra;
   if (!company || typeof state?.on !== "boolean" || ultraPending.has(company)) return;
   const enable = !state.on;
-  if (enable && !confirm(`Turn on Ultra for ${UI.companyMeta?.name || "this business"}? It uses more tokens and may cost more. Budgets and approvals still apply. It stays on until you turn it off.`)) return;
+  if (enable && !confirm(`Turn on Ultra for ${UI.companyMeta?.name || "this business"}? Staff move to stronger models and do more side by side, so it uses many more tokens and may cost more. Budgets and approvals still apply. It stays on until you turn it off.`)) return;
   ultraPending.add(company);
   renderUltra();
   try {

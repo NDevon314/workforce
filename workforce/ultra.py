@@ -1,7 +1,8 @@
 """Ultra mode: a switch per business (Org.ultra). The boss accepts a much higher bill in tokens for faster, better work:
-more side-by-side work, deeper runs, second checks. Nothing here changes cfg: everything asks active() at the moment of
+stronger models, more side-by-side work, deeper runs, second checks. Nothing here changes cfg: everything asks active() at the moment of
 use, so switching off puts it all back. It rests while the Claude plan is nearly used up or a budget has stopped the
-business, and does nothing in local mode. Approvals, plans, budgets and who runs on which model stay as they are."""
+business, and does nothing in local mode. Approvals, plans, budgets and models the boss picked for someone stay as they
+are."""
 from __future__ import annotations
 
 import asyncio
@@ -45,6 +46,38 @@ def status(org: "Org") -> dict:
     return {"on": org.ultra, "resting": bool(why) and not local, "why": why}
 
 
+STRONGER = {"haiku": "sonnet", "sonnet": "opus"}        # Opus stays: Fable has a small limit of its own and costs twice as much
+EFFORT = {"": "high", "minimal": "low", "low": "medium", "medium": "high"}
+
+
+def upgrade(org: "Org", a, tc: dict) -> dict:
+    """The tier settings someone runs with in Ultra: one step stronger, unless the boss picked their model or that
+    stronger model's own limit is reached."""
+    if not active(org) or (a is not None and a.model_choice):
+        return tc
+    from . import gpt_backup, model_picker
+    from .config import PAID, real_provider
+    kind, model = real_provider(tc), str(tc.get("model") or "")
+    if kind in PAID:
+        now = next((line for line in STRONGER if line in model.lower()), "")
+        up = STRONGER.get(now)
+        if not up or up in gpt_backup.limits(org):
+            return tc
+        full = next((key for key in model_picker.CLAUDE if key.split("-")[1] == up), up)
+        return {**tc, "model": full if model_picker.CLAUDE_ID.fullmatch(model) else up}      # Claude Code takes "opus" too
+    if kind == "codex":
+        lead = str(org.cfg["tiers"].get("gpt_lead", {}).get("model") or "")
+        effort = str(tc.get("effort") or "")
+        return {**tc, "model": lead if lead and "luna" in model.lower() else model, "effort": EFFORT.get(effort, effort)}
+    return tc
+
+
+def settings(org: "Org", a, tier: str) -> dict:
+    """What someone runs with on this tier right now: the boss's pick for them, else the tier's, stronger in Ultra."""
+    from . import model_picker
+    return upgrade(org, a, model_picker.settings(org.cfg, a, tier))
+
+
 def more(org: "Org", n: int) -> int:
     """A step or turn limit: half as much again, so a deeper run doesn't fail at it."""
     return n * 3 // 2 if active(org) else n
@@ -68,7 +101,7 @@ def codex_tier(org: "Org", tier: dict) -> dict:
     if not active(org):
         return tier
     now = str(tier.get("effort") or "")
-    return {**tier, "effort": {"": "high", "minimal": "low", "low": "medium", "medium": "high"}.get(now, now)}
+    return {**tier, "effort": EFFORT.get(now, now)}
 
 
 @asynccontextmanager

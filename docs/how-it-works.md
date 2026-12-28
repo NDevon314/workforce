@@ -32,6 +32,7 @@ Settings below are written like `limits.plan_approval` and live in `config.yaml`
 - [Context watch and restarts](#context-watch-and-restarts)
 - [Running several businesses](#running-several-businesses)
 - [Internet research](#internet-research)
+- [Extra sources: YouTube and news feeds](#extra-sources-youtube-and-news-feeds)
 - [Eval sets](#eval-sets)
 - [Self-improvement](#self-improvement)
 - [Records tables](#records-tables)
@@ -339,12 +340,63 @@ Workers can search the web and read pages. Long pages are read in pieces.
 
 | `web.search` | Notes |
 |---|---|
-| `duckduckgo` (default) | Free, no key. May limit how often you search. |
+| `duckduckgo` (default) | Free, no key. Limits how often you search: Workforce spaces searches out, and when refused, staff are told to wait instead of "no results". |
 | `searxng` | Your own search server: `docker run -p 8080:8080 searxng/searxng`. Set `web.searxng_url` and turn on the JSON format in its settings. |
 | `brave` | Needs `BRAVE_API_KEY`. |
 
 Addresses on your own computer or home network are blocked unless `web.allow_private: true`. `web.enabled: false` turns
 web access off. Agent programs use their own web tools.
+
+**Pages that need a real browser.** Some pages are empty until their scripts have run. With
+[Crawl4AI](https://github.com/unclecode/crawl4ai) (free, about 1 GB) installed in its own folder, Workforce opens those
+in a browser nobody sees. Without it, staff are told the page couldn't be read properly. `web.browser: false` turns it off.
+On Windows:
+
+```powershell
+py -m venv "$HOME\.workforce\crawl4ai"
+```
+
+```powershell
+& "$HOME\.workforce\crawl4ai\Scripts\python.exe" -m pip install crawl4ai==0.9.7
+```
+
+```powershell
+& "$HOME\.workforce\crawl4ai\Scripts\python.exe" -m playwright install chromium
+```
+
+On Mac and Linux, use `python3` and `~/.workforce/crawl4ai/bin/python` instead.
+
+**Wikipedia** only answers programs that say how to reach whoever runs them. Put a web page or email address of yours in
+`web.contact`. It is sent to Wikipedia and its sister sites, and nowhere else.
+
+**Sites that refuse programs** are left alone. Workforce gives its own name on every request, doesn't solve puzzles, and never
+uses your logins. Staff look for the same facts elsewhere, or tell you what they couldn't read.
+
+### Extra sources: YouTube and news feeds
+
+Off until you turn on **Let staff use these sources** in [Setup](features.md#setup) (`reach.enabled`). It applies at once.
+Workers then get four more read-only tools: `youtube_search`, `youtube_video`, `youtube_transcript` (from subtitles or
+automatic captions) and `read_feed` (RSS and Atom). Leaders don't, and neither do staff running on an agent program
+(Claude Code, Codex, OpenClaw or Hermes), which use their own web tools. `web.enabled: false` turns these off too.
+
+**What it uses.** YouTube is read with [Agent Reach](https://github.com/Panniantong/Agent-Reach) (free, MIT) and the yt-dlp
+that comes with it, in a folder of its own, `~/.workforce/agent-reach`. The **Install** button in Setup puts it there, at
+the version Workforce was tried with. Feeds need nothing extra.
+
+**What it never does.** No logins, cookies or accounts, no posting, and no getting round blocks or "are you a person"
+checks. When YouTube asks for a sign-in or says there were too many requests, staff are told to leave it. Workforce calls
+only Agent Reach's YouTube reader, never its `setup` (which writes instructions into other AI programs), and gives it a
+home folder of its own, so it can't see your settings or saved sign-ins. Its other sources (Reddit, X, LinkedIn, Instagram,
+Facebook and more) mostly need your login, so they aren't used.
+
+Installing by hand, on Windows (on Mac and Linux, use `python3` and `bin/python`):
+
+```powershell
+py -m venv "$HOME\.workforce\agent-reach"
+& "$HOME\.workforce\agent-reach\Scripts\python.exe" -m pip install https://github.com/Panniantong/Agent-Reach/archive/57b2161a271a80f80e36611718e0ce4c14a08823.zip
+```
+
+YouTube changes often. Some videos also need [Node.js](https://nodejs.org) or Deno on the computer.
 
 A short research task may use `limits.research_lookups` (20) searches and pages, then reports what it has. 0 = no limit.
 

@@ -41,7 +41,8 @@ if TYPE_CHECKING:
 
 LOOKING = ("read_", "search_", "list_", "view_", "team_status", "company_overview", "recommend_",
            "table_list", "table_query")   # tools that only look
-LOOKUPS = ("web_search", "fetch_url")      # what a research task has a set number of (prompts.lookups)
+LOOKUPS = ("web_search", "fetch_url",      # what a research task has a set number of (prompts.lookups)
+           "youtube_search", "youtube_video", "youtube_transcript", "read_feed")
 UNSEEN_RETRIES = 2      # times in a row an ending is held back because a call sent along with it failed
 NOT_REPEATED = ("ERROR: The boss said no", "ERROR: The boss didn't answer", "ERROR: unknown tool")   # repeating is pointless
 BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish",
@@ -167,8 +168,8 @@ class BaseRuntime:
         """Auto mode: run this task or turn on the tier's Claude upgrade when the local models are backed up and the
         Claude plan has plenty of room, so idle Claude capacity takes work off the queue instead of everyone waiting."""
         org, lim = self.org, self.cfg["limits"]
-        need = int(lim.get("spill_to_claude_queue") or 0)
-        if self.agent.model_choice or not need or org.brain_mode != "auto" or self.is_paid(tier):
+        need, boost = int(lim.get("spill_to_claude_queue") or 0), ultra.active(org)
+        if self.agent.model_choice or not (need or boost) or org.brain_mode != "auto" or self.is_paid(tier):
             return tier
         via = getattr(org, "claude_via", None)
         if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
@@ -176,6 +177,9 @@ class BaseRuntime:
         up = resolve_cloud(self.cfg, tier)
         if not up or gpt_backup.cover(org, up):     # Claude is at its limit: GPT covers for Claude's work, not local work
             return tier
+        if boost:
+            org.log(self.agent, "system", f"Running this on {up} instead of {tier} (Ultra mode).")
+            return up
         hosts = [h for h in getattr(org.compute, "hosts", []) if h.kind == "ollama" and h.up is not False]
         if not hosts:
             return tier
@@ -199,10 +203,14 @@ class BaseRuntime:
         org.spilled = getattr(org, "spilled", 0) + 1
         return up
 
-    def provider_for(self, tier: str):
-        if tier not in self._providers:
-            self._providers[tier] = make_provider(model_picker.settings(self.cfg, self.agent, tier), self.cfg, self)
-        return self._providers[tier]
+    def provider_for(self, tier: str, usual: bool = False):
+        """usual: without Ultra's stronger model."""
+        base = model_picker.settings(self.cfg, self.agent, tier)
+        tc = base if usual else ultra.upgrade(self.org, self.agent, base)
+        key = tier if tc is base else (tier, tc.get("model"), tc.get("effort"))
+        if key not in self._providers:
+            self._providers[key] = make_provider(tc, self.cfg, self)
+        return self._providers[key]
 
     @property
     def provider(self):
@@ -321,7 +329,9 @@ class BaseRuntime:
             use = gpt_backup.cover(self.org, tier, agent=self.agent) or tier      # GPT while the Claude plan is at its limit
             self.queued = False
             try:
-                reply = await self.provider_for(use).chat(system, messages, specs)
+                # A stronger model that didn't answer gets one try a step: then the usual one does it.
+                brain = self.provider_for(use, usual=True) if attempt and ultra.active(self.org) else self.provider_for(use)
+                reply = await brain.chat(system, messages, specs)
                 self.agent.steps += 1
                 self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use,
                                subscription=reply.subscription, cached=reply.cached_input_tokens)
@@ -847,9 +857,12 @@ class WorkerRuntime(BaseRuntime):
             if backend in ("claude_code", "cli_agent"):
                 resume.drop(self.org, t.id)       # a whole program starts fresh
             if backend == "claude_code":
+                ran = ultra.settings(self.org, self.agent, tier).get("model")
                 await self._run_claude_code(t, tier)
                 if t.infra_service == "claude" and t.status in ("blocked", "failed"):
                     gpt_backup.run_failed(self.org, tier, t.result)
+                    if "" not in gpt_backup.limits(self.org) and ran != ultra.settings(self.org, self.agent, tier).get("model"):
+                        self.org.ultra_limited.add(t.id)      # only the stronger model is out: go on with the usual one
                 return None
             if backend == "codex_agent":
                 return await codex_agent.run(self, t, tier)
@@ -974,7 +987,7 @@ class WorkerRuntime(BaseRuntime):
     async def _run_claude_code(self, t: "Task", tier_name: str) -> None:
         a = self.agent
         cc = self.cfg["claude_code"]
-        tier = model_picker.settings(self.cfg, a, tier_name)
+        tier = ultra.settings(self.org, a, tier_name)
         notes = self.take_notes()
         prompt = prompts.claude_code_prompt(self.org, a, t, notes, subagents=True)
         boost = ultra.active(self.org)

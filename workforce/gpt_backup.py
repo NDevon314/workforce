@@ -42,6 +42,11 @@ def _active(org: "Org", now: float | None = None) -> dict:
     return {k: lim for k, lim in (org.ledger.claude_limit.get("limits") or {}).items() if lim["until"] > now}
 
 
+def limits(org: "Org") -> set[str]:
+    """Which models' own limits are reached now; "" stands for the plan's general one."""
+    return set(_active(org))
+
+
 def limited_until(org: "Org", now: float | None = None, tier: str | None = None, agent=None) -> float:
     """When work goes back to Claude (on this tier), or 0 when no limit of the Claude plan stops it."""
     return max([lim["until"] for k, lim in _active(org, now).items() if not k or tier is None or k == model_of(org, tier, agent)]
