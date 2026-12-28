@@ -517,6 +517,21 @@ class BaseRuntime:
         self.org.log(self.agent, "system", f"Not ended yet: {', '.join(dict.fromkeys(failed))} failed in the same step.")
         return True
 
+    def _worked_after_all(self, calls, results, held: int) -> bool:
+        """The worker reported failure in the same step as a call that worked ("the edit tool is unavailable", beside an edit
+        that went through). Once, let it read the results before the task counts as failed."""
+        did = [c.name for c, r in zip(calls, results) if not r.get("is_error") and not c.name.startswith(LOOKING)
+               and c.name not in BENIGN_REPEATS]
+        if held or not did:
+            return False
+        names = ", ".join(dict.fromkeys(did))
+        for c, r in zip(calls, results):
+            if c.name == "finish":
+                r.update(is_error=True, content=f"ERROR: Not ended: {names} worked in this same step, before you could see it. Read the "
+                                                "results above. Carry on if there's more you can do, then finish with what is true now.")
+        self.org.log(self.agent, "system", f"Not ended yet: it reported failure, but {names} worked in the same step.")
+        return True
+
 
 class LeaderRuntime(BaseRuntime):
     """Event-driven: wakes on inbox events, runs a bounded turn from a fresh briefing, then sleeps."""
@@ -887,6 +902,8 @@ class WorkerRuntime(BaseRuntime):
         nudges = 0
         self.compact_reason, self._loop_task_id = None, t.id
         self._looked = self._failed_looks = 0
+        self._next_save, self._saving = 0, None
+        self._published = self._saved_stop = False
         saved = resume.take(self.org, a, t)
         if saved:
             messages = saved["messages"]
@@ -897,6 +914,8 @@ class WorkerRuntime(BaseRuntime):
         try:
             await self._tool_loop_steps(t, system, messages, max_steps, self.run)
         finally:
+            if self._published and not self._saved_stop:
+                resume.drop(self.org, t.id)
             self._loop_task_id = self.run = None
             self.compact_reason = None
 
@@ -948,6 +967,7 @@ class WorkerRuntime(BaseRuntime):
                     return
                 messages.append({"role": "user", "content": "That reply had no tool call, so nothing happened. Use your tools "
                                  f"to do the work. When finished, call the finish tool with your summary. {self.provider.how_to_call}"})
+                resume.checkpoint(self.org, self)
                 continue
             results: list[dict] = []
             messages.append({"role": "tool", "results": results})      # filled as they come: a stop keeps what was done
@@ -959,6 +979,8 @@ class WorkerRuntime(BaseRuntime):
                     worked.append(describe_call(c.name, c.args))
             if self._finish is not None and self._finish[1] and step + 1 < max_steps and self._unseen(reply.tool_calls, results, held):
                 ended, self._finish, held = self._finish[0], None, held + 1
+            elif self._finish is not None and not self._finish[1] and step + 1 < max_steps and self._worked_after_all(reply.tool_calls, results, held):
+                self._finish, held = None, held + 1
             else:
                 held = 0
             run["held"], run["ended"] = held, ended
@@ -966,6 +988,7 @@ class WorkerRuntime(BaseRuntime):
                 result, ok = self._finish
                 self.org.complete(t.id, by=a.id, result=result, ok=ok)
                 return
+            resume.checkpoint(self.org, self)
         # Recovery first (it may simply try again); only a final failure flags them as stuck and wakes the leader.
         t = self.org.complete(t.id, by=a.id, result=f"Ran out of steps ({max_steps}) before finishing.", ok=False)
         if t.status == "failed":
@@ -1076,12 +1099,16 @@ class WorkerRuntime(BaseRuntime):
             if f"# Task {t.id}: " in said:       # it has the task: only say what's new
                 new = [n for n in notes if n not in said]
                 prompt = "\n\n".join([resume.CARRY_ON, *filter(None, [prompts.waking_note(self.org)]), *(["## Messages from management\n" + "\n".join(new)] if new else [])])
-        if not IS_WINDOWS:
-            cmd.insert(2, prompt)
         carry = False
         try:
-            found = await self._claude_process(t, tier_name, cmd, run_cwd, env, prompt, on_sub=on_sub, boost=boost,
-                                               resumed=bool(kept), spent=spent)
+            from .gpu_turn import HELP, cli_turns
+            async with cli_turns(self, env):
+                if env.get("WF_GPU_TURN") and env.get("WF_GPU_HELPER") and not prompt.startswith(resume.CARRY_ON):   # it was told
+                    prompt += "\n\n" + HELP
+                if not IS_WINDOWS:
+                    cmd.insert(2, prompt)
+                found = await self._claude_process(t, tier_name, cmd, run_cwd, env, prompt, on_sub=on_sub, boost=boost,
+                                                   resumed=bool(kept), spent=spent)
         except asyncio.CancelledError:
             carry = bool(session) and claude_sessions.remember(self, t, ident, session)
             raise

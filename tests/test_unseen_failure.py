@@ -75,3 +75,27 @@ def test_a_worker_reads_the_failure_before_its_task_is_done(tmp_path):
         assert (len(n), t.status, t.result) == (2, "done", "Wrote recipe.txt.")
         await org.stop()
     run(go())
+
+
+@pytest.mark.parametrize("sees_it", [True, False])
+def test_a_worker_who_gives_up_beside_work_that_went_through_looks_again(tmp_path, sees_it):
+    async def go():
+        org, lead = await _start(tmp_path)
+        w = org.hire(kind="worker", tier="junior", title="Baker", specialty="", parent_id=lead.id, by="human")
+        t = org.assign(by=lead.id, assignee_id=w.id, title="Write the recipe", instructions="x")
+        rt, seen = org.runtimes[w.id], []
+
+        async def llm(system, messages):
+            seen.append(messages[-1])
+            if len(seen) > 1 and sees_it:
+                return Reply(tool_calls=[ToolCall("c", "finish", {"result": "Wrote recipe.txt."})])
+            return Reply(tool_calls=[ToolCall("a", "write_file", {"path": "recipe.txt", "content": "Plums."}),
+                                     ToolCall("b", "finish", {"result": "Nothing written: no file tool here.", "success": False})])
+
+        rt.llm = llm
+        org.start_task(t, w)
+        await rt.run_task(t)
+        assert "write_file worked in this same step" in seen[1]["results"][1]["content"]
+        assert len(seen) == 2 and t.status == ("done" if sees_it else "failed"), "once is enough"
+        await org.stop()
+    run(go())

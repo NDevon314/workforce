@@ -23,7 +23,8 @@ DEFAULTS: dict = {
         "workflows_dir": "./workforce/workflows",
         "default_workflow": "txt2img.json",
         "checkpoint": "sd_xl_base_1.0.safetensors",
-        "timeout_s": 300,
+        "timeout_s": 600,            # for rendering one picture, from the moment it starts
+        "queue_timeout_s": 7200,     # ...and how long it may wait behind other jobs in ComfyUI's queue
         "autostart": True,   # start ComfyUI when it isn't running (the way it last ran, else an install found on disk)
         "stop_on_quit": True,   # quitting Workforce closes this computer's ComfyUI too
     },

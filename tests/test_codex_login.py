@@ -453,7 +453,7 @@ def test_gpt_is_paid_but_not_claude_everywhere(tmp_path, monkeypatch, codex_logi
     assert approval.needs_approval(cfg, "set_tier", {"agent_id": "a1", "tier": "gpt_senior"}) == "spend"
     # recovery: Claude staff step up within Claude, GPT staff within GPT; GPT's room is about the ChatGPT plan
     assert recovery.strength(cfg, "gpt_coder") > recovery.strength(cfg, "gpt_senior") > recovery.strength(cfg, "local")
-    assert recovery.stronger_tier(cfg, "gpt_senior") == "gpt_coder"
+    assert recovery.stronger_tier(cfg, "gpt_senior") is None      # its sandbox would take ComfyUI and the internet away
     monkeypatch.setattr(config, "cloud_ready", lambda *a: True)
     monkeypatch.setattr(recovery, "cloud_ready", lambda *a: True)
     assert not str(recovery.stronger_tier(cfg, "senior")).startswith("gpt_")

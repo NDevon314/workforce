@@ -557,7 +557,7 @@ header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), 
                  color: var(--muted); font-size: 11.5px; position: relative; }
   #mnav button.on { color: var(--text); }
   #mnav button.on .ic { stroke: var(--blue); }
-  #mnav .nb { position: absolute; top: 6px; left: calc(50% + 6px); background: var(--red); color: #fff; border-radius: 99px;
+  #mnav .nb { position: absolute; top: 6px; right: 1px; max-width: calc(100% - 2px); overflow: hidden; background: var(--red); color: #fff; border-radius: 99px;
               font-size: 10.5px; font-weight: 700; padding: 0 5px; min-width: 17px; line-height: 17px; }
   #toasts { left: 10px; right: 10px; bottom: calc(70px + env(safe-area-inset-bottom)); }
   .toast { max-width: none; }
@@ -1543,4 +1543,15 @@ body.welcoming #right { display: none; }
   body:not(.simple) #mnav { grid-template-columns:1.1fr .85fr .85fr 1.35fr 1.1fr .85fr .75fr .8fr; }
   .reportShelf h2 { width:100%; }
   .reportShelf select { flex:1; }
+}
+
+#phoneStatus { display: none; }
+@media (max-width: 760px) {
+  body:not(.simple) #phoneStatus { display: inline-flex; }
+  body:not(.simple):has(#computeStrip .down, header .meter.alert) #phoneStatus { color: var(--amber); border-color: currentColor; }
+  body:not(.simple, .statusOpen) #app > header :is(.stats, #planMeter, #gptPlanMeter),
+  body:not(.simple, .statusOpen) #computeStrip,
+  body:not(.simple, .statusOpen) #pausedBar span { display: none; }
+  body:not(.simple) #pausedBar b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  body:not(.simple).statusOpen #computeStrip { max-height: 24dvh; overflow: auto; }
 }

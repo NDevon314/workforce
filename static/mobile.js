@@ -4,6 +4,12 @@
   const body = document.body;
   const nav = document.getElementById("mnav");
   if (!nav) return;
+  const status = document.getElementById("phoneStatus");
+  status.onclick = () => {
+    const open = body.classList.toggle("statusOpen");
+    status.setAttribute("aria-expanded", String(open));
+    status.textContent = open ? "Hide status" : "Status";
+  };
   const VIEWS = ["org", "tasks", "messages", "inbox", "reports", "documents", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"];
 
   function closeDrawer() {

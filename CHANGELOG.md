@@ -1,5 +1,18 @@
 # What's new
 
+## 0.2.14 - 2026-12-28
+
+- Pictures wait their turn in ComfyUI's line: the wait no longer counts against them, and one that's given up is taken out.
+- Staff can give the picture tool a reference picture to work from.
+- Staff can have the graphics card to themselves for a while, such as for making music: 15 minutes, an hour at most.
+- Reports starts clean: only new ones are unread, and unfinished work isn't listed.
+- Nobody asks you to open ComfyUI after a restart: Workforce opens it itself.
+- Leaders know who on staff can look at pictures.
+- A failed GPT worker's task no longer moves to one that can't reach ComfyUI or the internet.
+- On a phone, Advanced shows more of the page: the meters are behind a Status button.
+- After a crash or a power cut, staff who work inside Workforce carry on from their last minute instead of starting over.
+- Staff look at what their last step did before they report that it failed.
+
 ## 0.2.13 - 2026-12-28
 
 - Reports has its own tab: finished requests and research from every business, with unread ones marked.

@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import re
 import sqlite3
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -49,19 +50,25 @@ def reports_router(companies, same_site):
         attach(org)
     companies.on_make.append(attach)
 
-    def listing(orgs):
+    def finished(org, art):
+        # Files are registered on write, often before the author has finished the report.
+        task_id = art.get("task_id")
+        task = org.tasks.get(task_id)
+        return (art.get("status") not in ("aside", "rejected")
+                and (not task_id or (task is not None and task.status == "done")))
+
+    def listing(orgs, opened_at):
         result = []
         with closing(connect()) as db:
-            seen = {(r[0], r[1]) for r in db.execute("SELECT company,id FROM opened")}
             for cid, org in orgs:
                 linked = set()
                 for row in db.execute("SELECT id,ts,title,preview,files FROM reports WHERE company=?", (cid,)):
                     linked.update(json.loads(row["files"]))
                     result.append(dict(company=cid, id=row["id"], title=row["title"], preview=row["preview"],
-                                       ts=row["ts"], unread=(cid, row["id"]) not in seen))
+                                       ts=row["ts"], unread=True))
                 for art in reversed(list(org.artifacts)):
                     rel = art["path"]
-                    if rel in linked or not rel.lower().endswith(".md") or art.get("status") in ("aside", "rejected"):
+                    if rel in linked or not rel.lower().endswith(".md") or not finished(org, art):
                         continue
                     linked.add(rel)
                     try:
@@ -74,15 +81,29 @@ def reports_router(companies, same_site):
                             continue
                         key = "file-" + docs.file_version(p) + "-" + rel
                         result.append(dict(company=cid, id=key, path=rel, title=redact(title), preview=redact(preview),
-                                           ts=p.stat().st_mtime, unread=(cid, key) not in seen))
+                                           ts=p.stat().st_mtime, unread=True))
                     except OSError:
                         continue
+        # A single baseline per installation. Never mark a file that was still a draft,
+        # or an answer arriving while the first list was being assembled.
+        with closing(connect()) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS reports_started (id INTEGER PRIMARY KEY)")
+            if db.execute("INSERT OR IGNORE INTO reports_started VALUES(1)").rowcount:
+                for row in result:
+                    if row["ts"] <= opened_at:
+                        row["unread"] = False
+                        db.execute("INSERT OR IGNORE INTO opened VALUES(?,?)", (row["company"], row["id"]))
+            else:
+                read_ids = {(r[0], r[1]) for r in db.execute("SELECT company,id FROM opened")}
+                for row in result:
+                    row["unread"] = (row["company"], row["id"]) not in read_ids
         return sorted(result, key=lambda r: r["ts"], reverse=True)
 
     indexed = set()
 
     @router.get("")
     async def index():
+        opened_at = time.time()
         orgs = list(companies.orgs.items())
         # Older versions kept only the feed. Match the last report immediately preceding closure.
         old = []
@@ -96,7 +117,7 @@ def reports_router(companies, same_site):
             old.extend(latest.values())
         await asyncio.to_thread(save, old)
         indexed.update(id(org) for _, org in orgs)
-        rows = await asyncio.to_thread(listing, orgs)
+        rows = await asyncio.to_thread(listing, orgs, opened_at)
         names = {cid: org.company_name or "Workforce" for cid, org in companies.orgs.items()}
         return {"reports": [r for r in rows if r["company"] in names], "companies": names}
 
@@ -111,7 +132,7 @@ def reports_router(companies, same_site):
                 data = {"text": row["body"], "files": json.loads(row["files"])}
             else:
                 rel = next((a["path"] for a in list(org.artifacts) if id.endswith("-" + a["path"])
-                            and a["path"].lower().endswith(".md")), "")
+                            and a["path"].lower().endswith(".md") and finished(org, a)), "")
                 p = docs.safe_path(org, rel)
                 if not p or id != "file-" + docs.file_version(p) + "-" + rel:
                     raise HTTPException(404, "Report changed or unavailable. Refresh Reports.")

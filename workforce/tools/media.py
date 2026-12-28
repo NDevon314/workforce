@@ -21,6 +21,47 @@ OLLAMA_TOOLS, otool = make_registry()
 COMFY_TOOLS, ctool = make_registry()
 
 
+LOOK_S = 5       # how often to ask where a picture is in ComfyUI's queue
+STOP_LOOKS = 15  # and how often, a second apart, to see whether a stopped one is gone
+
+
+async def _place(c: httpx.AsyncClient, base: str, prompt_id: str) -> tuple[bool, int] | None:
+    """Our picture in ComfyUI's queue: does it render, and how many go first? None: not there, or it doesn't say."""
+    try:
+        r = await c.get(f"{base}/queue")
+        q = r.json() if r.status_code == 200 else {}
+        if any(i[1] == prompt_id for i in q.get("queue_running") or []):
+            return True, 0
+        line = sorted(i for i in q.get("queue_pending") or [])        # by number: ComfyUI's own order
+        return next(((False, n + len(q.get("queue_running") or [])) for n, i in enumerate(line) if i[1] == prompt_id), None)
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+
+
+async def _take_back(base: str, prompt_id: str) -> bool:
+    """Nobody waits for this picture any more. Left in the queue it would keep the card busy for nothing, while local
+    models load beside it, and the next try would wait behind it. True when ComfyUI took it out or stopped it."""
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            await c.post(f"{base}/queue", json={"delete": [prompt_id]})
+            asked = False
+            for n in range(STOP_LOOKS):                 # a render stops between two steps, not at once
+                if n:
+                    await asyncio.sleep(1)
+                r = await c.get(f"{base}/queue")
+                q = r.json() if r.status_code == 200 else None
+                if not isinstance(q, dict) or not all(isinstance(q.get(k), list) for k in ("queue_running", "queue_pending")):
+                    continue                            # no real answer: nobody knows yet
+                if any(x[1] == prompt_id for x in q["queue_running"]):
+                    if not asked:                       # ours only, never someone else's
+                        asked = (await c.post(f"{base}/interrupt", json={"prompt_id": prompt_id})).status_code == 200
+                elif not any(x[1] == prompt_id for x in q["queue_pending"]):
+                    return True
+    except (httpx.HTTPError, ValueError, TypeError, IndexError):
+        pass
+    return False
+
+
 def _who(rt) -> str:
     return getattr(getattr(rt, "agent", None), "name", "") or ""
 
@@ -183,7 +224,9 @@ async def list_image_models(rt, args):
             try:
                 r = await c.get(f"{h.url}/system_stats")
             except httpx.HTTPError as e:
-                out.append(f"{h.name} ({h.url}): not reachable ({type(e).__name__}). Is ComfyUI running?")
+                out.append(f"{h.name} ({h.url}): not reachable ({type(e).__name__}). "
+                           + ("Workforce has only just started and is still opening it: try again in a minute or two."
+                              if h.url in pool.opening() else "Is ComfyUI running?"))
                 continue
             if r.status_code >= 500:
                 out.append(f"{h.name} ({h.url}): {comfyui_restart_msg(h, r.status_code)}")
@@ -320,11 +363,55 @@ async def list_workflows(rt, args):
     return "\n".join(files) or "No workflows found."
 
 
+REFERENCE_WORKFLOWS = {"txt2img.json": "img2img.json", "krea2_turbo.json": "krea2_turbo_img2img.json"}
+
+
+def _reference(root: Path, rel: str, out: Path) -> tuple[str, bytes]:
+    if not isinstance(rel, str):
+        raise ToolError("reference_image must be a workspace path.")
+    path = safe_path(root, rel)
+    if path == out:
+        raise ToolError("Use a different output_path to keep the reference picture.")
+    if not path.is_file() or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ToolError("reference_image must be a workspace PNG, JPEG or WebP file.")
+    limit = 20 * 1024 * 1024
+    with path.open("rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ToolError("reference_image exceeds 20 MB.")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", data
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg", data
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "webp", data
+    raise ToolError("The reference picture is not a PNG, JPEG or WebP image.")
+
+
+async def _upload_reference(c, base, reference):
+    kind, data = reference
+    name = f"workforce-{uuid.uuid4().hex}.{kind}"
+    r = await c.post(f"{base}/upload/image", files={"image": (name, data, f"image/{kind}")})
+    if r.status_code != 200:
+        raise ToolError(f"ComfyUI rejected the reference picture (HTTP {r.status_code}).")
+    try:
+        saved = r.json()
+        if saved.get("name") == name and not saved.get("subfolder"):
+            return name
+    except (ValueError, AttributeError):
+        pass
+    raise ToolError("ComfyUI did not confirm the reference picture upload.")
+
+
 @ctool("generate_image",
        "Generate an image with the local ComfyUI server and save it into the workspace. Write a detailed visual prompt.",
        {"prompt": S("Positive prompt describing the image."), "output_path": S("Where to save, e.g. 'art/hero.png'."),
         "negative_prompt": S("Things to avoid."), "width": I("Pixels. Default 1024."), "height": I("Pixels. Default 1024."),
         "steps": I("Sampler steps. Default 25."), "seed": I("Seed; random if omitted."),
+        "reference_image": S("Workspace PNG, JPEG or WebP (up to 20 MB) to upload to the selected ComfyUI host. "
+                             "Use a different output path. The built-in reference workflows crop to width and height."),
+        "denoise": {"type": "number", "minimum": 0, "maximum": 1,
+                    "description": "With reference_image: 0 keeps the picture close, 1 redraws it. Default 0.55."},
         "workflow": S("Workflow template file name from list_workflows. Default: the configured default."),
         "sampler": S("Optional sampler, e.g. euler, er_sde, dpmpp_2m. Default: the workflow's."),
         "scheduler": S("Optional scheduler, e.g. simple, normal, karras. Default: the workflow's."),
@@ -336,7 +423,13 @@ async def list_workflows(rt, args):
        ["prompt", "output_path"])
 async def generate_image(rt, args):
     cc = rt.cfg["comfyui"]
-    wf_path = Path(cc["workflows_dir"]) / (args.get("workflow") or cc["default_workflow"])
+    ref = args.get("reference_image")
+    selected = args.get("workflow") or cc["default_workflow"]
+    if ref:
+        selected = REFERENCE_WORKFLOWS.get(selected, selected)
+    elif "denoise" in args:
+        raise ToolError("denoise requires reference_image.")
+    wf_path = Path(cc["workflows_dir"]) / selected
     if not wf_path.is_file():
         raise ToolError(f"Workflow {wf_path.name} not found. Use list_workflows.")
     out = safe_path(rt.org.root, args["output_path"])
@@ -355,7 +448,23 @@ async def generate_image(rt, args):
             values["cfg"] = float(args["cfg"])
         except (TypeError, ValueError):
             raise ToolError(f"cfg must be a number, got {args['cfg']!r}.")
-    workflow = render_workflow(wf_path.read_text(encoding="utf-8"), values)
+    template = wf_path.read_text(encoding="utf-8")
+    reference = None
+    if ref:
+        if "{{reference_image}}" not in template or "{{denoise}}" not in template:
+            raise ToolError(f"{wf_path.name} cannot use a reference picture. Choose img2img.json or krea2_turbo_img2img.json.")
+        amount = args.get("denoise", 0.55)
+        if type(amount) not in (float, int) or not 0 <= amount <= 1:
+            raise ToolError("denoise must be a number from 0 to 1.")
+        values["denoise"] = amount
+        reference = await asyncio.to_thread(_reference, rt.org.root, ref, out)
+    elif "{{reference_image}}" in template:
+        raise ToolError(f"{wf_path.name} requires reference_image.")
+    workflow = render_workflow(template, values)
+    loaders = [node["inputs"] for node in workflow.values() if node.get("class_type") == "LoadImage"
+               and node.get("inputs", {}).get("image") == "{{reference_image}}"]
+    if reference and not loaders:
+        raise ToolError("This workflow needs a LoadImage node with {{reference_image}}.")
     pool = rt.org.compute
     # Fail in seconds, before the GPU is cleared for this job, when ComfyUI is down or broken.
     ready, why = await pool.comfyui_ready(cc.get("host"))
@@ -373,51 +482,87 @@ async def generate_image(rt, args):
     try:
         async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt)) as host:
             base = host.url
+            prompt_id, done = "", False
             rt.queued = False
             rt.note_activity(f"Rendering on {host.name}")
-            async with httpx.AsyncClient(timeout=30) as c:
-                r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": getattr(pool, "client_id", uuid.uuid4().hex)})
-                if r.status_code >= 500:
-                    pool.mark_down(host, comfyui_restart_msg(host, r.status_code))
-                    raise ToolError(comfyui_restart_msg(host, r.status_code))
-                if r.status_code != 200:
-                    raise ToolError(f"ComfyUI rejected the workflow: {r.text[:800]}")
-                prompt_id = r.json()["prompt_id"]
-                pool.note_our_prompt(prompt_id)     # so it isn't taken for an image job outside Workforce
-                rt.note_activity(f"ComfyUI rendering {args['output_path']}")
-                deadline = time.time() + int(cc["timeout_s"])
-                entry = None
-                errors = 0
-                while time.time() < deadline:
-                    h = await c.get(f"{base}/history/{prompt_id}")
-                    errors = errors + 1 if h.status_code >= 500 else 0
-                    if errors >= 3:      # ComfyUI crashed mid-job: it answers 500 to everything until restarted
-                        pool.mark_down(host, comfyui_restart_msg(host, h.status_code))
-                        raise ToolError(comfyui_restart_msg(host, h.status_code))
-                    data = h.json() if h.status_code == 200 else {}
-                    if prompt_id in data:
-                        entry = data[prompt_id]
-                        break
-                    rt.touch()
-                    await asyncio.sleep(1.5)
-                if entry is None:
-                    raise ToolError(f"ComfyUI timed out after {cc['timeout_s']}s.")
-                status = entry.get("status", {})
-                if status.get("status_str") == "error":
-                    raise ToolError(f"ComfyUI error: {json.dumps(status.get('messages', []))[:800]}")
-                images = [img for node in entry.get("outputs", {}).values() for img in node.get("images", [])]
-                if not images:
-                    raise ToolError("ComfyUI finished but produced no images. Check the workflow's SaveImage node.")
-                saved = []
-                for i, img in enumerate(images):
-                    v = await c.get(f"{base}/view", params={"filename": img["filename"], "subfolder": img.get("subfolder", ""),
-                                                            "type": img.get("type", "output")})
-                    v.raise_for_status()
-                    target = out if i == 0 else out.with_name(f"{out.stem}_{i}{out.suffix or '.png'}")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(v.content)
-                    record_from_tool(rt, target)
-                    saved.append(target.relative_to(rt.org.root).as_posix())
+            try:
+                async with httpx.AsyncClient(timeout=30) as c:
+                    if reference:
+                        uploaded = await _upload_reference(c, base, reference)
+                        for loader in loaders:
+                            loader["image"] = uploaded
+                    r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": getattr(pool, "client_id", uuid.uuid4().hex)})
+                    if r.status_code >= 500:
+                        pool.mark_down(host, comfyui_restart_msg(host, r.status_code))
+                        raise ToolError(comfyui_restart_msg(host, r.status_code))
+                    if r.status_code != 200:
+                        raise ToolError(f"ComfyUI rejected the workflow: {r.text[:800]}")
+                    prompt_id = r.json()["prompt_id"]
+                    pool.note_our_prompt(prompt_id)     # so it isn't taken for an image job outside Workforce
+                    rt.note_activity(f"ComfyUI rendering {args['output_path']}")
+                    limit, longest = int(cc["timeout_s"]), int(cc.get("queue_timeout_s", 7200))
+                    asked = began = time.monotonic()        # began: when it started to render, as far as we know
+                    look, in_line = 0.0, False
+                    entry = None
+                    errors = 0
+                    while True:
+                        now = time.monotonic()
+                        if now >= look:                     # the time limit is for rendering, not for other people's pictures
+                            look = now + LOOK_S
+                            place = await _place(c, base, prompt_id)
+                            in_line = in_line if place is None and rt.queued else bool(place) and not place[0]
+                            if in_line:
+                                began = now
+                                n = place[1] if place else 0
+                                rt.note_wait("Waiting in ComfyUI's queue" + (f": {n} job{'s' if n > 1 else ''} before " if n else " with ")
+                                             + args["output_path"])
+                            elif rt.queued:
+                                rt.queued = False
+                                rt.note_activity(f"ComfyUI rendering {args['output_path']}")
+                        if now - (asked if in_line else began) >= (longest if in_line else limit):
+                            break
+                        h = await c.get(f"{base}/history/{prompt_id}")
+                        errors = errors + 1 if h.status_code >= 500 else 0
+                        if errors >= 3:      # ComfyUI crashed mid-job: it answers 500 to everything until restarted
+                            pool.mark_down(host, comfyui_restart_msg(host, h.status_code))
+                            raise ToolError(comfyui_restart_msg(host, h.status_code))
+                        data = h.json() if h.status_code == 200 else {}
+                        if prompt_id in data:
+                            entry = data[prompt_id]
+                            break
+                        rt.touch()
+                        await asyncio.sleep(1.5)
+                    if entry is None:
+                        gone = await asyncio.shield(_take_back(base, prompt_id))
+                        done = gone                 # else it's tried once more on the way out
+                        what = (f"waited {longest // 60} minutes in ComfyUI's queue" if in_line else
+                                f"wasn't finished after {limit} seconds of rendering")
+                        raise ToolError(f"This picture {what}" + (", so it was taken out." if gone else
+                                        ". ComfyUI didn't confirm that it stopped: look at its queue before you try again.") +
+                                        ("" if in_line else " The graphics card may be busy or short of memory: a smaller "
+                                         "picture or fewer steps is quicker."))
+                    done = True
+                    status = entry.get("status", {})
+                    if status.get("status_str") == "error":
+                        raise ToolError(f"ComfyUI error: {json.dumps(status.get('messages', []))[:800]}")
+                    images = [img for node in entry.get("outputs", {}).values() for img in node.get("images", [])]
+                    if not images:
+                        raise ToolError("ComfyUI finished but produced no images. Check the workflow's SaveImage node.")
+                    saved = []
+                    for i, img in enumerate(images):
+                        v = await c.get(f"{base}/view", params={"filename": img["filename"], "subfolder": img.get("subfolder", ""),
+                                                                "type": img.get("type", "output")})
+                        v.raise_for_status()
+                        target = out if i == 0 else out.with_name(f"{out.stem}_{i}{out.suffix or '.png'}")
+                        if reference and target.resolve() == safe_path(rt.org.root, ref):
+                            raise ToolError("An additional output would overwrite the reference. Change output_path.")
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(v.content)
+                        record_from_tool(rt, target)
+                        saved.append(target.relative_to(rt.org.root).as_posix())
+            finally:
+                if prompt_id and not done:              # stopped, timed out or lost: before the card goes to someone else
+                    await asyncio.shield(_take_back(base, prompt_id))
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise ToolError(f"ComfyUI unreachable: {e}")
     except (httpx.HTTPError, RuntimeError) as e:

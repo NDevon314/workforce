@@ -76,8 +76,10 @@ def _texts(a):
 def test_the_card_shows_the_steps_of_a_run_that_prints_nothing(tmp_path, home):
     async def go():
         org, hera, t = await _start(tmp_path, "busy")
-        assert await wait_for(lambda: hera.activity.startswith("Step 2: working")), hera.activity
-        assert hera.activity.endswith("Last tool: read_file.") and hera.steps == 1
+        # Both parts are waited for: on a slow computer the log can be read between its lines.
+        assert await wait_for(lambda: hera.activity.startswith("Step 2: working")
+                              and hera.activity.endswith("Last tool: read_file.")), hera.activity
+        assert hera.steps == 1
         assert "Step 1 done in 20 s (400 tokens, 20 a second)" in _texts(hera)
         assert list(org.compute.leases["local"].long_keys) == [("mimo-ctx64k:9b", 65536)], "the card knows the run's model"
         assert not any(SECRET in x for x in _texts(hera) + [hera.activity]), "no text of the log itself"

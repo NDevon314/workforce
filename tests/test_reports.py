@@ -30,3 +30,35 @@ def test_reports_outlast_feed_and_filter_noise(tmp_path):
         file = next(r for r in c.get("/api/reports").json()["reports"] if r.get("path"))
         assert c.post("/api/reports/open", params=dict(args,id=file["id"])).json()["files"] == ["research.md"]
 
+
+def test_research_draft_hidden_until_its_task_finishes(tmp_path):
+    from workforce.models import Task
+
+    app = create_app(make_cfg(tmp_path))
+    org = app.state.org
+    with TestClient(app) as c:
+        (org.root / "research.md").write_text("# Findings", encoding="utf8")
+        task = Task("tk_demo", "Research", "Compare options", None, "human")
+        org.tasks[task.id] = task
+        org.artifacts.append({"path": "research.md", "task_id": task.id})
+        for task.status in ("running", "blocked", "failed"):
+            assert not c.get("/api/reports").json()["reports"]
+        task.status = "done"
+        row, = c.get("/api/reports").json()["reports"]
+        task.status = "running"
+        assert c.post("/api/reports/open", params={"company": org.company_id, "id": row["id"]}).status_code == 404
+        del org.tasks[task.id]
+
+
+def test_first_visit_marks_old_reports_read_once(tmp_path):
+    app = create_app(make_cfg(tmp_path))
+    org = app.state.org
+    with TestClient(app) as c:
+        a = org.top_leaders()[0]
+        org.pause(a.id)
+        for i in range(2):
+            d = org.directive(f"Compare {i}", to_id=a.id)
+            org.report_to_boss(a.id, f"Answer {i}", d.id, close=True)
+            rows = c.get("/api/reports").json()["reports"]
+            assert sum(r["unread"] for r in rows) == i
+        assert [r["preview"] for r in c.get("/api/reports").json()["reports"] if r["unread"]] == ["Answer 1"]

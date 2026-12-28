@@ -72,6 +72,8 @@ class GpuLease:
     llm_waiting: int = 0
     image_waiting: int = 0
     long: int = 0             # of `llm`: whole agent runs (OpenClaw, Hermes), which hold the card for minutes
+    turns: list[object] = field(default_factory=list)  # arrival order at an exclusive command
+    command: str = ""
     holders: list[str] = field(default_factory=list)
     last: str = ""            # what last had memory on the card: llm | image
     switching: str = ""       # set while clearing the card for the other side
@@ -101,7 +103,7 @@ class GpuLease:
 
     @property
     def mode(self) -> str:
-        return "image" if self.images else "outside" if self.outside else "llm" if self.llm else ""
+        return "command" if self.command else "image" if self.images else "outside" if self.outside else "llm" if self.llm else ""
 
     def reloads(self, within_s: float = 3600) -> list[str]:
         now = time.time()
@@ -315,6 +317,11 @@ class ComputePool:
 
     WAKE_S = 180          # after a start, a program that doesn't answer yet is probably still opening
 
+    def opening(self) -> set[str]:
+        """The addresses of the ComfyUI on this computer that Workforce is still opening."""
+        from .discover import is_local_url
+        return {h.url for h in self.hosts if h.kind == "comfyui" and is_local_url(h.url)} if "ComfyUI" in self.waking() else set()
+
     def waking(self) -> list[str]:
         """ComfyUI or Ollama on this computer, when Workforce opens them itself and has only just started."""
         if not self.autostart or time.time() - self.started > self.WAKE_S:
@@ -384,7 +391,7 @@ class ComputePool:
         """Once the running jobs end, unload Ollama's models and free ComfyUI's memory, so the card is really free."""
         end = time.monotonic() + max_wait_s
         while (self.reserved() and time.monotonic() < end
-               and (self.local_runs or any(h.inflight for h in self.hosts) or any(g.llm or g.images for g in self.leases.values()))):
+               and (self.local_runs or any(h.inflight for h in self.hosts) or any(g.llm or g.images or g.command for g in self.leases.values()))):
             await asyncio.sleep(3)
         if not self.reserved() or self.cfg.get("mock_mode"):
             return
@@ -436,7 +443,7 @@ class ComputePool:
         """Any local model or image work running or waiting, on any machine, from any business."""
         if self.local_runs or any(h.inflight or h.queued for h in self.hosts):
             return True
-        return any(g.llm or g.images or g.llm_waiting or g.image_waiting or g.outside or g.switching
+        return any(g.turns or g.llm or g.images or g.llm_waiting or g.image_waiting or g.outside or g.switching
                    for g in self.leases.values())
 
     def idle_for(self) -> float:
@@ -808,6 +815,106 @@ class ComputePool:
                 state = "waiting" if g and (g.llm > g.long or g.images) else "unloaded"
         return state
 
+    async def _command_gate(self, groups, on_wait):
+        """Under _cond, join behind earlier commands before counting as a model or image waiter."""
+        gates = [g for g in groups if g.turns]
+        if not gates:
+            return
+        ticket = object()
+        for g in gates:
+            g.turns.append(ticket)
+        try:
+            while any(g.turns[0] is not ticket for g in gates):
+                if on_wait:
+                    on_wait("Waiting for an earlier GPU command")
+                try:
+                    async with asyncio.timeout(5):
+                        await self._cond.wait()
+                except TimeoutError:
+                    pass
+        finally:
+            for g in gates:
+                g.turns.remove(ticket)
+            self._cond.notify_all()
+
+    async def _picture_ids(self, hosts):
+        # Keep the caller's previous snapshot unchanged until a complete poll succeeds.
+        for attempt in range(4):
+            try:
+                return await self._poll_pictures(hosts)
+            except RuntimeError:
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(1)
+
+    async def _poll_pictures(self, hosts):
+        ids = set()
+        async with httpx.AsyncClient(timeout=4) as c:
+            for h in hosts:
+                if h.kind != "comfyui":
+                    continue
+                try:
+                    r = await c.get(f"{h.url}/queue")
+                    r.raise_for_status()
+                    q = r.json()
+                    for part in ("queue_running", "queue_pending"):
+                        ids.update((h.url, item[1]) for item in q[part])
+                except httpx.ConnectError:
+                    if h.up:
+                        raise RuntimeError("Cannot check the active ComfyUI queue.")
+                except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError) as e:
+                    raise RuntimeError("Cannot check the ComfyUI queue.") from e
+        return ids
+
+    @asynccontextmanager
+    async def command_turn(self, who, on_wait):
+        """One local GPU, FIFO with other turns. External clients cannot be locked out.
+        Only wait for their original jobs, never a continuously replenished queue."""
+        from .discover import is_local_url
+        local = [h for h in self.hosts if is_local_url(h.url)]
+        keys = {self.group_of(h) for h in local}
+        if len(keys) > 1:
+            raise RuntimeError("Multiple local GPU groups: cannot choose a command GPU safely.")
+        g = self._lease(next(iter(keys), "local"))
+        ticket = object()
+        since = time.monotonic()
+        async with self._cond:
+            g.turns.append(ticket)
+        try:
+            earlier = await self._picture_ids(local)
+            while True:
+                async with self._cond:
+                    if (g.turns[0] is ticket and not (g.llm or g.images or g.switching or g.llm_waiting
+                            or g.image_waiting or self.local_runs or self.reserved() or earlier
+                            or any(h.inflight or h.queued for h in local))):
+                        g.command = who
+                        g.holders.append(who)
+                        break
+                    on_wait(f"Waiting for GPU turn ({int(time.monotonic() - since)}s, {len(earlier)} earlier pictures)")
+                    try:
+                        async with asyncio.timeout(3):
+                            await self._cond.wait()
+                    except TimeoutError:
+                        pass
+                if earlier:
+                    earlier.intersection_update(await self._picture_ids(local))
+            self.on_change()
+            await self._clear(g, "unload", on_wait)
+            if self.reserved():
+                raise RuntimeError("GPU reserved while preparing the command. Try again when it is free.")
+            yield
+        finally:
+            # No await before releasing: a second cancellation can interrupt a condition wait.
+            if g.turns[0] is ticket and g.command:
+                g.holders.remove(who)
+                g.command = ""
+                g.last = "image"  # a script may have loaded ComfyUI models
+                self.last_busy = time.time()
+            g.turns.remove(ticket)
+            self.on_change()
+            async with self._cond:
+                self._cond.notify_all()
+
     def _local_llm_leases(self) -> list[GpuLease]:
         """The shared cards that OpenClaw and Hermes use: the ones under this computer's Ollama."""
         from .discover import is_local_url
@@ -826,6 +933,8 @@ class ComputePool:
                 on_wait(self.memory_wait or f"Waiting: the GPU is reserved ({res['why']}) until {res['until_text']}")
             await asyncio.sleep(5)
         if not leases:
+            async with self._cond:
+                await self._command_gate([self._lease("local")], on_wait)
             self.local_runs += 1
             try:
                 yield
@@ -838,6 +947,7 @@ class ComputePool:
         key, since = model_key(model, ctx), time.monotonic()
 
         async with self._cond:
+            await self._command_gate(leases, on_wait)
             for g in leases:
                 g.llm_waiting += 1
                 g.waiting_keys[key or UNNAMED] += 1
@@ -943,7 +1053,7 @@ class ComputePool:
                         except (httpx.HTTPError, ValueError):
                             pass
                     await self._set_outside(g, (running, waiting) if running + waiting else None)
-                    if g.outside and g.llm == 0 and not g.outside_cleared:
+                    if g.outside and not g.command and g.llm == 0 and not g.outside_cleared:
                         g.outside_cleared = True
                         g.loaded = None
                         if gc["unload_ollama"]:
@@ -989,7 +1099,7 @@ class ComputePool:
             if h.kind != "ollama":
                 continue
             g = self._lease(self.group_of(h))
-            if h.inflight or g.llm or g.images or g.switching or g.outside or self.local_runs:
+            if h.inflight or g.llm or g.images or g.command or g.switching or g.outside or self.local_runs:
                 continue
             now = time.monotonic()
             idle = {name for name in g.ps_seen if now - g.last_use.get(name, now) >= 60
@@ -1249,6 +1359,12 @@ class ComputePool:
         lease: GpuLease | None = None
         work = ""
         async with self._cond:
+            groups = {self.group_of(h) for h in cands}
+            if all(k in self.leases and self.leases[k].turns for k in groups):
+                await self._command_gate([self._lease(k) for k in groups], on_wait)
+            elif any(k in self.leases and self.leases[k].turns for k in groups):
+                cands = [h for h in cands if not self._lease(self.group_of(h)).turns]
+                leases = {id(g): g for g in (self._shared_lease(h) for h in cands) if g is not None}
             for h in cands:
                 h.queued += 1
             for g in leases.values():
@@ -1270,7 +1386,7 @@ class ComputePool:
                         # A health check may have found another copy of this model while we waited.
                         # Only borrow a confirmed, immediately usable slot, never a last-resort host.
                         free = [h for h in self.candidates(kind, model)
-                                if h not in cands and h.up and h.models and _model_match(model, h.models)
+                                if h not in cands and not self._lease(self.group_of(h)).turns and h.up and h.models and _model_match(model, h.models)
                                 and (not exclude or h.name not in exclude) and available(h)
                                 and self._admits(self._shared_lease(h), side, key=key, since=since)]
                         if free and self._shared_lease(free[0]) is not None:

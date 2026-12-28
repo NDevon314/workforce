@@ -103,3 +103,59 @@ def test_a_dismissed_approval_is_no_reason_to_keep_a_request_open(tmp_path):
         assert "dismissed that card, close it" in note and "closing isn't approval" in note
         await org.stop()
     run(go())
+
+
+def test_a_gpt_engineer_who_cannot_reach_comfyui_is_not_retried_on_another(tmp_path):
+    from workforce import recovery
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        a = Agent("a", "Ida", "worker", "Artist", "gpt_coder", "codex_agent", "x")
+        t = Task("t", "Kite pictures", "Draw kites. " * 300, "a", "human")
+        said = "FAILED: Local ComfyUI is unreachable at 127.0.0.1:8188."
+        d = recovery.classify(org, t, a, said)
+        assert (d.kind, d.action) == ("no_access", "escalate") and "even when those are running" in d.why
+        assert recovery.classify(org, t, a, "FAILED: the colours are wrong").kind == "too_hard"
+        for wall in ("Unable to connect to 127.0.0.1:8188", "The sandbox prevents access to ComfyUI", "ComfyUI isn't running",
+                     "Couldn't reach the local ComfyUI server", "Port 8188 refused the connection", "Ollama was not reachable",
+                     "Connection refused at 127.0.0.1:8188", "ComfyUI is not responding"):
+            assert recovery._WALL.search(wall), wall
+        for other in ("The ghost sprite is unavailable", "server.py failed because the test fixture was unavailable",
+                      "ComfyUI exported the image but the font was unavailable", "I can't reach the target frame rate",
+                      "The network game blocked the second player", "The kite host was offline in level 2",
+                      "ComfyUI is running. Wrong input dimensions.", "Ollama is reachable but the model is missing.",
+                      "ComfyUI is responding. File not found."):
+            assert not recovery._WALL.search(other), other
+        assert recovery.stronger_tier(org.cfg, "gpt_senior") != "gpt_coder", "it would lose ComfyUI and the internet"
+        a.tier = "gpt_senior"
+        assert recovery.classify(org, t, a, said).kind != "no_access"
+        text = prompts.claude_code_prompt(org, a, t, [], sandboxed=True)
+        assert "never report them as closed" in text and "never report them as closed" not in prompts.claude_code_prompt(org, a, t, [])
+        await org.stop()
+    run(go())
+
+
+def test_nobody_asks_the_boss_to_open_comfyui_after_a_restart(tmp_path):
+    from workforce import resume
+    from workforce.tools import media
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["comfyui"]["autostart"] = True
+        org = Org(cfg)
+        await org.start(load=False)
+        pool, a = org.compute, org.top_leaders()[0]
+        pool.hosts = [Host("main", "http://127.0.0.1:1", "comfyui")]
+        assert "Don't ask the boss to open it" in resume.opening(org)
+        pool.autostart = lambda kind: None
+        look = next(t.handler for t in media.COMFY_TOOLS if t.name == "list_image_models")
+        assert "still opening it" in await look(org.runtimes[a.id], {})
+        pool.started -= 600
+        assert "Is ComfyUI running?" in await look(org.runtimes[a.id], {})
+        cfg["comfyui"]["autostart"] = False
+        assert resume.opening(org) == ""
+        table = prompts.tier_table(org, ["senior", "coder"]).split("\n")
+        assert "Can't look at pictures" in table[0] and "only ones saved inside the business's folder" in table[1]
+        await org.stop()
+    run(go())

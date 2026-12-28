@@ -307,6 +307,105 @@ def test_comfyui_down_fails_fast(tmp_path, monkeypatch):
     run(go())
 
 
+class _Line:
+    """ComfyUI with a queue: a job is only in the history once `finish` was called."""
+
+    def __init__(self, box, running, pending):
+        self.box, self.done, self.stubborn, self.taken, self.stopped = box, False, False, [], []
+        self.put(running, pending)
+        real = box.handler
+
+        def handler(request):
+            path = request.url.path
+            if path == "/history/p1" and not self.done:
+                return httpx.Response(200, json={})
+            if path == "/queue" and request.method == "POST":
+                self.taken += json.loads(request.content)["delete"]
+                self.put(self.running, [p for p in self.pending if p not in self.taken])
+                return httpx.Response(200)
+            if path == "/interrupt":
+                self.stopped.append(json.loads(request.content)["prompt_id"])
+                if not self.stubborn:
+                    self.put([p for p in self.running if p not in self.stopped], self.pending)
+                return httpx.Response(200)
+            return real(request)
+        box.handler = handler
+
+    def put(self, running, pending):
+        self.running, self.pending = running, pending
+        self.box.queue = {"queue_running": [[0, p, {}, {}] for p in running],
+                          "queue_pending": [[n + 1, p, {}, {}] for n, p in enumerate(pending)][::-1]}
+
+
+@pytest.fixture
+def quick_look(monkeypatch):
+    monkeypatch.setattr(media, "LOOK_S", 0)
+    real = asyncio.sleep
+    monkeypatch.setattr(media.asyncio, "sleep", lambda s: real(min(s, 0.02)))
+
+
+def _picture(tmp_path, **comfy):
+    rt = _rt(tmp_path, make_cfg(tmp_path, mock=False))
+    rt.cfg["comfyui"].update(comfy)
+    said = []
+    rt.note_wait = lambda text: (said.append(text), setattr(rt, "queued", True))
+    return rt, said, {"prompt": "a fox", "output_path": "fox.png", "seed": 1}
+
+
+def test_waiting_behind_other_pictures_is_not_rendering_time(tmp_path, box, quick_look):
+    async def go():
+        line = _Line(box, ["theirs"], ["theirs too", "p1"])
+        rt, said, args = _picture(tmp_path, timeout_s=1)
+        job = asyncio.create_task(media.generate_image(rt, args))
+        await asyncio.sleep(0)
+        end = time.monotonic() + 1.4                # longer than a render may take
+        while time.monotonic() < end:
+            await asyncio.sleep(0.02)
+        assert not job.done() and "2 jobs before fox.png" in said[-1]
+        line.put(["p1"], [])
+        await asyncio.sleep(0.02)
+        line.done = True
+        assert "fox.png" in await job and not line.taken and not line.stopped and not rt.queued
+    run(go())
+
+
+def test_a_picture_nobody_waits_for_leaves_the_queue(tmp_path, box, quick_look):
+    async def go():
+        line = _Line(box, ["p1"], [])
+        rt, said, args = _picture(tmp_path, timeout_s=1)
+        with pytest.raises(ToolError, match="wasn't finished after 1 seconds of rendering, so it was taken out"):
+            await media.generate_image(rt, args)
+        assert line.stopped == ["p1"]
+
+        line = _Line(box, ["theirs"], ["p1"])           # the task is stopped while it waits
+        job = asyncio.create_task(media.generate_image(rt, args))
+        while not any("jobs before" in x or "job before" in x for x in said):
+            await asyncio.sleep(0.02)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert line.taken == ["p1"] and not line.stopped, "someone else's picture goes on"
+
+        line = _Line(box, [], ["p1"])                   # first in line, but nothing renders: still waiting
+        rt.cfg["comfyui"].update(queue_timeout_s=0)
+        with pytest.raises(ToolError, match="taken out"):
+            await media.generate_image(rt, args)
+        assert line.taken == ["p1"] and not line.stopped
+
+        line = _Line(box, ["p1"], [])
+        line.stubborn = True                            # every answer is 200, and it renders on
+        with pytest.raises(ToolError, match="didn't confirm that it stopped"):
+            await media.generate_image(rt, args)
+        assert set(line.stopped) == {"p1"} and line.running == ["p1"]
+
+        line = _Line(box, ["p1"], [])
+        real = box.handler
+        box.handler = lambda r: httpx.Response(200, json={}) if r.url.path == "/queue" else real(r)
+        with pytest.raises(ToolError, match="didn't confirm that it stopped"):      # an answer that says nothing
+            await media.generate_image(rt, args)
+    run(go())
+
+
 def test_image_job_through_the_tool_clears_the_card(tmp_path, box):
     async def go():
         rt = _rt(tmp_path, make_cfg(tmp_path, mock=False))
@@ -988,3 +1087,71 @@ def test_one_late_answer_is_not_offline():
         await pool._check(Client(late), new)
         assert new.up is False and "no answer" in new.error, "never seen running: nothing to give the benefit of the doubt"
     run(go())
+
+
+@pytest.mark.parametrize("default,amount", [("txt2img.json", None), ("krea2_turbo.json", 0.32)])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_reference_picture_uses_the_selected_host_and_queue(tmp_path, box, default, amount, explicit):
+    import re
+    rt = _rt(tmp_path, make_cfg(tmp_path, mock=False))
+    rt.cfg["comfyui"]["default_workflow"] = default
+    src = rt.org.root / "source.png"
+    data = b"\x89PNG\r\n\x1a\nmock pixels"
+    src.write_bytes(data)
+    original = box.handler
+    events = []
+
+    def handle(req):
+        if req.url.path == "/upload/image":
+            assert data in req.content and b"source.png" not in req.content
+            name = re.search(rb'filename="([^"]+)"', req.content)[1].decode()
+            events.append((req.url.host, name))
+            return httpx.Response(200, json={"name": name, "subfolder": ""})
+        if req.url.path == "/prompt":
+            nodes = json.loads(req.content)["prompt"]
+            by_type = {v["class_type"]: v["inputs"] for v in nodes.values()}
+            assert events == [(req.url.host, by_type["LoadImage"]["image"])]
+            assert by_type["KSampler"]["denoise"] == (0.55 if amount is None else amount)
+            assert by_type["VAEEncode"]["vae"] == by_type["VAEDecode"]["vae"]
+            assert by_type["ImageScale"]["width"] == 768
+            events.append("submitted")
+        return original(req)
+
+    box.handler = handle
+    args = dict(prompt="test", output_path="result.png", reference_image="source.png", width=768)
+    if explicit:
+        args["workflow"] = default
+        rt.cfg["comfyui"]["default_workflow"] = "unused.json"
+    if amount is not None:
+        args["denoise"] = amount
+    assert "result.png" in run(media.generate_image(rt, args))
+    assert events[-1] == "submitted" and src.read_bytes() == data
+
+
+def test_bad_references_fail_before_gpu_use(tmp_path, box):
+    rt = _rt(tmp_path, make_cfg(tmp_path, mock=False))
+    args = dict(prompt="test", output_path="result.png", reference_image="source.png")
+    (rt.org.root / "source.png").write_bytes(b"not an image")
+    from pathlib import Path
+    import shutil
+    templates = tmp_path / "templates"
+    shutil.copytree(Path(rt.cfg["comfyui"]["workflows_dir"]), templates)
+    (templates / "custom.json").write_text("{}", encoding="utf8")
+    rt.cfg["comfyui"]["workflows_dir"] = str(templates)
+    for overrides, reason in [({"reference_image": "../outside.png"}, "outside"),
+                              ({"workflow": "custom.json"}, "cannot use"),
+                              ({"denoise": 1.5}, "denoise"), ({"output_path": "source.png"}, "different"),
+                              ({"reference_image": "", "workflow": "img2img.json"}, "requires"),
+                              ({}, "not a PNG")]:
+        with pytest.raises(ToolError, match=reason):
+            run(media.generate_image(rt, {**args, **overrides}))
+    assert not box.calls
+
+
+def test_rejected_reference_never_submits(tmp_path, box):
+    rt = _rt(tmp_path, make_cfg(tmp_path, mock=False))
+    (rt.org.root / "input.jpg").write_bytes(b"\xff\xd8\xffmock")
+    with pytest.raises(ToolError, match="rejected the reference"):
+        run(media.generate_image(rt, dict(prompt="test", output_path="out.png", reference_image="input.jpg")))
+    assert box.count("POST 8188 /upload/image") == 1 and not box.count("POST 8188 /prompt")
+    assert rt.org.compute.status()[0]["gpu_lease"]["mode"] == ""

@@ -57,6 +57,10 @@ def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
 # Codex's sandbox. Here rather than in the tier's use_for, which an older config.yaml may have in its own words.
 CODEX_LIMITS = (" For workspace edits and local tests: its commands can't go online. Route downloads, installs, ComfyUI "
                 "calls and writes outside the workspace to another capable engineer.")
+SANDBOXED = ("Your commands run in a sandbox: they can't go online or reach programs on this computer, such as ComfyUI "
+             "(127.0.0.1:8188) and Ollama, even while those run. No answer from them says nothing about whether they're on, so "
+             "never report them as closed or ask for a restart. If the task needs one, do what you can without it and finish "
+             "with FAILED: and what an engineer without a sandbox still has to do.")
 
 
 def tier_table(org: "Org", names: list[str]) -> str:
@@ -67,7 +71,9 @@ def tier_table(org: "Org", names: list[str]) -> str:
         brain = t.get("real_provider", t["provider"])
         cost = "PAID" if brain in PAID else "PAID, on the ChatGPT plan" if brain in GPT else "free/local"
         rows.append(f"- `{n}` ({cost}): {t.get('label', n)}, {brain}:{t.get('model', '')}. {t.get('use_for', '')}"
-                    + (CODEX_LIMITS if brain == "codex_agent" else ""))
+                    + (CODEX_LIMITS if brain == "codex_agent" else "")
+                    + (" Can look at pictures, only ones saved inside the business's folder." if brain == "claude_code" else
+                       "" if brain in ("codex_agent", "cli_agent") else " Can't look at pictures."))
     return "\n".join(rows)
 
 
@@ -682,7 +688,9 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     if org.history_on and org.cfg["tools"].get("allow_shell") and not shell_gated(org.cfg):
         parts.append(HISTORY_NOTE)
     parts.append(NO_WINDOWS if os.name == "nt" else OWNERS_SCREEN)
-    if not sandboxed and waking_note(org):
+    if sandboxed:
+        parts.append(SANDBOXED)
+    elif waking_note(org):
         parts.append(waking_note(org))
     if org.cfg.get("web", {}).get("enabled", True):
         parts.append(LOOK_FIRST)

@@ -1,11 +1,13 @@
-"""A worker's conversation, kept when staff are stopped (a quit, a restart, a paused business), so they carry on where
+"""A worker's conversation, kept during work and when staff are stopped (a quit, a restart, a paused business), so they carry on where
 they stopped instead of starting the task over. Workforce's own tool loop only: Claude Code and Codex keep their own
 sessions (claude_sessions.py, codex_agent.py), and a CLI run starts fresh. Kept in <workspace>/.workforce/resume/<task id>.json until the task is started again."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,6 +29,17 @@ ASKED_END = "The answer reaches you as a message. Don't ask it again."
 _ASKED = re.compile(r"You asked .*? \(\w+\): .*?" + re.escape(ASKED_END), re.S)
 # The counts of the run that a new start of the task would reset.
 COUNTS = ("progress", "task_steps", "progress_step", "progress_seen", "runaway", "ctx_tokens", "ctx_pct", "ctx_alerted")
+
+
+def opening(org: "Org") -> str:
+    """Said after a restart: ComfyUI opens a minute or so after Workforce, and leaders asked the boss to open it."""
+    from .discover import is_local_url
+    cc = org.cfg.get("comfyui") or {}
+    if not cc.get("enabled", True) or not cc.get("autostart", True) \
+            or not any(h.kind == "comfyui" and is_local_url(h.url) for h in org.compute.hosts):
+        return ""
+    return ("Workforce opens ComfyUI by itself, which can take three minutes after a restart. If it doesn't answer yet, do "
+            "something else first and try again then. Don't ask the boss to open it.")
 
 
 def _path(org: "Org", task_id: str) -> Path:
@@ -68,7 +81,7 @@ def consistent(messages: list[dict]) -> list[dict]:
     return list(messages)
 
 
-def save(org: "Org", rt) -> None:
+def _snapshot(org: "Org", rt) -> dict | None:
     """Keep what `rt` (a worker's runtime) has said and done on its task, if it's in the middle of one."""
     run = getattr(rt, "run", None)
     t = org.tasks.get(getattr(rt, "_loop_task_id", None) or "")
@@ -84,18 +97,68 @@ def save(org: "Org", rt) -> None:
             "looked": rt._looked, "failed_looks": rt._failed_looks, "recent_sigs": list(rt.recent_sigs),
             "compact": rt.compact_reason, "jobs": [j.id for j in rt.jobs.values() if j.running()],
             "counts": {k: getattr(a, k) for k in COUNTS}}
+    # Completed turns are append-only. Freeze both growing lists before yielding.
+    return {**data, "messages": list(messages), "worked": list(run["worked"])}
+
+
+def _stage(path: Path, data: dict) -> Path:
+    raw = redact(json.dumps(data, default=str)).encode()
+    if len(raw) > MAX_BYTES:
+        raise ValueError("too large")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
     try:
-        text = redact(json.dumps(data, default=str))
-        if len(text.encode("utf-8")) > MAX_BYTES:
-            org.log(a, "system", f"The conversation on {t.id} is too large to keep: it starts over next time.")
-            return
-        path = _path(org, t.id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        with f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        return Path(f.name)
+    except OSError:
+        Path(f.name).unlink(missing_ok=True)
+        raise
+
+
+def save(org: "Org", rt) -> None:
+    data = _snapshot(org, rt)
+    if not data:
+        return
+    path = _path(org, data["task"])
+    try:
+        os.replace(_stage(path, data), path)
+        rt._saved_stop = True
     except (OSError, ValueError) as e:
-        org.log(a, "system", f"Couldn't keep the conversation on {t.id} ({type(e).__name__}): it starts over next time.")
+        org.log(rt.agent, "system", f"Couldn't keep the conversation on {data['task']} ({type(e).__name__}).")
+
+
+def checkpoint(org: "Org", rt) -> None:
+    """Never wait on a previous write. Only the original live run may publish its staged file."""
+    now = time.monotonic()
+    if now < rt._next_save or (rt._saving and not rt._saving.done()):
+        return
+    data = _snapshot(org, rt)
+    if data:
+        rt._next_save = now + 60
+        data["checkpoint"] = True
+        rt._saving = asyncio.create_task(_publish(org, rt, rt.run, data))
+
+
+async def _publish(org: "Org", rt, run, data: dict) -> None:
+    path = _path(org, data["task"])
+    tmp = None
+    try:
+        tmp = await asyncio.to_thread(_stage, path, data)
+        if rt.run is run and not rt._saved_stop and not rt.job.cancelling():
+            os.replace(tmp, path)
+            rt._published = True
+            tmp = None
+    except Exception as e:
+        org.log(rt.agent, "system", f"Couldn't checkpoint {data['task']} ({type(e).__name__}).")
+    finally:
+        if tmp:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def take(org: "Org", a: "Agent", t: "Task") -> dict | None:
@@ -125,8 +188,16 @@ def take(org: "Org", a: "Agent", t: "Task") -> dict | None:
                 or _ASKED.sub("", since).replace(RESTARTED, "").replace(PAUSED_MID, "").strip()):
             raise ValueError("the task has changed")
         _check(d)
-        said = [CARRY_ON]
-        if d["jobs"]:
+        said = [*filter(None, [CARRY_ON, opening(org)])]
+        if d.get("checkpoint"):
+            later = list(dict.fromkeys(e.text.partition(" ")[0] for e in a.log
+                                       if e.kind == "tool" and e.ts > d["ts"]))
+            said.append("Several later steps may already have run. Check files, jobs and delivery records before "
+                        "repeating work. If you cannot verify an external action, ask your manager before retrying."
+                        + (" Later tool attempts include: " + ", ".join(later) if later else ""))
+            if d["jobs"]:
+                said.append("Check whether these background commands are still running: " + ", ".join(map(str, d["jobs"])))
+        elif d["jobs"]:
             said.append(f"Background commands you had running were ended: {', '.join(map(str, d['jobs']))}.")
         d["messages"].append({"role": "user", "content": "\n\n".join(said + asked)})
         return d

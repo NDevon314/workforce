@@ -3657,7 +3657,7 @@ class Org:
             self.kickoff_next = bool(st.get("kickoff_next"))
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):
                 self.cfg["limits"]["claude_plan_local_pct"] = st["claude_plan_local_pct"]
-        self._recover(resume.RESTARTED, "The system restarted.")
+        self._recover(resume.RESTARTED, " ".join(filter(None, ["The system restarted.", resume.opening(self)])))
         self.feed.append(FeedItem(new_id("fd"), "system", "Company restored from saved state.", "system"))
         return True
 

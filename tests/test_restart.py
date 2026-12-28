@@ -419,3 +419,85 @@ def test_a_file_that_cannot_be_removed_is_used_once(tmp_path, monkeypatch):
         resume.sweep(org)
         assert not list((org.meta / "resume").iterdir())
     run(go())
+
+@pytest.mark.parametrize("mid_write", [False, True])
+def test_kill_and_resume(tmp_path, mid_write):
+    """Kill a live worker after a second change, optionally during its next checkpoint."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    child = """
+import asyncio, sys, time
+from pathlib import Path
+from test_restart import setup, note, path_of, wait_for, resume
+
+async def main(root):
+    org, _, w, t, brain = await setup(root, [note('first.txt')], [note('later.txt')])
+    assert await wait_for(lambda: len(brain.seen) == 3 and path_of(org, t).exists())
+    org.save_state()
+    if sys.argv[2] == 'True':
+        def interrupted(path, data):
+            with path.with_suffix('.tmp').open('wb') as f:
+                f.write(b'{"messages":[')
+                f.flush()
+                (root / 'ready').touch()
+                time.sleep(60)
+        resume._stage = interrupted
+        rt = org.runtimes[w.id]
+        rt._next_save = 0
+        resume.checkpoint(org, rt)
+    else:
+        (root / 'ready').touch()
+    await asyncio.Event().wait()
+asyncio.run(main(Path(sys.argv[1])))
+"""
+    proc = subprocess.Popen([sys.executable, "-c", child, str(tmp_path), str(mid_write)],
+                            cwd=Path(__file__).resolve().parent)
+    try:
+        deadline = time.monotonic() + 25
+        while not (tmp_path / "ready").exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(.05)
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+    async def verify():
+        org, brain = await again(tmp_path, [DONE])
+        try:
+            assert await wait_for(lambda: brain.seen)
+            sent = brain.seen[0]
+            assert [m["text"] for m in sent if m["role"] == "assistant"] == ["step 1"]
+            assert "Later tool attempts include: write_file" in sent[-1]["content"]
+            assert not list((org.meta / "resume").glob("*.tmp"))
+        finally:
+            await org.stop()
+    run(verify())
+
+
+def test_slow_checkpoint_cannot_block_next_step_or_replace_planned_save(tmp_path, monkeypatch):
+    import threading
+    release = threading.Event()
+    original = resume._stage
+
+    def slow(path, data):
+        if data.get("checkpoint"):
+            assert release.wait(15)
+        return original(path, data)
+
+    async def go():
+        monkeypatch.setattr(resume, "_stage", slow)
+        org, _, w, t, brain = await setup(tmp_path, [note("first.txt")], [note("later.txt")])
+        rt = org.runtimes[w.id]
+        try:
+            assert await wait_for(lambda: len(brain.seen) == 3)
+            assert rt._saving and not rt._saving.done()
+            await org.stop()
+        finally:
+            release.set()
+        await rt._saving
+        saved = json.loads(path_of(org, t).read_text("utf8"))
+        assert saved["steps"] == 2 and not saved.get("checkpoint")
+        assert not list(path_of(org, t).parent.glob("*.tmp"))
+    run(go())

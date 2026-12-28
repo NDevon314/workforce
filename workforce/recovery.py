@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .org import Org
 
 BIG_BRIEF_CHARS = 2500       # a brief this long counts as a big task
-ESCALATE_KINDS = {"unclear", "missing_input"}   # the brief or the setup was the problem, not the worker
+ESCALATE_KINDS = {"unclear", "missing_input", "no_access"}   # the brief or the setup was the problem, not the worker
 
 _MISSING = re.compile(
     r"no such file|file ?not ?found|filenotfounderror"
@@ -49,6 +49,16 @@ _STEPS = re.compile(r"ran out of steps|step[- ]?cap|max(?:imum)? (?:steps|turns)
 _HARD = re.compile(
     r"too (?:complex|complicated|difficult|hard|large|big)|beyond (?:my|me)\b|out of my depth|exceeds my"
     r"|not (?:capable|able) (?:of|to) (?:do|handl|complet|solv)|can(?:no|')?t handle|unable to (?:complete|finish|solve)", re.I)
+# What a GPT engineer says when Codex's sandbox kept it from ComfyUI, Ollama or the internet. Another GPT hits the same wall.
+_SERVICE = r"(?:127\.0\.0\.1|\blocalhost\b|\bcomfyui\b|\bollama\b|\bthe internet\b|\bport \d{2,5}\b)"
+_WALL = re.compile(
+    _SERVICE + r"(?:[^\w\n]{0,3}:?\d*[^\w\n]{0,3}) ?(?:server |api )?(?:"
+    r"(?:(?:is|was|are|were) )?(?:unreachable|refus\w+|blocked|offline|closed|unavailable)"
+    r"|(?:is ?n[o']?t|is not|was ?n[o']?t|was not|not) (?:reachable|running|responding|available))\b"
+    r"|connection (?:was )?refused\b[^.\n]{0,30}" + _SERVICE +
+    r"|(?:can(?:no|')?t|could ?n[o']?t|unable to|not able to) (?:reach|connect to|contact|access) [^.\n]{0,30}" + _SERVICE +
+    r"|\bsandbox\w*\b[^.\n]{0,60}(?:prevent|block|den[iy]|refus|can(?:no|')?t|network|access)", re.I)
+WALL_WHY = "GPT engineers' commands can't reach ComfyUI, Ollama or the internet, even when those are running"
 
 
 @dataclass
@@ -92,6 +102,8 @@ def classify(org: "Org", t: "Task", a: "Agent", result: str) -> Diagnosis | None
     """Rule-based: the result text, plus whether this task failed before, the worker's recent record and the brief's
     size. None when nothing points to a recovery (the leader handles it as usual)."""
     text = (result or "").strip()
+    if _WALL.search(text) and real_provider(org.cfg["tiers"].get(t.run_tier or a.tier, {})) == "codex_agent":
+        return Diagnosis("no_access", "escalate", WALL_WHY)
     if _MISSING.search(text):
         return Diagnosis("missing_input", "escalate", "an input file or a permission is missing")
     if _UNCLEAR.search(text):
@@ -137,7 +149,8 @@ def stronger_tier(cfg: dict, tier: str, kind: str = "worker") -> str | None:
     base, prov = strength(cfg, tier), real_provider(cfg["tiers"].get(tier, {}))
     cands = [x for x in allowed if x != tier and x in cfg["tiers"] and strength(cfg, x) > base
              and tier_available(cfg, x) and cloud_ready(cfg, x)
-             and (real_provider(cfg["tiers"][x]) in GPT) == (prov in GPT)]
+             and (real_provider(cfg["tiers"][x]) in GPT) == (prov in GPT)
+             and (real_provider(cfg["tiers"][x]) != "codex_agent" or prov == "codex_agent")]   # its sandbox can do less
     cands.sort(key=lambda x: (real_provider(cfg["tiers"][x]) != prov, strength(cfg, x)))
     return cands[0] if cands else None
 
@@ -220,6 +233,9 @@ def attempt(org: "Org", t: "Task", a: "Agent | None", result: str, by: str) -> t
         fix = "the missing file or permission" if d.kind == "missing_input" else "clearer instructions"
         how = ("give_to_maker again, or forward_directive to the CEO" if org._is_comms(t.assigned_by) else    # its own tools
                f"reassign_task {t.id} to them, or assign_task with a better brief")
+        if d.kind == "no_access":
+            how = how if org._is_comms(t.assigned_by) else f"reassign_task {t.id}"
+            fix = "a request to give that part to a Claude engineer" if org._is_comms(t.assigned_by) else "a Claude engineer on it"
         note = f"Automatic recovery: not retried, because {d.why}.{ask} Send it back with {fix} ({how})."
         _record(org, t, a, d, "escalate", note=d.question)
         t.handoff_notes = (f"Escalated to the leader: {d.why}." + (f" Their question:\n{quoted(d.question)}" if d.question else "")

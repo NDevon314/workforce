@@ -301,22 +301,23 @@ class Job:
         winjob.end(held)
 
 
-async def _watch(job: Job) -> None:
+async def _watch(job: Job, limit=None) -> None:
+    limit = JOB_MAX_S if limit is None else limit
     async def over():
         await job.proc.wait()
         while job.left():
             await asyncio.sleep(TREE_LOOK_S)
     try:
-        await asyncio.wait_for(over(), JOB_MAX_S)
+        await asyncio.wait_for(over(), limit)
     except asyncio.TimeoutError:
-        job.note = f" (ended: over the {JOB_MAX_S}s limit)"
+        job.note = f" (ended: over the {limit}s limit)"
         job.end()
         await job.proc.wait()
     job.end()       # nothing is left: this closes the job object
     job.ended = time.time()
 
 
-async def _start_job(rt, command: str, cwd) -> str:
+async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0) -> str:
     running = [j.id for j in rt.jobs.values() if j.running()]
     if len(running) >= MAX_JOBS:
         raise ToolError(f"{MAX_JOBS} background commands are already running ({', '.join(running)}). "
@@ -333,7 +334,35 @@ async def _start_job(rt, command: str, cwd) -> str:
             command, cwd=str(cwd), stdin=asyncio.subprocess.DEVNULL, stdout=out, stderr=asyncio.subprocess.STDOUT,
             env={**scrubbed_env(), "PYTHONUNBUFFERED": "1"}, **own)
     job = rt.jobs[job_id] = Job(job_id, proc, rel, time.time(), held=winjob.hold(proc.pid))
-    job.watcher = asyncio.create_task(_watch(job))
+    if turn:
+        started = False
+
+        async def watch_gpu():
+            nonlocal started
+            started = True
+            try:
+                await _watch(job, minutes * 60)
+            finally:
+                try:
+                    if not job.ended:
+                        job.end()
+                        job.ended = time.time()
+                finally:
+                    await turn.__aexit__(None, None, None)
+
+        def release_if_unstarted(watcher):
+            # A coroutine cancelled before its first step never executes its finally.
+            if not started:
+                try:
+                    job.end()
+                    job.ended = time.time()
+                finally:
+                    asyncio.create_task(turn.__aexit__(None, None, None))
+
+        job.watcher = asyncio.create_task(watch_gpu())
+        job.watcher.add_done_callback(release_if_unstarted)
+    else:
+        job.watcher = asyncio.create_task(_watch(job))
     return f"Started {job_id} (pid {proc.pid}). Output goes to {rel}. It ends when your task does."
 
 
@@ -341,16 +370,47 @@ async def _start_job(rt, command: str, cwd) -> str:
        "after {limit}s: use background=true for longer work. Never start a detached process yourself; that opens windows "
        "on the owner's screen.",
        {"command": S("Shell command."), "cwd": S("Subfolder to run in. Default '.'"), "timeout_s": I("Timeout in seconds."),
+        "gpu": B("Wait for a local GPU turn for this command. Use background=true for long work."),
+        "gpu_minutes": I("GPU turn limit in minutes, default 15, maximum 60. Foreground shell timeout still applies."),
         "background": B("Return at once with a job id and log file; see command_status.")}, ["command"])
 async def run_command(rt, args):
     cwd = safe_path(rt.org.root, args.get("cwd", "."))
+    if said_yes(args.get("gpu")) or "gpu_minutes" in args:
+        from ..gpu_turn import deadline
+        minutes = args.get("gpu_minutes", 15)
+        if type(minutes) is not int or not 1 <= minutes <= 60:
+            raise ToolError("gpu_minutes must be 1 to 60.")
+        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait)
+        transfer = False
+        try:
+            async with asyncio.timeout(7200):
+                await turn.__aenter__()
+        except (RuntimeError, TimeoutError) as e:
+            raise ToolError(str(e) or "Timed out waiting for a GPU turn.") from e
+        try:
+            deadline(rt, minutes)
+            if said_yes(args.get("background")):
+                result = await _start_job(rt, args["command"], cwd, turn=turn, minutes=minutes)
+                transfer = True
+                return result + f" GPU limit: {minutes} minutes."
+            return await _foreground(rt, args, cwd, minutes * 60)
+        finally:
+            if not transfer:
+                await turn.__aexit__(None, None, None)
     if said_yes(args.get("background")):
         return await _start_job(rt, args["command"], cwd)
+    return await _foreground(rt, args, cwd)
+
+
+async def _foreground(rt, args, cwd, gpu_limit=None):
     limit = int(rt.cfg["tools"]["shell_timeout_s"])
+    if gpu_limit:
+        limit = min(limit, gpu_limit)
     timeout = min(int(args.get("timeout_s", limit)), limit)
     proc = await asyncio.create_subprocess_shell(
         args["command"], cwd=str(cwd), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         start_new_session=True, env=scrubbed_env())
+    held = winjob.hold(proc.pid) if gpu_limit else None
     rt.attach_process(proc)
     try:
         async with asyncio.timeout(timeout):       # as above
@@ -360,6 +420,9 @@ async def run_command(rt, args):
         more = f" The limit here is {limit}s: run longer work with background=true." if timeout >= limit else ""
         raise ToolError(f"Command timed out after {timeout}s.{more}")
     finally:
+        if gpu_limit:
+            kill_tree(proc, group=True)
+            winjob.end(held)
         rt.attach_process(None)
     text = out.decode(errors="replace")
     return f"exit code {proc.returncode}\n{text}"
