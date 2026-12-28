@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 
 KILL_ON_CLOSE = 0x2000
 PRIORITY_CLASS, BELOW_NORMAL = 0x20, 0x4000    # the job's limit: a program in it can't raise itself again
@@ -81,8 +82,27 @@ def active(job: int | None) -> int:
     return a.active
 
 
-def cpu(job: int | None) -> float | None:
-    """Seconds of processor time everything in the job has used so far. None when that isn't known."""
+def _linux_cpu(group: int, proc: str = "/proc") -> float | None:
+    """The same for a run's process group, with the children that have ended (their parent keeps their time)."""
+    ticks, found = 0, False
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"{proc}/{name}/stat", encoding="utf-8", errors="replace") as f:
+                fields = f.read().rsplit(")", 1)[1].split()      # after the program's name, which can hold anything
+            if int(fields[2]) == group:
+                ticks, found = ticks + sum(map(int, fields[11:15])), True
+        except (OSError, IndexError, ValueError):
+            continue
+    return ticks / os.sysconf("SC_CLK_TCK") if found else None
+
+
+def cpu(job: int | None, pid: int) -> float | None:
+    """Seconds of processor time everything in the job (Linux: the process group of `pid`) has used so far. None when
+    that isn't known."""
+    if sys.platform.startswith("linux"):
+        return _linux_cpu(pid)
     a = _Accounting()
     if not job or not _kernel().QueryInformationJobObject(job, ACCOUNTING, ctypes.byref(a), ctypes.sizeof(a), None):
         return None

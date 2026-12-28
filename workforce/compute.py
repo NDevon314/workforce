@@ -23,11 +23,13 @@ import errno
 import io
 import os
 import re
+import sys
 import time
 import uuid
 from collections import Counter, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -207,15 +209,65 @@ def parse_card_use(text: str) -> tuple[float | None, float | None]:
     return (round(shared[card], 2) if card else None), (round(max(engines.values()), 1) if engines else None)
 
 
-async def windows_card_use() -> tuple[float | None, float | None]:
+def linux_card_use(drm: str = "/sys/class/drm") -> tuple[float | None, float | None]:
+    """The same from the AMD driver's own files, for the card with the most memory of its own in use."""
+    cards = []
+    for d in Path(drm).glob("card[0-9]*/device"):
+        try:
+            own, shared, busy = (int((d / n).read_text()) for n in
+                                 ("mem_info_vram_used", "mem_info_gtt_used", "gpu_busy_percent"))
+        except (OSError, ValueError):
+            continue
+        cards.append((own, shared, busy))
+    if not cards:
+        return None, None
+    _, shared, busy = max(cards)
+    return round(shared / 1e9, 2), float(busy)
+
+
+async def nvidia_card_use() -> tuple[float | None, float | None]:
+    """An NVIDIA card's driver says how busy it is. On Linux it doesn't put a job in system memory: the job fails."""
+    try:
+        out = await _run_quiet("nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits")
+        return None, max(float(x) for x in out.split())
+    except (OSError, ValueError):
+        return None, None
+
+
+async def card_use() -> tuple[float | None, float | None]:
+    if sys.platform.startswith("linux"):
+        found = linux_card_use()
+        return found if found[1] is not None else await nvidia_card_use()
     if os.name != "nt":
         return None, None
     return parse_card_use(await _run_quiet("typeperf", r"\GPU Adapter Memory(*)\Shared Usage", r"\GPU Adapter Memory(*)\Dedicated Usage",
                                            r"\GPU Engine(*)\Utilization Percentage", "-sc", "1", timeout=30))
 
 
+def linux_listener(port: int, proc: str = "/proc") -> int | None:
+    sockets, read = set(), False
+    for name in ("tcp", "tcp6"):
+        try:
+            rows = [r.split() for r in Path(proc, "net", name).read_text().splitlines()[1:]]
+        except OSError:
+            continue
+        read = True
+        sockets |= {f"socket:[{r[9]}]" for r in rows if len(r) > 9 and r[3] == "0A" and int(r[1].rsplit(":", 1)[1], 16) == port}
+    if not sockets:
+        return 0 if read else None
+    for fd in Path(proc).glob("[0-9]*/fd"):
+        try:
+            if any(os.readlink(f) in sockets for f in fd.iterdir()):
+                return int(fd.parent.name)
+        except OSError:          # another account's program, or one that just ended
+            continue
+    return None
+
+
 async def listener(port: int) -> int | None:
     """The process listening on this computer's port: 0 when none is, None when that can't be told."""
+    if sys.platform.startswith("linux"):
+        return await asyncio.to_thread(linux_listener, port)
     if os.name != "nt":
         return None
     out = await _run_quiet("netstat", "-ano")
@@ -244,7 +296,7 @@ class CardUse:
         """Has the job done next to nothing since the last look? Loading or encoding is work, on an idle card too."""
         used, before = self.cpu(), self.cpu_seen
         self.cpu_seen = None if used is None else (now, used)
-        return used is not None and before is not None and used - before[1] <= IDLE_CPU * (now - before[0])
+        return used is not None and before is not None and 0 <= used - before[1] <= IDLE_CPU * (now - before[0])
 
 
 async def windows_gpu_memory() -> tuple[float, float] | None:
@@ -453,7 +505,7 @@ class ComputePool:
         self.next_run = 0.0
         self.card_users: list[CardUse] = []
         self.card_after = 0.0
-        self.card_probe = windows_card_use       # async () -> (shared GB, busy percent), each None when unknown
+        self.card_probe = card_use       # async () -> (shared GB, busy percent), each None when unknown
         self.listener_probe = listener           # async (port) -> process id, 0 for none, None when unknown
         self.card_gb: float | None = None   # this computer's card, from its driver: for when ComfyUI can't say
 

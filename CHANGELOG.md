@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.20 - 2026-12-28
+
+- Your everyday choices, what waits for your yes, and extra research sources follow your businesses to your other system.
+  Changed differently on both, nothing is overwritten: Workforce tells you, and you choose again in Settings.
+- Linux: the notes about a job that doesn't fit on the graphics card, and about ComfyUI stopping, work there too.
+- An update can leave Ollama and ComfyUI open, so a picture that's being made isn't lost.
+
 ## 0.2.19 - 2026-12-28
 
 - Programs that staff start give way to yours, so the computer stays quick while they work.

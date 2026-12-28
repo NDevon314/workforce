@@ -1,5 +1,6 @@
 """A job too big for the graphics card is told, and a turn ComfyUI's crash left idle is ended. No real programs."""
 import asyncio
+import os
 import sys
 
 import pytest
@@ -120,14 +121,13 @@ def test_the_helper_prints_the_note_and_ends_with_the_turn(tmp_path, monkeypatch
         rt.card_note = kept.append
         rt.org.log = lambda a, kind, text: logged.append(text)
         async with cli_turns(rt, env):
-            import os
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, env["WF_GPU_HELPER"], "5", sys.executable, "-c", "import time; time.sleep(40)",
                 env={**os.environ, **env}, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             assert await wait_for(lambda: pool.card_users)
             await asyncio.sleep(.5)
             use = pool.card_users[0]
-            if os.name == "nt":
+            if sys.platform in ("win32", "linux"):
                 assert await wait_for(lambda: use.cpu() is not None), "the helper says how much its job has worked"
             use.comfy, use.cpu = 100, lambda: 1.0
             now["pid"] = 0
@@ -158,3 +158,36 @@ def test_ending_a_turn_also_ends_what_an_exited_launcher_left(tmp_path, monkeypa
             await asyncio.wait_for(work, 10)
         assert not pool.card_users
     run(go())
+
+
+def test_linux_says_the_same_from_the_drivers_files(tmp_path):
+    for n, own, shared, busy in ((0, 100, 9_000_000_000, 90), (1, 12_000_000_000, 7_500_000_000, 42)):
+        d = tmp_path / f"card{n}" / "device"
+        d.mkdir(parents=True)
+        for name, v in (("mem_info_vram_used", own), ("mem_info_gtt_used", shared), ("gpu_busy_percent", busy)):
+            (d / name).write_text(f"{v}\n")
+    assert compute.linux_card_use(str(tmp_path)) == (7.5, 42.0)
+    assert compute.linux_card_use(str(tmp_path / "none")) == (None, None)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads Linux's own process list")
+def test_linux_finds_who_listens_and_how_much_a_job_worked():
+    import socket
+    import subprocess
+
+    from workforce import winjob
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        assert compute.linux_listener(port) == os.getpid()
+    assert compute.linux_listener(port) == 0
+    proc = subprocess.Popen([sys.executable, "-c", "import time\nend = time.time() + 1\nwhile time.time() < end: pass\ntime.sleep(30)"],
+                            start_new_session=True)
+    try:
+        import time
+        time.sleep(2.5)
+        used = winjob.cpu(None, proc.pid)
+        assert used > 0.3 and winjob.cpu(None, proc.pid) - used < 0.1
+    finally:
+        proc.kill()
+        proc.wait()
+    assert winjob.cpu(None, proc.pid) is None

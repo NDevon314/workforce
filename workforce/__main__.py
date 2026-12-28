@@ -48,6 +48,8 @@ def main() -> None:
     if not args.mock and not args.open_anyway and (why := running.left_open(storage_place.base_of(cfg))):
         running.release(only)
         raise running.NotClosed(why)
+    from . import choices
+    cfg["choices_note"] = choices.sync(cfg, storage_place.base_of(cfg))
     if args.local:
         cfg["brain_mode"] = "local"
     if getattr(args, "cloud", False):

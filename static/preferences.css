@@ -9,6 +9,8 @@
 .prefHead { flex-wrap:wrap; color: var(--muted); }
 .prefHead h2 { color:var(--text); }
 #prefList h3 { font-size:14px; color:#96baff; margin:20px 0 12px; }
+.travelNote { display:block; color:var(--muted); font-size:13px; margin:4px 0 10px; }
+#prefList h3:has(+ .travelNote) { margin-bottom:0; }
 .prefRow { padding:13px 0; border-top:1px solid var(--line); cursor:pointer; font-size:15px; }
 .prefRow small, #storage small { display:block; font-size:13px; color:var(--muted); margin-top:5px; line-height:1.45; }
 .prefRow input[type=checkbox] { appearance:none; flex:none; width:44px; height:26px; padding:3px; border:0; border-radius:20px; background:#546178; cursor:pointer; }

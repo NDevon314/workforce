@@ -60,6 +60,11 @@ def exercise(browser, width):
     page.goto("http://settings.test/setup")
     page.wait_for_selector("#changeFolder")
     page.wait_for_selector(".prefRow")
+    titles = page.locator("#prefList h3:has(+ .travelNote)").all_text_contents()
+    assert titles == [g["title"] for g in prefs["groups"] if g["title"] not in ("This computer", "Backups")]
+    for section in ("#apprSec", "#reachBox"):
+        assert page.locator(section + " .travelNote").count() == 1
+    assert page.locator(".travelNote").count() == len(titles) + 2
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.locator(".prefRow select").first.select_option(index=0)
     page.wait_for_function("document.querySelector('#prefNote').textContent === 'Saved'")

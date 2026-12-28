@@ -44,7 +44,7 @@ class Restarter:
     def __init__(self, app, companies):
         self.app, self.companies = app, companies
         self.deadline: float | None = None
-        self.start_again = self.closing = False
+        self.start_again = self.keep_helpers = self.closing = False
         self._job: asyncio.Task | None = None
         self._said: tuple | None = None
 
@@ -76,7 +76,7 @@ class Restarter:
             for org in self.companies.active_orgs():
                 org.bus.emit("restart", s)
 
-    def begin(self, minutes: float, start_again: bool) -> dict:
+    def begin(self, minutes: float, start_again: bool, keep_helpers: bool = False) -> dict:
         """Start waiting. Asked again while waiting, only the deadline changes."""
         if not self.closing:
             if not self.active:
@@ -84,7 +84,7 @@ class Restarter:
                     raise ValueError(CANT_STOP)
                 if start_again and _starter() is None:
                     raise ValueError(CANT_START)
-                self.start_again = start_again
+                self.start_again, self.keep_helpers = start_again, start_again or keep_helpers
                 self.companies.ledger.restarting = True
             self.deadline = time.time() + minutes * 60
             if not self._job or self._job.done():
@@ -124,7 +124,7 @@ class Restarter:
                     started = await started
                 if started is False:
                     raise RuntimeError("the new copy didn't start")
-            close_workforce(self.app, self.companies, self.start_again, "Restart" if self.start_again else "Quit when ready")
+            close_workforce(self.app, self.companies, self.keep_helpers, "Restart" if self.start_again else "Quit when ready")
         except Exception as e:  # noqa: BLE001 - better to stay open than to close with nothing to come back
             self.closing = False
             self._carry_on()
@@ -136,6 +136,7 @@ class Restarter:
 class RestartWhenIn(BaseModel):
     minutes: float = Field(5, ge=0, le=1440)     # 0: now
     start_again: bool = True
+    keep_helpers: bool = False      # with start_again off, for an update: Ollama and ComfyUI finish what they're doing
 
 
 def restart_router(restarter: Restarter, same_site) -> APIRouter:
@@ -154,7 +155,7 @@ def restart_router(restarter: Restarter, same_site) -> APIRouter:
     @r.post("/api/restart", dependencies=[Depends(same_site)])
     async def begin(body: RestartWhenIn | None = None):
         body = body or RestartWhenIn()
-        return guard(lambda: restarter.begin(body.minutes, body.start_again))
+        return guard(lambda: restarter.begin(body.minutes, body.start_again, body.keep_helpers))
 
     @r.delete("/api/restart", dependencies=[Depends(same_site)])
     async def cancel():

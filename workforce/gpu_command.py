@@ -33,7 +33,7 @@ def main():
                     sys.exit("GPU turn expired")
                 if time.monotonic() >= tell_at:       # Workforce can't see this job: how much it has worked so far
                     tell_at = time.monotonic() + 5
-                    if (used := winjob.cpu(held)) is not None:
+                    if (used := winjob.cpu(held, proc.pid)) is not None:
                         try:
                             sock.sendall(f"cpu {used:.2f}\n".encode())
                         except OSError:

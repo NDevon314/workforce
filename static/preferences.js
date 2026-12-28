@@ -33,12 +33,21 @@
   window.addEventListener("hashchange", jump);
   jump();
 
+  function travelNote(heading) {
+    const line = document.createElement("small");
+    line.className = "travelNote";
+    line.textContent = "These choices follow you to your other system.";
+    heading.after(line);
+  }
+  for (const heading of document.querySelectorAll("#apprSec h2, #reachBox .section-h")) travelNote(heading);
+
   function renderPrefs(data) {
     list.replaceChildren();
     for (const group of data.groups) {
       const heading = document.createElement("h3");
       heading.textContent = group.title;
       list.append(heading);
+      if (!["This computer", "Backups"].includes(group.title)) travelNote(heading);
       for (const item of group.items) {
         const row = document.createElement("label");
         row.className = "prefRow";

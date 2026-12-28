@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import net
-from . import agent_setup, discover, errorlog, gpt_plan, local_models, preferences, storage_place
+from . import agent_setup, choices, discover, errorlog, gpt_plan, local_models, preferences, storage_place
 from . import installer as inst
 from .compute import Host
 from .providers import claude_login, codex_login
@@ -348,6 +348,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         for o in {id(o.cfg): o for o in [org, *all_orgs()]}.values():
             o.cfg.setdefault("tools", {})["require_approval"] = list(items)
         write_approvals(org.cfg, items)
+        choices.chosen(org.cfg, storage_place.base_of(org.cfg), choices.GATES)
         return approvals_view(org)
 
     @r.get("/api/setup/preferences")
@@ -362,6 +363,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 await asyncio.to_thread(preferences.save, cfgs, body.key, body.value)
             else:
                 preferences.save(cfgs, body.key, body.value)
+            choices.chosen(cfgs[0], storage_place.base_of(cfgs[0]), body.key)
         except ValueError as e:
             raise HTTPException(400, str(e))
         except OSError as e:
@@ -456,6 +458,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
             for rt in o.runtimes.values():
                 reach.offer(rt)
         write_reach(org.cfg, body.enabled)
+        choices.chosen(org.cfg, storage_place.base_of(org.cfg), choices.REACH)
         return reach_view(org.cfg)
 
     @r.post("/api/setup/reach/install", dependencies=guard)
@@ -843,6 +846,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         if cfg.get("mock_mode"):
             return
         storage_place.resume(storage_place.base_of(cfg))   # a copy cut short when Workforce closed
+        if cfg.get("choices_note"):
+            org.compute.on_alert(cfg["choices_note"])
         gpt_plan.after_step(org)     # the ChatGPT plan's meter has a reading before the first GPT step, not after it
         gpt_plan.keep_reading(get_org)      # ...and a new one every 10 minutes after that
         org.compute.autostart = start_again

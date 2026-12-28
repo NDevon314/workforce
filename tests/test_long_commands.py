@@ -298,6 +298,7 @@ def test_nothing_outlives_a_workforce_that_crashed(tmp_path):
 
 def test_looking_through_the_workspace_before_a_task_holds_nobody_up(tmp_path, monkeypatch):
     """It can take seconds in a big workspace: it runs beside the loop, once, before the task starts."""
+    import sys
     import threading
 
     from conftest import make_cfg, run, wait_for
@@ -311,13 +312,14 @@ def test_looking_through_the_workspace_before_a_task_holds_nobody_up(tmp_path, m
         seen, real = [], guardrails.walk_customer_files
 
         def walk(*a):
-            seen.append(threading.current_thread() is threading.main_thread())
+            if sys._getframe(1).f_code.co_name == "snapshot_start":      # not the check at the end: a quick task gets there too
+                seen.append(threading.current_thread() is threading.main_thread())
             return real(*a)
         monkeypatch.setattr(guardrails, "walk_customer_files", walk)
         w = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=org.top_leaders()[0].id, by="human")
         t = org.assign(by="human", assignee_id=w.id, title="Note", instructions="Write a note")
         assert await wait_for(lambda: t.first_started_ts)
-        assert seen[:1] == [False] and not any(seen[1:2])
+        assert seen == [False]
         await org.stop()
     run(go())
 

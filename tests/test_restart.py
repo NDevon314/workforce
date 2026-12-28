@@ -509,3 +509,17 @@ def test_slow_checkpoint_cannot_block_next_step_or_replace_planned_save(tmp_path
         assert saved["steps"] == 2 and not saved.get("checkpoint")
         assert not list(path_of(org, t).parent.glob("*.tmp"))
     run(go())
+
+
+def test_an_update_can_leave_the_helpers_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(restart, "LOOK_S", 0.02)
+    app = create_app(make_cfg(tmp_path))
+    with TestClient(app) as c:
+        closed = []
+        app.state.request_exit = lambda: closed.append(1)
+        assert c.post("/api/restart", json={"minutes": 0, "start_again": False, "keep_helpers": True}).json()["active"]
+        for _ in range(150):
+            if closed:
+                break
+            time.sleep(0.02)
+        assert closed == [1] and app.state.keep_helpers

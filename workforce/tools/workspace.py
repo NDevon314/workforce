@@ -338,7 +338,7 @@ async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0, use=None) -
     if turn:
         started = False
         if use:
-            use.cpu = lambda: winjob.cpu(job.held)
+            use.cpu = lambda: winjob.cpu(job.held, proc.pid)
 
         async def watch_gpu():
             nonlocal started
@@ -453,7 +453,7 @@ async def _foreground(rt, args, cwd, gpu_limit=None, use=None):
         end_all()       # also what a launcher that has exited left behind: its open output would hold the turn
 
     if use:
-        use.cpu = lambda: winjob.cpu(held)
+        use.cpu = lambda: winjob.cpu(held, proc.pid)
     cutter = asyncio.create_task(cut()) if use else None
     try:
         async with asyncio.timeout(timeout):       # as above
