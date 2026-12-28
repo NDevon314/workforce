@@ -21,7 +21,7 @@ from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
 from .roadmaps import holds_start
-from .secrets import redact, scrubbed_env
+from .secrets import keep_start, redact, scrubbed_env
 from .tools import ToolError, tools_for
 from .tools import approval as gates
 from .tools.workspace import kill_tree
@@ -411,6 +411,10 @@ class BaseRuntime:
             content, err = f"ERROR: unknown tool '{call.name}'. Available: {', '.join(self.tools)}", True
         else:
             try:
+                if "invalid_json" in call.args:
+                    raise ToolError(f"Nothing was run: the args aren't valid JSON ({call.args.get('problem')}). The tool works. Send the "
+                                    "call again: inside a value, write a quote as \\\" and a line break as \\n. For a long text, "
+                                    "make several smaller edits.")
                 await self.approve(call.name, call.args)
                 self.result_for_log = None   # a tool may set what the log keeps instead of its result (tables)
                 spent, left = self._lookup(call.name)
@@ -434,10 +438,14 @@ class BaseRuntime:
             self.org.flag_stuck(a, f"Repeating the same call {repeats}x: {desc}")
             content += (f"\n\nNOTE: you've made this exact call {repeats} times in a row. Change approach, "
                         f"or report the blocker.")
-        content = redact(content)
-        max_chars = int(self.cfg["limits"]["tool_output_chars"])
-        if len(content) > max_chars:
-            content = content[:max_chars] + f"\n…[truncated {len(content) - max_chars} chars]"
+        max_chars, size = int(self.cfg["limits"]["tool_output_chars"]), len(content)
+        if size > max_chars + 50_000:       # searching hundreds of MB for keys would hold everyone up
+            content = redact(keep_start(content, max_chars + 50_000))
+        else:
+            content = redact(content)
+            size = len(content)
+        if size > max_chars:
+            content = content[:max_chars] + f"\n…[truncated {size - max_chars} chars]"
         content += "" if err else left
         shown = content if err or not getattr(self, "result_for_log", None) else redact(self.result_for_log)
         self.result_for_log = None
@@ -694,10 +702,13 @@ def claude_code_allowed_tools(cfg: dict) -> list[str]:
     if cc.get("allowed_tools") is not None:
         tools = [str(x) for x in cc["allowed_tools"]]
     else:
-        tools = ["Bash", "PowerShell"] if cfg.get("tools", {}).get("allow_shell", True) else []
-    if gates.shell_gated(cfg):
-        tools = [x for x in tools if x.split("(")[0].strip() not in ("Bash", "PowerShell")]
-    return tools
+        shell = cfg.get("tools", {}).get("allow_shell", True) and not gates.shell_gated(cfg)
+        tools = ["Bash", "PowerShell"] if shell else []
+        if cfg.get("web", {}).get("enabled", True):      # as for other staff. WebFetch reaches no more than the shell does
+            tools += ["WebSearch", "WebFetch"] if shell else ["WebSearch"]
+    off = [*(["Bash", "PowerShell"] if gates.shell_gated(cfg) else []),
+           *([] if cfg.get("web", {}).get("enabled", True) else ["WebSearch", "WebFetch"])]
+    return [x for x in tools if x.split("(")[0].strip() not in off]
 
 class WorkerRuntime(BaseRuntime):
     """Takes queued tasks one at a time and runs a tool loop until finish()."""

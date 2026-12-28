@@ -138,13 +138,17 @@ def test_categories_cover_the_right_tools(tmp_path):
 
 def test_claude_code_gets_no_shell_when_shell_is_gated(tmp_path):
     cfg = make_cfg(tmp_path)
-    assert claude_code_allowed_tools(cfg) == ["Bash", "PowerShell"]
+    assert claude_code_allowed_tools(cfg) == ["Bash", "PowerShell", "WebSearch", "WebFetch"]
     cfg["tools"]["require_approval"] = ["shell"]
-    assert claude_code_allowed_tools(cfg) == [], "it can't ask mid-run, so gated shell means no shell"
+    assert claude_code_allowed_tools(cfg) == ["WebSearch"], "it can't ask mid-run, so gated shell means no shell"
     cfg["claude_code"]["allowed_tools"] = ["Bash(python:*)", "WebFetch"]
     assert claude_code_allowed_tools(cfg) == ["WebFetch"]
     cfg["tools"]["require_approval"] = ["fire"]
     assert claude_code_allowed_tools(cfg) == ["Bash(python:*)", "WebFetch"]
+    cfg["claude_code"]["allowed_tools"], cfg["web"] = None, {"enabled": False}
+    assert claude_code_allowed_tools(cfg) == ["Bash", "PowerShell"], "no web for the business: none for its engineers"
+    cfg["claude_code"]["allowed_tools"] = ["Bash(python:*)", "WebSearch", "WebFetch(domain:example.com)"]
+    assert claude_code_allowed_tools(cfg) == ["Bash(python:*)"], "also when the setting names them"
 
 
 def test_setup_page_switches_approvals_on_and_saves_them(tmp_path):

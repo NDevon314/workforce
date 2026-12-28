@@ -339,3 +339,42 @@ def test_a_command_of_several_lines_is_never_half_run(tmp_path, background):
             assert (await rt.exec_tool(ToolCall("e", "run_command", {**args, "command": "echo a\recho b"})))["is_error"]
         await org.stop()
     run(go())
+
+
+def test_a_huge_output_keeps_its_start_and_no_half_key(tmp_path, monkeypatch):
+    seen = []
+    from workforce import runtime
+    real = runtime.redact
+    monkeypatch.setattr(runtime, "redact", lambda s: seen.append(len(s)) or real(s))
+
+    async def go():
+        org, ceo, w, rt = await _setup(tmp_path)
+        (org.root / "big.py").write_text("print('first line'); print(('x' * 99 + chr(10)) * 60000)")
+        r = await rt.exec_tool(ToolCall("c", "run_command", {"command": f'"{sys.executable}" big.py'}))
+        assert r["content"].startswith("exit code 0 (6 MB of output, only the start is kept)\nfirst line")
+        assert "[truncated" in r["content"] and len(r["content"]) < 13000 and max(seen) < 100_000
+        key, most = "sk-ant-" + "a1B2" * 10, int(org.cfg["limits"]["tool_output_chars"])
+        for at in (most - 20, most + 50_000 - 20):       # over the cut that's shown, and over the one that's searched
+            (org.root / "keys.txt").write_text("y" * at + " " + key + " " + "z" * 90_000)
+            r = await rt.exec_tool(ToolCall(f"k{at}", "run_command", {"command": f'"{sys.executable}" -c "print(open(\'keys.txt\').read())"'}))
+            assert not r["is_error"] and "sk-ant-" not in r["content"]
+        # Allowed to see more than what's kept, and a "key" longer than all that's searched: the first line stays.
+        org.cfg["limits"]["tool_output_chars"] = 1_050_000
+        (org.root / "keys.txt").write_text("y" * (workspace.MAX_OUTPUT - 21) + " " + key + "z " * 90_000)
+        r = await rt.exec_tool(ToolCall("e", "run_command", {"command": f'"{sys.executable}" -c "print(open(\'keys.txt\').read())"'}))
+        assert "sk-ant-" not in r["content"] and len(r["content"]) > 900_000
+        org.cfg["limits"]["tool_output_chars"] = most
+        (org.root / "keys.txt").write_text("useful line\nsk-ant-" + "a1B2" * 20_000)
+        r = await rt.exec_tool(ToolCall("f", "run_command", {"command": f'"{sys.executable}" -c "print(open(\'keys.txt\').read())"'}))
+        assert "useful line" in r["content"] and "[REDACTED]" in r["content"] and "a1B2" not in r["content"]
+        # The end of a background command's log starts anywhere, also in the middle of a key.
+        (org.root / "tail.py").write_text(f"print({key!r} + ' ' + 'z' * 1985)")
+        job = (await rt.exec_tool(ToolCall("g", "run_command", {"command": f'"{sys.executable}" tail.py', "background": True})))["content"].split()[1]
+        r = await rt.exec_tool(ToolCall("h", "command_status", {"job": job}))
+        assert "zzz" in r["content"] and "a1B2" not in r["content"]
+        (org.root / "tail.py").write_text(f"print({key!r} + ' ' + ('sk-ant-' + 'b' * 90 + ' ') * 122, end='')")     # 12,004 bytes
+        job = (await rt.exec_tool(ToolCall("i", "run_command", {"command": f'"{sys.executable}" tail.py', "background": True})))["content"].split()[1]
+        r = await rt.exec_tool(ToolCall("j", "command_status", {"job": job}))
+        assert "[REDACTED]" in r["content"] and "a1B2" not in r["content"]
+        await org.stop()
+    run(go())

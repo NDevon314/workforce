@@ -1,5 +1,13 @@
 # What's new
 
+## 0.2.16 - 2026-12-28
+
+- Claude engineers may search and read the web in businesses where web access is on.
+- A command that prints a huge amount no longer holds everyone up for seconds.
+- GPT staff hear what was wrong with a garbled edit, instead of deciding that their tools are missing.
+- GPT staff who say no results came back, when they did, are asked again instead of failing the task.
+- After a crash, a step taken in the same instant as the last save is mentioned too.
+
 ## 0.2.15 - 2026-12-28
 
 - You no longer get the same choice on two cards when a leader sends a newer one.

@@ -16,7 +16,7 @@ from .. import errorlog, winjob
 from ..artifacts import record_from_tool
 from ..decisions import is_record, record_id, record_text
 from ..search import _BINARY_EXT
-from ..secrets import redact, scrubbed_env
+from ..secrets import keep_start, redact, scrubbed_env
 from .base import B, I, S, ToolError, make_registry, refuse_boss_answers, safe_path
 from .improve import said_yes
 
@@ -26,6 +26,7 @@ SHELL_TOOLS, stool = make_registry()
 
 SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv"}
 IS_WINDOWS = os.name == "nt"
+MAX_OUTPUT = 1_000_000      # bytes of a command's output to keep
 SEARCH_MAX_S = 60
 MAX_JOBS = 3                 # background commands one worker can have running
 JOB_MAX_S = 2 * 3600
@@ -407,6 +408,18 @@ async def run_command(rt, args):
     return await _foreground(rt, args, cwd)
 
 
+async def _output(proc) -> tuple[bytes, int]:
+    """What a command prints until it ends: the start of it, and how much there was. A listing of a whole drive is hundreds
+    of MB; staff see the first few pages of it."""
+    kept, total = bytearray(), 0
+    while chunk := await proc.stdout.read(65536):
+        total += len(chunk)
+        if len(kept) < MAX_OUTPUT:
+            kept += chunk[:MAX_OUTPUT - len(kept)]
+    await proc.wait()
+    return bytes(kept), total
+
+
 async def _foreground(rt, args, cwd, gpu_limit=None):
     limit = int(rt.cfg["tools"]["shell_timeout_s"])
     if gpu_limit:
@@ -419,7 +432,7 @@ async def _foreground(rt, args, cwd, gpu_limit=None):
     rt.attach_process(proc)
     try:
         async with asyncio.timeout(timeout):       # as above
-            out, _ = await proc.communicate()
+            out, total = await _output(proc)
     except asyncio.TimeoutError:
         rt.kill_process()
         more = f" The limit here is {limit}s: run longer work with background=true." if timeout >= limit else ""
@@ -430,7 +443,9 @@ async def _foreground(rt, args, cwd, gpu_limit=None):
             winjob.end(held)
         rt.attach_process(None)
     text = out.decode(errors="replace")
-    return f"exit code {proc.returncode}\n{text}"
+    text = keep_start(text, len(text) - 1) if total > len(out) else text
+    much = f" ({total / 1e6:.0f} MB of output, only the start is kept)" if total > len(out) else ""
+    return f"exit code {proc.returncode}{much}\n{text}"
 
 
 @stool("command_status", "A background command's state and the end of its log. Waits up to 30s while it runs.",
@@ -449,8 +464,9 @@ async def command_status(rt, args):
     state = "running" if job.running() else f"exit code {job.proc.returncode}{job.note}"
     try:
         with open(safe_path(rt.org.root, job.log), "rb") as f:
-            f.seek(max(0, f.seek(0, os.SEEK_END) - 2000))
-            tail = f.read().decode(errors="replace")
+            at = f.seek(max(0, f.seek(0, os.SEEK_END) - 12_000))
+            tail = f.read(12_000).decode(errors="replace")
+            tail = redact(re.sub(r"\A\S+", "", tail) if at else tail)[-2000:]      # half a key isn't recognized: no half words
     except OSError as e:
         tail = f"(log unreadable: {e})"
     return f"{job.id}: {state}, {(job.ended or time.time()) - job.started:.0f}s. Log {job.log}, end:\n{tail}"

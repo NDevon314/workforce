@@ -292,9 +292,9 @@ def test_missing_api_key_message_not_repeated_on_restart(tmp_path, monkeypatch):
 def test_claude_code_workers_may_run_shell_commands_when_shell_is_allowed(tmp_path):
     from workforce.runtime import claude_code_allowed_tools
     cfg = make_cfg(tmp_path)
-    assert claude_code_allowed_tools(cfg) == ["Bash", "PowerShell"], "headless runs can't answer prompts, so allow shell up front"
+    assert claude_code_allowed_tools(cfg) == ["Bash", "PowerShell", "WebSearch", "WebFetch"], "headless runs can't answer prompts, so allow shell up front"
     cfg["tools"]["allow_shell"] = False
-    assert claude_code_allowed_tools(cfg) == []
+    assert claude_code_allowed_tools(cfg) == ["WebSearch"]
     cfg["claude_code"]["allowed_tools"] = ["Bash(python:*)"]
     assert claude_code_allowed_tools(cfg) == ["Bash(python:*)"]
 

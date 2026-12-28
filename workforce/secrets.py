@@ -131,6 +131,14 @@ def redact(text: str) -> str:
     return text
 
 
+def keep_start(text: str, n: int) -> str:
+    """The first n characters, without the word at the end: half a key isn't recognized as one."""
+    if len(text) <= n:
+        return text
+    tail = text[max(0, n - 5000):n]
+    return text[:n - len(tail)] + tail[:max(tail.rfind(c) for c in " \n\r\t") + 1]
+
+
 def scrubbed_env(keep: set[str] | None = None) -> dict:
     """A copy of os.environ with credential variables removed (for agent-run commands)."""
     env = dict(os.environ)

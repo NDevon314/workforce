@@ -29,6 +29,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
+from ..secrets import redact
 from .base import Provider, ProviderError, Reply, ToolCall
 from .claude_login import kill_tree, to_blocks
 
@@ -359,6 +360,12 @@ _NO_TOOLS = re.compile(
     rf"|\b(?:can['\u2019]?t|cannot|unable|not able|blocked)\b{_SAME}{{0,120}}\b(?:until|unless)\b{_SAME}{{0,120}}\btools (?:are|become) (?:made )?available\b", re.I)
 
 
+# "No tool results were returned for the latest actions": never true, since every call's result is in what it was sent.
+_NO_RESULTS = re.compile(
+    rf"\bno (?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}\b(?:returned|received|provided|available|arrived|came back)\b"
+    rf"|\b(?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}(?:{_NOT}|\bnever)\b{_SAME}{{0,12}}\b(?:returned|received|provided|available|arrive\w*|c[ao]me back)\b", re.I)
+
+
 def says_no_tools(text: str) -> bool:
     return bool(_NO_TOOLS.search(text or ""))
 
@@ -376,7 +383,8 @@ def gave_up(reply: Reply, messages: list[dict], tools: list[dict]) -> bool:
     if any(c.name == "finish" and c.args.get("success", True) is not False for c in reply.tool_calls) \
             and any(not r.get("is_error") for r in results):
         return False
-    return says_no_tools(reply.text) or any(says_no_tools(str(v)) for c in reply.tool_calls for v in c.args.values())
+    said = [reply.text or "", *(str(v) for c in reply.tool_calls for v in c.args.values())]
+    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) for x in said)
 
 
 def without_give_ups(messages: list[dict]) -> list[dict]:
@@ -397,10 +405,23 @@ def reply_schema(tool_names: list[str]) -> dict:
 
 def _args(raw) -> dict:
     if isinstance(raw, str):
+        text, read = raw.strip() or "{}", json.JSONDecoder(strict=False).raw_decode
         try:
-            raw = json.loads(raw or "{}", strict=False)
-        except ValueError:
-            return {"invalid_json": raw[:500]}   # the tool refuses it, and the model sees why
+            raw, end = read(text)
+            if text[end:].strip() not in ("", "}", "]"):        # one bracket too many does no harm, anything else might
+                raise json.JSONDecodeError("Extra data", text, end)
+            if not isinstance(raw, dict):
+                raise json.JSONDecodeError("Not an object with the tool's inputs", text, 0)
+        except ValueError as e:
+            try:                       # only the last bracket is missing: every string in it was finished
+                raw, end = read(text + "}")
+                if end > len(text) and isinstance(raw, dict):
+                    return raw
+            except ValueError:
+                pass
+            at, safe = getattr(e, "pos", 0), redact(text)        # nothing is quoted beside a key: a piece of one isn't recognized
+            after = f", after: {text[max(0, at - 60):at]}" if safe == text else ""
+            return {"invalid_json": safe[:500], "problem": f"{getattr(e, 'msg', e)} at character {at}{after}"}
     return raw if isinstance(raw, dict) else {}
 
 

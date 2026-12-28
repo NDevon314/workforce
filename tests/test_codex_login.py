@@ -232,6 +232,34 @@ def test_what_counts_as_saying_there_are_no_tools():
     assert not no("Wrote the guide with the free tools we agreed on.") and not no("") and not no("I can't find a better name.")
 
 
+def test_garbled_arguments_say_what_is_wrong(tmp_path, monkeypatch):
+    args, good = codex_login._args, {"path": "a.md", "new_text": "one\ntwo"}
+    raw = json.dumps(good)
+    assert args(raw) == args(raw + "}") == args(raw[:-1]) == args(f"  {raw}\n") == good and args("") == {}
+    for bad in ('{"path":"a.md","new_text":"the "best" car"}', raw + ' and {"path":"b.md"}', raw[:-3], raw + "]]}", "[1", "[1]", "true", "null", "nonsense"):
+        assert set(args(bad)) == {"invalid_json", "problem"}, bad
+    key = "sk-ant-" + "a1B2" * 20
+    for start in (560, 480):                  # a key where the snippet starts, and where the kept start ends
+        got = args(json.dumps({"path": "a.md", "new_text": "x" * start + " " + key})[:-1] + " unexpected}")
+        assert set(got) == {"invalid_json", "problem"} and "a1B2" not in str(got) and "sk-ant" not in str(got)
+    with monkeypatch.context() as m:
+        m.setattr("workforce.secrets.secret_values", lambda: ["12345678901234567890ExampleOnlySyntheticValue"])
+        got = args('{"path": 12345678901234567890ExampleOnlySyntheticValue}')
+        assert set(got) == {"invalid_json", "problem"} and "123456" not in str(got)
+    assert 'after: {"path":"a.md","new_text":"the "' in args('{"path":"a.md","new_text":"the "best" car"}')["problem"]
+
+    async def go():
+        from workforce.providers.base import ToolCall
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        w = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=org.top_leaders()[0].id, by="human")
+        r = await org.runtimes[w.id].exec_tool(ToolCall("1", "write_file", args('{"path":"a.md","content":"the "best" car"}')))
+        assert r["is_error"] and "Nothing was run" in r["content"] and "The tool works" in r["content"] and 'after: {"path"' in r["content"]
+        assert not (org.root / "a.md").exists()
+        await org.stop()
+    run(go())
+
+
 def test_a_success_after_a_tool_worked_is_never_asked_again():
     from workforce.providers.base import Reply, ToolCall
     tools = [{"name": "finish"}, {"name": "read_file"}]
@@ -251,6 +279,15 @@ def test_a_success_after_a_tool_worked_is_never_asked_again():
         assert codex_login.gave_up(gone, worked, [{"name": name}, {"name": "read_file"}]), name
     failed = "The required tools in shop.md are missing prices, so the page isn't done."
     assert not codex_login.gave_up(Reply(text="", tool_calls=[ToolCall("4", "finish", {"success": False, "result": failed})]), worked, tools)
+    def ends(text):
+        return Reply(text="", tool_calls=[ToolCall("5", "finish", {"success": False, "result": text})])
+    for text in ("Unable to confirm the requested edits because no tool results were returned for the latest actions. Please retry.",
+                 "The tool results were not returned, so I can't confirm the edit.", "No tool outputs have been received yet."):
+        assert codex_login.gave_up(ends(text), worked, tools), text
+        assert not codex_login.gave_up(ends(text), [], tools), "nothing has run yet, so it's right"
+    for text in ("The search returned no results.", "No results were available on that site.", "The test results were not available.",
+                 "The tool ran, but the results are not good enough to use."):
+        assert not codex_login.gave_up(ends(text), worked, tools), text
 
 
 def test_limit_is_noted_with_its_reset_and_stops_further_calls(tmp_path, monkeypatch, codex_login_on):
