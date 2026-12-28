@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.15 - 2026-12-28
+
+- You no longer get the same choice on two cards when a leader sends a newer one.
+- On Windows, a command of several lines is refused with what to do instead. Before, only its first line ran and staff were told it worked.
+- A task that a department leader forgot to hand on wakes that leader, instead of staying open for good.
+- Bringing a fact in the roadmap up to date needn't come to you: leaders are shown how to put it under Progress. Real changes still do.
+
 ## 0.2.14 - 2026-12-28
 
 - Pictures wait their turn in ComfyUI's line: the wait no longer counts against them, and one that's given up is taken out.

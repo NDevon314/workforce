@@ -2439,6 +2439,14 @@ class Org:
         return sorted((q for q in self.questions.values() if q.from_id == agent_id and q.status == "open"),
                       key=lambda q: q.ts)
 
+    def _asks_more(self, x: Question) -> bool:
+        """Whether a passed-on card also asks something of the Chief of Staff's own: several choices on it, or it
+        replaced a card (or one before that) that wasn't about anybody's question."""
+        from .decisions import parse
+        return parse(x.text)["multi"] or any(
+            not p.about or self._asks_more(p) for p in self.questions.values()
+            if p.id != x.id and p.from_id == x.from_id and p.ts <= x.ts and p.withdraw_reason == f"replaced by {x.id}")
+
     def withdraw_question(self, qid: str, *, by: str, reason: str) -> Question:
         """The asker takes back an open question (settled, overtaken, or replaced by a newer one). The card leaves the
         boss's panel, the reason goes to the feed, and anyone waiting on the answer carries on."""
@@ -2473,6 +2481,14 @@ class Org:
                 self.emit_agent(target)
         if q.from_id in self.agents:
             self.log(self.agents[q.from_id], "system", f"Withdrew {q.id}: {reason}")
+        # The card the Chief of Staff put to the boss for it goes too, unless the boss is talking about it or it covers more.
+        for x in [x for x in self.questions.values() if x.status == "open" and x.to_id == "human" and x.from_id == q.to_id
+                  and q.id in x.about and not x.thread and not self._asks_more(x)]:
+            if not any((o := self.questions.get(i)) and o.status == "open" for i in x.about):
+                self.withdraw_question(x.id, by="system", reason=f"{who} took back what it asked: {reason}")
+                self.notify(x.from_id, {"kind": "withdrawn", "ref": x.id, "text":
+                    f"Your question {x.id} to the boss is off their list, because {who} withdrew {q.id}: {reason}. "
+                    "Don't ask it again unless someone asks you to."}, wake=False)
         return q
 
     def is_always_allowed(self, tool: str, key: str) -> bool:
@@ -3372,6 +3388,28 @@ class Org:
         return [d for d in self.directives.values() if d.to_id == a.id and d.status == "open"
                 and not self._stale(d) and not self.directive_moving(d)]
 
+    def stalled_tasks(self, a: Agent) -> list[Task]:
+        """Tasks a leader was given and nobody works on: nothing open below, no question out, nobody busy. A leader works
+        only in its turns, so a task it says it handed over, but didn't, would wait for ever: whoever gave it out only
+        sees an open task."""
+        mine = [t for t in self.tasks.values() if t.assignee_id == a.id and t.open and not t.waiting_for]
+        if not mine or self._busy_inbox(a):       # its next turn is on its way, perhaps for this very task
+            return []
+        below = {x.id for x in self.subtree(a.id)}
+        team = below | {a.id}
+        if (any(t.open and not parked.stalled(t) and (t.assigned_by in team or t.assignee_id in below) for t in self.tasks.values())
+                or any(b.status == "open" and b.from_id in team for b in self.directives.values())
+                or any(q.status == "open" and q.from_id in team for q in self.questions.values())
+                or any(self.agents[x].status in (*ACTIVE_STATES, BLOCKED) or self._busy_inbox(self.agents[x]) for x in below)):
+            return []
+        return mine
+
+    def task_stall_note(self, a: Agent, t: Task) -> str:
+        return (f"SYSTEM CHECK: your task {t.id} \"{t.title}\" is still open and nobody is working on it: no task is open in "
+                "your team, whatever your last summary said. Hand it over now with assign_task, or finish it with complete_task "
+                "(with waiting_for if it has to wait for something). Don't end your turn without one of those."
+                + self._refused_note(a))
+
     def _report_target(self, a: Agent, d: Directive) -> str:
         comms = self.comms_agent()
         if d.origin_id and comms and comms.id != a.id:
@@ -3413,7 +3451,7 @@ class Org:
             return
         roadmaps.after_turn(self, a)
         asked = {"report_to_boss", "ask_boss", "submit_plan", "ask_kickoff", "check_in", "settle_check_in", "send_roadmap"} & set(tools_used)
-        stalled = [] if asked else self.stalled_directives(a)
+        stalled = [] if asked else self.stalled_directives(a) or self.stalled_tasks(a)
         if not stalled and not empty:
             a.stalls = 0
             self._turn_refused.pop(a.id, None)      # it didn't stall: nothing for the idle check to repeat
@@ -3426,20 +3464,22 @@ class Org:
         if not stalled:
             return   # an empty reply while work is still moving: counted, nothing to nudge
         d = stalled[0]
+        task = isinstance(d, Task)
         if a.stalls <= retries:
-            self.log(a, "system", f"Turn ended with directive {d.id} open and nothing moving: waking it again "
-                                  f"({a.stalls}/{retries}).")
-            self.notify(a.id, {"kind": "nudge", "ref": d.id, "text": self.stall_note(a, d)})
+            self.log(a, "system", f"Turn ended with {'task' if task else 'directive'} {d.id} open and nothing moving: waking it "
+                                  f"again ({a.stalls}/{retries}).")
+            self.notify(a.id, {"kind": "nudge", "ref": d.id, "text": (self.task_stall_note if task else self.stall_note)(a, d)})
             return
         self._escalate_stall(a, d)
 
-    def _escalate_stall(self, a: Agent, d: Directive) -> None:
-        if kickoff.ask_default(self, d):
+    def _escalate_stall(self, a: Agent, d: Directive | Task) -> None:
+        task = isinstance(d, Task)
+        if not task and kickoff.ask_default(self, d):
             a.stalls = 0
             return
         tier = a.effective_tier or a.tier
         local = self.cfg["tiers"].get(tier, {}).get("real_provider", self.cfg["tiers"].get(tier, {}).get("provider")) == "ollama"
-        why = (f"Stalled on directive {d.id}: its team has nothing open, but it ended {a.stalls} turns in a row "
+        why = (f"Stalled on {'task' if task else 'directive'} {d.id}: its team has nothing open, but it ended {a.stalls} turns in a row "
                f"without reporting or assigning the next tasks")
         if r := self._refused(a):       # the likely cause, for whoever reads the alert
             why += f". Its last {r[-1][0]} was refused: {r[-1][1][:300].rstrip('.')}"

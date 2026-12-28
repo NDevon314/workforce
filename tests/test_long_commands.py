@@ -320,3 +320,22 @@ def test_looking_through_the_workspace_before_a_task_holds_nobody_up(tmp_path, m
         assert seen[:1] == [False] and not any(seen[1:2])
         await org.stop()
     run(go())
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_a_command_of_several_lines_is_never_half_run(tmp_path, background):
+    async def go():
+        org, ceo, w, rt = await _setup(tmp_path)
+        args = {"command": "echo one>first.txt\necho two>second.txt", "background": background}
+        r = await rt.exec_tool(ToolCall("c", "run_command", args))
+        if os.name == "nt":           # cmd.exe stops at the line break and says all went well
+            assert r["is_error"] and "Nothing was run" in r["content"] and not (org.root / "first.txt").exists()
+        else:
+            assert not r["is_error"]
+        for n, start in enumerate(("\n", "\r\n", "  ")):     # around the command they do no harm
+            r = await rt.exec_tool(ToolCall("d", "run_command", {**args, "command": f"{start}echo x>third{n}.txt\n"}))
+            assert not r["is_error"] and await wait_for(lambda: (org.root / f"third{n}.txt").exists(), timeout=10)
+        if os.name == "nt":
+            assert (await rt.exec_tool(ToolCall("e", "run_command", {**args, "command": "echo a\recho b"})))["is_error"]
+        await org.stop()
+    run(go())

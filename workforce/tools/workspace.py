@@ -369,12 +369,17 @@ async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0) -> str:
 @stool("run_command", "Run a shell command in the workspace (or a subfolder). Returns exit code and output. It's ended "
        "after {limit}s: use background=true for longer work. Never start a detached process yourself; that opens windows "
        "on the owner's screen.",
-       {"command": S("Shell command."), "cwd": S("Subfolder to run in. Default '.'"), "timeout_s": I("Timeout in seconds."),
+       {"command": S("Shell command, on one line."), "cwd": S("Subfolder to run in. Default '.'"), "timeout_s": I("Timeout in seconds."),
         "gpu": B("Wait for a local GPU turn for this command. Use background=true for long work."),
         "gpu_minutes": I("GPU turn limit in minutes, default 15, maximum 60. Foreground shell timeout still applies."),
         "background": B("Return at once with a job id and log file; see command_status.")}, ["command"])
 async def run_command(rt, args):
     cwd = safe_path(rt.org.root, args.get("cwd", "."))
+    if IS_WINDOWS:
+        args = {**args, "command": str(args["command"]).strip()}       # cmd.exe runs nothing after a leading line break
+    if IS_WINDOWS and re.search(r"[\r\n]", args["command"]):
+        raise ToolError("Nothing was run. Windows only runs the first line of a command and then reports success. Join the commands "
+                        "with && on one line, or save the script with write_file and run that file.")
     if said_yes(args.get("gpu")) or "gpu_minutes" in args:
         from ..gpu_turn import deadline
         minutes = args.get("gpu_minutes", 15)

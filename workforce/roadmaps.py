@@ -732,7 +732,31 @@ def _todo(org, rel: str, rec: dict) -> str:
     what = "has changed since the boss approved it" if rec["ok"] else "is a roadmap the boss hasn't approved"
     if _on_plan(org, rec):
         return f"{rel} {what}. It goes to the boss with your plan: call submit_plan."
-    return f"{rel} {what}. Call send_roadmap now with a plain summary (Workforce sends it without one otherwise)."
+    return (f"{rel} {what}. Call send_roadmap now with a plain summary (Workforce sends it without one otherwise)."
+            + (_undo(_kept(org, rel, "ok"), _read(Path(org.root) / rel)) if rec["ok"] else ""))
+
+
+def _outside_log(text: str) -> list[str]:
+    out, skip = [], 0
+    for ln in text.splitlines():
+        head = re.match(r"#+", ln)
+        if skip and head and len(head[0]) <= skip:
+            skip = 0
+        skip = skip or _log_head(ln)
+        if not skip and ln.strip():
+            out.append(ln.strip())
+    return out
+
+
+def _undo(old: str, new: str) -> str:
+    """How to do without the boss when a few approved lines only had their facts brought up to date: the lines as approved."""
+    now = set(_outside_log(new))
+    was = [ln for ln in _outside_log(old) if ln not in now]
+    if not was or len(was) > 4 or sum(map(len, was)) > 2500:
+        return ""
+    return (" But if only facts or progress changed, and no step, order, scope, cost or choice, spare the boss the card: have these "
+            "lines put back word for word (research_only=true) and the news written under '## Progress'. Then it needs no Go.\n"
+            + "\n".join(f"  As approved: {ln}" for ln in was))
 
 
 # ------------------------------------------------------------------ holding work

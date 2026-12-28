@@ -216,7 +216,8 @@ def leader_system(org: "Org", a: "Agent") -> str:
     gpt_note = " (`gpt_coder`: GPT, through Codex)" if "gpt_coder" in h["worker_tiers"] else ""
     from .roadmaps import on as roadmaps_on
     roadmap_rule = ("- The boss approves the business's roadmap, and every real change to it. Keep it in one .md file with "
-                    "'roadmap' or 'business plan' in its name (progress goes under a '## Progress' heading), and send it "
+                    "'roadmap' or 'business plan' in its name (steps say what gets built; how far it is and "
+                    "what you found out go under a '## Progress' heading, which needs no Go), and send it "
                     "with send_roadmap. New building work for it waits for their Go.\n" if roadmaps_on(org) else "")
     return f"""You are {a.name}, {a.title} in {_company(org)}. You are a LEADER at level {depth} of the org chart (0 = top; deepest allowed = {h['max_depth'] - 1}).
 {position}

@@ -278,6 +278,45 @@ def test_a_question_is_linked_by_about_question_not_by_an_id_in_its_text(tmp_pat
     run(go())
 
 
+def test_a_passed_on_card_goes_when_the_asker_takes_the_question_back(tmp_path):
+    """The boss would otherwise see the same choice twice: the asker's new card, and the Chief of Staff's about the old one."""
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q, other = org.ask(ceo.id, "Red or blue kites?"), org.ask(ceo.id, "Long or short tails?")
+        card = org.ask(zoe.id, "Which colour?", to_id="human", about=[q.id])
+        both = org.ask(zoe.id, "Colour and tails?", to_id="human", about=[q.id, other.id])
+        talk = org.ask(zoe.id, "Colour, again?", to_id="human", about=[q.id])
+        org.ask_back(talk.id, "What do they cost?")
+        assert talk.thread
+        org.withdraw_question(q.id, by=ceo.id, reason="asked in a check-in")
+        assert card.status == "cancelled" and "asked in a check-in" in card.withdraw_reason
+        assert any(ev.get("ref") == card.id and "off their list" in ev["text"] for ev in zoe.inbox)
+        assert both.status == "open" and talk.status == "open", "it covers more, or the boss is talking about it"
+        org.withdraw_question(other.id, by=ceo.id, reason="settled")
+        assert both.status == "cancelled"
+        await org.stop()
+    run(go())
+
+
+def test_a_passed_on_card_that_asks_more_stays(tmp_path):
+    async def go():
+        org, ceo, zoe = await _quiet(tmp_path)
+        q = org.ask(ceo.id, "Red or blue kites?")
+
+        async def card(message, **more):
+            return org.questions[_asked(await _call(org, zoe, "report_to_boss", {"message": message, "needs_reply": True, **more}))]
+        colour = await card("Which colour should the kites be?", about_question=q.id)
+        budget = await card("May we spend $20 on printing?")
+        joined = await card("Which colour, and may we spend $20 on printing?", replaces=[colour.id, budget.id])
+        again = await card("The colour, and $20 for printing: what do you say?", replaces=[joined.id])
+        listed = org.ask(zoe.id, "1. Which colour?\nA) Red\nB) Blue\n\n2. Print it?\nA) Yes\nB) No", to_id="human", about=[q.id])
+        assert again.about == [q.id] and joined.status == "cancelled"
+        org.withdraw_question(q.id, by=ceo.id, reason="settled")
+        assert again.status == "open" and listed.status == "open", "the printing money is still to be decided"
+        await org.stop()
+    run(go())
+
+
 SITE = "Delivery for in-between lengths?\nA) Round up (recommended)\nB) Quote each one"
 
 

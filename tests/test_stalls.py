@@ -78,6 +78,58 @@ def test_nudge_gets_the_report_out(tmp_path):
     run(go())
 
 
+def test_a_task_a_leader_says_it_handed_over_but_didnt(tmp_path):
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(
+            tmp_path, [[("end_turn", {"summary": "Gave the opening hours fix to the Writer."})]], stall_retries=2)
+        writer = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=lead.id, by="human")
+        org.runtimes[writer.id].paused = True               # keeps what it's given
+        org.runtimes[writer.id].resume_evt.clear()
+        brain.replies.append([("assign_task", {"agent_id": writer.id, "title": "Fix the opening hours", "instructions": "One line."}),
+                              ("end_turn", {"summary": "Handed over."})])
+        t = org.assign(by=ceo.id, assignee_id=lead.id, title="Fix the opening hours", instructions="One sentence.")
+        assert await wait_for(lambda: any(x.assignee_id == writer.id for x in org.tasks.values()))
+        assert await wait_for(lambda: lead.turns == 2 and lead.status == "waiting")
+        nudges = [m for m in brain.seen if "SYSTEM CHECK" in m]
+        assert len(nudges) == 1 and t.id in nudges[0] and "nobody is working on it" in nudges[0]
+        assert t.open and not lead.stalls and not org.stalled_tasks(lead), "its team has the work now"
+        await org.stop()
+    run(go())
+
+
+def test_a_leader_that_never_hands_its_task_over_is_escalated(tmp_path):
+    async def go():
+        done = [("end_turn", {"summary": "The Writer has it."})]
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [done] * 9, stall_retries=2)
+        t = org.assign(by=ceo.id, assignee_id=lead.id, title="Fix the opening hours", instructions="One sentence.")
+        assert await wait_for(lambda: lead.times_stuck >= 1)
+        assert lead.turns == 3 and f"Stalled on task {t.id}" in next(e.text for e in lead.log if e.text.startswith("STUCK:"))
+        await org.stop()
+    run(go())
+
+
+def test_a_leaders_task_that_waits_is_left_alone(tmp_path):
+    org = Org(make_cfg(tmp_path))
+    boss = Agent(id="ag_ceo", name="Omar", kind="leader", title="CEO", tier="executive", provider="mock", model="m")
+    lead = Agent(id="ag_doc", name="Dee", kind="leader", title="Lead", tier="lead", provider="mock", model="m", parent_id=boss.id)
+    hand = Agent(id="ag_w", name="Wim", kind="worker", title="Writer", tier="worker", provider="mock", model="m", parent_id=lead.id)
+    org.agents = {x.id: x for x in (boss, lead, hand)}
+    t = org.tasks["tk_1"] = Task("tk_1", "Hours", "Fix", boss.id, lead.id)
+    assert org.stalled_tasks(lead) == [t] and not org.stalled_tasks(boss) and not org.stalled_tasks(hand)
+    lead.inbox.append({"kind": "assignment", "ref": t.id, "text": "Fix the hours"})
+    org.after_turn(lead, ["end_turn"], False)
+    assert len(lead.inbox) == 1 and not lead.stalls, "it arrived while another turn ended: the lead hasn't seen it yet"
+    lead.inbox.clear()
+    t.waiting_for = "the owner's pick"
+    assert not org.stalled_tasks(lead)
+    t.waiting_for = ""
+    org.questions["q_1"] = Question("q_1", lead.id, boss.id, "Which hours?")
+    assert not org.stalled_tasks(lead), "it asked its boss"
+    org.questions.clear()
+    hand.status = "acting"
+    assert not org.stalled_tasks(lead)
+
+
 def test_a_refused_report_is_not_a_report(tmp_path):
     async def go():
         asks = [("report_to_boss", {"message": "Print it?\nA) Yes (recommended)\nB) No"}), ("end_turn", {"summary": "sent"})]

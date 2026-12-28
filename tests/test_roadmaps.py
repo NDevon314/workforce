@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from conftest import make_cfg, run, wait_for
 
 from workforce import decisions, plans, prompts, roadmaps
-from workforce.org import Org
+from workforce.org import Org, OrgError
 from workforce.server import create_app
 from workforce.tools import ToolError
 
@@ -221,6 +221,28 @@ def test_a_change_gets_a_card_that_says_what_changed(tmp_path):
         assert len(_cards(org)) == 1
         _write(org)
         assert _assign(org, ceo, w, d).open and not _cards(org)
+        await org.stop()
+    run(go())
+
+
+def test_a_fact_brought_up_to_date_neednt_go_to_the_boss(tmp_path):
+    async def go():
+        org, ceo, w = await _org(tmp_path)
+        d = org.directive("We make phone games.", to_id=ceo.id)
+        _approved(org, ceo, w, d)
+        n = len(org.questions)
+        _draft(org, ceo, w, d, MAP.replace("- [ ] 500 words load in a second", "- [ ] 500 words load; the slow start is fixed"))
+        with pytest.raises(OrgError) as e:
+            _assign(org, ceo, w, d)
+        said = str(e.value)
+        assert "As approved: - [ ] 500 words load in a second" in said and "'## Progress'" in said
+        assert "Player drags" not in said, "only the lines that differ"
+        _draft(org, ceo, w, d, MAP.replace("Nothing yet.", "The slow start is fixed: 500 words load in half a second."))
+        assert org.roadmaps["files"][REL]["state"] == "approved" and len(org.questions) == n and _assign(org, ceo, w, d).open
+        _draft(org, ceo, w, d, "# Another plan\n\n" + "\n".join(f"- Step {i} is new here" for i in range(9)))
+        with pytest.raises(OrgError) as e:
+            _assign(org, ceo, w, d)
+        assert "send_roadmap" in str(e.value) and "As approved" not in str(e.value), "a rewrite is the boss's to see"
         await org.stop()
     run(go())
 
