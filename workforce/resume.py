@@ -190,8 +190,9 @@ def take(org: "Org", a: "Agent", t: "Task") -> dict | None:
         _check(d)
         said = [*filter(None, [CARRY_ON, opening(org)])]
         if d.get("checkpoint"):
+            # >=: Windows' clock ticks in 15 ms, so the next step can carry the save's own time. One named too many is safe.
             later = list(dict.fromkeys(e.text.partition(" ")[0] for e in a.log
-                                       if e.kind == "tool" and e.ts > d["ts"]))
+                                       if e.kind == "tool" and e.ts >= d["ts"]))
             said.append("Several later steps may already have run. Check files, jobs and delivery records before "
                         "repeating work. If you cannot verify an external action, ask your manager before retrying."
                         + (" Later tool attempts include: " + ", ".join(later) if later else ""))

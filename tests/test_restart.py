@@ -463,6 +463,14 @@ asyncio.run(main(Path(sys.argv[1])))
         proc.kill()
         proc.wait(timeout=10)
 
+    if not mid_write:       # the later step in the same tick of the clock as the save
+        state, = tmp_path.rglob("state.json")
+        kept, = [p for p in tmp_path.rglob("resume/*.json")]
+        d = json.loads(kept.read_text(encoding="utf-8"))
+        logs = [e for x in json.loads(state.read_text(encoding="utf-8"))["agents"] if x["id"] == d["agent"] for e in x["log"]]
+        d["ts"] = max(e["ts"] for e in logs if e["kind"] == "tool")
+        kept.write_text(json.dumps(d), encoding="utf-8")
+
     async def verify():
         org, brain = await again(tmp_path, [DONE])
         try:

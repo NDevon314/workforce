@@ -22,9 +22,7 @@ jobs:
           - { os: windows-latest, python: "3.13", part: 2 }
           - { os: ubuntu-latest, python: "3.13", part: 1 }
           - { os: ubuntu-latest, python: "3.13", part: 2 }
-          # Intel Macs: GitHub often has no newer one free, and calls that a failed run. Those are in tests-mac.yml.
-          - { os: macos-15-intel, python: "3.13", part: 1 }
-          - { os: macos-15-intel, python: "3.13", part: 2 }
+          # No Macs: GitHub is often out of them, and calls a job it never started a failed run. See tests-mac.yml.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

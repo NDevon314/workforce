@@ -1,13 +1,20 @@
 name: tests-mac
-# The same tests on a newer Mac (Apple silicon). Started by hand (Actions, or `gh workflow run tests-mac`): GitHub is often
-# out of these machines, and a job it never starts counts as a failure.
-on: workflow_dispatch
+# The same tests on a Mac. Started by hand for each release (Actions, or `gh workflow run tests-mac -f mac=macos-15-intel`):
+# GitHub is often out of Macs, and a job it never starts counts as a failure, though nothing was tested.
+on:
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: Which Mac
+        type: choice
+        options: [macos-15-intel, macos-latest]   # Intel, and Apple silicon
+        default: macos-15-intel
 permissions:
   contents: read   # the tests only read the code
 jobs:
   test:
-    name: Apple silicon, Python ${{ matrix.python }}, part ${{ matrix.part }} of 2
-    runs-on: macos-latest
+    name: ${{ inputs.mac }}, Python ${{ matrix.python }}, part ${{ matrix.part }} of 2
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
