@@ -31,7 +31,7 @@ SLOW_S = 600                # longest one git command may take
 LOG_MAX = 500
 
 # Never saved: Workforce's own state, tooling and caches.
-SKIP_DIRS = {".workforce", ".git", "node_modules", ".venv", "venv", ".virtualenv", "__pycache__", ".pytest_cache",
+SKIP_DIRS = {".workforce", ".git", "node_modules", ".venv", "venv", ".venv-win", ".venv-linux", ".virtualenv", "__pycache__", ".pytest_cache",
              ".mypy_cache", ".ruff_cache", ".cache", ".godot", ".import", ".ssh", ".aws", ".gnupg"}
 # templates.SECRET_FILE as git patterns (a test holds the two together). Also checked in Python: a business's own
 # .gitignore can switch an exclude back on.

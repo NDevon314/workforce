@@ -672,3 +672,25 @@ def test_routes(tmp_path):
         assert c.post("/api/setup/storage/delete_old", json={"path": to}).status_code == 400
         assert c.post("/api/setup/storage/cancel").json()["move"] is None
         assert not Path(to).exists()
+
+
+def test_a_folder_in_use_gets_a_few_seconds_then_a_clear_answer(tmp_path, monkeypatch):
+    base, old = tmp_path / "work", tmp_path / "work-old"
+    base.mkdir()
+    real, tries = sp.os.rename, []
+    monkeypatch.setattr(sp.time, "sleep", lambda s: tries.append(s))
+
+    def busy(times):
+        def rename(a, b):
+            if len(tries) < times:
+                raise PermissionError(13, "in use")
+            return real(a, b)
+        monkeypatch.setattr(sp.os, "rename", rename)
+    busy(99)
+    with pytest.raises(sp.StorageError, match="File Explorer"):
+        sp._rename(base, old)
+    assert base.is_dir() and len(tries) == 9
+    tries.clear()
+    busy(3)
+    sp._rename(base, old)
+    assert old.is_dir() and not base.exists()

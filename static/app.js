@@ -3280,14 +3280,14 @@ function ibxCard(e) {
       ${!e.stale ? "" : `<div class="ibskip">${e.can_dismiss ? `<button class="btn" data-ibdismiss>Skip this question</button>` : ""}<span>${esc(e.dismiss_effect)}</span></div>`}
       <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
 }
-function inboxHtml(d) {
-  if (!d.count && !d.businesses.some((b) => b.held)) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
-  return d.businesses.filter((b) => b.count || b.held).map((b) => {
+function inboxHtml(d, returned) {
+  if (!returned && !d.count && !d.businesses.some((b) => b.held)) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
+  return d.businesses.filter((b) => b.count || b.held || b.id === returned).map((b) => {
     const rows = d.questions.filter((e) => e.business_id === b.id);
     return `<section class="ibgroup" data-ibbiz="${esc(b.id)}"><div class="ibhead"><span class="codot" style="background:${esc(ibxColor(b.color))}"></span>
       <h3 class="section-h">${esc(b.name)}${b.held ? "" : ` <span class="muted">· ${esc(b.count)}</span>`}</h3>
       ${b.ready ? `<button class="btn primary" data-ibbulk="${esc(b.id)}">✓ Accept recommended (${esc(b.ready)})</button>` : ""}</div>
-      ${b.held ? `<div class="empty">${heldLine(b.held)}</div>` : ""}${rows.map(ibxCard).join("")}</section>`;
+      ${b.held ? `<div class="empty">${heldLine(b.held)}</div>` : !rows.length ? `<div class="empty">No open questions for this business.</div>` : ""}${rows.map(ibxCard).join("")}</section>`;
   }).join("");
 }
 function historyCard(q) {
@@ -3337,6 +3337,7 @@ function setupInboxHistory() {
     clearTimeout(timer);
     pane.hidden = !history;
     $("#ibxBody").hidden = history;
+    if (history) delete $("#ibxBody").dataset.returnTo;
     $("#inboxStatus").hidden = true;
     $("#ibxHelp").hidden = history;
     $("#ibxOpen").setAttribute("aria-pressed", String(!history));
@@ -3354,6 +3355,14 @@ function setupInboxHistory() {
     more.hidden = true;
     timer = setTimeout(() => load(), 250);
   };
+}
+
+// Let the newest refresh consume a local success once, even if polling wins the race.
+function afterInboxSave(business) {
+  const body = $("#ibxBody");
+  if (UI.view !== "inbox" || !body || !$("#ibxHistory")?.hidden) return;
+  body.dataset.returnTo = business;
+  return renderInbox();
 }
 
 async function renderInbox() {
@@ -3393,6 +3402,7 @@ async function renderInbox() {
     d = await api("GET", "/api/decisions");
   } catch {
     if (n !== UI.ibxN) return;
+    delete $("#ibxBody").dataset.returnTo;
     const status = $("#inboxStatus");
     const loaded = !!$("#ibxBody").dataset.h;
     if (!loaded) $("#ibxBody").replaceChildren();
@@ -3405,11 +3415,22 @@ async function renderInbox() {
   $("#inboxTitle").textContent = d.count ? `${d.count} question${d.count === 1 ? "" : "s"} for you` : "Inbox";
   UI.ibx = d;
   const body = $("#ibxBody"), key = JSON.stringify({ ...d, revisions: Object.values(S.directives).map((x) => x.plan?.qid).filter(Boolean), questions: d.questions.map((e) => ({ ...e, age_s: 0 })) });
-  if (body.dataset.h === key) return;
-  const kept = ibxKeep(body), back = holdPlace(body, "[data-ibq]", "ibq");
-  body.innerHTML = inboxHtml(d); body.dataset.h = key;
-  kept();
-  back();
+  const returned = body.dataset.returnTo;
+  delete body.dataset.returnTo;
+  if (body.dataset.h !== key || returned) {
+    const kept = ibxKeep(body), back = holdPlace(body, "[data-ibq]", "ibq");
+    body.innerHTML = inboxHtml(d, returned);
+    body.dataset.h = key;
+    kept();
+    back();
+  }
+  if (!returned || UI.view !== "inbox" || body.hidden || document.activeElement.matches("input, textarea, select, [contenteditable]")) return;
+  const group = [...body.querySelectorAll("[data-ibbiz]")].find(g => g.dataset.ibbiz === returned);
+  const target = group?.querySelector("h3") || body.querySelector(".empty");
+  if (!target) return;
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  (group || target).scrollIntoView({ block: "start", behavior: "instant" });
 }
 // Remember what you typed, picked or opened on each card; returns a function that puts it back after a redraw.
 function ibxKeep(body) {
@@ -3501,8 +3522,8 @@ const ibxRow = (qid, r) => `<li>${r.n != null ? `<b>${esc(r.n)}${esc(r.key || ""
   ${r.key ? `<div>${r.n == null ? `<b>${esc(r.key)}</b> ` : ""}${esc(r.label)}${r.changed ? ` <span class="badge">your choice</span>` : ""}</div>`
     : r.text ? `<div>${esc(r.text)}</div>` : `<input type="text" data-dlgfill="${esc(r.n)}" data-dlgq="${esc(qid)}" maxlength="2000" placeholder="Type it in" aria-label="${esc(r.title)}">`}</li>`;
 function ibxResult(r, sent, left) {
-  const n = r.answered.length;
-  const skipped = r.skipped.map(s => ({
+  const n = r.answered?.length || 0;
+  const skipped = (r.skipped || []).map(s => ({
     e: sent.find(x => x.e.id === s.id && x.e.business_id === s.business_id)?.e,
     why: s.reason
   })).concat(left);
@@ -3548,7 +3569,10 @@ function ibxAccept(list, left = []) {
     const notes = Object.fromEntries(list.filter(({ plan }) => plan.note).map(({ e, plan }) => [e.id, plan.note]));
     const send = (xs) => { if (xs.length) post("/api/decisions/accept_recommended", { business: xs[0].e.business_id, ids: xs.map(({ e }) => e.id), picks, fill, notes })
       .then((r) => { for (const { e } of xs) if ((r.answered || []).some((a) => a.id === e.id)) { const c = ibxCardEl(e), b = c && c.querySelector("[data-ibtext]"); if (b) b.value = ""; } return r; })
-      .then(r => ibxResult(r, xs, left)).catch(() => {}).then(renderInbox); };
+      .then(r => {
+        ibxResult(r, xs, left);
+        return r.answered?.length ? afterInboxSave(xs[0].e.business_id) : renderInbox();
+      }).catch(() => renderInbox()); };
     const odd = list.map(({ e }) => ({ e, items: ibxOdd(e, fill[e.id]) })).filter((x) => x.items.length);
     if (!odd.length) { send(list); return; }
     for (const { e } of list) for (const [n, v] of Object.entries(fill[e.id])) {   // the next dialog replaces this one: keep what you typed
@@ -3626,6 +3650,7 @@ async function submitAnswer(business, id, send) {
   pendingAnswers.add(key);
   const cards = [...document.querySelectorAll("[data-ibq], [data-qid]")].filter((card) =>
     (card.dataset.ibco ?? UI.company) === business && (card.dataset.ibq ?? card.dataset.qid) === id);
+  const inPanel = !$("#qpanel").hidden && cards.some(c => c.closest("#qpList"));
   const buttons = cards.flatMap((card) => [...card.querySelectorAll("button:enabled")]);
   cards.forEach((card) => card.setAttribute("aria-busy", "true"));
   buttons.forEach((button) => button.disabled = true);
@@ -3633,7 +3658,17 @@ async function submitAnswer(business, id, send) {
   try {
     await send();
     sent = true;
-    if (UI.view === "inbox") await renderInbox();
+    if (inPanel) {
+      const active = document.activeElement;
+      const editingOther = active.matches("input, textarea, select, [contenteditable]") &&
+        active.closest("[data-qid]")?.dataset.qid !== id;
+      if (!$("#qpanel").hidden && UI.company === business && !editingOther) {
+        $("#qpList").scrollTop = 0;
+        $("#qpTitle").tabIndex = -1;
+        $("#qpTitle").focus({ preventScroll: true });
+      }
+      if (UI.view === "inbox") await renderInbox();
+    } else await afterInboxSave(business);
   } catch { /* api() displays the error and the draft remains available. */ }
   finally {
     pendingAnswers.delete(key);
@@ -3760,7 +3795,7 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e); if (plan.why) toast(`Not sent: ${plan.why}.`, "error"); else ibxAccept([{ e, plan }]); return; }
   if (t.dataset.ibdismiss !== undefined) {
     if (!confirm(`Skip this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\n${e.dismiss_effect}`)) return;
-    post("/api/decisions/dismiss", { id: e.id, business: e.business_id, note: own }).catch(() => {}).then(renderInbox);
+    submitAnswer(e.business_id, e.id, () => post("/api/decisions/dismiss", { id: e.id, business: e.business_id, note: own }));
     return;
   }
   if (t.dataset.ibopen !== undefined) { switchCompany(e.business_id); openQPanel(); }

@@ -40,6 +40,11 @@ ACTIVE_STATES = {THINKING, ACTING}
 OPEN_TASK_STATES = {"pending", "queued", "in_progress", "blocked"}   # blocked: waiting for Ollama/ComfyUI/Claude to be back
 
 
+def known(cls, d: dict) -> dict:
+    """A saved record without the fields this Workforce doesn't have, so it loads instead of failing."""
+    return {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+
+
 @dataclass
 class LogEntry:
     ts: float

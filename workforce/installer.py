@@ -25,6 +25,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+from . import net
 from .secrets import redact, scrubbed_env
 
 IS_WINDOWS = os.name == "nt"
@@ -281,7 +282,7 @@ async def pull_model(job: Job, url: str, model: str) -> None:
     job.progress = 0.0
     last = ""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5)) as c:
+        async with net.client(timeout=httpx.Timeout(None, connect=5)) as c:
             async with c.stream("POST", f"{url.rstrip('/')}/api/pull",
                                 json={"model": model, "name": model, "stream": True}) as r:
                 if r.status_code >= 400:

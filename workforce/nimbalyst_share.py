@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import net
 from .secrets import redact
 
 MAX_BYTES = 50 * 1024 ** 2
@@ -93,7 +94,7 @@ def decrypt(blob: bytes, key: bytes) -> str:
 async def download(origin: str, share_id: str, client: httpx.AsyncClient | None = None) -> bytes:
     """The encrypted bytes, following redirects only to other Nimbalyst hosts."""
     own = client is None
-    client = client or httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False)
+    client = client or net.client(timeout=TIMEOUT, follow_redirects=False)
     url = f"{origin}/share/{share_id}/content"
     try:
         for _ in range(4):

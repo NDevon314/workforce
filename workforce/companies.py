@@ -17,10 +17,10 @@ import time
 import uuid
 from pathlib import Path
 
-from . import decisions
+from . import decisions, storage_place
 from .compute import ComputePool
 from .metrics import Metrics
-from .org import ClaudeLedger, Org
+from .org import NEWER, ClaudeLedger, Org, OrgError, is_newer
 from .shared_playbook import SharedPlaybook
 
 COLORS = ["#4f8cff", "#34d399", "#f59e0b", "#f472b6", "#a78bfa", "#22d3ee", "#f87171", "#a3e635"]
@@ -46,6 +46,20 @@ def _unlock(fn, path, _err) -> None:
         pass
 
 
+def newer(cfg: dict) -> str:
+    """Why Workforce mustn't open: the list of businesses, or every open business, was saved by a later version."""
+    root = Path(cfg["workspace_root"]).resolve()
+    registry = root.parent / ("companies.demo.json" if cfg.get("mock_mode") else "companies.json")
+    if is_newer(registry):
+        return NEWER
+    try:
+        listed = json.loads(registry.read_text(encoding="utf-8"))["companies"]
+        folders = [root.parent / m["workspace"] for m in listed if not m.get("archived")]
+    except (OSError, ValueError, KeyError, TypeError):
+        folders = [root]
+    return NEWER if folders and all(is_newer(f / ".workforce" / "state.json") for f in folders) else ""
+
+
 class Companies:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -65,6 +79,7 @@ class Companies:
         self._compute_task: asyncio.Task | None = None
         self.on_make: list = []          # called with each business's Org as it starts (e.g. phone notifications)
         self._pausing = asyncio.Lock()   # one pause, unpause, archive or restore at a time
+        self.newer: set[str] = set()     # saved by a later Workforce: left closed and untouched
         self._load_registry()
         for cid, m in self.meta.items():
             if not m.get("archived"):
@@ -89,6 +104,8 @@ class Companies:
                 data = json.loads(self.registry.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 data = {}
+        if is_newer(self.registry):
+            raise CompanyError(NEWER)
         self.deleting = [str(x) for x in data.get("deleting") or []]       # folders of deleted businesses, still to be removed
         self.no_default = bool(data.get("no_default"))       # the boss deleted the configured workspace's business
         self.last_open = str(data.get("last_open") or "")    # the business the boss looked at last, on any device
@@ -113,6 +130,12 @@ class Companies:
                                    "welcomed": self.welcomed,
                                    "deleting": self.deleting, "companies": list(self.meta.values())}, indent=2), encoding="utf-8")
         os.replace(tmp, self.registry)
+        marker = self.base / storage_place.MARKER
+        if not self.cfg.get("mock_mode") and not marker.is_file():
+            try:
+                marker.write_text("Workforce keeps your businesses in this folder.\n", encoding="utf-8")
+            except OSError:
+                pass      # written at a later save
 
     def _unique_id(self, base: str) -> str:
         cid, n = base, 2
@@ -143,7 +166,16 @@ class Companies:
 
     async def _start_one(self, cid: str, load: bool = True) -> None:
         org = self.orgs[cid]
-        await org.start(load=load, halted=bool(self.meta[cid].get("paused")))
+        try:
+            await org.start(load=load, halted=bool(self.meta[cid].get("paused")))
+        except OrgError:
+            if not org.newer:
+                raise
+            self.newer.add(cid)             # this one stays closed; the others open
+            self.orgs.pop(cid)
+            self.metrics.pop(cid)
+            print(f"{self.meta[cid]['name']}: {NEWER}")
+            return
         self._tasks[cid] = asyncio.get_running_loop().create_task(self.metrics[cid].run_forever())
 
     async def _stop_one(self, cid: str) -> None:
@@ -190,6 +222,8 @@ class Companies:
             return self.orgs[self.default_id]
         org = self.orgs.get(cid)
         if not org:
+            if cid in self.newer:
+                raise CompanyError(NEWER)
             if cid in self.meta:
                 raise CompanyError(f"'{self.meta[cid]['name']}' is archived. Restore it first.")
             raise CompanyError(f"No business with id '{cid}'.")
@@ -321,6 +355,8 @@ class Companies:
             if cid not in self.meta:
                 raise CompanyError(f"No business with id '{cid}'.")
             org = self.orgs.get(cid)
+            if cid in self.newer:
+                raise CompanyError(NEWER)
             if not org:
                 raise CompanyError("That business is archived. Restore it first.")
             if org.halted != paused:
@@ -431,6 +467,8 @@ class Companies:
         self._save_registry()
         self._make(cid)
         await self._start_one(cid, load=True)
+        if cid in self.newer:
+            raise CompanyError(NEWER)
         for other in self.active_orgs():
             other.bus.emit("companies", {"list": self.list()})
         return self.summary(cid)

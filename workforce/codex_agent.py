@@ -170,8 +170,12 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     notes = rt.take_notes()
     prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes, subagents=True, sandboxed=True)
     run_tier = ultra.codex_tier(rt.org, tier)
-    limit_s = float(cx.get("agent_timeout_s") or 0)
+    limit_s, started = float(cx.get("agent_timeout_s") or 0), time.time()
     deadline = time.monotonic() + limit_s if limit_s else None
+    if limit_s:
+        prompt += (f"\n\nTIME LIMIT\nWorkforce stops this run {limit_s / 60:.0f} minutes after it starts. Look at the clock now and "
+                   "plan for that: save results as you go, and don't start a long test you can't finish. When about ten minutes are "
+                   "left, stop and finish with what's done, what you checked and what's left. If the goal isn't reached, start with FAILED:.")
     rt.set_status(ACTING, f"Working on: {t.title}")
     rt.agent.progress = None
     # Rebuild the normal command on every retry so policy and model settings still apply.
@@ -197,7 +201,10 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
             return _fail(rt, t, f"Codex ('{status['path']}') is not installed. Install it from Setup.", "Codex is not installed")
         except asyncio.TimeoutError:
             rt.kill_process()
-            return _fail(rt, t, f"Codex was still working after {limit_s / 60:.0f} minutes, so Workforce stopped it.")
+            last = next((l.text for l in reversed(list(rt.agent.log)[-40:]) if l.kind == "thought" and l.ts >= started), "")
+            return _fail(rt, t, f"Codex was still working after {limit_s / 60:.0f} minutes, so Workforce stopped it. That's a time "
+                                "limit, not a fault in the work: what it saved is in the workspace, so continue from there with a "
+                                "smaller task." + (f"\nThe last thing it said: {last[:600]}" if last else ""))
         if rt._hold:         # stopped on purpose (a budget ran out): it goes back in the queue, not failed
             return
         if thread and not turn.thread_id and not turn.worked and not turn.done and "no rollout found for thread id" in turn.error:

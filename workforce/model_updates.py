@@ -29,6 +29,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from . import net
 from . import errorlog, installer, local_models, model_picker
 from .config import GPT, PAID, ROOT, real_provider, tier_available
 
@@ -206,7 +207,7 @@ async def look(cfg: dict) -> dict:
     """One look at every list. A list that can't be read is left out: nothing is claimed about it."""
     seen = {"at": time.time(), "claude": {}, "prices": {}, "gpt": await asyncio.to_thread(_codex_list), "programs": {},
             "card": None, "sizes": {}, "local": []}
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "workforce-app"}) as client:
+    async with net.client(timeout=20, follow_redirects=True, headers={"User-Agent": "workforce-app"}) as client:
         async def claude() -> None:
             page = await _get(client, CLAUDE_PAGE)
             seen["claude"], seen["prices"] = read_claude_page(page), prices(page)

@@ -2,18 +2,71 @@
 
 A crash, a kill or a power cut leaves it behind, so a program that watches Workforce can tell "it crashed" (its port
 doesn't answer and running.json exists) from "the user closed it". Nothing here may stop Workforce starting or closing,
-except another Workforce already open on the same folder (only_copy)."""
+except another Workforce already open on the same folder (only_copy).
+
+opened.json beside it says which system and computer has the folder open, for one that two systems share (left_open).
+It is the one other thing that stops a start."""
 from __future__ import annotations
 
 import asyncio
 import errno
 import json
 import os
+import platform
 import time
 import webbrowser
 from pathlib import Path
 
 import httpx
+
+
+RECORD = "opened.json"
+ANYWAY = "--open-anyway"
+
+
+class NotClosed(SystemExit):
+    """Another system or computer may still hold changes to the files. why: the words, without how to go on."""
+
+    def __init__(self, why: str):
+        super().__init__(f"{why} To continue anyway, start Workforce with {ANYWAY}.")
+        self.why = why
+
+
+def system() -> str:
+    """Windows, Linux or macOS. Asked here only, so a test can be another system."""
+    name = platform.system()
+    return "macOS" if name == "Darwin" else name or os.name
+
+
+def computer() -> str:
+    return platform.node()
+
+
+def left_open(base: Path) -> str:
+    """Why not to open: the folder was opened elsewhere and never closed. After a crash or power cut on this same system
+    and computer, nothing: that start is as it always was."""
+    d = _read(base / RECORD)
+    if d.get("open") is not True:
+        return ""
+    was, host = str(d.get("system") or ""), str(d.get("computer") or "")
+    if was and was != system():
+        return (f"Workforce wasn't closed in {was}. Start {was}, close Workforce, and shut down. Or continue anyway: "
+                f"changes {was} hadn't saved may be lost.")
+    if host.lower() != computer().lower():
+        return (f"Workforce wasn't closed on your computer {host}. Close it there first. Or continue anyway: changes that "
+                "computer hadn't saved may be lost.")
+    return ""
+
+
+def mark(base: Path, is_open: bool) -> None:
+    """Note who has the folder, or that they closed it cleanly."""
+    tmp = base / "opened.tmp"
+    try:
+        tmp.write_text(json.dumps({"system": system(), "computer": computer(), "open": is_open, "ts": time.time()}),
+                       encoding="utf-8")
+        os.replace(tmp, base / RECORD)
+    except OSError as e:
+        print(f"Couldn't write {base / RECORD}: {e}")
 
 
 def _read(file: Path) -> dict:

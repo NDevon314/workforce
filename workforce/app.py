@@ -214,7 +214,7 @@ def start_new_copy() -> None:
     if not frozen and os.path.basename(sys.argv[0]) == "desktop.py":
         command = [sys.executable, os.path.abspath(sys.argv[0])]
     # --fresh is a one-time instruction, never discard saved work on restart.
-    command.extend(arg for arg in sys.argv[1:] if arg != "--fresh")
+    command.extend(arg for arg in sys.argv[1:] if arg not in ("--fresh", "--open-anyway"))
     env = dict(os.environ, WORKFORCE_WAIT_PID=str(os.getpid()))
     if frozen:
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"

@@ -40,7 +40,7 @@ IMPORTED_NOTE = "Imported from template; press Resume to start"
 SECRET_FILE = re.compile(r"(?i)(^|/)(\.env(\..*)?|secrets?\.(env|json|ya?ml|toml)|.*\.(pem|key|p12|pfx|keystore|jks)"
                          r"|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|credentials?(\..*)?|\.npmrc|\.pypirc|\.netrc"
                          r"|\.git-credentials|config\.yaml|.*token.*\.json)$")
-SKIP_DIRS = {".workforce", ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".ssh", ".aws",
+SKIP_DIRS = {".workforce", ".git", ".hg", ".svn", "node_modules", ".venv", "venv", ".venv-win", ".venv-linux", "__pycache__", ".ssh", ".aws",
              ".gnupg", ".cache",
              # Agent and editor config that would run commands or steer agents in the new business (hooks, MCP servers)
              ".claude", ".mcp.json", "claude.md", "claude.local.md", "agents.md", ".vscode", ".idea", ".cursor",

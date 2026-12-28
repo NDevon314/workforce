@@ -307,6 +307,8 @@ def test_stopping_kills_the_run(tmp_path, codex, how, monkeypatch):
         t = _assign(org, w)
         rt = org.runtimes[w.id]
         assert await wait_for(lambda: _logs(org, w, "tool"), timeout=15)
+        assert "stops this run 1 minutes after" in str(calls()[0])
+        org.log(w, "thought", "Half the suites pass.")
         if how == "hold":
             org.pause(w.id)
             assert rt.hold_subprocess("paused")
@@ -318,6 +320,8 @@ def test_stopping_kills_the_run(tmp_path, codex, how, monkeypatch):
         else:
             await _finish(org, t)
             assert t.status == "failed" and "Workforce stopped it" in t.result
+            assert "time limit, not a fault" in t.result and "continue from there" in t.result
+            assert t.result.endswith("The last thing it said: Half the suites pass.")
         await asyncio.sleep(max(0.0, calls()[0]["start"] + 5 - time.time()))
         assert not (tmp_path / "late").exists(), "the run was killed"
         assert codex_agent._turns(org.cfg)._value == 3, "its turn is free again"

@@ -1,5 +1,17 @@
 # What's new
 
+## 0.2.18 - 2026-12-28
+
+- Workforce no longer stops for a second or more each time it asks Ollama or ComfyUI something.
+- The graphics card goes to the next in line at once when the program that had it crashes.
+- After you answer a question, the list goes back to the top.
+- Programs that staff leave running end when Workforce closes. Moving your businesses says what to close if something is in the way.
+- First steps for one computer with Windows and Linux: staff are told which system they work on, and Workforce warns you if it wasn't closed properly in the other one.
+- If the drive with your businesses can only be read, or was last used by a newer Workforce, it says so and changes nothing.
+- Leaders are tried again after a usage limit resets, also when a smaller stand-in model couldn't do the step.
+- GPT engineers are told their time limit, and a run that's cut off hands on where it was.
+- GPT staff who wrongly say they have no tools are asked again in more cases, and less often without reason.
+
 ## 0.2.17 - 2026-12-28
 
 - Settings has its own page, made simpler: your everyday choices on top, connections and advanced settings folded away.

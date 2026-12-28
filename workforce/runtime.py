@@ -15,8 +15,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (claude_sessions, codex_agent, errorlog, gpt_backup, guardrails, hermes_run, local_models, model_picker, plain, prompts,
-               research, resume, ultra)
+from . import (claude_sessions, codex_agent, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
+               research, resume, ultra, winjob)
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -79,6 +79,7 @@ class BaseRuntime:
         self._whole_tier: str | None = None    # the Claude Code (or covering GPT) run going on right now
         self._cover_err: ProviderError | None = None   # ...and the Claude limit error GPT is covering for in it
         self._proc: asyncio.subprocess.Process | None = None
+        self._held: list[tuple] = []     # (process, job object) of its runs, while anything they started is still open
         self.tools = {t.name: t for t in tools_for(agent.kind, self.cfg, agent.role_tag)}
         if cmd := self.tools.get("run_command"):
             self.tools[cmd.name] = replace(cmd, description=cmd.description.replace(
@@ -96,6 +97,7 @@ class BaseRuntime:
     def stop(self) -> None:
         self.stopped = True
         self.kill_process()
+        self.end_leftovers()
         self.end_jobs()
         for t in (self.job, self.main):
             if t and not t.done():
@@ -245,15 +247,32 @@ class BaseRuntime:
 
     def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None,
                   subscription: bool = False, cached: int = 0) -> None:
+        self.org.told_system(self.agent)
         self.org.add_usage(self.agent, tin, tout, cost, paid=(not local) and self.is_paid(tier), subscription=subscription,
                            gpt=real_provider(self.cfg["tiers"].get(tier or "", {})) in GPT, cached=cached)
 
     def attach_process(self, proc) -> None:
         self._proc = proc
         self._finished = False   # set when the run reports its final result
+        self._held = [(p, job) for p, job in self._held if winjob.active(job) or winjob.end(job)]
+        held = winjob.hold(proc.pid) if getattr(proc, "pid", None) else None
+        if held:
+            self._held.append((proc, held))
 
     def kill_process(self) -> None:
-        kill_tree(self._proc)
+        """End the run that's going, with everything it started. What a finished run left open stays (end_leftovers)."""
+        proc, held = self._proc, getattr(self, "_held", [])     # one call to a model (evals.OneShot) holds nothing
+        going = proc is not None and proc.returncode is None
+        kill_tree(proc)
+        for one in [x for x in held if going and x[0] is proc]:
+            held.remove(one)
+            winjob.end(one[1])
+
+    def end_leftovers(self) -> None:
+        """End what finished runs left open: it would keep the business's folder in use after Workforce closes."""
+        for _, job in self._held:
+            winjob.end(job)
+        self._held = []
 
     def end_jobs(self) -> None:
         """The task is over, however it ended: end its background commands and everything they started."""
@@ -362,7 +381,13 @@ class BaseRuntime:
                   else resolve_local(self.cfg, tier))
         if fb and real_provider(self.cfg["tiers"][fb]) not in ("cli_agent",):
             self.org.log(self.agent, "system", f"{tier} is unavailable; running this step on local fallback {fb}.")
-            reply = await self.provider_for(fb).chat(system, messages, specs)
+            try:
+                reply = await self.provider_for(fb).chat(system, messages, specs)
+            except ProviderError as e:
+                # Why this step can't run is still the first reason (a plan's limit, say): the one that's over by itself, and
+                # what resume_held waits for. A stand-in whose context is too small would never be over.
+                self.org.log(self.agent, "error", f"The local fallback couldn't do it either: {e}")
+                raise (e if infra.describe(str(e)) and not infra.describe(str(last_err)) else last_err) from e
             self.agent.steps += 1
             self.add_usage(reply.tokens_in, reply.tokens_out, tier=fb, cached=reply.cached_input_tokens)
             self.org.note_model_call(self.agent, reply.tokens_in, fb)
@@ -621,14 +646,14 @@ class LeaderRuntime(BaseRuntime):
         checks = [name for name in self.turn_tools if name != "end_turn"]
         if not checks or not all(name.startswith(LOOKING) for name in checks):
             return False
-        stalled = self.org.stalled_directives(a)
+        stalled = self.org.stalled_directives(a) or self.org.stalled_tasks(a)
         if not stalled:
             return False
         a.stalls += 1
         self._end_turn = None
         self.empty_end = False
         self.org.log(a, "system", f"Only checked information. Retrying {stalled[0].id} with the results still in context.")
-        messages.append({"role": "user", "content": self.org.stall_note(a, stalled[0]) +
+        messages.append({"role": "user", "content": self.org.stalled_note(a, stalled[0]) +
                          "\nYou only checked information. Use the results above now instead of repeating the checks. "
                          "Take the next permitted action with a tool, or report the specific blocker."})
         return True
@@ -1110,7 +1135,7 @@ class WorkerRuntime(BaseRuntime):
             self.org.log(a, "system", "Carrying on where the last run stopped.")
             if f"# Task {t.id}: " in said:       # it has the task: only say what's new
                 new = [n for n in notes if n not in said]
-                prompt = "\n\n".join([resume.CARRY_ON, *filter(None, [prompts.waking_note(self.org)]), *(["## Messages from management\n" + "\n".join(new)] if new else [])])
+                prompt = "\n\n".join([resume.CARRY_ON, *filter(None, [prompts.waking_note(self.org), prompts.moved_note(self.org, a)]), *(["## Messages from management\n" + "\n".join(new)] if new else [])])
         carry = False
         try:
             from .gpu_turn import HELP, cli_turns
@@ -1426,6 +1451,8 @@ class WorkerRuntime(BaseRuntime):
                 pass
             self.org.log(a, "thought", result[:2000])
         ok = rc == 0 and bool(result.strip())
+        if ok:
+            self.org.told_system(a)      # these programs report no usage of their own
         if not ok and spec.get("output") == "json" and only_cleanup_failed(raw_out, err_lines):
             ok = True     # it gave its whole answer, then couldn't delete its own scratch file; done checks decide as usual
             self.org.log(a, "system", f"{cmd[0]} exited with code {rc} after its answer: only its own cleanup failed.")

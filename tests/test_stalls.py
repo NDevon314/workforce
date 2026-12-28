@@ -97,6 +97,29 @@ def test_a_task_a_leader_says_it_handed_over_but_didnt(tmp_path):
     run(go())
 
 
+def test_finished_parts_are_read_not_handed_out_again(tmp_path):
+    """A lead that looks something up and ends its turn in the same step never sees the answer. It was then told to hand the
+    task over, and had the same work done four times."""
+    async def go():
+        look = [("list_files", {}), ("end_turn", {"summary": "Reviewing the result."})]
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [], stall_retries=2)
+        writer = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=lead.id, by="human")
+        t = Task("tk_1", "Opening hours", "Correct them everywhere.", ceo.id, lead.id, status="in_progress")
+        org.tasks[t.id] = t
+        assert "Hand it over now" in org.task_stall_note(lead, t)
+        org.tasks["tk_2"] = Task("tk_2", "Correct the hours", "", lead.id, writer.id, status="done", parent_task_id=t.id,
+                                 result="Corrected in three files.")
+        brain.replies += [look, [("complete_task", {"task_id": t.id, "result": "Correct in three files."}),
+                                 ("end_turn", {"summary": "Done."})]]
+        org.notify(lead.id, {"kind": "task_done", "ref": "tk_2", "text": "Corrected."})
+        assert await wait_for(lambda: t.status == "done")
+        assert lead.turns == 1, "the same turn went on, with what it looked up in view"
+        note = brain.seen[-1]
+        assert "Corrected in three files." in note and "never the whole task again" in note and "Hand it over" not in note
+        await org.stop()
+    run(go())
+
+
 def test_a_leader_that_never_hands_its_task_over_is_escalated(tmp_path):
     async def go():
         done = [("end_turn", {"summary": "The Writer has it."})]

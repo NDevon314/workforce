@@ -22,6 +22,7 @@ from xml.etree import ElementTree
 
 import httpx
 
+from .. import net
 from .. import errorlog, winjob
 from ..secrets import scrubbed_env
 from .base import I, S, ToolError, make_registry
@@ -290,7 +291,7 @@ async def youtube_transcript(rt, args):
 
 async def _download(url: str, allow_private: bool) -> tuple[str, bytes]:
     """A feed's bytes. Every address, redirects included, is checked before it's asked for."""
-    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA}) as c:
+    async with net.client(timeout=20, headers={"User-Agent": UA}) as c:
         for _ in range(6):
             _check_public(url, allow_private)
             async with c.stream("GET", url) as r:

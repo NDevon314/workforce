@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from . import discover, errorlog, gpt_plan, history, roadmaps, running, storage_place
 from .companies import Companies, CompanyError
 from .config import ROOT
-from .org import OrgError
+from .org import NEWER, OrgError
 from .tools.base import ToolError, safe_path
 
 STATIC = ROOT / "static"
@@ -196,6 +196,8 @@ def create_app(cfg: dict) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         errorlog.watch_server()   # here: uvicorn has set up its own logging by now
+        if app.state.mark_running:
+            running.mark(companies.base, True)      # before any business writes anything
         await companies.start(load=not cfg.get("fresh"))
         updates.start()
         backups.start()
@@ -218,6 +220,8 @@ def create_app(cfg: dict) -> FastAPI:
         storage_place.stop()     # a copy to a new folder carries on at the next start
         gpt_plan.stop()          # a reading of the ChatGPT plan's limits is never waited for
         await companies.stop()
+        if app.state.mark_running:
+            running.mark(companies.base, False)     # only now that the businesses are saved
         try:
             if not app.state.close_helpers:
                 reason = "quick restart requested" if app.state.keep_helpers else "demo or unmanaged server"
@@ -267,7 +271,8 @@ def create_app(cfg: dict) -> FastAPI:
             cid = _company_from_scope(scope)
             if (cid and cid not in companies.orgs and scope["type"] == "http" and scope["path"].startswith("/api/")
                     and not scope["path"].startswith("/api/companies")):
-                body = json.dumps({"detail": "That business isn't running (archived or removed).",
+                body = json.dumps({"detail": NEWER if cid in companies.newer else
+                                   "That business isn't running (archived or removed).",
                                    "code": "unknown_company"}).encode()
                 await send({"type": "http.response.start", "status": 409,
                             "headers": [(b"content-type", b"application/json")]})

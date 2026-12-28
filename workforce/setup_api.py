@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from . import net
 from . import agent_setup, discover, errorlog, gpt_plan, local_models, preferences, storage_place
 from . import installer as inst
 from .compute import Host
@@ -197,7 +198,7 @@ async def _probe(url: str, kind: str) -> dict:
     if not url.startswith(("http://", "https://")):
         url = "http://" + url
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=4)) as c:
+        async with net.client(timeout=httpx.Timeout(4, connect=4)) as c:
             if kind == "ollama":
                 r = await c.get(f"{url}/api/tags")
                 r.raise_for_status()

@@ -188,7 +188,8 @@ def take(org: "Org", a: "Agent", t: "Task") -> dict | None:
                 or _ASKED.sub("", since).replace(RESTARTED, "").replace(PAUSED_MID, "").strip()):
             raise ValueError("the task has changed")
         _check(d)
-        said = [*filter(None, [CARRY_ON, opening(org)])]
+        from .prompts import moved_note
+        said = [*filter(None, [CARRY_ON, opening(org), moved_note(org, a)])]
         if d.get("checkpoint"):
             # >=: Windows' clock ticks in 15 ms, so the next step can carry the save's own time. One named too many is safe.
             later = list(dict.fromkeys(e.text.partition(" ")[0] for e in a.log

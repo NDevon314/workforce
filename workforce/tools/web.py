@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
+from .. import net
 from .. import __version__, errorlog, winjob
 from ..secrets import scrubbed_env
 from .base import B, I, S, ToolError, make_registry
@@ -185,7 +186,7 @@ async def web_search(rt, args):
     backend = w.get("search", "duckduckgo")
     rt.note_activity(f"Searching: {args['query'][:80]}")
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as c:
+        async with net.client(timeout=20, follow_redirects=True) as c:
             if backend == "searxng":
                 res = await _searxng(c, w.get("searxng_url", "http://localhost:8080"), args["query"], n)
             elif backend == "brave":
@@ -214,7 +215,7 @@ def _agent(url: str, w: dict) -> str:
 async def _get(url: str, w: dict, private: bool) -> httpx.Response:
     """One page. Every redirect is checked before it is followed, and only Wikipedia's own addresses see the contact."""
     try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=False) as c:
+        async with net.client(timeout=25, follow_redirects=False) as c:
             for _ in range(10):
                 r = await c.get(url, headers={"User-Agent": _agent(url, w)})
                 if not r.next_request:

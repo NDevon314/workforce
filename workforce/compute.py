@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import net
 from . import errorlog
 
 
@@ -395,7 +396,7 @@ class ComputePool:
             await asyncio.sleep(3)
         if not self.reserved() or self.cfg.get("mock_mode"):
             return
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=3)) as c:
+        async with net.client(timeout=httpx.Timeout(20, connect=3)) as c:
             for h in self.hosts:
                 if not h.up:
                     continue
@@ -702,7 +703,7 @@ class ComputePool:
                 return
             gc = self._gpu_cfg()
             same = [h for h in self.hosts if self.group_of(h) == g.key]
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=3)) as c:
+            async with net.client(timeout=httpx.Timeout(30, connect=3)) as c:
                 if work == "unload" and gc["unload_ollama"]:
                     end = time.monotonic() + self.IMAGE_ROOM_S
                     for h in (h for h in same if h.kind == "ollama"):
@@ -754,7 +755,7 @@ class ComputePool:
         from .discover import is_local_url
         if self.cfg.get("mock_mode") or not is_local_url(h.url):
             return
-        async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as c:
+        async with net.client(timeout=httpx.Timeout(10, connect=3)) as c:
             end = time.monotonic() + self.MAKE_ROOM_S
             asked = set()
             while True:
@@ -801,7 +802,7 @@ class ComputePool:
         if not key or not hosts or self.cfg.get("mock_mode"):
             return ""
         state = "down"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
+        async with net.client(timeout=httpx.Timeout(4, connect=2)) as c:
             for h in hosts:
                 try:
                     r = await c.get(f"{h.url}/api/ps")
@@ -849,7 +850,7 @@ class ComputePool:
 
     async def _poll_pictures(self, hosts):
         ids = set()
-        async with httpx.AsyncClient(timeout=4) as c:
+        async with net.client(timeout=4) as c:
             for h in hosts:
                 if h.kind != "comfyui":
                     continue
@@ -1040,7 +1041,7 @@ class ComputePool:
         ComfyUI's queue is empty; never touched), and which models Ollama loads (too many reloads go to the feed)."""
         gc = self._gpu_cfg()
         keys = sorted({self.group_of(h) for h in self.hosts if self._shared_lease(h) is not None})
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
+        async with net.client(timeout=httpx.Timeout(4, connect=2)) as c:
             for key in keys:
                 g = self._lease(key)
                 same = [h for h in self.hosts if self.group_of(h) == key]
@@ -1209,7 +1210,7 @@ class ComputePool:
             await self._refresh()
 
     async def _refresh(self) -> None:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
+        async with net.client(timeout=httpx.Timeout(4, connect=2)) as c:
             await asyncio.gather(*(self._check(c, h) for h in self.hosts), return_exceptions=True)
             # Not where the config says? Look on the other usual local ports (ComfyUI Desktop uses 8000).
             await asyncio.gather(*(self._relocate(c, h) for h in self.hosts if h.up is False), return_exceptions=True)
@@ -1293,6 +1294,7 @@ class ComputePool:
             h.up, h.error = False, f"{type(e).__name__}: {e}"[:200]
 
     async def run_forever(self, every_s: float = 20.0) -> None:
+        await asyncio.to_thread(net.certificates)      # the first read takes a while too: not while everyone waits
         while True:
             self._ensure_watcher()
             try:
@@ -1449,7 +1451,7 @@ class ComputePool:
         if self.cfg.get("mock_mode"):
             return cands, ""
         ok, why = [], []
-        async with httpx.AsyncClient(timeout=httpx.Timeout(5, connect=2)) as c:
+        async with net.client(timeout=httpx.Timeout(5, connect=2)) as c:
             for h in cands:
                 try:
                     r = await c.get(f"{h.url}/system_stats")

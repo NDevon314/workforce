@@ -27,6 +27,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+from . import net
 from . import errorlog, installer as inst
 from . import local_models
 from .discover import _have
@@ -245,7 +246,7 @@ async def run(argv: list[str], job: inst.Job, timeout: float = 600) -> int:
 
 async def ollama_models(url: str) -> list[str] | None:
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(5, connect=2)) as c:
+        async with net.client(timeout=httpx.Timeout(5, connect=2)) as c:
             r = await c.get(f"{url}/api/tags")
             r.raise_for_status()
             return sorted(m.get("name", "") for m in r.json().get("models") or [])
@@ -259,7 +260,7 @@ async def make_ctx_model(url: str, base: str, job: inst.Job, ctx: int = HERMES_C
     if new == base:
         return base
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5)) as c:
+        async with net.client(timeout=httpx.Timeout(120, connect=5)) as c:
             r = await c.post(f"{url}/api/create", json={"model": new, "from": base, "parameters": {"num_ctx": ctx},
                                                         "stream": False})
             r.raise_for_status()

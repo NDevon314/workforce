@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import os
 import time
 from typing import TYPE_CHECKING
 
-from . import parked, ultra
+from . import parked, running, ultra
 
 if TYPE_CHECKING:
     from .models import Agent
@@ -55,11 +54,12 @@ def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
 
 
 # Codex's sandbox. Here rather than in the tier's use_for, which an older config.yaml may have in its own words.
-CODEX_LIMITS = (" For workspace edits and local tests: its commands can't go online. Route downloads, installs, ComfyUI "
-                "calls and writes outside the workspace to another capable engineer.")
+CODEX_LIMITS = (" For workspace edits and local tests: its commands can't go online or see which programs are open. "
+                "Route downloads, installs, ComfyUI calls, writes outside the workspace and steps that need a program to be "
+                "closed first to another capable engineer.")
 SANDBOXED = ("Your commands run in a sandbox: they can't go online or reach programs on this computer, such as ComfyUI "
              "(127.0.0.1:8188) and Ollama, even while those run. No answer from them says nothing about whether they're on, so "
-             "never report them as closed or ask for a restart. If the task needs one, do what you can without it and finish "
+             "never report them as closed or ask for a restart. Nor can they see which programs are open. If the task needs one, do what you can without it and finish "
              "with FAILED: and what an engineer without a sandbox still has to do.")
 
 
@@ -173,7 +173,7 @@ def leader_system(org: "Org", a: "Agent") -> str:
                     "back with report_to_boss (close_directive=true when a directive is delivered). "
                     f"Your mandate: {a.specialty or 'run the company.'}")
     can_lead = depth + 1 < h["max_depth"]
-    tools_note = ""
+    tools_note = f"- {system_line()}\n"
     if org.cfg["ollama"].get("enabled"):
         tools_note += "- Workers can call free local Ollama models (ask_local_model) for bulk drafting.\n"
     if org.cfg["comfyui"].get("enabled"):
@@ -445,6 +445,7 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append(_lessons_block(org, a.title + " " + a.specialty, _events_text(events)).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
+    parts.append(moved_note(org, a))
     return "\n\n".join([*steady, *assigned, *(x for x in parts if x)])
 
 
@@ -536,6 +537,23 @@ def _look_first_rule(org: "Org") -> str:
 """
 
 
+def system_line() -> str:
+    """The same on every turn: the model's provider caches the text it's part of."""
+    return f"This computer runs {running.system()}."
+
+
+def moved_note(org: "Org", a: "Agent") -> str:
+    """For their next task or turn after the business moved to another system, until their brain has had it
+    (Org.told_system). It goes with the message, never the system prompt."""
+    was, now = org.agent_system.get(a.id), running.system()
+    if not was or was == now:
+        return ""
+    paths = "C:\\..." if was == "Windows" else "/home/..."
+    return (f"This computer now runs {now}. Your earlier work was on {was}: programs, Python environments and paths like "
+            f"{paths} in notes and scripts are from there. Check for one made for this system before you use it, and "
+            "leave the other system's in place. Name environments .venv-win and .venv-linux.")
+
+
 def worker_system(org: "Org", a: "Agent") -> str:
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     t = org.cfg["tiers"].get(a.tier, {})
@@ -553,7 +571,9 @@ def worker_system(org: "Org", a: "Agent") -> str:
         extras.append(approval_note(org))
     if org.history_on and org.cfg["tools"].get("allow_shell"):
         extras.append("- " + HISTORY_NOTE)
-    if os.name == "nt":
+    if running.system() != "Windows":
+        extras.append("- " + system_line())
+    else:
         extras.append("- This computer runs Windows: run_command uses cmd.exe, so use Windows commands "
                       "(dir, type, copy, python, git), not bash.")
         if org.cfg["tools"].get("allow_shell"):
@@ -653,6 +673,8 @@ def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
         parts.append(f"You have {n} searches and pages in all for this task, so look up what matters most first.")
     if ultra.active(org):
         parts.append("Before you finish, check your work once against the task, point by point, and fix what falls short.")
+    if moved := moved_note(org, a):
+        parts.append(moved)
     parts.append("Begin. Use tools; finish with the finish tool.")
     return "\n\n".join(parts)
 
@@ -680,15 +702,18 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
         f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace. Today is {_today()}.",
+        system_line(),
         *([_brain_block(org).strip()] if _brain_block(org) else []),
         f"# Task {t.id}: {t.title}", t.instructions,
     ]
+    if moved := moved_note(org, a):
+        parts.append(moved)
     if assist := _assist_lines(org, a, "in your final summary"):
         parts.append("## Working together\n" + "\n".join(assist))
     from .tools.approval import shell_gated
     if org.history_on and org.cfg["tools"].get("allow_shell") and not shell_gated(org.cfg):
         parts.append(HISTORY_NOTE)
-    parts.append(NO_WINDOWS if os.name == "nt" else OWNERS_SCREEN)
+    parts.append(NO_WINDOWS if running.system() == "Windows" else OWNERS_SCREEN)
     if sandboxed:
         parts.append(SANDBOXED)
     elif waking_note(org):
@@ -723,7 +748,7 @@ def comms_system(org: "Org", a: "Agent") -> str:
     ceo_s = f"{ceo[0].name} ({ceo[0].title}, id {ceo[0].id})" if ceo else "(no CEO yet)"
     return f"""You are {a.name}, the boss's {a.title}: the communications office between the human owner ("the boss") and the
 company. The CEO is {ceo_s}. You don't manage anyone and you don't do the work. You make sure the company understands the boss,
-and that the boss understands the company.
+and that the boss understands the company. {system_line()}
 {_brain_block(org, ids=True)}
 The boss writes quickly and loosely: typos, half-sentences, missing context. That's expected. Your job:
 1. Interpret what they actually want. Use your notebook (their preferences, past requests, company context) and the
@@ -915,4 +940,5 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append(_lessons_block(org, "boss preferences communication brief", _events_text(events)).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
+    parts.append(moved_note(org, a))
     return "\n\n".join([*steady, *(x for x in parts if x)])

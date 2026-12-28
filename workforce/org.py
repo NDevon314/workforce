@@ -12,12 +12,12 @@ from pathlib import Path
 
 from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
-from . import claude_sessions, errorlog, resume, ultra
+from . import claude_sessions, errorlog, resume, running, ultra
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
 from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, WAITING, Agent, Directive, FeedItem, LogEntry,
-                     Question, Task, new_id, quoted)
+                     Question, Task, new_id, quoted, known)
 
 TRIGGER_MIN = 3   # shortest lesson trigger word kept
 STOPWORDS = {"the", "and", "for", "with", "a", "an", "of", "to", "in", "on", "it", "is", "are", "was", "be", "as", "at",
@@ -35,6 +35,19 @@ WORKER_ONLY = {"claude_code", "codex_agent", "cli_agent"}   # whole-agent backen
 
 
 from .models import NotAsked, OrgError  # noqa: E402,F401 - re-exported: org.OrgError is used everywhere
+
+
+STATE_VERSION = 1      # of state.json and companies.json: raise it when older code would read them wrongly
+NEWER = "These businesses were last opened with a newer Workforce. Update this one first."
+
+
+def is_newer(file: Path) -> bool:
+    """Saved by a later Workforce. A file that can't be read says nothing: that is handled where it's loaded."""
+    try:
+        version = json.loads(file.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(version, int) and version > STATE_VERSION
 
 
 class ClaudeLedger:
@@ -217,6 +230,8 @@ class Org:
         self.roadmaps: dict = {}             # the business's roadmaps and the boss's word on each (roadmaps.py)
         self.kickoff_next = False            # a new business: the boss's next directive is its kickoff (kickoff.py)
         self._dirty = False
+        self.newer = False      # saved by a later Workforce: never written over
+        self.agent_system: dict[str, str] = {}   # by staff id: the system they last worked on (prompts.moved_note)
         self._bg: list[asyncio.Task] = []
         self.started = False
         self.halted = False                  # the boss paused the whole business: nobody runs, nothing is scheduled
@@ -277,6 +292,9 @@ class Org:
     async def start(self, load: bool = True, halted: bool = False) -> None:
         """halted=True opens a paused business: everything can be read, answered and edited, but nothing runs."""
         self.halted = halted
+        if is_newer(self.meta / "state.json"):      # --fresh too: it would be written over
+            self.newer = True
+            raise OrgError(NEWER)
         if load:
             self.load_state()
             resume.sweep(self)
@@ -595,6 +613,12 @@ class Org:
         if a.stuck and a.stuck_reason.startswith(("No activity", "Provider error")) and a.status != ERROR:
             self.unflag_stuck(a)
         self.emit_agent(a)
+
+    def told_system(self, a: Agent) -> None:
+        """Their brain answered, so it has read which system this is."""
+        if self.agent_system.get(a.id) != (now := running.system()):
+            self.agent_system[a.id] = now
+            self._dirty = True
 
     def add_usage(self, a: Agent, tin: int, tout: int, cost: float = 0.0, paid: bool = False,
                   subscription: bool = False, gpt: bool = False, cached: int = 0) -> None:
@@ -3417,7 +3441,19 @@ class Org:
             return []
         return mine
 
+    def stalled_note(self, a: Agent, d: Directive | Task) -> str:
+        return self.task_stall_note(a, d) if isinstance(d, Task) else self.stall_note(a, d)
+
     def task_stall_note(self, a: Agent, t: Task) -> str:
+        parts = [x for x in self.tasks.values() if x.parent_task_id == t.id and x.status == "done"]
+        if parts:       # "hand it over" would have the same work done a second time
+            last = max(parts, key=lambda x: x.updated_ts)
+            return (f"SYSTEM CHECK: your task {t.id} \"{t.title}\" is still open and nobody is working on it. Your team already "
+                    f"finished {len(parts)} part{'s' if len(parts) > 1 else ''} of it, last {last.id} \"{last.title}\":\n"
+                    f"{quoted(last.result, 1500)}\nIs that what was asked for? Then finish yours now with complete_task. Is something "
+                    "missing? Assign only that piece, and name it; never the whole task again. If it has to wait, use complete_task "
+                    "with waiting_for. What you look up has to be read before you end your turn, not in the same step."
+                    + self._refused_note(a))
         return (f"SYSTEM CHECK: your task {t.id} \"{t.title}\" is still open and nobody is working on it: no task is open in "
                 "your team, whatever your last summary said. Hand it over now with assign_task, or finish it with complete_task "
                 "(with waiting_for if it has to wait for something). Don't end your turn without one of those."
@@ -3481,7 +3517,7 @@ class Org:
         if a.stalls <= retries:
             self.log(a, "system", f"Turn ended with {'task' if task else 'directive'} {d.id} open and nothing moving: waking it "
                                   f"again ({a.stalls}/{retries}).")
-            self.notify(a.id, {"kind": "nudge", "ref": d.id, "text": (self.task_stall_note if task else self.stall_note)(a, d)})
+            self.notify(a.id, {"kind": "nudge", "ref": d.id, "text": self.stalled_note(a, d)})
             return
         self._escalate_stall(a, d)
 
@@ -3601,8 +3637,10 @@ class Org:
                     pass
 
     def save_state(self) -> None:
+        if self.newer:
+            return
         data = {
-            "version": 1,
+            "version": STATE_VERSION,
             "agents": [{**a.to_dict(), "log": [e.to_dict() for e in list(a.log)[-150:]]} for a in self.agents.values()],
             "tasks": [t.to_dict() for t in self.tasks.values()],
             "questions": [q.to_saved() for q in self.questions.values()],
@@ -3631,6 +3669,7 @@ class Org:
                          "gpt_standin": self.gpt_standin,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "kickoff_next": self.kickoff_next,
+                         "system": running.system(), "agent_system": self.agent_system,
                          "always_allowed": sorted([t, k] for t, k in self.always_allowed)},
             "company_budget": self.company_budget,
         }
@@ -3643,25 +3682,28 @@ class Org:
         if not path.exists():
             return False
         data = json.loads(path.read_text(encoding="utf-8"))
+        if is_newer(path):
+            self.newer = True
+            raise OrgError(NEWER)
         for d in data.get("agents", []):
             log = d.pop("log", [])
-            a = Agent(**d)
+            a = Agent(**known(Agent, d))
             a.model_label = model_picker.label(model_picker.settings(self.cfg, a, a.effective_tier or a.tier))
-            a.log = deque((LogEntry(**e) for e in log), maxlen=2000)
+            a.log = deque((LogEntry(**known(LogEntry, e)) for e in log), maxlen=2000)
             self.agents[a.id] = a
         for d in data.get("tasks", []):
-            t = Task(**d)
+            t = Task(**known(Task, d))
             if "first_started_ts" not in d and (t.status != "queued" or t.bounces or t.handoff_notes or t.result
                                                 or t.restarts or t.recovery):
                 t.first_started_ts = t.updated_ts or t.created_ts   # saved before this field: it had started already
             self.tasks[t.id] = t
         for d in data.get("questions", []):
-            q = Question(**d)
+            q = Question(**known(Question, d))
             self.questions[q.id] = q
         for d in data.get("directives", []):
-            self.directives[d["id"]] = Directive(**d)
+            self.directives[d["id"]] = Directive(**known(Directive, d))
         for d in data.get("feed", []):
-            self.feed.append(FeedItem(**d))
+            self.feed.append(FeedItem(**known(FeedItem, d)))
         self.lessons = data.get("lessons", [])
         self.retired_lessons = set(data.get("retired_lessons") or [])
         rv = data.get("reverted_lessons")
@@ -3688,6 +3730,10 @@ class Org:
         from .chat import load as load_chats
         self.chats = load_chats(data.get("chats"))
         st = data.get("settings") or {}
+        self.agent_system = dict(st.get("agent_system") or {})
+        if was := st.get("system"):      # anyone with no word yet was last on the business's system
+            for aid in self.agents:
+                self.agent_system.setdefault(aid, was)
         if st:
             saved = st.get("brain_mode") or ("local" if st.get("local_only") else "auto")
             self.brain_mode = "local" if self.cfg.get("local_only") else saved

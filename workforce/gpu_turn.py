@@ -45,7 +45,10 @@ async def cli_turns(rt, env):
             if not 1 <= minutes <= 60:
                 return
             async def disconnect():
-                await reader.read(1)
+                try:
+                    await reader.read(1)
+                except OSError:       # killed, not closed: Windows resets the connection, and the turn must end all the same
+                    pass
                 if not task.cancelling():
                     task.cancel()
             monitor = asyncio.create_task(disconnect())

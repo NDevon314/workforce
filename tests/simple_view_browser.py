@@ -135,7 +135,16 @@ def exercise(browser, width):
         page.click("[data-extra]")
         assert page.is_visible(".cardMeta") and page.is_visible(".ibmore .qbody")
         page.click("[data-mode=advanced]")
-        assert page.is_visible("#computeStrip")
+        # Advanced phone layout keeps the compute details behind Status.
+        if width <= 760:
+            assert page.get_attribute("#phoneStatus", "aria-expanded") == "false"
+            assert not page.is_visible("#computeStrip")
+            page.tap("#phoneStatus")
+            assert page.get_attribute("#phoneStatus", "aria-expanded") == "true"
+        assert page.is_visible("#computeStrip .down")
+        if width <= 760:
+            page.tap("#phoneStatus")
+            assert not page.is_visible("#computeStrip")
         assert page.evaluate("document.querySelector('#brainMode button').onclick === null")
         page.click("[data-mode=simple]")
         assert page.input_value("[data-ibtext]") == "Draft"

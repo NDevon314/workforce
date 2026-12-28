@@ -229,7 +229,26 @@ def test_what_counts_as_saying_there_are_no_tools():
                  "Compared 6 email tools. Two do not include a free plan. Report in docs/email-tools.md.",
                  "Finished the guide. I was unable to check the live site because the browser tool needs the owner's sign-in."):
         assert not no(real), real
+    assert no("Blocked: this interface provides no workspace editing or shell tool. No files were changed.") and no("This session has no editing tools.")
+    assert not no("The interface of the game provides no undo button.") and not no("This environment has no wind, so the tool fell.")
     assert not no("Wrote the guide with the free tools we agreed on.") and not no("") and not no("I can't find a better name.")
+
+
+def test_ordinary_turn_summaries_do_not_spend_another_model_call():
+    from workforce.providers.base import Reply, ToolCall
+
+    def retry(summary):
+        end = ToolCall("1", "end_turn", {"summary": summary})
+        return codex_login.gave_up(Reply(text="", tool_calls=[end]), [], [{"name": "end_turn"}])
+
+    for ordinary in ("I reviewed the photo editor. This interface has no crop tool.",
+                     "This session offers no training on power tools.", "This environment has no tool shed.",
+                     "This turn has no tool cooldown.", "This interface exposes no drawing tools."):
+        assert not retry(ordinary), ordinary
+    for blocked in ("This interface provides no workspace editing or shell tool.",
+                    "This session exposes no workspace read/edit/finish tools.",
+                    "This environment has no tools available.", "This session has no editing tools."):
+        assert retry(blocked), blocked
 
 
 def test_garbled_arguments_say_what_is_wrong(tmp_path, monkeypatch):

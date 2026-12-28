@@ -3,6 +3,7 @@ instead of failing, and a leader held up by an outage is retried once it's back.
 import asyncio
 import time
 
+import pytest
 from conftest import make_cfg, run
 
 from workforce.compute import ComputePool
@@ -123,5 +124,40 @@ def test_boss_can_retire_an_out_of_date_lesson(tmp_path):
         from workforce.models import OrgError
         with pytest.raises(OrgError):
             org.retire_lesson("ls_nope")
+        await org.stop()
+    run(go())
+
+
+def test_a_stand_in_that_is_too_small_doesnt_hide_the_claude_limit(tmp_path, monkeypatch):
+    """The plan's limit is over by itself; "the prompt is longer than the context" never is, so a leader stuck on that
+    was never tried again after the reset."""
+    import httpx
+    from workforce.providers.base import ProviderError
+    from workforce.providers.ollama import OllamaProvider
+
+    class Limited:
+        async def chat(self, *a):
+            raise ProviderError("Claude Code (subscription) failed: You've hit your 5-hour limit · resets 8:40am (America/Vancouver)")
+
+    said = "the prompt is longer than the context length currently available to the model"
+    real, client = asyncio.sleep, httpx.AsyncClient
+    monkeypatch.setattr("workforce.runtime.asyncio.sleep", lambda s: real(0))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(400, json={"error": said})), **kw))
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        org.cfg["limits"]["fallback_on_error"] = True
+        lead = org.top_leaders()[0]
+        rt = org.runtimes[lead.id]
+        small = OllamaProvider({"model": "small:4b"}, {"url": "http://127.0.0.1:11434"})
+        monkeypatch.setattr("workforce.runtime.resolve_local", lambda cfg, tier: "local_lead")
+        monkeypatch.setattr(rt, "provider_for", lambda tier, **kw: small if tier == "local_lead" else Limited())
+        with pytest.raises(ProviderError, match="5-hour limit") as e:
+            await rt.llm("system", [{"role": "user", "content": "long"}])
+        assert any(said in x.text for x in lead.log), "what the stand-in said is in the log"
+        org.flag_stuck(lead, f"Provider error: {e.value}")
+        assert lead.stuck_infra, "so it's tried again once the limit is over"
         await org.stop()
     run(go())

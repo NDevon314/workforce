@@ -24,7 +24,7 @@ READ_TOOLS, tool = make_registry()
 WRITE_TOOLS, wtool = make_registry()
 SHELL_TOOLS, stool = make_registry()
 
-SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv"}
+SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv", ".venv-win", ".venv-linux"}
 IS_WINDOWS = os.name == "nt"
 MAX_OUTPUT = 1_000_000      # bytes of a command's output to keep
 SEARCH_MAX_S = 60

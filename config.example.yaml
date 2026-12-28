@@ -7,6 +7,9 @@ server:
   port: 8765
 
 workspace_root: ./workspaces/company   # the company's shared folder; state lives in .workforce/ inside it
+# true: start only when that folder already holds your businesses and can be written, never a new empty one.
+# For a drive that two systems on one PC share. Run Workforce once with this off first.
+require_existing_place: false
 
 # Brain mode (also switchable live in the dashboard header):
 #   auto  = each person runs on their own tier; leaders pick free local brains when they're ready and good enough

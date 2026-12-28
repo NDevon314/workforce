@@ -26,6 +26,8 @@ def main() -> None:
                     help="Allow your phone and other devices to connect (sign-in required; set a password in Setup)")
     ap.add_argument("--host")
     ap.add_argument("--port", type=int)
+    ap.add_argument("--open-anyway", action="store_true",
+                    help="Open even though Workforce wasn't closed on the other system or computer")
     args = ap.parse_args()
     load_secrets_into_env()  # e.g. the Claude API key saved from the Settings page (~/.workforce/secrets.env)
     overrides = {"workspace_root": args.workspace} if args.workspace else None
@@ -38,10 +40,14 @@ def main() -> None:
     from . import running, storage_place
     from .app import focus_window
     storage_place.finish(storage_place.base_of(cfg))   # a move of the files is completed before anything opens them
-    if why := storage_place.missing(cfg):
+    from .companies import newer
+    if why := storage_place.missing(cfg) or newer(cfg):
         raise SystemExit(why)     # shown the way any failure to open is (scripts/desktop.py, the Terminal window)
     marker = storage_place.base_of(cfg) / "running.json"
     only = -1 if args.mock else running.only_copy(marker, focus=focus_window if args.app else None)
+    if not args.mock and not args.open_anyway and (why := running.left_open(storage_place.base_of(cfg))):
+        running.release(only)
+        raise running.NotClosed(why)
     if args.local:
         cfg["brain_mode"] = "local"
     if getattr(args, "cloud", False):

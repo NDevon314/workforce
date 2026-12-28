@@ -25,6 +25,9 @@ from . import running
 from .config import ROOT
 
 SKIP = {"running.json", "running.lock", "running.tmp"}   # about the copy of Workforce that is open, not the businesses
+MARKER = ".workforce-place"     # says these are the businesses, not an empty folder where a drive should be
+READ_ONLY = ("The drive with your businesses can only be read. If you came from Windows, shut Windows down fully "
+             "first.")
 SLACK = 10 ** 9          # free space wanted beyond the files and a tenth more
 WORKERS = 4
 _guard = threading.Lock()
@@ -93,19 +96,42 @@ def _way_back(path: Path, base: Path) -> bool:
         return False
 
 
+def _write_trouble(folder: Path) -> str:
+    """"" when a file can be made here, "read-only" for a drive mounted that way, else "no"."""
+    probe = folder / f".tmp-{uuid.uuid4().hex}"
+    try:
+        with open(probe, "xb"):
+            pass
+        probe.unlink()
+    except OSError as e:
+        return "read-only" if e.errno == errno.EROFS or getattr(e, "winerror", None) == 19 else "no"
+    return ""
+
+
 def missing(cfg: dict) -> str:
     """Why Workforce mustn't open, when the saved folder isn't there: it would start empty, as if everything were gone."""
     base = base_of(cfg)
+    required = bool(cfg.get("require_existing_place")) and not cfg.get("mock_mode")
     if os.path.isdir(base):
+        trouble = _write_trouble(base)
+        if trouble == "read-only":
+            return READ_ONLY
+        if required and trouble:
+            return ("Workforce can't write to the saved folder. Check the drive and folder permissions, then "
+                    f"start Workforce again. Nothing was changed.\n\nFolder: {base}")
+        if required and not (base / MARKER).is_file():
+            return ("Check the drive and folder, then start Workforce again. Workforce looked for your businesses "
+                    "but they aren't there. Nothing was changed. (To start new in this folder, set "
+                    f"require_existing_place: false in config.yaml.)\n\nFolder: {base}")
         return ""
     move = _read(_beside(base, ".move.json"))
     if move.get("old") or move.get("from"):
         return "A move of your files was cut short. Close other programs that use them, then start Workforce again."
     there = Path(os.path.abspath(cfg["workspace_root"])).parent
-    if os.path.exists(base.anchor) and not any(_is_link(p) and not os.path.exists(p) for p in (there, *there.parents)):
+    if not required and os.path.exists(base.anchor) and not any(_is_link(p) and not os.path.exists(p) for p in (there, *there.parents)):
         return ""     # not made yet: the first start
-    return (f"Your files are saved in {base}, and that folder isn't there. Connect the drive (or put the folder back), "
-            "then start Workforce again. Nothing was changed.")
+    return ("The saved folder is missing. Connect the drive or put the folder back, then start Workforce again. "
+            f"Nothing was changed.\n\nFolder: {base}")
 
 
 def _walk(top: str):
@@ -712,6 +738,18 @@ def _tidy(base: Path, pending: Path, move: dict) -> None:
     pending.unlink(missing_ok=True)
 
 
+def _rename(base: Path, old: Path) -> None:
+    """Windows refuses while any program stands in the folder. One that is just closing gets a few seconds."""
+    for left in range(9, -1, -1):
+        try:
+            return os.rename(base, old)
+        except PermissionError as e:
+            if not left:
+                raise StorageError("Another program is using a folder of your businesses. Close File Explorer windows, games "
+                                   "and command windows that are open in it, then try again.") from e
+            time.sleep(1)
+
+
 def _finish(base: Path, pending: Path) -> None:
     move = _read(pending)
     back = Path(move["back"]) if move.get("back") else None
@@ -753,7 +791,7 @@ def _finish(base: Path, pending: Path) -> None:
         _keep_old(final, [*before, str(old)])      # before the switch, so it's known even if stopped right after
         if back:
             _write(_beside(back, ".move.json"), {"from": str(base)})
-        os.rename(base, old)
+        _rename(base, old)
         if back:
             _unlink_dir(back)                      # only the link: the files it led to are now in <name>-old
             os.rename(target, back)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from .. import net
 from ..artifacts import record_from_tool
 from ..compute import comfyui_restart_msg
 from ..discover import pick_model
@@ -42,7 +43,7 @@ async def _take_back(base: str, prompt_id: str) -> bool:
     """Nobody waits for this picture any more. Left in the queue it would keep the card busy for nothing, while local
     models load beside it, and the next try would wait behind it. True when ComfyUI took it out or stopped it."""
     try:
-        async with httpx.AsyncClient(timeout=10) as c:
+        async with net.client(timeout=10) as c:
             await c.post(f"{base}/queue", json={"delete": [prompt_id]})
             asked = False
             for n in range(STOP_LOOKS):                 # a render stops between two steps, not at once
@@ -87,7 +88,7 @@ async def ask_local_model(rt, args):
                                       ctx=oc.get("num_ctx", 16384)) as host:
             rt.queued = False
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
+                async with net.client(timeout=httpx.Timeout(600, connect=10)) as c:
                     # A model load or long answer can take minutes: keep showing it, so it isn't taken for stuck.
                     req, t0 = asyncio.ensure_future(c.post(f"{host.url}/api/generate", json=payload)), time.monotonic()
                     try:
@@ -219,7 +220,7 @@ async def list_image_models(rt, args):
     if not hosts:
         raise ToolError(f"No ComfyUI machine named {args['host']}." if args.get("host") else "No ComfyUI machines configured.")
     out = []
-    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as c:
+    async with net.client(timeout=httpx.Timeout(10, connect=3)) as c:
         for h in hosts:
             try:
                 r = await c.get(f"{h.url}/system_stats")
@@ -324,7 +325,7 @@ async def check_image_args(hosts: list, args: dict) -> tuple[list, list[dict]]:
     if not loras and not args.get("sampler") and not args.get("scheduler"):
         return hosts, loras
     ok, why, resolved = [], [], loras
-    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as c:
+    async with net.client(timeout=httpx.Timeout(10, connect=3)) as c:
         for h in hosts:
             problems = []
             if loras:
@@ -486,7 +487,7 @@ async def generate_image(rt, args):
             rt.queued = False
             rt.note_activity(f"Rendering on {host.name}")
             try:
-                async with httpx.AsyncClient(timeout=30) as c:
+                async with net.client(timeout=30) as c:
                     if reference:
                         uploaded = await _upload_reference(c, base, reference)
                         for loader in loaders:

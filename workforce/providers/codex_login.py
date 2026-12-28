@@ -354,8 +354,12 @@ _NO_TOOLS = re.compile(
     rf"{_SAME}{{0,120}}\btools\b"
     rf"|\b(?:finish|session|available|workforce|workspace|required|editing|image|file)[\w/, -]{{0,30}}\btools?\b(?: calls?)?"
     rf"{_SAME}{{0,240}}(?:{_NOT} (?:\w+ )?{_HAS}|\bunavailable|\bmissing\b(?=\s*(?:[.,;:!?]|$|(?:from|in|here)\b)))"
-    rf"|\b(?:session|interface|turn|executor)\b{_SAME}{{0,40}}(?:{_NOT} (?:\w+ )?{_HAS}|\bexposes no)"
+    rf"|\b(?:session|interface|turn|executor)\b{_SAME}{{0,40}}{_NOT} (?:\w+ )?{_HAS}"
     rf"{_SAME}{{0,160}}\btools\b"
+    # Describe the caller's capabilities, not a product ("this interface has no crop tool").
+    r"|\bthis (?:session|interface|turn|executor|environment) (?:provides|exposes|offers|includes|has) no "
+    r"(?:(?:workspace|file|editing|edit|read|write|finish|shell|command|execution|available|and|or)[ /-]){0,8}"
+    r"tools?(?=\s*(?:[.,;:!?]|$|(?:available|here|enabled)\b))"
     rf"|\b(?:tools|catalog actions)\b{_SAME}{{0,200}}(?:{_NOT} |\bun)available (?:in|to|from|through) (?:this|the) executor\b"
     rf"|\b(?:can['\u2019]?t|cannot|unable|not able|blocked)\b{_SAME}{{0,120}}\b(?:until|unless)\b{_SAME}{{0,120}}\btools (?:are|become) (?:made )?available\b", re.I)
 

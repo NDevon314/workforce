@@ -23,6 +23,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+from . import net
 from . import errorlog, installer as inst
 from .discover import is_local_url, pick_model
 
@@ -327,7 +328,7 @@ async def look(cfg: dict, url: str) -> dict | None:
     if cfg.get("mock_mode"):
         return demo(cfg)
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2)) as c:
+        async with net.client(timeout=httpx.Timeout(4, connect=2)) as c:
             r = await c.get(f"{url}/api/tags")
             r.raise_for_status()
             tags = {m["name"]: m for m in r.json().get("models") or [] if m.get("name")}
@@ -508,7 +509,7 @@ async def delete(cfg: dict, compute, host, model: str, loaded: bool) -> None:
     if cfg.get("mock_mode"):
         return
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=3)) as c:
+        async with net.client(timeout=httpx.Timeout(60, connect=3)) as c:
             if loaded:
                 await c.post(f"{host.url}/api/generate", json={"model": model, "keep_alive": 0})
                 if in_use(cfg, compute, host, model, loaded):

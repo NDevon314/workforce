@@ -8,6 +8,7 @@ import uuid
 
 import httpx
 
+from .. import net
 from ..local_models import is_off
 from .base import Provider, ProviderError, Reply, ToolCall
 
@@ -110,7 +111,7 @@ class OllamaProvider(Provider):
     async def _post(self, payload: dict) -> dict:
         pool = getattr(getattr(self.rt, "org", None), "compute", None)
         if pool is None:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=10)) as client:
+            async with net.client(timeout=httpx.Timeout(900, connect=10)) as client:
                 r = await client.post(f"{self.url}/api/chat", json=payload)
                 r.raise_for_status()
                 return r.json()
@@ -130,7 +131,7 @@ class OllamaProvider(Provider):
                     if self.rt:
                         self.rt.agent.activity = f"Thinking on {host.name}"
                     try:
-                        async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=10)) as client:
+                        async with net.client(timeout=httpx.Timeout(900, connect=10)) as client:
                             r = await self._with_heartbeat(client.post(f"{host.url}/api/chat", json=payload), host.name)
                             r.raise_for_status()
                             return r.json()
@@ -202,6 +203,12 @@ class OllamaProvider(Provider):
                     raise
                 payload["model"] = self.model
                 data = await self._post(payload)
+        except httpx.HTTPStatusError as e:      # what Ollama says, not only the number
+            try:
+                said = str(e.response.json()["error"])[:300]
+            except (ValueError, KeyError, TypeError):
+                said = str(e)
+            raise ProviderError(f"Ollama error ({self.url}, model {self.model}): {e.response.status_code}: {said}") from e
         except httpx.HTTPError as e:
             raise ProviderError(f"Ollama error ({self.url}, model {self.model}): {e}") from e
         msg = data.get("message") or {}

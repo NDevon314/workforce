@@ -67,7 +67,7 @@ CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".ps1", ".psm1
              ".scss", ".less", ".sql", ".php", ".rb", ".go", ".rs", ".java", ".c", ".cpp", ".h", ".vue", ".svelte"}
 SKIP_NAMES = {"package.json", "package-lock.json", "tsconfig.json", "jsconfig.json", "composer.json", "manifest.json",
               "netlify.toml", "vercel.json", "robots.txt"}
-SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv", ".claude", ".next", ".cache",
+SKIP_DIRS = {".git", ".workforce", "node_modules", "__pycache__", ".venv", "venv", ".venv-win", ".venv-linux", ".claude", ".next", ".cache",
              ".ssh", ".aws", ".gnupg", ".kube", ".docker"}
 MAX_TEXT = 2_000_000          # characters scanned per file
 MAX_FINDINGS = 25

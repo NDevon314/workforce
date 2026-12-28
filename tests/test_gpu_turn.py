@@ -256,3 +256,21 @@ def test_background_helper_keeps_worker_queue_state(tmp_path, queued):
                 await writer.wait_closed()
         assert rt.queued is queued
     run(go())
+
+
+def test_a_killed_helper_gives_up_the_card(tmp_path):
+    async def go():
+        rt, pool, notes = fixture(tmp_path)
+        async def external(hosts):
+            return set()
+        pool._picture_ids = external
+        env = dict(os.environ)
+        async with cli_turns(rt, env):
+            p = await asyncio.create_subprocess_exec(sys.executable, env["WF_GPU_HELPER"], "5", sys.executable, "-c",
+                                                     "import time; time.sleep(60)", env=env)
+            assert await wait_for(lambda: "local" in pool.leases and pool.leases["local"].command == "test", timeout=15)
+            await asyncio.sleep(1)
+            p.kill()                       # from outside, as after a crash: the connection is reset, not closed
+            await p.wait()
+            assert await wait_for(lambda: not pool.leases["local"].turns, timeout=10), "the next in line gets the card"
+    run(go())

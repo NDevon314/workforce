@@ -14,6 +14,8 @@ DEFAULTS: dict = {
     "push": {"quiet": False, "quiet_from": "22:00", "quiet_to": "08:00"},
     "keep_awake": True,   # stop the computer sleeping while Workforce runs (the screen may still turn off)
     "workspace_root": "./workspaces/company",
+    # true: only open a folder that already holds your businesses (for a drive two systems share). See storage_place.py.
+    "require_existing_place": False,
     "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384,
                "autostart": True,    # start Ollama when it's installed but not running
                "stop_on_quit": True,   # quitting Workforce closes this computer's Ollama too
