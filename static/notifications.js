@@ -48,7 +48,7 @@
     button.onclick = () => {
       dialog.close();
       if (n.kind === "models") return openModels();
-      const kind = ["report","briefing","alert"].includes(n.kind) ? "feed" : n.kind;
+      const kind = ["briefing","alert"].includes(n.kind) ? "feed" : n.kind;
       if (window.wfDocuments?.notice(n)) return;
       openHit({kind, id:n.target || "", company_id:n.company, snippet:n.text});
     };

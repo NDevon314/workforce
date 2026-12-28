@@ -985,7 +985,7 @@ function renderFinishedWork() {
   details.dataset.report = report.id;
   details.open = false;
   details.querySelector("summary").textContent = "Last report: " + firstLine(report.text);
-  details.querySelector("div").textContent = report.text;
+  details.querySelector("div").innerHTML = linkPaths(report.text);
 }
 function renderFeed() {
   renderFinishedWork();
@@ -4716,6 +4716,10 @@ function openHit(h) {
   const inp = $("#searchBox"); if (inp) inp.blur();
   if (h.company_id && h.company_id !== UI.company) { UI.pendingHit = h; switchCompany(h.company_id); return; }
   const k = h.kind;
+  if (k === "report") {
+    const text = S.feed.find(f => f.id === h.id)?.text || h.snippet;
+    return showRecord("Report", '<div class="box">' + linkPaths(text || "This report is no longer in the feed.") + '</div>');
+  }
   if (k === "document") return window.wfDocuments?.open(h.id);
   if (k === "message") return window.wfChat?.open(h.id);
   if (k === "page") {

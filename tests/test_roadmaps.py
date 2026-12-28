@@ -1444,7 +1444,8 @@ def test_a_difference_far_into_a_long_line_is_still_shown():
     line = "Scope: " + "a calm puzzle for the evening with friends and family at home " * 12
     diff = roadmaps.changes("# Roadmap\n" + line + "for $5.\n", "# Roadmap\n" + line + "for $900.\n")
     (row,) = diff["rows"] or [None]
-    assert row["was"][-1] == ["$5.", True] and row["now"][-1] == ["$900.", True] and len(row["was"][0][0]) < 160
+    assert row["was"][-1] == ["$5.", True] and row["now"][-1] == ["$900.", True]
+    assert row["was"][0][0] == line + "for"
     (said,) = roadmaps.what_changed(diff)
     assert "$5." in said and "$900." in said and len(said) < 260
 
@@ -1658,3 +1659,13 @@ def test_the_receipt_when_the_file_changed_before_the_go(tmp_path):
         assert receipt(org, q).startswith("You approved the version on the card. The file has changed since")
         await org.stop()
     run(go())
+
+
+def test_card_summary_keeps_sentences_and_counts_omitted_rows(monkeypatch):
+    sentence = "Keep the first version small; " + "include every step in the checklist " * 8 + "until launch."
+    assert roadmaps._line(sentence + " Later work follows.") == sentence
+    assert roadmaps._line(sentence) == sentence
+    monkeypatch.setattr(roadmaps, "MAX_CARD_CHARS", 30)
+    diff = roadmaps.changes("# Roadmap\n", "# Roadmap\n- Make a map.\n- " + sentence)
+    assert len(diff["rows"]) == 1 and diff["more"] == 1
+    assert roadmaps.what_changed(diff)[-1] == "and 1 more"

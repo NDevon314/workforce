@@ -392,3 +392,26 @@ def test_local_staff_move_to_claude_while_on(tmp_path):
         assert rt.spill_tier("local") == "local"
         await org.stop()
     run(go())
+
+
+def test_the_card_says_who_waits_for_a_turn_on_claude(tmp_path):
+    async def go():
+        org, _ = await _org(tmp_path)
+        rt, main, let_go = next(iter(org.runtimes.values())), asyncio.Semaphore(1), asyncio.Event()
+
+        async def one():
+            async with ultra.slot(main, 1, rt):
+                await let_go.wait()
+        await main.acquire()
+        first, second = asyncio.create_task(one()), asyncio.create_task(one())
+        await asyncio.sleep(0.05)
+        assert rt.agent.activity == "Waiting for a turn on Claude"
+        second.cancel()                       # stopped while in line: its place isn't lost
+        main.release()
+        await asyncio.sleep(0.05)
+        assert rt.agent.activity == "Thinking (Claude)"
+        let_go.set()
+        await first
+        assert not main.locked()
+        await org.stop()
+    run(go())

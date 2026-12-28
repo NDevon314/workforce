@@ -1107,8 +1107,10 @@ class WorkerRuntime(BaseRuntime):
             return True
         self.attach_process(proc)
         if IS_WINDOWS and proc.stdin:
-            proc.stdin.write(prompt.encode())
-            await proc.stdin.drain()
+            # A CLI can exit before reading. Its output and exit code decide the result.
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(prompt.encode())
+                await proc.stdin.drain()
             proc.stdin.close()
         # Claude Code can repeat a response's usage on every streamed content block.
         # Charge increments immediately for budget enforcement, then fill gaps from the run total.
@@ -1325,8 +1327,10 @@ class WorkerRuntime(BaseRuntime):
             return
         self.attach_process(proc)
         if via_stdin and proc.stdin:
-            proc.stdin.write(prompt.encode())
-            await proc.stdin.drain()
+            # A CLI can exit before reading. Its output and exit code decide the result.
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(prompt.encode())
+                await proc.stdin.drain()
             proc.stdin.close()
         out_lines: list[str] = []
         err_lines: list[str] = []

@@ -130,7 +130,7 @@
       if (reg) { await reg.showNotification(title, { icon: ICON, badge: ICON, renotify: false, ...opts }); return; }
       const { actions, ...rest } = opts;   // plain notifications (no service worker) can't have buttons
       const n = new Notification(title, { icon: ICON, ...rest });
-      n.onclick = () => { window.focus(); openFrom({ company: (rest.data || {}).company, chat: (rest.data || {}).chat, questions: (rest.data || {}).kind === "question" }); n.close(); };
+      n.onclick = () => { window.focus(); openFrom({ company: (rest.data || {}).company, report: rest.data?.report, chat: (rest.data || {}).chat, questions: (rest.data || {}).kind === "question" }); n.close(); };
     } catch {}
   }
   async function closeTag(tag) {
@@ -139,6 +139,12 @@
 
   function onEvent(ev) {
     const d = ev.data || {}, ui = cur(), company = (ui.companyMeta && ui.companyMeta.name) || "Workforce";
+    if (ev.type === "request_done") {
+      if (N.push || !document.hidden || questionsHeld()) return;
+      show(company + ": " + d.request, {body: d.answer, tag: "wf-report-" + ui.company + "-" + d.id,
+        data: {kind: "report", company: ui.company, report: d.report}});
+      return;
+    }
     if (ev.type === "question") {
       if (d.to_id !== "human") return;
       const tag = `wf-q-${ui.company || ""}-${d.id}`;
@@ -173,6 +179,11 @@
   // A fresh snapshot (first load, reconnect, business switch): questions already waiting are known, not new. After a
   // reconnect on the same business, ones that arrived while the connection was down still get a notification.
   function onSnapshot(d) {
+    if (N.pendingReport) {
+      const pending = N.pendingReport;
+      N.pendingReport = null;
+      setTimeout(() => openFrom(pending), 0);
+    }
     const cid = d.company ? d.company.id : null, qs = d.questions || [];
     if (N.known && N.company === cid)
       qs.filter((q) => q.status === "open" && q.to_id === "human" && !N.known.has(q.id)).forEach((q) => onEvent({ type: "question", data: q }));
@@ -181,6 +192,10 @@
   }
   function openFrom(m) {
     const ui = cur();
+    if (m.report) {
+      if (!ui.ready) { N.pendingReport = m; return; }
+      return openHit({kind:"report", id:m.report, company_id:m.company});
+    }
     if (m.company && ui.company !== undefined && m.company !== ui.company && typeof switchCompany === "function") switchCompany(m.company);
     if (m.chat && window.wfChat) window.wfChat.open(m.chat);
     if (m.questions && document.getElementById("qpanel") && typeof openQPanel === "function") openQPanel();
@@ -199,13 +214,18 @@
     active() ? turnOff() : turnOn();
   });
   if ("serviceWorker" in navigator)
-    navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "wf-open") { window.focus(); openFrom(e.data); } });
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data?.type === "wf-visible") {
+        e.ports[0]?.postMessage(!document.hidden && cur().company === e.data.company);
+        return;
+      }
+      if (e.data && e.data.type === "wf-open") { window.focus(); openFrom(e.data); } });
 
   // Opened from a notification: /?openq=1&company=<id>
   const qp = new URLSearchParams(location.search);
-  if (qp.has("openq") || qp.has("company") || qp.has("chat")) {
+  if (qp.has("openq") || qp.has("company") || qp.has("chat") || qp.has("report")) {
     history.replaceState(history.state, "", location.pathname);
-    openFrom({ company: qp.get("company"), chat: qp.get("chat"), questions: qp.has("openq") });
+    openFrom({ company: qp.get("company"), chat: qp.get("chat"), report: qp.get("report"), questions: qp.has("openq") });
   }
 
   paint();

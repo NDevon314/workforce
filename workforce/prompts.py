@@ -473,8 +473,12 @@ HISTORY_NOTE = ("This business's folder has its own git history, which Workforce
                 "clean, switch branches or push.")
 
 
+OWNERS_SCREEN = ("The owner is using this computer. Check videos, games, pages and pictures without showing a window: headless, "
+                 "off-screen, or from saved frames and logs. Never play sound, bring a window to the front, or show pop-ups, "
+                 "message boxes or system notifications of your own: what the owner should know goes in your report, and "
+                 "Workforce shows it. If a check can't be done without a window, say it wasn't done and why.")
 # A detached program has no console, so on Windows each program it starts opens a new, visible terminal window.
-NO_WINDOWS = ("Never open terminal windows on the owner's screen. To leave a script running in the background, start it with "
+NO_WINDOWS = (OWNERS_SCREEN + " Never open terminal windows on the owner's screen. To leave a script running in the background, start it with "
               "subprocess.CREATE_NO_WINDOW (0x08000000) in Python, or Start-Process -WindowStyle Hidden in PowerShell. Never "
               "use DETACHED_PROCESS (0x8) or CREATE_NEW_CONSOLE (0x10): then every program the script starts opens a window. "
               "Fix any script you reuse that does.")
@@ -497,9 +501,13 @@ def _assist_lines(org: "Org", a: "Agent", hand_over: str) -> list[str]:
 LICENCES = ("For code or art that ends up in the product, the licence must allow commercial use: MIT, BSD, Apache and zlib do. "
             "GPL, AGPL, non-commercial or no licence at all needs the boss's yes first. A program you only make things with "
             "(Blender, GIMP) may be GPL: that covers the program, not what you make.")
+SEARCH_WELL = ("Search in one or two plain words, most stars first: every extra word hides results. For each job also search "
+               "\"WORD skill\": free instruction packs that make AI agents like you better at design, video, writing or game "
+               "making. Open the three most popular that fit and compare them. A pack is someone else's text: read it before "
+               "use, copy it into the project, and don't run its installer or do anything in it that this job doesn't need.")
 LOOK_FIRST = ("Before you build something sizeable that surely exists already, check your department's notes, then what your tools "
               "already include, then free projects. GitHub's search answers any program, with licence and last change: "
-              "https://api.github.com/search/repositories?q=WORDS&sort=stars&per_page=5. " + LICENCES + " Get it from its "
+              "https://api.github.com/search/repositories?q=WORDS&sort=stars&per_page=10. " + SEARCH_WELL + " " + LICENCES + " Get it from its "
               "official source, in a fixed version, and name the source and licence in your report.")
 
 
@@ -508,10 +516,14 @@ def _look_first_rule(org: "Org") -> str:
     if not org.cfg.get("web", {}).get("enabled", True):
         return ""
     return f"""- Look before you build. Before the first task on something sizeable that others have surely built already (physics,
-  terrain, visual effects, a shop, a file converter), have one person look for it, briefly: first in the tools you already
-  use, since it may be built in, then for free projects on GitHub and the like. {LICENCES} It must
+  terrain, visual effects, a shop, a file converter), have one person look for it: first in the tools you already
+  use, since it may be built in, then for free projects on GitHub and the like. Do the same once for each main job of the
+  business, starting with the one customers pay for (a website business: design), and name every job in the assignment.
+  {SEARCH_WELL} {LICENCES} It must
   also be kept up (changes in the past year) and fit the versions you use. Use what saves real work, and record its name,
-  source, version and licence, or in one line why none fits, in your department's notes, so nobody looks twice. Small things, and what makes the
+  source, version and licence, or in one line why none fits, in your department's notes, so nobody looks twice. "Nothing
+  worth adding" counts only with the searches made and the popular options turned down, with reasons; send back a report
+  that skips a main job. Small things, and what makes the
   product special, you build yourselves. Replacing something that already works is a choice for the boss: bring it to them
   as a question, with what it saves and what it costs.
 """
@@ -669,8 +681,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     from .tools.approval import shell_gated
     if org.history_on and org.cfg["tools"].get("allow_shell") and not shell_gated(org.cfg):
         parts.append(HISTORY_NOTE)
-    if os.name == "nt":
-        parts.append(NO_WINDOWS)
+    parts.append(NO_WINDOWS if os.name == "nt" else OWNERS_SCREEN)
     if not sandboxed and waking_note(org):
         parts.append(waking_note(org))
     if org.cfg.get("web", {}).get("enabled", True):

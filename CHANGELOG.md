@@ -1,5 +1,17 @@
 # What's new
 
+## 0.2.12 - 2026-12-28
+
+- When something you asked for is finished, you get a notification with the answer, if notifications are on. A tap opens the report.
+- Lessons no longer count as unread in the bell, so reports and questions stand out.
+- Roadmap cards show whole sentences.
+- Staff check their work without opening windows, playing sound or showing pop-ups on your screen.
+- Staff cards say when someone is waiting for a turn on Claude.
+- An engineer's finished work is no longer lost when its program closes early.
+- Staff search better for free tools and skill packs, and wait when GitHub asks them to instead of giving up.
+- An engineer isn't called stuck while a long build or render runs.
+- A note about low memory comes once, and only when it lasts.
+
 ## 0.2.11 - 2026-12-28
 
 - Ultra mode now moves staff to stronger models too. A model you picked for someone stays.

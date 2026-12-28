@@ -377,3 +377,27 @@ def test_each_provider_says_how_to_make_a_call():
     assert '"name": "finish"' in oll.OllamaProvider.how_to_call
     assert "StructuredOutput" in ClaudeLoginProvider.how_to_call
     assert "tool_calls" in CodexLoginProvider.how_to_call
+
+def test_claude_exits_before_reading_prompt(tmp_path, monkeypatch):
+    from workforce import runtime
+    monkeypatch.setattr(runtime, "IS_WINDOWS", True)  # exercise piped prompts on all platforms
+    monkeypatch.setattr(runtime.prompts, "claude_code_prompt", lambda *a, **kw: "x" * 2_000_000)
+    script = """#!/usr/bin/env python3
+print('{"type":"result","subtype":"success","is_error":false,"result":"Early answer"}')
+"""
+
+    async def go():
+        cfg = make_cfg(tmp_path)
+        cfg["tiers"]["coder"]["provider"] = "claude_code"
+        cfg["claude_code"]["bin"] = fake_program(tmp_path / "claude", script)
+        org = Org(cfg)
+        await org.start(load=False)
+        try:
+            w = org.hire(kind="worker", tier="coder", title="Engineer", specialty="",
+                         parent_id=org.top_leaders()[0].id, by="human")
+            t = org.assign(by="human", assignee_id=w.id, title="Test", instructions="Test.")
+            assert await wait_for(lambda: t.status in ("done", "failed", "blocked")), t.result
+            assert t.status == "done" and "Early answer" in t.result, t.result
+        finally:
+            await org.stop()
+    run(go())

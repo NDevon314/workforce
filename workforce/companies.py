@@ -165,7 +165,10 @@ class Companies:
                 print(f"Stopping {self.meta[cid]['name']}: {type(e).__name__}: {e}")
 
     def _compute_alert(self, text: str) -> None:
-        for org in self.orgs.values():
+        """About this computer, not one business: said once, not in the feed and bell of every business."""
+        orgs = list(self.orgs.values())
+        org = next((o for o in orgs if not o.halted), orgs[0] if orgs else None)
+        if org:
             org._feed("alert", text, from_id="system")
 
     def _compute_changed(self) -> None:

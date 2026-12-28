@@ -2559,10 +2559,15 @@ class Org:
             self.questions[q.id] = q
             self.bus.emit("question", q.to_dict())
             qid = q.id
-        self._feed("question" if needs_reply else "report", text, from_id=by, directive_id=directive_id, question_id=qid,
-                   images=imgs, pairs=prs)
+        item = self._feed("question" if needs_reply else "report", text, from_id=by, directive_id=directive_id,
+                          question_id=qid, images=imgs, pairs=prs)
         if close and d:
+            first = d.status != "closed"
             self._close_directive(d, by)
+            if first and d.from_id == "human" and not d.origin_id and not needs_reply and not self.halted:
+                self.bus.emit("request_done", {"id": d.id, "report": item.id,
+                                               "request": plans._short(redact(d.text), 72),
+                                               "answer": plans._short(item.text.strip().partition("\n")[0], 240)})
             if a.role_tag != "comms":
                 self._retro(a, d)
         self.log(a, "system", f"Reported to the boss{' (directive ' + d.id + ' closed)' if close and d else ''}.")
@@ -3212,6 +3217,16 @@ class Org:
             self.log(a, "system", "No longer stuck.")
             self.emit_agent(a)
 
+    @staticmethod
+    def quiet_limit(a: Agent, tier: dict, default: float) -> float:
+        """How long someone may be silent before they count as stuck. Claude Code says nothing while a command runs (ten
+        minutes at most), and nothing at all while it waits for one it left running in the background, such as a long render."""
+        if "stuck_after_s" in tier:
+            return float(tier["stuck_after_s"])
+        if tier.get("provider") != "claude_code":
+            return default
+        return max(default, 3 * 3600 if (a.activity or "").lstrip("* ").upper().startswith("WAITING FOR") else 900)
+
     async def _watchdog(self) -> None:
         while True:
             await asyncio.sleep(2)
@@ -3219,7 +3234,7 @@ class Org:
             now = time.time()
             for a in list(self.agents.values()):
                 tc = self.cfg["tiers"].get(a.effective_tier or a.tier, {})
-                limit = default if self.cfg.get("mock_mode") else float(tc.get("stuck_after_s", default))
+                limit = default if self.cfg.get("mock_mode") else self.quiet_limit(a, tc, default)
                 if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
                     self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
             from .config import offer_gpt

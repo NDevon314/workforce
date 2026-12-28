@@ -4,7 +4,7 @@ import pytest
 from conftest import make_cfg, run
 from workforce import plans, prompts
 from workforce.compute import Host
-from workforce.models import Task
+from workforce.models import Agent, Task
 from workforce.org import Org, OrgError
 
 
@@ -81,3 +81,12 @@ def test_an_engineer_knows_comfyui_may_still_be_opening(tmp_path):
         assert not told()                      # long after the start it's simply down
         await org.stop()
     run(go())
+
+
+def test_an_engineer_is_not_stuck_while_a_long_command_runs():
+    def limit(tier, activity=""):
+        return Org.quiet_limit(Agent("a", "A", "worker", "Engineer", "coder", "claude_code", "x", activity=activity), tier, 180)
+    code = {"provider": "claude_code"}
+    assert limit({"provider": "anthropic"}) == 180 and limit(code) == 900
+    assert limit(code, "WAITING FOR: the long render") == limit(code, "**WAITING FOR: the long render") == 3 * 3600
+    assert limit({**code, "stuck_after_s": 60}, "WAITING FOR: x") == 60       # the owner's own setting wins

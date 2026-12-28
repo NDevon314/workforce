@@ -241,6 +241,10 @@ def _read_reload_note() -> dict:
         return {}
 
 
+MEMORY_NOTE_AFTER_S = 600         # a short squeeze passes by itself: cards and Setup show it, the feed doesn't
+MEMORY_NOTE_EVERY_S = 6 * 3600
+
+
 def _alerted_recently(now: float, within_s: float = 1800) -> bool:
     """The "model is in system RAM" alert was already posted in the last half hour (before a restart)."""
     try:
@@ -352,6 +356,7 @@ class ComputePool:
         from .resource_guard import RamPressure, sample
         self.ram_pressure = RamPressure()
         self.notice_after = 0.0
+        self.memory_since = 0.0
         self.resource_probe = sample
         self.resources = {}
         self.memory_wait = ""
@@ -965,17 +970,19 @@ class ComputePool:
         problem = self.ram_pressure.reason(any(g.spill or g.host_backed for g in leases))
         if problem and not self.memory_wait:
             self.memory_wait = problem + " Loaded models can keep working. New models and images will wait."
-            now = time.time()
-            if now >= self.notice_after and not _alerted_recently(now):
-                self.notice_after = now + 1800
-                _remember_alerted(now)
-                self._alert(self.memory_wait)
+            self.memory_since = time.time()
             self.on_change()
         elif not problem and self.memory_wait:
             self.memory_wait = ""
             async with self._cond:
                 self._cond.notify_all()
             self.on_change()
+        now = time.time()
+        if (self.memory_wait and now - self.memory_since >= MEMORY_NOTE_AFTER_S and now >= self.notice_after
+                and not _alerted_recently(now, MEMORY_NOTE_EVERY_S)):
+            self.notice_after = now + MEMORY_NOTE_EVERY_S
+            _remember_alerted(now)
+            self._alert(self.memory_wait + " It goes on by itself; closing big programs makes it quicker.")
         if not problem or not self._gpu_cfg()["reload_from_system_ram"]:
             return
         for h in local:

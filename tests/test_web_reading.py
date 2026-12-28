@@ -3,6 +3,7 @@ import asyncio
 import json
 import sys
 import textwrap
+import time
 
 import httpx
 import pytest
@@ -169,7 +170,37 @@ def test_searches_refused_together_rest_once(net, rt):
     assert web._ddg_rest == 2 * web.DDG_REST_S
 
 
-def test_a_rate_limit_is_not_a_refusal(net, rt):
+def test_a_short_rate_limit_is_waited_out_once(net, rt, monkeypatch):
+    slept, real, clock = [], asyncio.sleep, [1000.0]
+
+    async def sleep(s):
+        slept.append(s)
+        clock[0] += s
+        await real(0)
+    monkeypatch.setattr(web.asyncio, "sleep", sleep)
+    monkeypatch.setattr(web.time, "monotonic", lambda: clock[0])
+    asked = []
+
+    def answer(r):
+        asked.append(r)
+        return httpx.Response(200, json={"total_count": 0, "items": []}) if len(asked) > 1 else \
+            httpx.Response(403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(time.time()) + 30)})
+    net.answer = answer
+
+    async def go():
+        url = {"url": "https://api.github.com/search/repositories?q=fern"}
+        assert "0 found" in await web.fetch_url(rt, url)
+        assert len(asked) == 2 and 28 <= sum(slept) <= 37
+        net.answer = lambda r: asked.append(r) or httpx.Response(429, headers={"retry-after": "900"})
+        with pytest.raises(ToolError, match="in 900 seconds"):       # too long: say so at once
+            await web.fetch_url(rt, url)
+        assert len(asked) == 3
+    run(go())
+
+
+def test_a_rate_limit_is_not_a_refusal(net, rt, monkeypatch):
+    monkeypatch.setattr(web, "WAIT_FOR_SITE_S", 0)
+
     async def go():
         for headers, says in (({"retry-after": "40"}, "in 40 seconds"), ({"x-ratelimit-remaining": "0"}, "in a few minutes")):
             net.answer = lambda r: httpx.Response(403, headers=headers)

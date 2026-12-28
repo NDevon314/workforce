@@ -293,6 +293,10 @@ class PushHub:
                 self._last_alert[org.company_id] = now
                 self.send(alert_payload(org, text, budget), ttl=ALERT_TTL_S, urgency="normal")
 
+        elif type_ == "request_done" and not org.halted and self.ready():
+            self.send({"title": f"{org.company_name or 'Workforce'}: {data['request']}",
+                       "body": data["answer"], "tag": f"wf-report-{org.company_id}-{data['id']}",
+                       "data": {"kind": "report", "company": org.company_id or None, "report": data["report"]}})
         elif type_ == "feed" and data.get("kind") == "briefing" and self.ready():
             self.send(briefing_payload(org, str(data.get("text") or "")), ttl=ALERT_TTL_S, urgency="normal")
 

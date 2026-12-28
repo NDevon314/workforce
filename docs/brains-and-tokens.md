@@ -31,7 +31,7 @@ Settings under `claude_code:` in `config.yaml`:
 | `use_subscription` | `true` | Engineers (Claude Code workers) bill your plan, not the API key |
 | `lean` | `true` | Staff ignore your own `CLAUDE.md`, memory, skills, plugins, MCP servers and hooks. `false` gives Claude Code workers your setup back |
 | `resume` | `true` | An engineer cut off by a restart or pause carries on where they stopped (needs `lean`). Claude Code keeps the session in your Claude folder while the task runs or waits, so other apps may list it until Workforce deletes it. `false` starts the task over and saves no session |
-| `brain_max_concurrent` | `3` | Claude calls at once on the subscription |
+| `brain_max_concurrent` | `3` | Claude calls at once on the subscription, in all businesses together. When cards often say "Waiting for a turn on Claude", raise it: each call takes about 120 MB of memory |
 | `brain_timeout_s` | `600` | Longest one step may take, in seconds |
 | `brain_fallback_model` | `sonnet` | Used when the chosen model is busy or not on your plan |
 

@@ -474,7 +474,10 @@ def test_majority_spill_keeps_resident_steps_and_releases_only_after_a_minute(bo
         pool.gpu_memory_probe = probe
         await pool.watch_once()
         g = pool.leases["local"]
-        assert g.host_backed and len(notes) == 1 and pool.memory_wait
+        assert g.host_backed and not notes and pool.memory_wait
+        pool.memory_since -= 601
+        await pool.watch_once()
+        assert len(notes) == 1
         assert "mostly in system RAM" in g.view()["text"]
         async def step():
             async with pool.use("ollama", LEADER):
@@ -661,7 +664,10 @@ def test_low_memory_drains_work_then_recovers(box):
         await pool.watch_once()
         queued, finish, admitted = await _enter(pool, "ollama", "B", model=RUN)
         await asyncio.sleep(0.05)
-        assert not admitted.is_set() and box.loaded and len(notes) == 1
+        assert not admitted.is_set() and box.loaded and pool.memory_wait and not notes, "a short squeeze is no news"
+        pool.memory_since -= 601
+        await pool.watch_once()
+        assert len(notes) == 1 and "by itself" in notes[0]
         assert pool.status()[0]["resources"]["page_used"] == 9
         release.set()
         await running

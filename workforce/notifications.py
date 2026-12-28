@@ -69,11 +69,11 @@ class History:
 
     def unread(self):
         with closing(self.connect()) as db:
-            return sum(map(self._shown, db.execute("SELECT company, kind, target FROM notices WHERE seen=0")))
+            return sum(map(self._shown, db.execute("SELECT company, kind, target FROM notices WHERE seen=0 AND kind IS NOT 'lesson'")))
 
     def rows(self):
         with closing(self.connect()) as db:
-            return [dict(row, business=self.companies.meta.get(row["company"], {}).get("name", "Workforce"))
+            return [dict(row, seen=1 if row["kind"] == "lesson" else row["seen"], business=self.companies.meta.get(row["company"], {}).get("name", "Workforce"))
                     for row in db.execute("SELECT * FROM notices ORDER BY id DESC") if self._shown(row)]
 
     def read(self, through):

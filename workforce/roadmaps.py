@@ -56,7 +56,7 @@ REASK_S = 3600            # after the boss dismissed the card
 NUDGE_S, NUDGES = 1800, 3  # the boss asked for changes and nobody is making them
 MAX_LINES = 6000          # both versions together; longer ones count as changed when any word differs
 MAX_LINE = 170
-MAX_ROWS, MAX_PART = 40, 600     # what a change's card shows: how many changes, and characters of one
+MAX_ROWS, MAX_CARD_CHARS = 40, 48000     # budget whole rows, never fragments
 MIN_TEXT = 40             # characters; less is an empty start
 # A file's time comes from a clock that moves in steps (16 ms on Windows, up to 10 ms behind time.time() on Linux), so it and
 # a task's or a card's time this close together happened at once: neither one is known to be first.
@@ -849,7 +849,14 @@ def with_boss(org, d) -> bool:
 def _line(text, most: int = MAX_LINE) -> str:
     t = re.sub(r"[*_`|]+", "", " ".join(str(text or "").split())).strip()
     t = re.sub(r"^(?:(?:#+|[-+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?)+", "", t).strip(" -:;")
-    return t if len(t) <= most else t[:most - 1].rsplit(" ", 1)[0] + "\u2026"
+    if len(t) <= most:
+        return t
+    # A length target is a preference. Never cut a sentence or a stage title in half.
+    ends = [m.start() for m in re.finditer(r'(?<=[.!?])\s+(?=[A-Z0-9])', t)]
+    if not ends:
+        return t if len(t) <= 2000 else "See the full description in the roadmap."
+    end = max((n for n in ends if n <= most), default=ends[0])
+    return t[:end] if end <= 2000 else "See the full description in the roadmap."
 
 
 _STAGE = re.compile(r"(?:milestone|phase|stage|step|sprint|month|week|quarter|version|release|mvp|launch|q[1-4])\b", re.I)
@@ -924,18 +931,8 @@ def _shown(unit: str, cols: tuple = ()) -> str:
     return redact(" ".join(re.sub(r"\*\*|__|`", "", t).split()))
 
 
-def _clip(text: str, most: int, keep: str = "both") -> str:
-    """keep: which end is next to a changed word, so it's the other end (or the middle) that goes."""
-    if len(text) <= most:
-        return text
-    head, tail = text[:most].rsplit(" ", 1)[0], text[-most:].split(" ", 1)[-1]
-    return f"{head} \u2026" if keep == "start" else f"\u2026 {tail}" if keep == "end" else \
-        f"{_clip(text, most // 2, 'start')} {tail[-(most // 2):].split(' ', 1)[-1]}"
-
-
 def _marked(was: str, now: str) -> tuple[list, list]:
-    """Both versions of one line as [[words, are they different]]. Long stretches that stay the same are shortened, never
-    what's different."""
+    """Keep the full context around highlighted words on both sides of a change."""
     a, b = was.split(), now.split()
     parts = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     out = ([], [])
@@ -946,9 +943,6 @@ def _marked(was: str, now: str) -> tuple[list, list]:
                 side[-1][0] += " " + " ".join(words)
             elif words:
                 side.append([" ".join(words), not same])
-    for side in out:
-        for n, part in enumerate(side):
-            part[0] = _clip(part[0], MAX_PART if part[1] else 140, "start" if part[1] or n == len(side) - 1 and n else "end" if n == 0 else "both")
     return out
 
 
@@ -978,7 +972,13 @@ def changes(old: str, new: str) -> dict:
         ops = difflib.SequenceMatcher(None, [(u[1], u[4]) for u in a], [(u[1], u[4]) for u in b], autojunk=False).get_opcodes()
         return _rows([(a[i1:i2], b[j1:j2]) for op, i1, i2, j1, j2 in ops if op != "equal"], real)
     rows = rows_of(True) or rows_of(False)     # only small things, such as a new date the boss asked for
-    return {"rows": rows[:MAX_ROWS], "more": max(0, len(rows) - MAX_ROWS), "long": False}
+    shown, left = [], MAX_CARD_CHARS
+    for row in rows[:MAX_ROWS]:
+        left -= sum(len(t) for side in ("was", "now") for t, _ in row[side])
+        if left < 0:
+            break
+        shown.append(row)
+    return {"rows": shown, "more": len(rows) - len(shown), "long": False}
 
 
 def _rows(parts: list, real: bool) -> list[dict]:
@@ -999,33 +999,45 @@ def _rows(parts: list, real: bool) -> list[dict]:
         if not (was and now) and moved[bool(now)][key(unit)]:
             moved[bool(now)][key(unit)] -= 1
             if now:
-                out.append({"op": "moved", "section": now[0], "head": now[2], "was": [], "now": [[_clip(_shown(now[1], now[3]), MAX_PART), False]]})
+                out.append({"op": "moved", "section": now[0], "head": now[2], "was": [], "now": [[_shown(now[1], now[3]), False]]})
             continue
         x, y = (_shown(u[1], u[3]) if u else "" for u in (was, now))
         if x == y:         # only its marks differ: show them as they're written
             x, y = (redact(u[1]) if u else "" for u in (was, now))
-        x, y = _marked(x, y) if was and now else ([[_clip(t, MAX_PART, "start"), False]] if t else [] for t in (x, y))
+        x, y = _marked(x, y) if was and now else ([[t, False]] if t else [] for t in (x, y))
         out.append({"op": "changed" if was and now else "new" if now else "gone", "section": unit[0], "head": unit[2], "was": x, "now": y})
     return out
 
 
 def _apart(row: dict) -> str:
-    """One change in a line of text: only the words around what's different."""
+    """Use whole lines when short, or name the changed values in a sentence."""
     def side(parts):
-        text = " ".join(t if diff else _clip(t, 30, "end" if n == 0 else "start" if n == len(parts) - 1 else "both")
-                        for n, (t, diff) in enumerate(parts))
-        return _line(text, 110)
+        return " ".join(t for t, _ in parts)
     if row["op"] == "changed":
-        return f"\"{side(row['was'])}\" is now \"{side(row['now'])}\""
-    return f"{row['op']}: {_line((row['now'] or row['was'])[0][0], 110)}"
+        before, after = side(row["was"]), side(row["now"])
+        if len(before) + len(after) <= 215:
+            return f'"{before}" is now "{after}".'
+        old, new = ([" ".join(t.split()) for t, changed in parts if changed] for parts in (row["was"], row["now"]))
+        if len(old) == len(new) == 1 and len(old[0]) + len(new[0]) < 100:
+            return f'The wording changed from "{old[0]}" to "{new[0]}".'
+        return "The wording changed. See the comparison on the card."
+    return f"{row['op']}: {side(row['now'] or row['was'])}"
 
 
 def what_changed(diff: dict) -> list[str]:
-    """The same in a few words, for a phone notification and a card its leader didn't describe."""
+    """Count omitted changes instead of truncating a quote."""
     if diff["long"]:
         return ["the file is too long to compare here; open it to see"]
-    out, n = [_apart(r) for r in diff["rows"][:4]], len(diff["rows"]) + diff["more"]
-    return out + ([f"and {n - 4} more"] if n > 4 else [])
+    out = []
+    for row in diff["rows"][:4]:
+        line = _apart(row)
+        if len("; ".join(out + [line])) > 550:
+            break
+        out.append(line)
+    more = len(diff["rows"]) + diff["more"] - len(out)
+    if more:
+        out.append(f"and {more} more" if out else f"See {more} change{'s' if more != 1 else ''} in the roadmap.")
+    return out
 
 
 def _diff(org, rel: str, rec: dict, text: str) -> dict:

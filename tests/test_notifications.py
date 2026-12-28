@@ -43,3 +43,47 @@ def test_history_retains_only_300_and_hides_archived_businesses(tmp_path):
     assert len(rows) == history.unread() == 299
     assert rows[0]["text"] == "One more" and rows[-1]["text"] == "2"
     assert all(n["business"] == "Workshop" for n in rows)
+
+
+def test_completed_request_notifies_once_and_lessons_do_not_count(tmp_path):
+    from workforce.push import PushHub
+
+    app = create_app(make_cfg(tmp_path))
+    org = app.state.org
+    sent = []
+    hub = PushHub()
+    hub.ready = lambda: True
+    hub.send = lambda payload, **kw: sent.append(payload)
+    with TestClient(app) as c:
+        org.bus.emit("lesson", {"id": "demo", "text": "Lesson"})
+        for query in ("", "?count=true"):
+            assert c.get("/api/notifications" + query).json()["unread"] == 0
+        hub.attach(org)
+        leader = org.top_leaders()[0]
+        org.pause(leader.id)
+        d = org.directive("Compare options", to_id=leader.id)
+        org.report_to_boss(leader.id, "Working", d.id)
+        assert not sent
+        org.report_to_boss(leader.id, "Option A.\nMore here.", d.id, close=True)
+        assert len(sent) == 1
+        assert sent[0]["body"] == "Option A."
+        assert sent[0]["title"].endswith("Compare options")
+        assert sent[0]["data"]["report"] == org.feed[-1].id
+        org.report_to_boss(leader.id, "Extra", d.id, close=True)
+        held = org.directive("Paused", to_id=leader.id)
+        org.halted = True
+        org.report_to_boss(leader.id, "Later", held.id, close=True)
+        assert len(sent) == 1
+
+
+def test_a_note_about_the_computer_is_said_once_not_in_every_business(tmp_path):
+    from types import SimpleNamespace
+
+    from workforce.companies import Companies
+    said = []
+
+    def org(name, halted):
+        return SimpleNamespace(halted=halted, _feed=lambda kind, text, from_id: said.append(name))
+    pool = SimpleNamespace(orgs={"a": org("paused", True), "b": org("kiosk", False), "c": org("farm", False)})
+    Companies._compute_alert(pool, "Ollama isn't answering.")
+    assert said == ["kiosk"]

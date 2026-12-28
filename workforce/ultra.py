@@ -104,6 +104,31 @@ def codex_tier(org: "Org", tier: dict) -> dict:
     return {**tier, "effort": EFFORT.get(now, now)}
 
 
+async def _in_line(rt) -> None:
+    """Say on the card that someone waits in line, and that they're not stuck."""
+    while True:
+        rt.agent.activity = "Waiting for a turn on Claude"
+        rt.touch()
+        await asyncio.sleep(15)
+
+
+@asynccontextmanager
+async def _turn(sem: asyncio.Semaphore, rt):
+    note = asyncio.create_task(_in_line(rt)) if sem.locked() and rt is not None else None
+    try:
+        await sem.acquire()
+    finally:
+        if note:
+            note.cancel()
+    if note:
+        rt.agent.activity = "Thinking (Claude)"
+        rt.touch()
+    try:
+        yield
+    finally:
+        sem.release()
+
+
 @asynccontextmanager
 async def slot(main: asyncio.Semaphore, size: int, rt):
     """Where a Claude call waits its turn. When `main` is full, a call from a business in Ultra can use a second one of
@@ -112,9 +137,9 @@ async def slot(main: asyncio.Semaphore, size: int, rt):
     if main.locked() and org is not None and active(org):
         if not hasattr(main, "ultra_extra"):
             main.ultra_extra = asyncio.Semaphore(max(1, size))
-        async with main.ultra_extra:
+        async with _turn(main.ultra_extra, rt):
             if active(org):
                 yield
                 return
-    async with main:
+    async with _turn(main, rt):
         yield

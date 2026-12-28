@@ -11,6 +11,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -34,6 +35,7 @@ UA = f"Mozilla/5.0 (compatible; Workforce/{__version__})"
 # https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
 WIKIMEDIA = ("wikipedia.org", "wikimedia.org", "wiktionary.org", "wikidata.org", "wikivoyage.org", "wikibooks.org",
              "wikisource.org", "wikiquote.org", "wikiversity.org", "mediawiki.org")
+WAIT_FOR_SITE_S = 90
 REFUSED = (401, 403, 429, 451)
 
 DDG_GAP_S = 4.0                       # between searches, for everyone on this computer together
@@ -298,11 +300,31 @@ async def _browse(rt, url: str, allow_private: bool) -> dict:
         turn.release()
 
 
-def _check_status(code: int, url: str, headers=None) -> None:
+def _wait_s(code: int, headers) -> int:
+    """How long a site asks to wait when it had too many requests: 0 when it doesn't say, -1 when it isn't about that."""
     h = headers or {}
-    if code in (403, 429) and (h.get("retry-after") or h.get("x-ratelimit-remaining") == "0"):
-        after, reset = str(h.get("retry-after") or ""), str(h.get("x-ratelimit-reset") or "")
-        s = int(after) if after.isdigit() else int(reset) - int(time.time()) if reset.isdigit() else 0
+    if code not in (403, 429) or not (h.get("retry-after") or h.get("x-ratelimit-remaining") == "0"):
+        return -1
+    after, reset = str(h.get("retry-after") or ""), str(h.get("x-ratelimit-reset") or "")
+    return max(0, int(after) if after.isdigit() else int(reset) - int(time.time()) if reset.isdigit() else 0)
+
+
+async def _get_in_turn(rt, url: str, w: dict, private: bool) -> httpx.Response:
+    """GitHub allows this computer about ten searches a minute, for all staff together. When a site says how long to wait
+    and it's short, wait and ask once more: staff have no way to wait themselves, and gave up."""
+    r = await _get(url, w, private)
+    s = _wait_s(r.status_code, r.headers)
+    if not 0 < s <= WAIT_FOR_SITE_S:
+        return r
+    end = time.monotonic() + s + 1 + random.random() * 5         # not everyone who waited at the same moment
+    while (left := end - time.monotonic()) > 0:
+        rt.note_activity(f"Waiting {int(left) + 1} seconds: {urlparse(url).hostname} had too many requests")
+        await asyncio.sleep(min(left, 10))
+    return await _get(url, w, private)
+
+
+def _check_status(code: int, url: str, headers=None) -> None:
+    if (s := _wait_s(code, headers)) >= 0:
         raise ToolError(f"HTTP {code} for {url}. Too many requests for now; the site itself is fine. Try again " +
                         (f"in {s} seconds." if s > 0 else "in a few minutes."))
     if code in REFUSED:
@@ -346,7 +368,7 @@ async def fetch_url(rt, args):
     if page:
         final, title, text, note = page["url"], page["title"], page["text"], THIN if page["thin"] else ""
     else:
-        r = await _get(url, w, private)
+        r = await _get_in_turn(rt, url, w, private)
         final = str(r.url)
         _check_status(r.status_code, url, r.headers)
         ctype = r.headers.get("content-type", "")
