@@ -1,7 +1,7 @@
 """Sign-in for using Workforce from other devices (your phone at home, or anywhere through Tailscale).
 
 - Requests made on this computer to http://127.0.0.1 or http://localhost need no sign-in, as before.
-- Every other request must sign in with the password set on the Setup page. Requests that arrive through a
+- Every other request must sign in with the password set on the Settings page. Requests that arrive through a
   proxy on this computer (for example `tailscale serve`) count as remote, because they carry forwarding headers.
 - The password is stored only as a salted PBKDF2-SHA256 hash in ~/.workforce/auth.json (readable only by you),
   next to hashed session tokens. Changing the password or "Sign out all devices" ends every session.
@@ -330,7 +330,7 @@ class AuthMiddleware:
             return
         if path.startswith("/api/"):
             body = json.dumps({"detail": "Sign in first." if STORE.has_password()
-                               else "Set a password on the PC running Workforce (Setup page) first."}).encode()
+                               else "Set a password on the PC running Workforce (Settings page) first."}).encode()
             await send({"type": "http.response.start", "status": 401,
                         "headers": [(b"content-type", b"application/json"), (b"cache-control", b"no-store")]})
             await send({"type": "http.response.body", "body": body})

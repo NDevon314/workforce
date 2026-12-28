@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import discover, errorlog, gpt_plan, history, roadmaps, running
+from . import discover, errorlog, gpt_plan, history, roadmaps, running, storage_place
 from .companies import Companies, CompanyError
 from .config import ROOT
 from .org import OrgError
@@ -199,6 +199,7 @@ def create_app(cfg: dict) -> FastAPI:
         await companies.start(load=not cfg.get("fresh"))
         updates.start()
         backups.start()
+        app.state.push.start()   # says what waits when the phone's quiet hours end
         app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
         marker = companies.base / "running.json"
         host = cfg["server"].get("bound_host") or "127.0.0.1"
@@ -213,6 +214,8 @@ def create_app(cfg: dict) -> FastAPI:
         _setup.closing = True
         updates.stop()
         backups.stop()
+        app.state.push.stop()
+        storage_place.stop()     # a copy to a new folder carries on at the next start
         gpt_plan.stop()          # a reading of the ChatGPT plan's limits is never waited for
         await companies.stop()
         try:
@@ -313,6 +316,7 @@ def create_app(cfg: dict) -> FastAPI:
     backups = app.state.backups = Backups(companies)
     app.include_router(backup_router(cur_org, backups, same_site))
     push_hub = PushHub(cfg)
+    push_hub.orgs = companies.active_orgs
     for _o in companies.orgs.values():
         push_hub.attach(_o)
     companies.on_make.append(push_hub.attach)          # businesses started or restored later

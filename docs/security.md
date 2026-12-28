@@ -8,9 +8,9 @@ Keeping your keys out of git, and what agents can and can't do on your machine.
 
 ## Keeping API keys out of GitHub
 
-- **Where keys live.** In environment variables or in `~/.workforce/secrets.env`, outside the repo (the Setup page saves
+- **Where keys live.** In environment variables or in `~/.workforce/secrets.env`, outside the repo (the Settings page saves
   them there, mode 600 on macOS and Linux). `config.yaml` only names the variable (`api_key_env`); never put a key in
-  it. `config.yaml`, `.env*`, `*.pem`, `*.key` and the workspaces are gitignored.
+  it. `config.yaml`, `preferences.yaml`, `.env*`, `*.pem`, `*.key` and the workspaces are gitignored.
 - **Git hooks.** `scripts/install.sh` and `install.ps1` turn them on. In a fresh clone, run
   `git config core.hooksPath .githooks` once. Every commit and push is then scanned by `scripts/check_secrets.py` for
   well-known key formats (Anthropic, OpenAI, GitHub, AWS, Google, Hugging Face, Slack, private keys) and for the exact
@@ -50,7 +50,7 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
 
 ### Approval gates
 
-- You can make risky actions wait for your yes: on the Setup page under **Approvals**, or with `tools.require_approval`
+- You can make risky actions wait for your yes: on the Settings page under **Approvals**, or with `tools.require_approval`
   in `config.yaml` (empty by default). Choose `shell`, `delete` (cancelling tasks or routines), `hire`, `fire`, `spend`
   (moving someone to a paid tier) or single tool names.
 - A gated action asks you in Questions: **Approve**, **Deny** or **Approve always**. It runs only on a yes. No answer
@@ -63,7 +63,7 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
 ### Other protections
 
 - **Sign-in.** The computer running Workforce needs none. Every other device, and anything coming through a proxy
-  (including `tailscale serve`), must sign in with the password set on the Setup page. See
+  (including `tailscale serve`), must sign in with the password set on the Settings page. See
   [Using Workforce from your phone](phone.md).
 - **Output guardrails.** Customer-facing files (such as `site/`, `storefront/`, listings and `.html` pages) are checked
   for trademarks, unproven claims, personal data and leftover placeholders. A `write_file` or `edit_file` that adds

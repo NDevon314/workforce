@@ -431,8 +431,9 @@ class BaseRuntime:
                 errorlog.note("a staff tool", e)
                 content, err = f"ERROR: {type(e).__name__}: {e}", True
         limit = int(self.cfg["limits"]["repeat_call_limit"])
-        if not err and time.monotonic() - began >= SLOW_CALL_S:
-            limit *= 10          # each call waits a minute or more, such as for a picture in the queue: patience, not a loop
+        watching = any(j.running() and (call.name.startswith(LOOKING) or j.id in str(call.args.get("command"))) for j in self.jobs.values())
+        if not err and (watching or time.monotonic() - began >= SLOW_CALL_S):
+            limit *= 10          # patience, not a loop: it looks how its background command is doing, or each call waits a minute or more
         if repeats >= limit and call.name not in ("report_progress",):
             self.repeated = True
             self.org.flag_stuck(a, f"Repeating the same call {repeats}x: {desc}")
@@ -1290,8 +1291,8 @@ class WorkerRuntime(BaseRuntime):
             return t.open
         if t.open:
             self.org.complete(t.id, by=self.agent.id, ok=False, result=
-                              f"The local model {name} is turned off on the Setup page, and there is no other to use." if up else
-                              f"Ollama error: no Ollama machine reachable, and {name} is turned off on the Setup page.")
+                              f"The local model {name} is turned off on the Settings page, and there is no other to use." if up else
+                              f"Ollama error: no Ollama machine reachable, and {name} is turned off on the Settings page.")
         return False
 
     async def _watch_cli_agent(self, seen: hermes_run.RunWatch, cli: str) -> None:

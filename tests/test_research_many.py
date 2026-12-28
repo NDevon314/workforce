@@ -3,6 +3,7 @@ import asyncio
 import csv
 import io
 import json
+import time
 
 import pytest
 from conftest import make_cfg, run, wait_for
@@ -459,9 +460,44 @@ def test_watchdog_carries_on_when_a_tick_fails(tmp_path, monkeypatch):
         monkeypatch.setattr(org, "retry_blocked", lambda now=None: calls.append(now) or real_retry(now))
         monkeypatch.setattr(budgets, "tick", boom)
         monkeypatch.setattr(research, "tick", boom)
+        org.cfg["limits"]["stuck_after_s"] = "180s"                        # the first check: it once took all the others with it
         assert await wait_for(lambda: len(calls) >= 2, timeout=8)          # the loop kept going
         alerts = [f.text for f in org.feed if "Watchdog" in f.text]
-        assert len(alerts) == 2 and all("tick exploded" in x for x in alerts)   # each said once, not every 2 s
+        assert len(alerts) == 3 and sum("tick exploded" in x for x in alerts) == 2   # each said once, not every 2 s
+        await org.stop()
+    run(go())
+
+
+def test_the_stuck_check_reads_a_claude_engineers_real_log(tmp_path):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        org.cfg["tiers"]["engineer"] = {"provider": "claude_code", "model": "x"}
+        ceo.tier, ceo.effective_tier, ceo.status = "engineer", "", "acting"
+        org.cfg["mock_mode"] = False
+        org.log(ceo, "tool", "Command running in background with ID: b1.")
+        ceo.last_activity_ts = time.time() - 5000
+        org.check_quiet(time.time())
+        assert not ceo.stuck, "it waits for its own long command"
+        ceo.last_activity_ts = time.time() - 20000
+        org.check_quiet(time.time())
+        assert ceo.stuck
+        org.cfg["mock_mode"] = True
+        await org.stop()
+    run(go())
+
+
+def test_a_loop_that_crashes_is_written_down(tmp_path, monkeypatch):
+    from workforce import errorlog
+    async def go():
+        org, ceo = await _org(tmp_path)
+        said = []
+        monkeypatch.setattr(errorlog, "note", lambda what, e=None, *a, **k: said.append((what, str(e))))
+        async def boom():
+            raise RuntimeError("the loop broke")
+        t = asyncio.create_task(boom())
+        t.add_done_callback(org._loop_ended)
+        await asyncio.sleep(0.05)
+        assert any("stopped" in w and e == "the loop broke" for w, e in said)
         await org.stop()
     run(go())
 

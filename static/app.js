@@ -111,6 +111,10 @@ function loadSnapshot(d) {
   $("#mockBadge").hidden = !S.config.mock;
   if (d.company) { UI.company = d.company.id; UI.companyMeta = d.company; localStorage.setItem("wf.company", d.company.id); noteOpened(d.company.id); }
   if (d.companies) UI.companies = d.companies;
+  if (location.hash === "#claude-budget" && d.company && d.settings) {
+    history.replaceState(null, "", location.pathname + location.search);
+    $("#claudeMeter").click();
+  }
   renderCompanies();
   UI.ready = true;
   showReviewCount(0);

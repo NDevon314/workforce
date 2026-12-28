@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS: dict = {
     "server": {"host": "127.0.0.1", "port": 8765, "remote_access": False},
+    # Phone notifications (push.py): quiet hours in this computer's time; "contact" may be set too.
+    "push": {"quiet": False, "quiet_from": "22:00", "quiet_to": "08:00"},
     "keep_awake": True,   # stop the computer sleeping while Workforce runs (the screen may still turn off)
     "workspace_root": "./workspaces/company",
     "ollama": {"enabled": True, "url": "http://localhost:11434", "default_model": "qwen2.5-coder:14b", "num_ctx": 16384,
@@ -219,25 +221,28 @@ def load_config(path: str | None = None, mock: bool = False, overrides: dict | N
     if overrides:
         cfg = _merge(cfg, overrides)
     add_gpt_tiers(cfg)
-    # Agents added from the Setup page live in custom_agents.yaml next to the config.
+    # Agents added from the Settings page live in custom_agents.yaml next to the config.
     from .installer import merge_custom_agents, read_custom_agents
     merge_custom_agents(cfg, read_custom_agents(candidate.parent / "custom_agents.yaml"))
-    # Approval gates chosen on the Setup page live in approvals.yaml next to the config and win over config.yaml.
+    # Approval gates chosen on the Settings page live in approvals.yaml next to the config and win over config.yaml.
     saved_gates = read_approvals(candidate.parent / APPROVALS_FILE)
     if saved_gates is not None:
         cfg["tools"]["require_approval"] = saved_gates
-    # The Setup page's "extra sources" switch lives in reach.yaml next to the config and wins over config.yaml.
+    # The Settings page's "extra sources" switch lives in reach.yaml next to the config and wins over config.yaml.
     saved_reach = read_reach(candidate.parent / REACH_FILE)
     if saved_reach is not None:
         cfg["reach"]["enabled"] = saved_reach
-    # Ollama models turned off or uninstalled on the Setup page (models.yaml, next to the config).
+    # Ollama models turned off or uninstalled on the Settings page (models.yaml, next to the config).
     from .local_models import CHOICES_FILE, read_choices
     cfg["ollama"].update(read_choices(candidate.parent / CHOICES_FILE))
     # Newer model versions the owner switched roles to (model_versions.yaml, next to the config).
     from .model_updates import FILE, load_choices
     load_choices(cfg, candidate.parent / FILE)
+    # Everyday choices from the Settings page (preferences.yaml, next to the config).
+    from . import preferences
+    preferences.apply(cfg, candidate.parent / preferences.FILE)
     cfg["mock_mode"] = bool(mock)
-    # Remote access switched on or off from the Setup page overrides config.yaml (saved in ~/.workforce/auth.json).
+    # Remote access switched on or off from the Settings page overrides config.yaml (saved in ~/.workforce/auth.json).
     from .auth import STORE
     saved_remote = STORE.saved_remote()
     if saved_remote is not None:
@@ -267,7 +272,7 @@ def approvals_path(cfg: dict) -> Path:
 
 
 def read_approvals(path: Path) -> list[str] | None:
-    """The approval gates saved from the Setup page, or None when there's no such file (config.yaml decides)."""
+    """The approval gates saved from the Settings page, or None when there's no such file (config.yaml decides)."""
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
@@ -291,14 +296,14 @@ def read_reach(path: Path) -> bool | None:
 def write_reach(cfg: dict, enabled: bool) -> Path:
     p = cfg.get("config_path")
     path = (Path(p).parent if p else ROOT) / REACH_FILE
-    path.write_text("# Saved from the Setup page: extra research sources. Overrides config.yaml.\n"
+    path.write_text("# Saved from the Settings page: extra research sources. Overrides config.yaml.\n"
                     + yaml.safe_dump({"enabled": enabled}), encoding="utf-8")
     return path
 
 
 def write_approvals(cfg: dict, items: list[str]) -> Path:
     path = approvals_path(cfg)
-    path.write_text("# Saved from the Setup page: actions that wait for the boss's approval. Overrides config.yaml.\n"
+    path.write_text("# Saved from the Settings page: actions that wait for the boss's approval. Overrides config.yaml.\n"
                     + yaml.safe_dump({"require_approval": list(items)}), encoding="utf-8")
     return path
 

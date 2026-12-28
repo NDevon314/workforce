@@ -4,7 +4,7 @@
   official one-line installers. On a desktop the installer opens in its own terminal window, so you can
   see it and answer any questions it asks; elsewhere it runs in the background with its output logged.
 - Ollama models download through Ollama's own API, with progress.
-- Any other command-line agent can be added from the Setup page; it's saved in custom_agents.yaml.
+- Any other command-line agent can be added from the Settings page; it's saved in custom_agents.yaml.
 
 Only the fixed catalog commands, or commands you typed for your own agents, are ever run.
 """
@@ -76,7 +76,7 @@ CATALOG: dict[str, dict] = {
 
 # Local models worth having, best first, "gb" is the download. The order is from Workforce's own test on a 16 GB card
 # (Dec 2026): read files, follow a rule in a note, write a result, check it and finish. gemma4:12b got all three tries
-# right, as did qwen3.5:9b. The Setup page shows only the ones that fit your card.
+# right, as did qwen3.5:9b. The Settings page shows only the ones that fit your card.
 RECOMMENDED_MODELS = [
     {"model": "gemma4:12b", "gb": 7.7, "good_for": "Got every try right in Workforce's test of multi-step work, and it's quick"},
     {"model": "qwen3.5:9b", "gb": 6.6, "good_for": "Got every try right in Workforce's test, and takes less memory"},
@@ -359,7 +359,7 @@ def read_custom_agents(path: Path) -> dict:
 
 
 def write_custom_agents(path: Path, agents: dict) -> None:
-    header = "# Agents added from Workforce's Setup page. Edit there, or carefully here.\n"
+    header = "# Agents added from Workforce's Settings page. Edit there, or carefully here.\n"
     path.write_text(header + yaml.safe_dump(agents, sort_keys=True, allow_unicode=True), encoding="utf-8")
 
 

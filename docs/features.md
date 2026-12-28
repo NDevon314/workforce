@@ -39,7 +39,7 @@ What you can see and use in the dashboard. For what happens behind the scenes, r
 - [Models and tiers](#models-and-tiers)
 - [Ultra mode](#ultra-mode)
 - [Import](#import)
-- [Setup](#setup)
+- [Settings](#settings)
 - [Business menu](#business-menu)
 - [Phone](#phone)
 
@@ -89,7 +89,7 @@ When everything is done, a **Finished.** note shows the last report.
 | **Search everything** | See [Search](#search). |
 | Bell | Past notifications. The number is unread ones. |
 | **🔔 Notify me** | Alerts on this computer or phone. See [Notifications](phone.md#notifications). |
-| **⚙ Setup** | Opens [Setup](#setup). |
+| **⚙ Settings** | Opens [Settings](#settings). |
 | **⏻ Quit** | Saves and closes Workforce, plus Ollama and ComfyUI on this computer. |
 | **● live** | Connection to Workforce. |
 | **demo mode** | Scripted agents, no keys or GPU needed. |
@@ -561,19 +561,46 @@ The reason is shown beside it.
 
 See [Importing earlier work](importing.md).
 
-## Setup
+## Settings
 
-**⚙ Setup** in the header.
+**⚙ Settings** in the header.
+
+**Where your businesses are saved** is at the top. It shows the folder, its size and the free space. To move it:
+
+1. Click **Change folder**, pick a drive or type a folder, then **Check folder**.
+2. Click **Start copying**. Staff keep working while it copies.
+3. Click **Restart to finish**. The last changes are copied and checked, then the new folder is used.
+
+The old copy stays until you click **Delete old copy**, and a link is left where the folder was, so old paths still work.
+You can move back the same way. exFAT and FAT32 drives are refused, and so are network folders and, on Windows, network
+and removable drives. If a move fails, the old folder stays in use. If the drive is missing when Workforce starts, it
+says so and doesn't open.
+
+**How Workforce works for you** holds everyday choices. Each saves as soon as you change it; some take effect after a
+restart.
+
+| Group | Choices |
+| --- | --- |
+| What staff ask you | How often they bring you choices, which plans you approve, whether you approve the roadmap. |
+| Staff | Web access, people's names for new staff, GPT engineers carrying on after a restart. |
+| Your phone | Quiet hours for notifications. |
+| Backups | How often to back up, how many copies to keep. |
+| This computer | Start at sign-in, stay awake, close Ollama and ComfyUI with Workforce. |
+
+Most are saved in `preferences.yaml`, next to `config.yaml`, and win over it. The two backup choices are saved with your
+backup folder, and start at sign-in is a start-up file on the computer.
+
+The rest of the page is in sections that fold out:
 
 | Section | What you do there |
 | --- | --- |
-| Claude API key | Optional. Without it, use a signed-in Claude Code or local models. |
-| GPU machines | Start and test Ollama and ComfyUI. |
 | Agents and models | Install or update agent programs, sign in with ChatGPT, download local models, switch on YouTube and news feeds. |
+| Claude API key | Optional. Without it, use a signed-in Claude Code or local models. |
+| Computers and graphics cards | Start and test Ollama and ComfyUI. |
 | Phone and remote access | Set a password, turn on access, sign out all devices. |
 | [Approvals](#approvals) | Choose what must wait for your yes. |
 | Backups | Choose a folder, back up now, restore. |
-| Advanced settings | Edit and validate `config.yaml`. Restart to apply. |
+| Advanced settings | Edit and check `config.yaml`. Restart to apply. |
 
 Guides: [installing](installing.md), [GPUs](gpu-and-images.md), [phone](phone.md).
 
@@ -582,10 +609,10 @@ in a video and read RSS feeds. It never uses logins, cookies or accounts. YouTub
 [What it does and doesn't do](how-it-works.md#extra-sources-youtube-and-news-feeds).
 
 Backups are off until you choose a folder, ideally on another drive; then each business that changed is copied
-there once a day, and the newest 7 copies are kept. Restoring makes a new, paused business, with its email turned
+there once a day, and the newest 7 copies are kept (you can make it once a week, or keep more or fewer). Restoring makes a new, paused business, with its email turned
 off, and leaves the others alone. Keys and passwords saved in Workforce, and private table columns, are left out.
 Anything typed into a business's own files is copied, so keep the backup folder private. Files the history skips
-(over 50 MB, or listed in the business's `.gitignore`) are not copied; Setup says how many.
+(over 50 MB, or listed in the business's `.gitignore`) are not copied; Settings says how many.
 
 ### Approvals
 

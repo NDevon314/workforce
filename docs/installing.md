@@ -28,7 +28,7 @@ Each start also fetches updates, if you got Workforce with git. A copy you downl
 ./scripts/run.sh
 ```
 
-Workforce opens in its own window, or in your browser if it can't make one. Open **⚙ Setup** to:
+Workforce opens in its own window, or in your browser if it can't make one. Open **⚙ Settings** to:
 
 - paste a Claude API key (saved in `~/.workforce/secrets.env`)
 - add GPU machines
@@ -55,7 +55,7 @@ After that, double-clicking works. On macOS 14 or older, right-click the file, c
 
 A ZIP copy doesn't update itself. To get updates, use git: `git clone` the repository (macOS doesn't block a cloned copy).
 
-**On an Intel Mac,** use Claude or ChatGPT: free models run slowly there, so Setup doesn't suggest any. You can still download
+**On an Intel Mac,** use Claude or ChatGPT: free models run slowly there, so Settings doesn't suggest any. You can still download
 one by name.
 
 **While it runs:** keep the Terminal window open, as closing it stops Workforce. If macOS asks whether Terminal may control other apps or open a folder, allow it, so Workforce can open installer windows and close Ollama. With git, each start also fetches updates.
@@ -64,7 +64,7 @@ one by name.
 
 Click **⏻ Quit** at the top of the dashboard. On a phone: **More → Quit Workforce**. Everything is saved, every business stops, and agents carry on where they left off next time. Workforce also saves every few seconds, so a crash loses very little.
 
-Quitting also closes Ollama and ComfyUI on this computer, even if Workforce didn't start them. Other computers are left alone. To keep one running, set `stop_on_quit: false` under `ollama:` or `comfyui:` in `config.yaml`.
+Quitting also closes Ollama and ComfyUI on this computer, even if Workforce didn't start them. Other computers are left alone. To keep one running, turn off its switch in **⚙ Settings**, or set `stop_on_quit: false` under `ollama:` or `comfyui:` in `config.yaml` (a choice made in Settings wins).
 
 While Workforce runs, the computer doesn't go to sleep, so agents can work overnight. The screen can still turn off. Set `keep_awake: false` to allow sleep.
 
@@ -72,7 +72,7 @@ Starting Workforce while it's already open shows the running one in your browser
 
 ## Installing agents and models from Workforce
 
-**⚙ Setup → Agents and models** does this without a terminal.
+**⚙ Settings → Agents and models** does this without a terminal.
 
 - **Agent programs:** click **Install** for Ollama, Claude Code, Codex, OpenClaw or Hermes Agent. It runs each project's official installer. On a desktop it opens in its own window, so you can answer its questions. No restart is needed afterwards.
 - **First-time setup:** use the setup or sign-in button on the card. OpenClaw and Hermes are set up for you (see below).
@@ -108,9 +108,9 @@ Workforce uses the Ollama and ComfyUI you already have.
 
 ## OpenClaw and Hermes Agent
 
-These are free agent programs that work with your local models. Install them from Setup ([above](#installing-agents-and-models-from-workforce)) or yourself. Once Workforce finds one, your team can hire it.
+These are free agent programs that work with your local models. Install them from Settings ([above](#installing-agents-and-models-from-workforce)) or yourself. Once Workforce finds one, your team can hire it.
 
-**Workforce sets them up.** If one has no model configured, Workforce points it at your local Ollama, downloading a model if needed. One that is already set up is left alone. Its Setup card shows progress and has **Set up automatically** or **Set up again**. To turn this off, set `auto_setup_agents: false`.
+**Workforce sets them up.** If one has no model configured, Workforce points it at your local Ollama, downloading a model if needed. One that is already set up is left alone. Its card in Settings shows progress and has **Set up automatically** or **Set up again**. To turn this off, set `auto_setup_agents: false`.
 
 Setting up OpenClaw accepts its warning that the agent can run commands.
 
@@ -178,6 +178,6 @@ Raise `__version__` in `workforce/__init__.py`, and add a `## version - date` se
 
 ### Other command-line agents
 
-Under **Add another agent program** in Setup, you can add any program that takes a task and prints an answer. Give its command and arguments. `{prompt}`, `{workspace}` and `{model}` are filled in for each task. These are saved in `custom_agents.yaml`, next to `config.yaml`.
+Under **Add another agent program** in Settings, you can add any program that takes a task and prints an answer. Give its command and arguments. `{prompt}`, `{workspace}` and `{model}` are filled in for each task. These are saved in `custom_agents.yaml`, next to `config.yaml`.
 
 You can also list them under `cli_agents:` in `config.yaml` (`bin`, `args`, `prompt_via: stdin|arg`, `output: json|text`) and add a tier with `provider: cli_agent`.

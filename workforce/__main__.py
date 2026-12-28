@@ -27,7 +27,7 @@ def main() -> None:
     ap.add_argument("--host")
     ap.add_argument("--port", type=int)
     args = ap.parse_args()
-    load_secrets_into_env()  # e.g. the Claude API key saved from the Setup page (~/.workforce/secrets.env)
+    load_secrets_into_env()  # e.g. the Claude API key saved from the Settings page (~/.workforce/secrets.env)
     overrides = {"workspace_root": args.workspace} if args.workspace else None
     from . import installer
     if not installer.IS_WINDOWS and not args.mock:
@@ -35,9 +35,12 @@ def main() -> None:
     cfg = load_config(args.config, mock=args.mock, overrides=overrides)
     cfg["fresh"] = args.fresh
     cfg["config_path"] = str(Path(args.config).resolve()) if args.config else str(ROOT / "config.yaml")
-    from . import running
+    from . import running, storage_place
     from .app import focus_window
-    marker = Path(cfg["workspace_root"]).resolve().parent / "running.json"
+    storage_place.finish(storage_place.base_of(cfg))   # a move of the files is completed before anything opens them
+    if why := storage_place.missing(cfg):
+        raise SystemExit(why)     # shown the way any failure to open is (scripts/desktop.py, the Terminal window)
+    marker = storage_place.base_of(cfg) / "running.json"
     only = -1 if args.mock else running.only_copy(marker, focus=focus_window if args.app else None)
     if args.local:
         cfg["brain_mode"] = "local"

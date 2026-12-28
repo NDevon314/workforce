@@ -75,7 +75,7 @@ def tier_status(org: "Org", tier: str) -> dict:
         if not up:
             ready, why = False, "no Ollama machine reachable" if any(h.up is False for h in org.compute.hosts) else "Ollama not checked yet"
         elif is_off(org.cfg["ollama"], model):
-            ready, why = False, f"model {model} is turned off on the Setup page"
+            ready, why = False, f"model {model} is turned off on the Settings page"
         elif not has:
             ready, why = False, f"model {model} not pulled on any machine (ollama pull {model})"
         else:

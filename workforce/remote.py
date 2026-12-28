@@ -153,7 +153,7 @@ def remote_router(get_cfg, same_site) -> APIRouter:
         if store.too_many_fails(ip):
             raise HTTPException(429, f"Too many wrong passwords. Wait {auth.FAIL_WINDOW_S // 60} minutes and try again.")
         if not store.has_password():
-            raise HTTPException(400, "No password is set yet. Set one on the PC running Workforce (Setup page).")
+            raise HTTPException(400, "No password is set yet. Set one on the PC running Workforce (Settings page).")
         if not store.verify_password(body.password):
             store.note_fail(ip)
             raise HTTPException(401, "Wrong password.")

@@ -11,7 +11,7 @@ Linux: [Installing and running](installing.md).
 The first time, a welcome page helps you connect an AI for your staff to think with: Claude, ChatGPT, or a free model on your
 own computer. One is enough. Then you name your business and say what you want. That's all: go to step 3.
 
-You can change what's connected later in **⚙ Setup**. See [Brains and tokens](brains-and-tokens.md).
+You can change what's connected later in **⚙ Settings**. See [Brains and tokens](brains-and-tokens.md).
 
 ## 2. Start another business
 

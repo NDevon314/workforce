@@ -1,4 +1,4 @@
-"""Routes for automatic backups (backup.py): the Setup page's settings, "back up now" and restore."""
+"""Routes for automatic backups (backup.py): the Settings page's settings, "back up now" and restore."""
 from __future__ import annotations
 
 import asyncio

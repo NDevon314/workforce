@@ -11,7 +11,7 @@ unattended setup:
   default, so Workforce first makes a 64K copy of the model in Ollama (no extra download). It also saves Ollama as a
   named provider (Hermes docs, "Named Custom Providers"), which is what makes `hermes model` list every installed model.
 
-The boss can pick any installed model that isn't turned off for Hermes on the Setup page. The choice lives in Hermes'
+The boss can pick any installed model that isn't turned off for Hermes on the Settings page. The choice lives in Hermes'
 own settings, so it survives a restart, and setting up again keeps it.
 
 Models are downloaded through Ollama first when they're missing. An agent that is already set up is left alone.
@@ -205,7 +205,7 @@ def model_choices(cfg: dict, seen: dict, card: int | None = None) -> dict:
 
 
 async def hermes_choices(cfg: dict, compute) -> dict:
-    """For the Setup page: the models to choose from. Only looks; never starts Ollama."""
+    """For the Settings page: the models to choose from. Only looks; never starts Ollama."""
     from .discover import is_local_url
     if cfg.get("mock_mode"):
         return model_choices(cfg, local_models.demo(cfg), local_models.DEMO_CARD)

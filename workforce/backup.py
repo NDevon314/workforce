@@ -42,8 +42,9 @@ from .secrets import redact
 SETTINGS = "backup.yaml"            # next to config.yaml
 TOP = "Workforce backups"
 BUNDLE, INFO, MANIFEST = "files.bundle", "info.json", "backup.json"
-KEEP = 7
+KEEP = 7                            # zips kept, unless the owner picks another number
 DAY = 24 * 3600
+EVERY = {"day": DAY, "week": 7 * DAY}
 CHECK_S = 600                       # how often to look for businesses that are due
 MAX_LOG = 20 * 1024 ** 2            # a log or an imported upload over this is left out
 MAX_UNPACKED = 20 * 1024 ** 3
@@ -142,14 +143,14 @@ def _bundle_for(root: Path, dest: Path, old: dict, head: str) -> str:
     return f"files-{head[:16]}.bundle" if (dest / BUNDLE).exists() else BUNDLE
 
 
-def _prune(dest: Path, new: Path, bundle: str) -> None:
-    """Keep the newest KEEP zips, and every bundle one of them needs."""
+def _prune(dest: Path, new: Path, bundle: str, keep: int) -> None:
+    """Keep the newest `keep` zips, and every bundle one of them needs."""
     zips = _zips(dest)
     if new not in zips:
         return                      # the folder can't be listed properly: remove nothing
-    for extra in zips[KEEP:]:
+    for extra in zips[keep:]:
         extra.unlink(missing_ok=True)
-    manifests = [_manifest(z) for z in zips[:KEEP]]
+    manifests = [_manifest(z) for z in zips[:keep]]
     if None in manifests:
         return                      # can't tell what a damaged zip needs
     needed = {bundle, *(_bundle_of(m) for m in manifests)}
@@ -277,7 +278,7 @@ def _head(cfg: dict, root: Path) -> str:
     return "" if any(history._private(os.fsdecode(n).strip("\n")) for n in names.split(b"\0") if n.strip()) else head
 
 
-def write_backup(cfg: dict, business: dict, root: Path, dest: Path) -> dict | None:
+def write_backup(cfg: dict, business: dict, root: Path, dest: Path, keep: int = KEEP) -> dict | None:
     """Back one business up into dest. -> its new info.json, or None when nothing changed since the last one."""
     if not (root / ".workforce" / "state.json").is_file():
         raise BackupError("This business's saved state is missing, so it wasn't backed up.")
@@ -337,7 +338,7 @@ def write_backup(cfg: dict, business: dict, root: Path, dest: Path) -> dict | No
     finally:
         for p in (bundle, packed):
             p.unlink(missing_ok=True)
-    _prune(dest, target, name)
+    _prune(dest, target, name, keep)
     return info
 
 
@@ -436,6 +437,34 @@ def _checkout(cfg: dict, bundle: Path, head: str, stage: Path, repo: Path) -> No
 
 
 # --------------------------------------------------------------------------- the owner's settings and the daily run
+def settings_file(cfg: dict) -> Path:
+    p = cfg.get("config_path")
+    return (Path(p).parent if p else ROOT) / SETTINGS
+
+
+def read_settings(cfg: dict) -> dict:
+    try:
+        data = yaml.safe_load(settings_file(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    folder = data.get("folder") if isinstance(data.get("folder"), str) else ""
+    every, keep = data.get("every"), data.get("keep")
+    return {"on": data.get("on") is True and bool(folder), "folder": folder,
+            "every": every if every in ("day", "week") else "day",
+            "keep": keep if type(keep) is int and 1 <= keep <= 365 else KEEP}
+
+
+def _write_settings(cfg: dict, settings: dict) -> None:
+    settings_file(cfg).write_text("# Saved from the Settings page: automatic backups.\n" + yaml.safe_dump(settings),
+                                  encoding="utf-8")
+
+
+def write_setting(cfg: dict, name: str, value) -> None:
+    """One setting changed on the Settings page; the rest of the file stays as it is."""
+    _write_settings(cfg, {**read_settings(cfg), name: value})
+
+
 async def _aside(fn, *args):
     """fn(*args) in a thread that quitting doesn't wait for: a half-written backup only ever has a temporary name."""
     loop = asyncio.get_running_loop()
@@ -466,18 +495,8 @@ class Backups:
         self._asked = False                     # "back up now" pressed and not yet done
 
     # ------------------------------------------------------------------ settings
-    def _file(self) -> Path:
-        p = self.companies.cfg.get("config_path")
-        return (Path(p).parent if p else ROOT) / SETTINGS
-
     def settings(self) -> dict:
-        try:
-            data = yaml.safe_load(self._file().read_text(encoding="utf-8"))
-        except (OSError, ValueError, yaml.YAMLError):
-            data = None
-        data = data if isinstance(data, dict) else {}
-        folder = data.get("folder") if isinstance(data.get("folder"), str) else ""
-        return {"on": data.get("on") is True and bool(folder), "folder": folder}
+        return read_settings(self.companies.cfg)
 
     def check_folder(self, folder: str) -> Path:
         p = Path(folder).expanduser()
@@ -508,8 +527,7 @@ class Backups:
         if on:
             self.check_folder(new["folder"])
         new["on"] = (new["on"] if on is None else on) and bool(new["folder"])
-        self._file().write_text("# Saved from the Setup page: automatic backups.\n" + yaml.safe_dump(new),
-                                encoding="utf-8")
+        _write_settings(self.companies.cfg, new)
         self.errors.clear()
         self.checked.clear()
 
@@ -595,7 +613,8 @@ class Backups:
                 return
 
     async def _one(self, cid: str, manual: bool) -> None:
-        m, folder = self.companies.meta.get(cid), self.settings()["folder"]
+        s = self.settings()
+        m, folder = self.companies.meta.get(cid), s["folder"]
         if not m or not folder or not manual and time.time() - self.checked.get(cid, 0) < DAY:
             return
         org = self.companies.orgs.get(cid)
@@ -604,13 +623,14 @@ class Backups:
                 raise BackupError(MISSING)        # never made somewhere else
             dest = await asyncio.to_thread(self._dir, folder, m)
             last = _json(dest / INFO).get("ts")
-            if not manual and last and time.time() - last < DAY:
+            if not manual and last and time.time() - last < EVERY[s["every"]]:
                 return
             if org and (org._dirty or not (org.meta / "state.json").exists()):
                 org._dirty = False
                 org.save_state()
             dest.parent.mkdir(exist_ok=True)
-            info = await _aside(write_backup, self.companies.cfg, dict(m), self.companies._abs(m["workspace"]), dest)
+            info = await _aside(write_backup, self.companies.cfg, dict(m), self.companies._abs(m["workspace"]), dest,
+                                s["keep"])
         except Exception as e:      # noqa: BLE001 - one business's trouble never stops the others
             errorlog.note("automatic backup", e)
             why = _plain(e)

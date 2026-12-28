@@ -62,6 +62,7 @@ def test_wait_cancel_and_failure_release_turn(tmp_path):
         async with pool.command_turn("A", notes.append):
             waiter = asyncio.create_task(pool.command_turn("B", notes.append).__aenter__())
             assert await wait_for(lambda: notes)
+            assert notes[-1] == "Waiting for GPU turn (A has the card, 0 others first, 0 min so far)"
             waiter.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await waiter

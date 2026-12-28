@@ -16,7 +16,7 @@ The brain mode switch and the usage meters are in **Advanced** view (top of the 
 
 Workforce reaches Claude in this order:
 
-1. **API key.** If `ANTHROPIC_API_KEY` is set (or saved in Setup), it uses the Claude API, billed per token.
+1. **API key.** If `ANTHROPIC_API_KEY` is set (or saved in Settings), it uses the Claude API, billed per token.
 2. **Your Claude Pro or Max subscription.** With no key, install Claude Code and sign in (run `claude`, then `/login`). Use counts against your plan's limits. Staff don't get your own Claude Code files, plugins or connectors.
 3. **Neither, but signed in to ChatGPT.** The Claude roles run on [GPT](#gpt-through-your-chatgpt-account) until Claude is connected.
 4. **None of these.** The company starts in Local mode.
@@ -85,7 +85,7 @@ People keep their job grade, so switching back restores their usual model. In Cl
 
 Optional. GPT staff run through OpenAI's `codex` program on your ChatGPT sign-in, never on an API key.
 
-1. In **⚙ Setup → Agents and models**, click **Install** on the Codex card.
+1. In **⚙ Settings → Agents and models**, click **Install** on the Codex card.
 2. Click **Sign in with ChatGPT** and sign in yourself. Workforce never sees your password.
 3. Choose whether to keep **Let GPT cover when Claude hits its limit or isn't connected** on.
 
@@ -123,7 +123,7 @@ While you're signed in, leaders can hire GPT or Claude, whichever suits the job.
 | `elevated` | One-time setup as administrator |
 | `""` | Codex decides |
 
-**Other settings** under `codex:`: `enabled` (`true`; `false` never uses GPT), `backup` (`true`; the Setup switch wins), `brain_max_concurrent` and `agent_max_concurrent` (`3` each), `brain_timeout_s` (`600`), `agent_timeout_s` (`3600`), `resume_agents` (`false`; `true` lets an engineer cut off by a restart carry on where they stopped, but Codex then keeps those sessions on this computer).
+**Other settings** under `codex:`: `enabled` (`true`; `false` never uses GPT), `backup` (`true`; the Settings switch wins), `brain_max_concurrent` and `agent_max_concurrent` (`3` each), `brain_timeout_s` (`600`), `agent_timeout_s` (`3600`), `resume_agents` (`false`; `true` lets an engineer cut off by a restart carry on where they stopped, but Codex then keeps those sessions on this computer).
 
 **Terms.** As we read OpenAI's pages, this suits one person's own local use with their own sign-in, not selling, hosting or sharing it. This isn't legal advice; check [OpenAI's terms](https://openai.com/policies/row-terms-of-use/).
 

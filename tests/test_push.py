@@ -2,6 +2,7 @@
 when the optional pywebpush package isn't installed."""
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -225,3 +226,56 @@ def test_dashboard_has_the_toggle_and_guards_it():
     assert "if (window.wfNotify) window.wfNotify.event(ev)" in app_js
     sw = (REPO / "static" / "sw.js").read_text(encoding="utf-8")
     assert 'addEventListener("push"' in sw and 'addEventListener("notificationclick"' in sw and "X-Company" in sw
+
+
+def _at(hour, minute=0):
+    return time.mktime((2030, 3, 5, hour, minute, 0, 0, 0, -1))
+
+
+@pytest.mark.parametrize("start, end, quiet, loud", [
+    ("22:00", "08:00", [(22, 0), (23, 59), (0, 0), (7, 59)], [(8, 0), (12, 0), (21, 59)]),     # over midnight
+    ("13:00", "14:00", [(13, 0), (13, 59)], [(12, 59), (14, 0), (0, 0)]),
+    ("09:00", "09:00", [], [(9, 0), (21, 0)]),
+    (1320, "soon", [(23, 0), (7, 0)], [(8, 30)]),     # an unquoted 22:00 in config.yaml, and one nobody can read
+])
+def test_quiet_hours(start, end, quiet, loud):
+    cfg = {"push": {"quiet": True, "quiet_from": start, "quiet_to": end}}
+    assert all(push.quiet_now(cfg, _at(*t)) for t in quiet)
+    assert not any(push.quiet_now(cfg, _at(*t)) for t in loud)
+    assert not any(push.quiet_now({"push": {**cfg["push"], "quiet": False}}, _at(*t)) for t in quiet)
+
+
+def test_nothing_is_pushed_in_quiet_hours_and_one_summary_after(tmp_path, can_push):
+    cfg = make_cfg(tmp_path)
+    cfg["push"].update(quiet=True)
+    sent, now = [], [_at(23)]
+
+    async def go():
+        org = Org(cfg)
+        await org.start(load=False)
+        hub = push.PushHub(cfg)
+        hub.sender, hub.inline, hub.clock = _fake_sender(sent), True, lambda: now[0]
+        hub.orgs = lambda: [org]
+        hub.store.add("device-aaaa1111", _sub())
+        hub.attach(org)
+        for i in (1, 2):
+            q = Question(id=f"q{i}", from_id=org.top_leaders()[0].id, to_id="human", text=f"Question {i}?")
+            org.questions[q.id] = q
+            org.bus.emit("question", q.to_dict())
+        org.bus.emit("feed", {"kind": "alert", "text": "Daily budget reached."})
+        hub.tick()
+        assert not sent
+        now[0] = _at(8, 1)
+        hub.tick()
+        hub.tick()
+        assert [p["body"] for _, p in sent] == ["2 cards wait for you."]
+        for q in org.questions.values():
+            q.status = "answered"
+        now[0] = _at(22, 30)
+        hub.tick()
+        now[0] = _at(9)
+        hub.tick()
+        assert len(sent) == 1, "nothing waits, so nothing is said"
+        await org.stop()
+
+    run(go())

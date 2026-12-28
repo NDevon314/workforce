@@ -359,6 +359,7 @@ class Companies:
         ws = Path(self.meta[cid]["workspace"])
         folder = self._abs(self.meta[cid]["workspace"])
         paths = [ws if ws.is_absolute() else self.base / ws] + ([Path(self.cfg["workspace_root"])] if folder == self.default_root else [])
+        paths = [p.parent.resolve() / p.name for p in paths]     # a link higher up (the files were moved) is fine
         others = [self._abs(x["workspace"]) for c, x in self.meta.items() if c != cid]
         return (folder.is_dir() and folder.parent == self.base
                 and all(os.path.normcase(os.path.abspath(p)) == os.path.normcase(folder) for p in paths)

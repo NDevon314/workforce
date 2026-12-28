@@ -52,7 +52,7 @@ steps to allow it are in [Installing and running](docs/installing.md#mac). Mac s
 ```
 
 Workforce opens in its own window, or in your browser. It doesn't need Claude Desktop. Everything you connect can be changed
-later in **⚙ Setup**.
+later in **⚙ Settings**.
 
 New here? Read [Getting started](docs/getting-started.md), one page.
 
@@ -99,7 +99,8 @@ Settings live in `config.yaml`. Start from the example:
 cp config.example.yaml config.yaml
 ```
 
-Or edit it in **⚙ Setup**, which checks it before saving. The settings people change most:
+Or edit it in **⚙ Settings**, under **Advanced settings**, which checks it before saving. Everyday choices made in
+Settings are saved in `preferences.yaml`, which wins over `config.yaml`. The settings people change most:
 
 | Setting | What it does | More |
 |---|---|---|
@@ -122,7 +123,7 @@ Or edit it in **⚙ Setup**, which checks it before saving. The settings people 
 | Leaders, workers, supervision, stalls, firing, infrastructure failures, budgets, the Chief of Staff, several businesses, self-improvement | [How it works](docs/how-it-works.md) |
 | Auto, Local and Cloud brain modes; Claude through your subscription; GPT through your ChatGPT account; the brain advisor; saving tokens; the plan meter | [Brains and tokens](docs/brains-and-tokens.md) |
 | A second GPU machine; Ollama and ComfyUI sharing one card; image models, LoRAs and samplers | [GPUs and images](docs/gpu-and-images.md) |
-| Installing; flags; installing agents and models from Setup; OpenClaw and Hermes Agent | [Installing and running](docs/installing.md) |
+| Installing; flags; installing agents and models from Settings; OpenClaw and Hermes Agent | [Installing and running](docs/installing.md) |
 | Claude Code sessions, Nimbalyst share links and claude.ai exports; starting a business from a session | [Importing earlier work](docs/importing.md) |
 | Header, org chart, agent drawer, tasks, files, questions, insights | [The dashboard](docs/dashboard.md) |
 | Same Wi-Fi, Tailscale, sign-in | [Using Workforce from your phone](docs/phone.md) |
@@ -135,9 +136,9 @@ All docs: [docs/](docs/README.md).
 
 Workforce works in your phone's browser, with a phone layout (Updates, Inbox, Tasks, Messages, Docs, Org, More).
 
-1. On the PC, open **Setup → 4 · Phone and remote access**, choose a password and turn on remote access.
+1. On the PC, open **⚙ Settings → Phone and remote access**, choose a password and turn on remote access.
 2. Restart Workforce.
-3. On the same Wi-Fi, open the address Setup shows and sign in. Away from home, use
+3. On the same Wi-Fi, open the address Settings shows and sign in. Away from home, use
    [Tailscale](https://tailscale.com/download).
 
 Never port-forward Workforce on your router. Full steps: [Using Workforce from your phone](docs/phone.md).

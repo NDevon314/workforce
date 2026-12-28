@@ -4,7 +4,7 @@ import pytest
 from conftest import make_cfg, run
 from workforce import plans, prompts
 from workforce.compute import Host
-from workforce.models import Agent, Task
+from workforce.models import Agent, LogEntry, Task
 from workforce.org import Org, OrgError
 
 
@@ -89,7 +89,7 @@ def test_an_engineer_is_not_stuck_while_a_long_command_runs():
     code = {"provider": "claude_code"}
     assert limit({"provider": "anthropic"}) == 180 and limit(code) == 900
     assert limit(code, "WAITING FOR: the long render") == limit(code, "**WAITING FOR: the long render") == 3 * 3600
-    began = [{"text": "Command running in background with ID: b1."}, {"text": "The files come slowly, so I'll check them later."}]
+    began = [LogEntry(1, "tool", "Command running in background with ID: b1."), LogEntry(2, "thought", "The files come slowly, so I'll check them later.")]
     assert limit(code, "The files come slowly", began) == 3 * 3600
     assert limit({**code, "stuck_after_s": 60}, "WAITING FOR: x") == 60       # the owner's own setting wins
 

@@ -378,3 +378,26 @@ def test_a_huge_output_keeps_its_start_and_no_half_key(tmp_path, monkeypatch):
         assert "[REDACTED]" in r["content"] and "a1B2" not in r["content"]
         await org.stop()
     run(go())
+
+
+def test_looking_again_while_a_background_command_runs_isnt_a_loop(tmp_path):
+    async def go():
+        org, ceo, w, rt = await _setup(tmp_path)
+        started = (await rt.exec_tool(ToolCall("s", "run_command", {"command": f'"{sys.executable}" ticker.py ticks.txt', "background": True})))["content"]
+        look = lambda n: rt.exec_tool(ToolCall(f"l{n}", "read_file", {"path": "parent.py"}))       # noqa: E731
+        for n in range(6):
+            r = await look(n)
+        assert not w.stuck and "times in a row" not in r["content"]
+        job = started.split()[1]
+        for n in range(5):
+            r = await rt.exec_tool(ToolCall(f"g{n}", "run_command", {"command": f"echo looking at {job}"}))
+        assert not w.stuck and "times in a row" not in r["content"], "a command that names the running one"
+        for n in range(3):
+            r = await rt.exec_tool(ToolCall(f"w{n}", "write_file", {"path": "same.md", "content": "same"}))
+        assert w.stuck and "times in a row" in r["content"], "doing something again and again is still a loop"
+        await rt.exec_tool(ToolCall("e", "command_status", {"job": job, "stop": True}))
+        for n in range(6, 10):
+            r = await look(n)
+        assert w.stuck and "times in a row" in r["content"], "nothing runs any more: now it's a loop"
+        await org.stop()
+    run(go())

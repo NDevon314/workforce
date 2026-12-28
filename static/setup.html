@@ -7,7 +7,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/workforce.ico">
   <link rel="apple-touch-icon" href="/static/icon-192.png">
-  <title>Workforce · Setup</title>
+  <title>Workforce · Settings</title>
   <link rel="stylesheet" href="/static/style.css">
   <style>
     body { overflow: auto; }
@@ -101,33 +101,40 @@
     #backupList span { color: var(--muted); }
     #backups :empty:is(#backupList, #backupWarning, #backupMsg) { display: none; }
   </style>
+  <link rel="stylesheet" href="/static/preferences.css">
 </head>
 <body>
 <div class="setup">
   <div class="top">
     <span class="logo" style="width:24px;height:24px;border-radius:6px;background:linear-gradient(135deg,var(--blue),var(--purple))"></span>
-    <h1>Workforce setup</h1>
+    <h1>Settings</h1>
     <span id="modeBadge" class="badge"></span>
-    <a class="btn" href="/">← Back to dashboard</a>
+    <a class="btn" href="/">← Dashboard</a>
   </div>
 
+  <section class="sec" id="storage">
+    <h2>Where your businesses are saved</h2>
+    <div id="storageBody">Checking the folder…</div>
+    <p role="status" id="storageNote"></p>
+  </section>
+  <section class="sec" id="preferences">
+    <div class="prefHead"><h2>How Workforce works for you</h2><span>Changes save automatically</span></div>
+    <div id="prefList">Loading your choices…</div>
+    <p role="status" id="prefNote"></p>
+    <a class="budgetLink" href="/#claude-budget">Set Claude spending limits ↗</a>
+  </section>
+  <h2 class="moreSettings">Setup and connections</h2>
   <section class="sec setupOverview" aria-label="Setup overview">
     <div role="status">
       <h2 id="setupState">Checking your setup...</h2>
       <p id="setupNext"></p>
     </div>
     <button class="btn" hidden id="checkSetup">Check again</button>
-    <nav aria-label="Setup sections">
-      <a class="btn" href="#agentSetup">Agents and models</a>
-      <a class="btn" href="#remoteSec">Phone access</a>
-      <a class="btn" href="#apprSec">Approvals</a>
-      <a class="btn" href="#machines">GPU machines</a>
-      <a class="btn" href="#advanced">Configuration</a>
-    </nav>
+    <a href="#agentSetup">Agents and models</a>
   </section>
 
   <section class="sec" id="access">
-    <h2>1 · Claude API key <span id="keyBadge" class="badge">checking…</span></h2>
+    <h2>Claude API key <span id="keyBadge" class="badge">checking…</span></h2>
     <p>If you use Claude Code or local models, you can skip this section.</p>
     <details><summary>How Claude access and billing work</summary>
     <ul>
@@ -146,7 +153,7 @@
   </section>
 
   <section class="sec" id="machines">
-    <h2>2 · GPU machines</h2>
+    <h2>GPU machines</h2>
     <p>Ollama (local language models) and ComfyUI (images) can run on this computer and on other machines on your network.
       Requests go to whichever machine has the model and a free slot; offline machines are skipped.</p>
     <div class="section-h">Found on this computer <button class="btn small" id="scanAgain" style="margin-left:8px">Scan again</button></div>
@@ -181,7 +188,7 @@ comfyui:
   </section>
 
   <section class="sec" id="agentSetup">
-    <h2>3 · Agents and models</h2>
+    <h2>Agents and models</h2>
     <p>Install agent programs and download AI models from here. Installers come from each project's official site and open in
       their own window, so you can follow along and answer anything they ask. A new agent can be hired as soon as it's installed.</p>
     <div class="section-h">Agent programs</div>
@@ -242,7 +249,7 @@ comfyui:
   </section>
 
   <section class="sec" id="remoteSec">
-    <h2>4 · Phone and remote access <span id="remBadge" class="badge">checking…</span></h2>
+    <h2>Phone and remote access <span id="remBadge" class="badge">checking…</span></h2>
     <p>Use Workforce from your phone: at home over Wi-Fi, or anywhere with <b>Tailscale</b> (a free app that links your own
       devices privately). Other devices must sign in with a password. This PC never has to.</p>
     <div class="section-h">Step 1 · Choose a password</div>
@@ -280,7 +287,7 @@ comfyui:
   </section>
 
   <section class="sec" id="apprSec">
-    <h2>5 · Approvals <span id="apprBadge" class="badge">checking…</span></h2>
+    <h2>Approvals <span id="apprBadge" class="badge">checking…</span></h2>
     <p>Ticked actions wait for your yes. The agent asks in Questions with <b>Approve</b>, <b>Deny</b> and
       <b>Approve always</b> (that exact action, in that business, from then on). Applies right away.</p>
     <div id="apprList" class="checks"></div>
@@ -289,7 +296,7 @@ comfyui:
   </section>
 
   <section class="sec" id="advanced">
-    <h2>6 · Advanced settings</h2>
+    <h2>Advanced settings</h2>
     <p>Edit the models each role uses, hiring rules, limits and computers. Changes apply after a restart.</p>
     <details>
       <summary>Details and configuration editor</summary>
@@ -303,7 +310,7 @@ comfyui:
     </details>
   </section>
   <section class="sec" id="backups">
-    <h2>7 &middot; Backups <span class="badge" id="backupBadge">Checking...</span></h2>
+    <h2>Backups <span class="badge" id="backupBadge">Checking...</span></h2>
     <p>Use a synced folder or another drive so you can recover your work if this disk fails.
       Keys and passwords saved in Workforce, and private table columns, are left out. Anything typed into a
       business's own files is copied, so keep the backup folder private.</p>
@@ -331,5 +338,6 @@ comfyui:
 </div>
 <script src="/static/setup.js"></script>
 <script src="/static/remote.js"></script>
+<script src="/static/preferences.js"></script>
 </body>
 </html>

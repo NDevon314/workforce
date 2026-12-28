@@ -890,7 +890,9 @@ class ComputePool:
                         g.command = who
                         g.holders.append(who)
                         break
-                    on_wait(f"Waiting for GPU turn ({int(time.monotonic() - since)}s, {len(earlier)} earlier pictures)")
+                    has_it = f"{g.command} has the card, " if g.command else f"{len(earlier)} earlier pictures, " if earlier else ""
+                    on_wait(f"Waiting for GPU turn ({has_it}{g.turns.index(ticket) - bool(g.command)} others first, "
+                            f"{int(time.monotonic() - since) // 60} min so far)")
                     try:
                         async with asyncio.timeout(3):
                             await self._cond.wait()

@@ -1,4 +1,4 @@
-"""Installing agents, downloading models and adding agent types from the Setup page."""
+"""Installing agents, downloading models and adding agent types from the Settings page."""
 import json
 import os
 import stat

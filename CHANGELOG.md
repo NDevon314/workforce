@@ -1,5 +1,16 @@
 # What's new
 
+## 0.2.17 - 2026-12-28
+
+- Settings has its own page, made simpler: your everyday choices on top, connections and advanced settings folded away.
+- Choose where your businesses are saved. Staff keep working during the copy, and the old one stays until you delete it.
+- Choose how often staff bring you choices, which plans need your yes, and whether staff use the web, without editing a file.
+- New: start Workforce with the computer, quiet hours for phone notifications, and how often and how many backups to keep.
+- Staff who wait for the graphics card say who has it and how many are first.
+- Checking on a long background command is no longer mistaken for going in circles.
+- Fixed in this version: in 0.2.16, tasks stopped by a usage limit weren't started again once it reset. They are now.
+- If the drive with your businesses isn't connected, Workforce says so instead of opening empty.
+
 ## 0.2.16 - 2026-12-28
 
 - Claude engineers may search and read the web in businesses where web access is on.

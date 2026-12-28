@@ -282,7 +282,8 @@ def test_a_success_after_a_tool_worked_is_never_asked_again():
     def ends(text):
         return Reply(text="", tool_calls=[ToolCall("5", "finish", {"success": False, "result": text})])
     for text in ("Unable to confirm the requested edits because no tool results were returned for the latest actions. Please retry.",
-                 "The tool results were not returned, so I can't confirm the edit.", "No tool outputs have been received yet."):
+                 "The tool results were not returned, so I can't confirm the edit.", "No tool outputs have been received yet.",
+                 "Edits were requested, but no executor results confirmed they succeeded and the files could not be verified."):
         assert codex_login.gave_up(ends(text), worked, tools), text
         assert not codex_login.gave_up(ends(text), [], tools), "nothing has run yet, so it's right"
     for text in ("The search returned no results.", "No results were available on that site.", "The test results were not available.",

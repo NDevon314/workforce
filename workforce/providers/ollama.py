@@ -163,7 +163,7 @@ class OllamaProvider(Provider):
                   any(h.up for h in pool.hosts if h.kind == "ollama"))
             if not up:
                 raise ProviderError(f"Ollama error ({self.url}): no Ollama machine reachable, and {self.model} is turned off "
-                                    "on the Setup page.")
+                                    "on the Settings page.")
             self.model = self.tier_cfg.get("model") or self.model
 
     async def _not_installed(self) -> bool:
@@ -182,7 +182,7 @@ class OllamaProvider(Provider):
         if is_off(self.ollama_cfg, self.model):
             await self._find_stand_in()
         if is_off(self.ollama_cfg, self.model):
-            raise ProviderError(f"The local model {self.model} is turned off on the Setup page and there is no other to use.")
+            raise ProviderError(f"The local model {self.model} is turned off on the Settings page and there is no other to use.")
         payload = {
             "model": self.model,
             "messages": to_ollama(system, messages),

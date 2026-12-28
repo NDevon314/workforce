@@ -24,7 +24,7 @@ def test_status_and_setup_page(tmp_path, monkeypatch):
         assert s["has_api_key"] is False and s["has_config"] is False and s["mock"] is True
         assert {"ollama", "comfyui", "detected_agents", "claude_code", "config_path"} <= set(s)
         page = c.get("/setup")
-        assert page.status_code == 200 and "Workforce setup" in page.text
+        assert page.status_code == 200 and "<h1>Settings</h1>" in page.text
 
 
 def test_api_key_saved_privately_and_never_echoed(tmp_path, monkeypatch):

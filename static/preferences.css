@@ -1,0 +1,48 @@
+.setup { max-width: 920px; gap: 18px; padding-top: 32px; }
+.setup .top { flex-wrap: wrap; }
+.setup .top h1 { font-size: 25px; }
+.setup .sec { padding: 20px 24px; border-radius: 15px; min-width: 0; }
+.setup .sec h2, .moreSettings { font-size: 18px; margin: 0; }
+.setup .moreSettings { margin: 10px 0 -6px; }
+.setup :is(button,select,input):focus-visible, .setup summary:focus-visible { outline: 2px solid #95bcff; outline-offset: 3px; }
+.prefHead, .prefRow, .placeRow { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.prefHead { flex-wrap:wrap; color: var(--muted); }
+.prefHead h2 { color:var(--text); }
+#prefList h3 { font-size:14px; color:#96baff; margin:20px 0 12px; }
+.prefRow { padding:13px 0; border-top:1px solid var(--line); cursor:pointer; font-size:15px; }
+.prefRow small, #storage small { display:block; font-size:13px; color:var(--muted); margin-top:5px; line-height:1.45; }
+.prefRow input[type=checkbox] { appearance:none; flex:none; width:44px; height:26px; padding:3px; border:0; border-radius:20px; background:#546178; cursor:pointer; }
+.prefRow input[type=checkbox]:checked { background:#467df1; }
+.prefRow input[type=checkbox]:before { content:""; display:block; background:white; width:20px; height:20px; border-radius:50%; }
+.prefRow input[type=checkbox]:checked:before { transform:translateX(18px); }
+.prefRow select, .prefRow input[type=time] { max-width:100%; min-height:40px; }
+.setup :is(#storageNote,#prefNote):empty { display:none; }
+.setup #storage { overflow-wrap:anywhere; }
+#storageBody, #storage form { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr); }
+#storage input, #storage progress { width:100%; min-width:0; }
+#storage .row {flex-wrap:wrap}
+#storage button {flex:none; white-space:normal;}
+#storage progress {accent-color:var(--blue)}
+.setup .bad, .setup small.warn {color: #ffbd8b}
+.setup details.group {border:1px solid var(--line); border-radius:12px; background:var(--panel); min-width:0; scroll-margin-top:12px;}
+.group > summary {padding:16px 20px;cursor:pointer;font-weight:600; font-size:15px}
+.group > .sec {border:none; padding-top:4px;}
+.group > .sec > h2 {font-size:14px;color:var(--muted)}
+@media(max-width:600px){
+ .setup {padding:18px 12px 48px; gap:12px}
+ .setup .sec {padding:16px}
+ .setup .top {gap:6px}
+ .setup .top h1 {font-size:20px}
+ .setup .top a {padding:8px;font-size:13px}
+ .prefRow:has(select), .placeRow {flex-direction:column;align-items:stretch}
+ .prefRow select, #storage input {font-size:16px}
+ .prefRow select, .setup .btn {min-height:44px}
+ .prefRow {line-height:1.4}
+ .setup .row {flex-wrap:wrap}
+ .setup .row input {min-width:0}
+}
+@media(min-width:601px) {
+  .prefRow select, .prefRow input[type=time] { width: 210px; flex: none; }
+}
+.setup .budgetLink, .setupOverview a { color:#96baff; justify-self:start; }
+.setup a:hover { text-decoration:underline; }

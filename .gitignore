@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 workspaces/
+# after moving the files elsewhere: the link, the old copy and the notes beside them
+/workspaces*
 config.yaml
 .venv/
 venv/
@@ -24,6 +26,7 @@ custom_agents.yaml
 approvals.yaml
 codex.yaml
 reach.yaml
+preferences.yaml
 backup.yaml
 models.yaml
 .claude/worktrees/

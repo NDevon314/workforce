@@ -1,4 +1,4 @@
-"""The installed models on the Setup page: what they take, turning them off, and uninstalling them."""
+"""The installed models on the Settings page: what they take, turning them off, and uninstalling them."""
 import asyncio
 import json
 import threading

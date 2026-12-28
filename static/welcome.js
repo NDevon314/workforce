@@ -12,15 +12,19 @@ window.welcomeInbox = (() => {
         <p>One is enough. Claude and ChatGPT use your plan’s allowance.</p>
         <div class="aiChoices"></div>
         <p id="aiNote" role="status"></p>
-        <a href="/setup" target="_blank" rel="noopener">Open full setup</a>
+        <a href="/setup#agentSetup" target="_blank" rel="noopener">Open Settings</a>
       </section>
       <label>Business name<input name="business" required placeholder="Kite Workshop" autocomplete="organization"></label>
       <label>What should your team do?<textarea name="brief" rows="3" required placeholder="Find three ways to sell handmade kites to local schools."></textarea></label>
+      <p style="overflow-wrap:anywhere"><span id="savePlace"></span><a href="/setup#storage" target="_blank" rel="noopener">Save folder and settings</a></p>
       <p id="startReason" role="status"></p>
       <div class="welcomeActions"><button class="btn primary" disabled aria-describedby="startReason">Start</button>
       <button type="button" class="btn" id="skipWelcome">Skip for now</button></div>
     </form>`;
     const form = el.querySelector(".welcome");
+    api("GET", "/api/setup/storage").then(s => {
+      if (s?.path) form.querySelector("#savePlace").textContent = "Saved in " + s.path + " · ";
+    }).catch(() => {});
     document.body.classList.add("welcoming");      // one thing to do: the request box and updates come after
     const { business, brief } = form.elements;
     const start = form.querySelector(".primary"), skip = form.querySelector("#skipWelcome");
@@ -79,7 +83,7 @@ window.welcomeInbox = (() => {
           const jobs = (await api("GET", "/api/install/jobs")).jobs;
           const job = jobs.find(j => j.id === pending?.job);
           if (job?.status === "failed") {
-            note.textContent = job.log.at(-1) || "Installation failed. Check full setup.";
+            note.textContent = job.log.at(-1) || "Installation failed. Check Settings.";
             pending = null;
           }
         }
@@ -96,12 +100,12 @@ window.welcomeInbox = (() => {
       const current = state.ais.find(a => a.key === pending?.key);
       if (pending && (current?.state !== pending.state || Date.now() > pending.until)) {
         note.textContent = current?.state === "ready" ? names[current.key] + " is ready." :
-          current?.state !== pending.state ? "" : "Check full setup for progress or try again.";
+          current?.state !== pending.state ? "" : "Check Settings for progress or try again.";
         pending = null;
       }
       if (!pick && state.ais.some(a => a.state === "model")) {
         try { pick = (await api("GET", "/api/install/catalog")).models.recommended[0]; }
-        catch { note.textContent = "Open full setup to check available models."; }
+        catch { note.textContent = "Open Settings to check available models."; }
       }
       if (done) return;
       for (const {key, state: step} of state.ais) {
@@ -116,7 +120,7 @@ window.welcomeInbox = (() => {
         const button = card.querySelector("button");
         const model = step === "model", login = step === "sign_in", off = step === "start";
         card.querySelector("span").textContent = step === "ready" ? "✓ Ready" :
-          model ? (pick ? pick.model + " · " + pick.size : "Choose a model in full setup") :
+          model ? (pick ? pick.model + " · " + pick.size : "Choose a model in Settings") :
           login ? "Connect your account" : off ? "Installed, but not running" : key === "ollama" ? "Runs locally with Ollama" : "Install to sign in";
         button.hidden = step === "ready" || (model && !pick);
         button.textContent = login ? "Sign in" : model ? "Download" : off ? "Start" : "Install";

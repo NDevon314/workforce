@@ -569,3 +569,31 @@ def test_api(tmp_path):
         assert web.post("/api/backups/restore", json={"key": "no/such.zip"}).status_code == 400
         assert web.post("/api/backups", json={"on": False}).json()["on"] is False
     assert "backup_settings" in (Path(cfg["workspace_root"]) / ".workforce" / "audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_weekly_backups_and_how_many_are_kept(tmp_path):
+    cfg, drive = setup(tmp_path)
+
+    async def go():
+        c, b, cid, org = await business(cfg, drive)
+        backup.write_setting(cfg, "every", "week")
+        backup.write_setting(cfg, "keep", 3)
+        d = backup_dir(drive, cid)
+        d.mkdir(parents=True)
+        for day in range(1, 6):
+            (d / f"state-2000-01-0{day}.zip").write_bytes(b"old")
+
+        async def due(days_ago):
+            (d / "info.json").write_text(json.dumps({"created": c.meta[cid]["created"],
+                                                     "ts": time.time() - days_ago * backup.DAY}), encoding="utf-8")
+            b.checked.clear()
+            b.request()
+            await b._job
+
+        await due(2)
+        assert len(list(d.glob("state-*.zip"))) == 5, "not a week yet"
+        await due(8)
+        assert len(list(d.glob("state-*.zip"))) == 3
+        await c.stop()
+
+    run(go())

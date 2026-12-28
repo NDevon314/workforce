@@ -340,7 +340,7 @@ def _local(cfg: dict, orgs: list, tc: dict, seen: dict) -> dict:
     else:
         return {"state": "unchecked", "why": "Your own choice. Workforce hasn't tested this one."}
     if not good or good["model"] == want:
-        return {"state": "unchecked", "why": why + " Download one that fits on the Setup page."}
+        return {"state": "unchecked", "why": why + " Download one that fits on the Settings page."}
     return {"state": "new", "to": good["model"], "to_name": good["model"], "why": f"{why} {good['good_for']}."}
 
 
@@ -365,7 +365,7 @@ def rows(cfg: dict, orgs: list, seen: dict) -> list[dict]:
             r.update(_local(cfg, orgs, tc, seen))
             r["not_now"] = f"{tier}:{r['to']}" in _choices(cfg)["not_now"]
         elif kind not in PAID | GPT:
-            r["why"] = "Runs its own model on this computer. Change it on the Setup page."
+            r["why"] = "Runs its own model on this computer. Change it on the Settings page."
         elif not split(model):
             r["state"], r["why"] = "follows", "Follows the newest version its program knows."
         elif known:

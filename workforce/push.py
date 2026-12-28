@@ -9,6 +9,7 @@
 - Pushes go out for a new question to the boss, a briefing (boss_brief.py), an unread answer in Messages (chat.py),
   and for alerts (budget reached, a stalled directive, and so on).
   Alerts are spaced out so a noisy afternoon doesn't buzz the phone every minute; budget alerts always go out.
+- In the owner's quiet hours nothing is pushed. When they end, one notification says how many cards wait.
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ ALERT_GAP_S = 120          # at most one alert push per business in this many se
 QUESTION_TTL_S = 24 * 3600 # a phone that's offline still gets the question when it comes back within a day
 ALERT_TTL_S = 3600
 MAX_DEVICES = 20
+TICK_S = 60                # how often to look whether quiet hours have ended
+CLOCK = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 # The same one-tap options the dashboard shows: "A) ...", "B: ...", "1. ..." lines (two or more).
 OPTION = re.compile(r"^\s*(?:[-*•]\s*)?(?:\*\*)?(?:option\s+)?([A-H]|[1-9])(?:\*\*)?\s*[).:—–-]\s*(?:\*\*)?\s*(.{2,})$",
                     re.I)
@@ -115,6 +118,24 @@ def quick_answers(text: str, own: bool = False) -> list[tuple[str, str]]:
     if len(opts) < 2:
         return []
     return [(f"{k}: {label}", f"{k} · {label[:34] + '…' if len(label) > 36 else label}") for k, label in opts]
+
+
+def quiet_now(cfg: dict, now: float) -> bool:
+    """Whether `now` is in the owner's quiet hours (this computer's local time; they may run over midnight)."""
+    p = cfg.get("push") or {}
+    if p.get("quiet") is not True:
+        return False
+
+    def minutes(value, fallback: int) -> int:
+        if type(value) is int and 0 <= value < 24 * 60:      # YAML reads a bare 22:00 as 1320
+            return value
+        m = CLOCK.fullmatch(str(value))
+        return int(m[1]) * 60 + int(m[2]) if m else fallback
+
+    start, end = minutes(p.get("quiet_from"), 22 * 60), minutes(p.get("quiet_to"), 8 * 60)
+    t = time.localtime(now)
+    at = t.tm_hour * 60 + t.tm_min
+    return start <= at < end if start <= end else at >= start or at < end
 
 
 # ---------------------------------------------------------------- saved devices
@@ -255,6 +276,39 @@ class PushHub:
         self._pool: ThreadPoolExecutor | None = None
         self._seen: dict[str, float] = {}
         self._last_alert: dict[str, float] = {}
+        self.clock = time.time
+        self.orgs = lambda: []      # the businesses whose cards are counted when quiet hours end (server.py)
+        self._was_quiet = False
+        self._ticker: asyncio.Task | None = None
+
+    def start(self) -> None:
+        self._ticker = asyncio.get_running_loop().create_task(self._watch())
+
+    def stop(self) -> None:
+        if self._ticker:
+            self._ticker.cancel()
+
+    async def _watch(self) -> None:
+        while True:
+            try:
+                self.tick()
+            except Exception as e:      # noqa: BLE001 - the next look still happens
+                errorlog.note("phone alerts", e)
+            await asyncio.sleep(TICK_S)
+
+    def tick(self) -> None:
+        """Quiet hours just ended: say once how many cards wait, if any do."""
+        if quiet_now(self.cfg, self.clock()):
+            self._was_quiet = True
+            return
+        if not self._was_quiet:
+            return
+        self._was_quiet = False
+        from .decisions import shown_questions
+        n = sum(len(shown_questions(o)) for o in self.orgs())
+        if n and self.ready():
+            self.send({"title": "Workforce", "body": f"{n} card waits for you." if n == 1 else f"{n} cards wait for you.",
+                       "tag": "wf-quiet", "data": {"kind": "question"}}, ttl=QUESTION_TTL_S, urgency="high")
 
     def contact(self) -> str:
         return str((self.cfg.get("push") or {}).get("contact") or DEFAULT_CONTACT)
@@ -301,6 +355,10 @@ class PushHub:
             self.send(briefing_payload(org, str(data.get("text") or "")), ttl=ALERT_TTL_S, urgency="normal")
 
     def send(self, payload: dict, only: str | None = None, ttl: int = ALERT_TTL_S, urgency: str = "normal") -> None:
+        """Push something that happened. Not in quiet hours; the test button uses deliver() and always goes."""
+        if quiet_now(self.cfg, self.clock()):
+            self._was_quiet = True
+            return
         if self.inline:
             self.deliver(payload, only, ttl, urgency)
             return

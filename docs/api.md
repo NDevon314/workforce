@@ -231,7 +231,7 @@ See [Importing earlier work](importing.md). A Nimbalyst share is named by `{url}
 
 | Method | Path | Body / answer |
 |---|---|---|
-| GET | `/setup` | the Setup page |
+| GET | `/setup` | the Settings page |
 | GET | `/api/setup/status` | keys, machines, detected agents, Claude sign-in |
 | GET | `/api/setup/discover` | Ollama and ComfyUI found on this computer |
 | POST | `/api/setup/start` | `{what: ollama/comfyui, index?}` starts one |
@@ -243,6 +243,13 @@ See [Importing earlier work](importing.md). A Nimbalyst share is named by `{url}
 | POST | `/api/setup/approvals` | `{categories}`: applies at once to every business |
 | POST | `/api/setup/gpt` | `{backup}`: whether GPT covers when Claude hits its limit |
 | POST | `/api/setup/restart_hint` | how to restart |
+| GET | `/api/setup/preferences` | `{groups: [{title, items}]}`: each item has `key, label, help, kind, value, restart, waiting`, and `options` for a choice |
+| POST | `/api/setup/preferences` | `{key, value}` saves one choice for every business; answers as GET, or 400 if it isn't offered |
+| GET | `/api/setup/storage` | `{path, size_bytes, free_bytes, drives, move, old_copy}`: where the businesses are saved |
+| POST | `/api/setup/storage/check` | `{path}`: can the files move there? `{ok, why, path, free_bytes, needs_bytes}` |
+| POST | `/api/setup/storage` | `{path}` starts copying; the next start switches over. Answers as GET, or 400 |
+| POST | `/api/setup/storage/cancel` | drop the move and its partial copy; answers as GET |
+| POST | `/api/setup/storage/delete_old` | `{path}` deletes the old copy shown in `old_copy`; answers as GET, or 400 |
 | GET | `/api/install/catalog` | agents and local models you can install, and running jobs |
 | GET | `/api/install/jobs` | `{jobs}` |
 | POST | `/api/install/agent` | `{key, window?}` installs an agent |
@@ -259,7 +266,7 @@ See [Importing earlier work](importing.md). A Nimbalyst share is named by `{url}
 
 ## Backups
 
-[Automatic backups](features.md#setup) of every business into a folder on this computer.
+[Automatic backups](features.md#settings) of every business into a folder on this computer.
 
 | Method | Path | Body / answer |
 |---|---|---|

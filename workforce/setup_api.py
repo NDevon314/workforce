@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_setup, discover, errorlog, gpt_plan, local_models
+from . import agent_setup, discover, errorlog, gpt_plan, local_models, preferences, storage_place
 from . import installer as inst
 from .compute import Host
 from .providers import claude_login, codex_login
@@ -48,6 +48,15 @@ class ApprovalsIn(BaseModel):
 
 class GPTIn(BaseModel):
     backup: bool
+
+
+class PreferenceIn(BaseModel):
+    key: str
+    value: bool | int | str
+
+
+class PathIn(BaseModel):
+    path: str
 
 
 class ReachIn(BaseModel):
@@ -153,7 +162,7 @@ def too_big(model: str, card: int | None) -> dict | None:
 
 
 def _codex_file(cfg: dict) -> Path:
-    """The Setup page's GPT switch lives in codex.yaml next to the config, and wins over config.yaml."""
+    """The Settings page's GPT switch lives in codex.yaml next to the config, and wins over config.yaml."""
     p = cfg.get("config_path")
     return (Path(p).parent if p else ROOT) / "codex.yaml"
 
@@ -310,7 +319,9 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         if p.exists():
             shutil.copy2(p, p.with_suffix(".yaml.bak"))
         p.write_text(body.text, encoding="utf-8")
-        return {"ok": True, "saved": True, "path": str(p), "message": "Saved. Restart Workforce to apply."}
+        wins = preferences.over(p, data or {})
+        more = f" But your choice at the top of this page wins for: {', '.join(wins)}." if wins else ""
+        return {"ok": True, "saved": True, "path": str(p), "message": "Saved. Restart Workforce to apply." + more}
 
     def approvals_view(org) -> dict:
         def covers(k: str) -> list[str]:
@@ -338,6 +349,24 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         write_approvals(org.cfg, items)
         return approvals_view(org)
 
+    @r.get("/api/setup/preferences")
+    async def get_preferences():
+        return preferences.view(get_org().cfg)
+
+    @r.post("/api/setup/preferences", dependencies=[Depends(same_site)])
+    async def put_preference(body: PreferenceIn):
+        try:
+            cfgs = list({id(o.cfg): o.cfg for o in [get_org(), *all_orgs()]}.values())
+            if body.key in preferences.OWN:      # making a shortcut takes a second: nobody else waits for it
+                await asyncio.to_thread(preferences.save, cfgs, body.key, body.value)
+            else:
+                preferences.save(cfgs, body.key, body.value)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except OSError as e:
+            raise HTTPException(500, f"That couldn't be saved ({type(e).__name__}). Nothing has changed.")
+        return preferences.view(get_org().cfg)
+
     def gpt_view(cfg: dict) -> dict:
         """GPT on the ChatGPT plan: installed, signed in, at its limit? Asks Codex; never reads its sign-in file."""
         c = cfg.get("codex", {})
@@ -359,7 +388,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         cfg = get_org().cfg
         for c in {id(o.cfg): o.cfg for o in [get_org(), *all_orgs()]}.values():
             c.setdefault("codex", {})["backup"] = body.backup
-        _codex_file(cfg).write_text("# Saved from the Setup page: GPT covers when Claude hits its limit or isn't connected. Overrides config.yaml.\n"
+        _codex_file(cfg).write_text("# Saved from the Settings page: GPT covers when Claude hits its limit or isn't connected. Overrides config.yaml.\n"
                                     + yaml.safe_dump({"backup": body.backup}), encoding="utf-8")
         return {"ok": True, "backup": body.backup}
 
@@ -375,6 +404,38 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
     @r.post("/api/setup/test_comfyui")
     async def test_comfyui(body: UrlIn):
         return await _probe(body.url, "comfyui")
+
+    # ------------------------------------------------------------------ where the businesses' files are saved
+    async def storage_do(fn=None, *args):
+        """Off the event loop: counting and deleting files can take long. Answers with what the pages show."""
+        base = storage_place.base_of(get_org().cfg)
+        try:
+            if fn:
+                await asyncio.to_thread(fn, base, *args)
+            return await asyncio.to_thread(storage_place.view, base)
+        except storage_place.StorageError as e:
+            raise HTTPException(400, str(e))
+
+    @r.get("/api/setup/storage")
+    async def get_storage():
+        return await storage_do()
+
+    @r.post("/api/setup/storage/check", dependencies=[Depends(same_site)])
+    async def check_storage(body: PathIn):
+        cfg = get_org().cfg
+        return await asyncio.to_thread(storage_place.check, storage_place.base_of(cfg), body.path, cfg.get("mock_mode"))
+
+    @r.post("/api/setup/storage", dependencies=[Depends(same_site)])
+    async def move_storage(body: PathIn):
+        return await storage_do(storage_place.start, body.path, get_org().cfg.get("mock_mode"))
+
+    @r.post("/api/setup/storage/cancel", dependencies=[Depends(same_site)])
+    async def cancel_storage():
+        return await storage_do(storage_place.cancel)
+
+    @r.post("/api/setup/storage/delete_old", dependencies=[Depends(same_site)])
+    async def delete_old_storage(body: PathIn):
+        return await storage_do(storage_place.delete_old, body.path)
 
     # ------------------------------------------------------------------ installs
     jobs = inst.Jobs(refuse=lambda model: local_models.no_auto_download(get_org().cfg, model))
@@ -418,7 +479,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         for k in new:
             item = cat.get(k, {})
             tier = item.get("tier") or k
-            then = ("Sign in to ChatGPT on the Setup page, and managers can hire GPT staff." if k == "codex"
+            then = ("Sign in to ChatGPT on the Settings page, and managers can hire GPT staff." if k == "codex"
                     else f"Managers can now hire it (tier {tier}).")
             for o in all_orgs():
                 o.agents_changed(f"{item.get('name', k)} is installed. {then}")
@@ -768,6 +829,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         cfg = org.cfg
         if cfg.get("mock_mode"):
             return
+        storage_place.resume(storage_place.base_of(cfg))   # a copy cut short when Workforce closed
         gpt_plan.after_step(org)     # the ChatGPT plan's meter has a reading before the first GPT step, not after it
         gpt_plan.keep_reading(get_org)      # ...and a new one every 10 minutes after that
         org.compute.autostart = start_again

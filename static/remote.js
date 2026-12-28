@@ -1,4 +1,4 @@
-// Setup page: phone and remote access (password, remote switch, addresses for your phone, signed-in devices).
+// Settings page: phone and remote access (password, remote switch, addresses for your phone, signed-in devices).
 (() => {
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

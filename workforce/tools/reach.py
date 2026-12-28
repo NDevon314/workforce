@@ -123,7 +123,7 @@ async def _run(argv: list[str], limit: float, env: dict, note=None) -> tuple[int
 
 
 async def install(job) -> None:
-    """Put Agent Reach in its own folder (the Setup page's Install button)."""
+    """Put Agent Reach in its own folder (the Settings page's Install button)."""
     folder().parent.mkdir(parents=True, exist_ok=True)
     try:
         for argv in install_commands():

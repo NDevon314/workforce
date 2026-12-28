@@ -5,7 +5,7 @@
 - Graphics memory: an estimate from the model's size and shape and the context size it runs with (the Hermes card's
   warning uses the same one); what Ollama reports instead while the model is loaded, unless that is clearly wrong (it can
   leave the model's weights out). When Ollama doesn't tell enough, nothing is claimed about whether it fits.
-- Turned off or uninstalled on the Setup page: saved in models.yaml next to the config, for every business. A model that
+- Turned off or uninstalled on the Settings page: saved in models.yaml next to the config, for every business. A model that
   is off stays on disk but no tier runs it, nor a Workforce copy of it. One that is off or was uninstalled is never
   downloaded again by Workforce itself, only when you ask for it.
 """
@@ -57,7 +57,7 @@ def _covers(names, model: str) -> bool:
 
 
 def is_off(ollama_cfg: dict, model: str) -> bool:
-    """Turned off on the Setup page: itself, or the model it is a copy of."""
+    """Turned off on the Settings page: itself, or the model it is a copy of."""
     return _covers(ollama_cfg.get("models_off") or [], model)
 
 
@@ -69,12 +69,12 @@ def no_auto_download(cfg: dict, model: str) -> str:
     """Why Workforce must not download this model by itself, or ''."""
     oc = cfg.get("ollama") or {}
     how = "uninstalled" if _covers(oc.get("models_removed") or [], model) else "turned off" if is_off(oc, model) else ""
-    return (f"{full(model)} was {how} on the Setup page, so Workforce doesn't download it by itself. Download it, or "
+    return (f"{full(model)} was {how} on the Settings page, so Workforce doesn't download it by itself. Download it, or "
             "another model, under Models for Ollama, then try again.") if how else ""
 
 
 def read_choices(path: Path) -> dict:
-    """{'models_off': [...], 'models_removed': [...]} as saved from the Setup page (empty when there's no such file)."""
+    """{'models_off': [...], 'models_removed': [...]} as saved from the Settings page (empty when there's no such file)."""
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
@@ -108,7 +108,7 @@ def choose(cfgs: list[dict], model: str, off: bool | None = None, removed: bool 
     from .config import ROOT
     p = cfgs[0].get("config_path")
     ((Path(p).parent if p else ROOT) / CHOICES_FILE).write_text(
-        "# Saved from the Setup page: Ollama models staff don't use, and ones you uninstalled (never downloaded again by "
+        "# Saved from the Settings page: Ollama models staff don't use, and ones you uninstalled (never downloaded again by "
         "Workforce itself).\n" + yaml.safe_dump(new), encoding="utf-8")
 
 
@@ -265,7 +265,7 @@ def card_memory() -> int | None:
     if not _card:
         try:
             _card.append(_read_card())
-        except Exception as e:  # noqa: BLE001 - only a hint on the Setup page
+        except Exception as e:  # noqa: BLE001 - only a hint on the Settings page
             errorlog.note("reading the graphics card's memory", e)
             _card.append(None)
     return _card[0]
@@ -417,7 +417,7 @@ def never_fits(size: int, card: int | None) -> bool:
 
 
 async def overview(cfg: dict, hosts: list) -> dict:
-    """For the Setup page: every installed model on every machine, and what each machine's models take together."""
+    """For the Settings page: every installed model on every machine, and what each machine's models take together."""
     ol = [h for h in hosts if h.kind == "ollama"]
     looks = await asyncio.gather(*(look(cfg, h.url) if h.up is not False or cfg.get("mock_mode") else _none() for h in ol))
     tiers, agents, rows, disks = tiers_on(cfg), agents_on(cfg), [], {}

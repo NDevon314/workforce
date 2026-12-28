@@ -24,7 +24,7 @@ _asked = [0.0]
 
 def _ais(cfg: dict, hosts: list[dict]) -> list[dict]:
     """Each way to give staff an AI: ready | sign_in | start (Ollama isn't running) | model (a download is needed) |
-    install. The keys are the ones the Setup page's install and sign-in calls take."""
+    install. The keys are the ones the Settings page's install and sign-in calls take."""
     def state(ready: bool, key: str, then: str) -> str:
         return "ready" if ready else then if installer.installed_path(cfg, key) else "install"
     if time.monotonic() - _asked[0] > ASK_AGAIN_S:

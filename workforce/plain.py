@@ -45,7 +45,7 @@ def stuck(org: "Org", a: "Agent") -> str:
     elif why.startswith("Hit the"):
         cause = f"they used up all the steps they're allowed{on} without finishing."
     elif "not installed" in why or "not found" in why:
-        cause = f"a program they need isn't installed{on}. The Setup page shows which."
+        cause = f"a program they need isn't installed{on}. The Settings page shows which."
     else:
         cause = f"something went wrong while they were working{on}."
     comms = org.comms_agent()

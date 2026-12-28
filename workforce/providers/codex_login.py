@@ -362,7 +362,7 @@ _NO_TOOLS = re.compile(
 
 # "No tool results were returned for the latest actions": never true, since every call's result is in what it was sent.
 _NO_RESULTS = re.compile(
-    rf"\bno (?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}\b(?:returned|received|provided|available|arrived|came back)\b"
+    rf"\bno (?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}\b(?:returned|received|provided|available|arrived|came back|confirm\w*)\b"
     rf"|\b(?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}(?:{_NOT}|\bnever)\b{_SAME}{{0,12}}\b(?:returned|received|provided|available|arrive\w*|c[ao]me back)\b", re.I)
 
 

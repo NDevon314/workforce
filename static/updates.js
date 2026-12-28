@@ -27,7 +27,7 @@
     const progs = d.programs.map((p) => `<section class="airole"><div><b>${esc(p.name)}</b> <small>${esc(p.have || "version unknown")}</small></div>
       <small>${p.new ? `${esc(p.latest)} is out. To update, close Workforce and run this in a terminal: <code>${esc(p.how)}</code>` : p.latest && p.have ? "Newest version" : "Couldn't compare versions"}</small></section>`).join("");
     const local = (d.local || []).map((m) => `<section class="airole"><div><b>${esc(m.model)}</b> <small>${m.gb} GB download · updated ${new Date(m.updated * 1000).toLocaleDateString([], { dateStyle: "medium" })}</small></div>
-      <small>${esc(m.what)}</small><small>${m.have ? "You have this one." : `Fits your card. Not tested by Workforce. Get it on the <a href="/setup#agentSetup">Setup page</a>.`}</small></section>`).join("");
+      <small>${esc(m.what)}</small><small>${m.have ? "You have this one." : `Fits your card. Not tested by Workforce. Get it on the <a href="/setup#agentSetup">Settings page</a>.`}</small></section>`).join("");
     list.innerHTML = [...d.roles].sort((a, b) => rank(a) - rank(b)).map(role).join("") + (local ? `<h4>Popular local models that fit your ${d.card_gb} GB card</h4>${local}` : "") + (progs ? `<h4>Agent programs</h4>${progs}` : "");
   }
   async function go(part, body, say) {

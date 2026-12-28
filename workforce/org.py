@@ -336,6 +336,13 @@ class Org:
         self._bg.append(loop.create_task(inbox.run_forever(self)))
         from .chat import run_forever as run_chats
         self._bg.append(loop.create_task(run_chats(self)))
+        for t in self._bg:
+            t.add_done_callback(self._loop_ended)
+
+    def _loop_ended(self, t: asyncio.Task) -> None:
+        """These run for as long as the business is open. One that crashes would otherwise say nothing."""
+        if not t.cancelled() and t.exception():
+            errorlog.note(f"{t.get_coro().__qualname__} stopped", t.exception())
 
     async def stop(self) -> None:
         for t in self._bg:
@@ -798,7 +805,7 @@ class Org:
             if real_provider(tcfg) not in GPT:
                 raise OrgError(f"Tier '{tier}' needs the '{tcfg.get('agent')}' CLI, which isn't installed on this machine.")
             if by != "system" and not still_asking(self.cfg):   # system: a business set up on GPT starts signed out too
-                raise OrgError(f"Tier '{tier}' needs OpenAI's Codex, installed and signed in with ChatGPT (Setup page).")
+                raise OrgError(f"Tier '{tier}' needs OpenAI's Codex, installed and signed in with ChatGPT (Settings page).")
         agent_initiated = by not in ("human", "system")
         parent = self.live(parent_id) if parent_id else None
         mate = None
@@ -3251,41 +3258,47 @@ class Org:
         if tier.get("provider") != "claude_code":
             return default
         waits = ((a.activity or "").lstrip("* ").upper().startswith("WAITING FOR")
-                 or any("running in background with ID" in l.get("text", "") for l in list(a.log)[-6:]))
+                 or any("running in background with ID" in l.text for l in list(a.log)[-6:]))
         return max(default, 3 * 3600 if waits else 900)
+
+    def check_quiet(self, now: float) -> None:
+        default = float(self.cfg["limits"]["stuck_after_s"])
+        for a in list(self.agents.values()):
+            tc = self.cfg["tiers"].get(a.effective_tier or a.tier, {})
+            limit = default if self.cfg.get("mock_mode") else self.quiet_limit(a, tc, default)
+            if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
+                self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
+
+    def _look_for_gpt(self) -> None:
+        from .config import offer_gpt
+        if offer_gpt(self.cfg):              # signed in to or out of ChatGPT since the last look
+            for o in self.ledger.orgs:
+                o.agents_changed()
 
     async def _watchdog(self) -> None:
         while True:
             await asyncio.sleep(2)
-            default = float(self.cfg["limits"]["stuck_after_s"])
             now = time.time()
-            for a in list(self.agents.values()):
-                tc = self.cfg["tiers"].get(a.effective_tier or a.tier, {})
-                limit = default if self.cfg.get("mock_mode") else self.quiet_limit(a, tc, default)
-                if a.alive and not a.stuck and a.status in ACTIVE_STATES and now - a.last_activity_ts > limit:
-                    self.flag_stuck(a, f"No activity for {int(now - a.last_activity_ts)}s while {a.status}")
-            from .config import offer_gpt
-            if offer_gpt(self.cfg):        # signed in to or out of ChatGPT since the last look
-                for o in self.ledger.orgs:
-                    o.agents_changed()
-            if self.ledger.restarting:
-                continue                     # nothing is nudged, retried or started while a restart waits
-            self.check_idle_directives(now)
-            self.check_idle_capacity(now)
-            self.retry_blocked(now)
-            self.resume_held(now)
-            for name, tick in (("GPT standing in", lambda: self._watch_claude(now)),
-                               ("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
-                               ("roadmap", lambda: roadmaps.tick(self, now)),
-                               ("wide research", self._research_tick),
-                               ("waiting work", lambda: self.check_waiting_work(now)),
-                               ("Ultra mode", self.check_ultra),
-                               ("waiting questions", lambda: self.pass_overdue(now))):
+            checks = [("stuck staff", lambda: self.check_quiet(now)), ("ChatGPT sign-in", self._look_for_gpt)]
+            if not self.ledger.restarting:       # nothing is nudged, retried or started while a restart waits
+                checks += [
+                    ("idle directives", lambda: self.check_idle_directives(now)),
+                    ("idle staff", lambda: self.check_idle_capacity(now)),
+                    ("blocked tasks", lambda: self.retry_blocked(now)),
+                    ("held leaders", lambda: self.resume_held(now)),
+                    ("GPT standing in", lambda: self._watch_claude(now)),
+                    ("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
+                    ("roadmap", lambda: roadmaps.tick(self, now)),
+                    ("wide research", self._research_tick),
+                    ("waiting work", lambda: self.check_waiting_work(now)),
+                    ("Ultra mode", self.check_ultra),
+                    ("waiting questions", lambda: self.pass_overdue(now))]
+            for name, tick in checks:
                 try:   # one failing check never stops the watchdog
                     tick()
                 except Exception as e:  # noqa: BLE001
                     self.log_watchdog_error(name, e)
-            if not self.cfg.get("mock_mode"):
+            if not self.cfg.get("mock_mode") and not self.ledger.restarting:
                 from .brain import maybe_ask_gap
                 try:
                     maybe_ask_gap(self, now)
