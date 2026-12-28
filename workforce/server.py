@@ -87,6 +87,7 @@ class SettingsIn(BaseModel):
     local_only: bool | None = None
     brain_mode: str | None = None
     ultra: bool | None = None
+    ultra_auto: bool | None = None      # true: on, by the pace of the Claude plan. false: on without it, or off as it was
     claude_daily_token_budget: int | None = None
     claude_plan_local_pct: float | None = None
 
@@ -300,6 +301,8 @@ def create_app(cfg: dict) -> FastAPI:
     from .triggers_api import triggers_router; app.include_router(triggers_router(cur_org, same_site, companies))  # noqa: E702
     # Phone notifications: real push (Web Push) to saved devices when pywebpush is installed; see push.py.
     from .push import PushHub, push_router  # noqa: E402
+    from .reports import reports_router
+    app.include_router(reports_router(companies, same_site))
     from .notifications import notification_router
     app.include_router(notification_router(companies, same_site))
     from .model_updates import Updates, updates_router      # new versions of the models staff use
@@ -546,7 +549,9 @@ def create_app(cfg: dict) -> FastAPI:
         if body.brain_mode is not None:
             guard(lambda: org.set_brain_mode(body.brain_mode, reason="Set by the boss"))
         if body.ultra is not None:
-            org.set_ultra(body.ultra)
+            org.set_ultra(body.ultra, bool(body.ultra_auto))
+        elif body.ultra_auto is not None:
+            org.set_ultra(body.ultra_auto or org.ultra, body.ultra_auto)
         return org.settings()
 
     @app.get("/api/recommend")

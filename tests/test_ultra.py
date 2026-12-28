@@ -37,7 +37,7 @@ def test_off_by_default_then_on_for_one_business_and_kept(tmp_path):
     async def go():
         org, ceo = await _org(tmp_path / "a")
         other, _ = await _org(tmp_path / "b", ledger=org.ledger)
-        assert org.settings()["ultra"] == {"on": False, "resting": False, "why": ""}
+        assert org.settings()["ultra"] == {"on": False, "auto": False, "resting": False, "why": ""}
         before = prompts.leader_system(org, ceo)
         assert "Smallest team" in before and ASK_FIRST in before and "ULTRA" not in before
 
@@ -104,7 +104,7 @@ def test_rests_at_the_limit_and_comes_back(tmp_path):
         _used(org, 99)
         assert ultra.active(org)
         org.set_brain_mode("local")
-        assert not ultra.active(org) and org.settings()["ultra"] == {"on": True, "resting": False, "why": ultra.LOCAL_WHY}
+        assert not ultra.active(org) and org.settings()["ultra"] == {"on": True, "auto": False, "resting": False, "why": ultra.LOCAL_WHY}
         await org.stop()
     run(go())
 
@@ -413,5 +413,40 @@ def test_the_card_says_who_waits_for_a_turn_on_claude(tmp_path):
         let_go.set()
         await first
         assert not main.locked()
+        await org.stop()
+    run(go())
+
+
+def test_on_automatic_it_follows_the_pace_of_the_plan(tmp_path, monkeypatch):
+    async def go():
+        org, _ = await _org(tmp_path)
+        clock = [1_800_000_000.0]
+        monkeypatch.setattr(time, "time", lambda: clock[0])
+        resets = clock[0] + 4 * 3600
+
+        def reads(pct, after_min=0, week=10):
+            nonlocal resets
+            clock[0] += after_min * 60
+            org.note_plan({"unifiedWindows": {"five_hour": {"utilization": pct / 100, "resetsAt": resets},
+                                              "seven_day": {"utilization": week / 100, "resetsAt": clock[0] + 3 * 86400}}})
+            return ultra.active(org)
+        org.set_ultra(True)
+        reads(20)
+        assert reads(50, 20), "switched on by hand, only the 90% rest counts"
+        org.set_ultra(True, auto=True)
+        assert org.settings()["ultra"]["auto"] and not ultra.active(org)      # 30% in 20 minutes: gone within the hour
+        assert "lasts until" in org.settings()["ultra"]["why"]
+        assert not reads(50, 10), "not back within 20 minutes"
+        assert reads(51, 25), "slow enough now"
+        assert reads(52, 30) and len(_feed(org, "Ultra mode is resting")) <= 1
+        assert not reads(53, 20, week=75), "the week would run out"
+        clock[0] = resets + 60                                                # a new session, the week has room
+        resets += 5 * 3600
+        assert reads(1, 0, week=30)
+        org.save_state()
+        again = Org(org.cfg)
+        assert again.load_state() and again.ultra and again.ultra_auto
+        org.set_ultra(False)
+        assert org.settings()["ultra"] == {"on": False, "auto": False, "resting": False, "why": ""} and not org.ultra_auto
         await org.stop()
     run(go())

@@ -135,6 +135,9 @@ With Ultra on, more work runs side by side, leaders can have 12 direct reports i
 
 It does nothing in Local mode. It rests when a budget has stopped the business, or your Claude plan reaches `limits.ultra_rest_pct` (default `90`%, `0` = never).
 
+On automatic (`ultra_auto`), it also rests when the plan would run out before its 5-hour or weekly reset at the present
+pace, and comes back when there's room, so each session is used well without running dry early.
+
 ## Saving Claude tokens
 
 Free roles are `local`, `local_lead`, `openclaw` and `hermes`. The Claude roles are `executive`, `manager`, `senior`, `junior` and `coder`.

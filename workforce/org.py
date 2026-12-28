@@ -43,6 +43,8 @@ class ClaudeLedger:
     WINDOWS = {"five_hour": 5 * 3600, "seven_day": 7 * 86400}
 
     def __init__(self) -> None:
+        self.pace: list[tuple[float, float, float]] = []   # (when, 5-hour percent, its reset) of the last hour (ultra.py)
+        self.pace_rest = 0.0       # Ultra on automatic rests since then: the plan would run out too early
         self.restarting = False     # a restart is waiting for a good moment (restart.py): nobody starts anything new
         self.usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
         self.gpt_usage = {"day": self.usage["day"], "tokens": 0}   # GPT on the ChatGPT plan: kept apart from Claude's
@@ -220,6 +222,7 @@ class Org:
         self.halted = False                  # the boss paused the whole business: nobody runs, nothing is scheduled
         self.brain_mode = "local" if cfg.get("local_only") else cfg.get("brain_mode", "auto")
         self.local_reason: str | None = "config" if self.brain_mode == "local" else ""   # why local mode is on
+        self.ultra_auto = False              # ...switched by the pace of the Claude plan
         self.ultra = False                   # Ultra mode (ultra.py): many more tokens for faster, better work
         self.ultra_limited: set[str] = set() # tasks stopped by the limit of the stronger model Ultra gave them
         self.ultra_resting = False           # ...and the feed said it's resting, and hasn't said it's back
@@ -1818,16 +1821,21 @@ class Org:
         self.bus.emit("settings", self.settings())
         self._dirty = True
 
-    def set_ultra(self, on: bool) -> None:
-        on = bool(on)
-        if self.ultra == on:
+    def set_ultra(self, on: bool, auto: bool = False) -> None:
+        """auto: Ultra by the pace of the Claude plan (ultra.too_fast), on while there's room."""
+        on, auto = bool(on), bool(on and auto)
+        if (self.ultra, self.ultra_auto) == (on, auto):
             return
-        self.audit("human", "ultra", "company", {"before": self.ultra, "after": on})
+        def name(o, by_pace): return "automatic" if o and by_pace else o
+        self.audit("human", "ultra", "company", {"before": name(self.ultra, self.ultra_auto), "after": name(on, auto)})
+        self.ultra_auto = auto
         why = ultra.why_resting(self) if on else ""
         self.ultra, self.ultra_resting = on, bool(why)
         if on:
             msg = ("Ultra mode on: stronger models, more work side by side, more people, second checks and harder thinking. "
                    "It uses many more tokens.")
+            if auto:
+                msg += " It's on automatic: it rests when the Claude plan would run out too early, and comes back when there's room."
             if self.local_only:
                 msg += " It does nothing while Local mode is on."
             elif why:
@@ -1880,6 +1888,7 @@ class Org:
         """Claude Code reported the subscription's limits: show them, and go local past the 5-hour threshold."""
         if not self.ledger.note_plan(info):
             return
+        ultra.note_pace(self.ledger, time.time())
         thr = float(self.cfg["limits"].get("claude_plan_local_pct") or 0)
         five = (self.ledger.plan.get("windows") or {}).get("five_hour") or {}
         for o in self.ledger.orgs:   # one account: the limit covers every company
@@ -3225,7 +3234,9 @@ class Org:
             return float(tier["stuck_after_s"])
         if tier.get("provider") != "claude_code":
             return default
-        return max(default, 3 * 3600 if (a.activity or "").lstrip("* ").upper().startswith("WAITING FOR") else 900)
+        waits = ((a.activity or "").lstrip("* ").upper().startswith("WAITING FOR")
+                 or any("running in background with ID" in l.get("text", "") for l in list(a.log)[-6:]))
+        return max(default, 3 * 3600 if waits else 900)
 
     async def _watchdog(self) -> None:
         while True:
@@ -3375,7 +3386,9 @@ class Org:
         team = "your team has nothing moving" if left else "your team's tasks are all done"
         return (f"SYSTEM CHECK: {team} and your directive {d.id} is still open: review the "
                 f"results and report to {self._report_target(a, d)} (close_directive=true if it's delivered), or "
-                f"assign the next tasks. Don't end your turn without one of those.\nDirective {d.id}: {plans.clip_text(d.text, 600)}"
+                f"assign the next tasks. Don't end your turn without one of those. If only the boss's OK is missing and they "
+                f"dismissed that card, close it and say what is ready and waits for them: closing isn't approval, and they can "
+                f"pick it up whenever they like.\nDirective {d.id}: {plans.clip_text(d.text, 600)}"
                 + left + self._refused_note(a))
 
     def _refused(self, a: Agent) -> list[tuple[str, str]]:
@@ -3557,7 +3570,7 @@ class Org:
             "artifacts": self.artifacts,
             "chats": self.chats,
             "settings": {"brain_mode": self.brain_mode, "local_reason": self.local_reason, "claude_usage": self.claude_usage,
-                         "ultra": self.ultra, "ultra_resting": self.ultra_resting,
+                         "ultra": self.ultra, "ultra_auto": self.ultra_auto, "ultra_resting": self.ultra_resting,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
                          "gpt_plan": self.ledger.gpt_plan, "gpt_usage": self.ledger.gpt_usage,
@@ -3630,6 +3643,7 @@ class Org:
                 last = next((f.text for f in reversed(self.feed) if f.text.startswith("LOCAL mode (")), "")
                 self.local_reason = last[len("LOCAL mode ("):].split("):", 1)[0]
             self.ultra, self.ultra_resting = bool(st.get("ultra")), bool(st.get("ultra_resting"))
+            self.ultra_auto = self.ultra and bool(st.get("ultra_auto"))
             self.ledger.merge_saved(st.get("claude_usage"))
             self.ledger.merge_saved(st.get("gpt_usage"), gpt=True)
             self.always_allowed = {(str(t), str(k)) for t, k in st.get("always_allowed") or []}

@@ -691,3 +691,31 @@ def test_many_idle_requests_wake_one_per_interval_and_each_is_chased(tmp_path):
     assert sorted(ref for _, ref in woken) == [f"dr_{k}" for k in range(6)], "each woken once"
     assert all(b[0] - a[0] >= 300 for a, b in zip(woken, woken[1:]))
     assert sorted(f.directive_id for f in org.feed if f.kind == "alert") == [f"dr_{k}" for k in range(6)]
+
+
+def test_waiting_a_long_time_for_a_picture_is_not_a_loop(tmp_path, monkeypatch):
+    from workforce import runtime
+
+    async def go():
+        org, ceo, comms, lead, brain = await _setup(tmp_path, [])
+        w = org.hire(kind="worker", tier="local", title="Artist", specialty="", parent_id=lead.id, by="human")
+        rt = org.runtimes[w.id]
+        rt.pause()
+
+        async def look(rt, args):
+            return "not there yet"
+        rt.tools["read_file"] = SimpleNamespace(handler=look)
+        call = lambda: rt.exec_tool(ToolCall("c", "read_file", {"path": "kite.png"}))
+        monkeypatch.setattr(runtime, "SLOW_CALL_S", 0)       # every call counts as a long one
+        for _ in range(29):
+            assert "NOTE: you've made" not in (await call())["content"]
+        assert not w.stuck
+        assert "NOTE: you've made" in (await call())["content"] and w.stuck, "it does end at some point"
+        org.unflag_stuck(w)
+        rt.recent_sigs.clear()
+        monkeypatch.setattr(runtime, "SLOW_CALL_S", 60)
+        for _ in range(3):
+            await call()
+        assert w.stuck, "quick repeats still count at three"
+        await org.stop()
+    run(go())

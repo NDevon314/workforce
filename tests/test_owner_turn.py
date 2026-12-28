@@ -84,9 +84,22 @@ def test_an_engineer_knows_comfyui_may_still_be_opening(tmp_path):
 
 
 def test_an_engineer_is_not_stuck_while_a_long_command_runs():
-    def limit(tier, activity=""):
-        return Org.quiet_limit(Agent("a", "A", "worker", "Engineer", "coder", "claude_code", "x", activity=activity), tier, 180)
+    def limit(tier, activity="", log=()):
+        return Org.quiet_limit(Agent("a", "A", "worker", "Engineer", "coder", "claude_code", "x", activity=activity, log=log), tier, 180)
     code = {"provider": "claude_code"}
     assert limit({"provider": "anthropic"}) == 180 and limit(code) == 900
     assert limit(code, "WAITING FOR: the long render") == limit(code, "**WAITING FOR: the long render") == 3 * 3600
+    began = [{"text": "Command running in background with ID: b1."}, {"text": "The files come slowly, so I'll check them later."}]
+    assert limit(code, "The files come slowly", began) == 3 * 3600
     assert limit({**code, "stuck_after_s": 60}, "WAITING FOR: x") == 60       # the owner's own setting wins
+
+
+def test_a_dismissed_approval_is_no_reason_to_keep_a_request_open(tmp_path):
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        d = org.directive("Make a list of kite shops", to_id=org.top_leaders()[0].id)
+        note = org.stall_note(org.top_leaders()[0], d)
+        assert "dismissed that card, close it" in note and "closing isn't approval" in note
+        await org.stop()
+    run(go())

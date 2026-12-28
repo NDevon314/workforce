@@ -49,7 +49,7 @@ def exercise(browser, width):
         if path == "/api/settings" and r.request.method == "POST":
             assert r.request.headers["x-company"] == "demo"
             changes.append(r.request.post_data_json)
-            return r.fulfill(json={"ultra": {"on": changes[-1]["ultra"], "resting": False, "why": ""}})
+            return r.fulfill(json={"ultra": {"on": changes[-1].get("ultra", True), "auto": changes[-1].get("ultra_auto", False), "resting": False, "why": ""}})
         if path == "/api/directives":
             assert r.request.post_data_json["plan"]
             return r.fulfill(json={"id": "d_sample", "to_id": "demo"})
@@ -67,16 +67,18 @@ def exercise(browser, width):
         page.wait_for_selector("[data-ibtext]")
         nav = "#mnav button:visible" if width < 760 else ".tabs .tab:visible"
         print(width, page.locator(nav).all_inner_texts(), page.evaluate("document.body.scrollWidth"))
-        assert page.locator(nav).count() == (5 if width < 760 else 4)
+        assert page.locator(nav).count() == (5 if width < 760 else 4) + page.locator('[data-view="reports"]').count()
         assert page.is_visible("[data-ibexplain]")
         assert not page.is_visible("#ultraToggle")
         page.evaluate("() => { UI.company='demo'; S.settings.ultra={on:false}; renderSettings(); }")
-        page.once("dialog", lambda d: d.dismiss())
         page.click("#ultraToggle")
+        page.click('#ultraChoice button[value="cancel"]')
         assert not changes
-        page.once("dialog", lambda d: d.accept())
-        page.click("#ultraToggle")
-        page.wait_for_selector('#ultraToggle[aria-pressed="true"]')
+        for mode, label in (("auto", "Ultra: auto"), ("on", "Ultra on")):
+            page.click("#ultraToggle")
+            page.check(f'#ultraChoice input[value="{mode}"]')
+            page.click('#ultraChoice button[value="save"]')
+            page.wait_for_function("label => document.querySelector('#ultraToggle').textContent === label", arg=label)
         page.click("[data-mode=advanced]")
         page.evaluate("""() => {
           S.settings.ultra = {on:true, resting:true, why:"Close to plan limit <example>"};
@@ -89,8 +91,10 @@ def exercise(browser, width):
         assert page.inner_text("#ultraReason") == "Local mode"
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         page.click("#ultraToggle")
+        page.check('#ultraChoice input[value="off"]')
+        page.click('#ultraChoice button[value="save"]')
         page.wait_for_selector('#ultraToggle[aria-pressed="false"]')
-        assert changes == [{"ultra": True}, {"ultra": False}]
+        assert changes == [{"ultra_auto": True}, {"ultra": True}, {"ultra": False}]
         assert not page.is_visible("#ultraReason")
         page.click("[data-mode=simple]")
         page.evaluate("""() => {

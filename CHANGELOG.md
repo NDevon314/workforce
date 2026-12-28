@@ -1,5 +1,14 @@
 # What's new
 
+## 0.2.13 - 2026-12-28
+
+- Reports has its own tab: finished requests and research from every business, with unread ones marked.
+- Ultra can run on Automatic: it rests when your Claude plan would run out before its reset, and comes back when there's room.
+- Pop-up messages inside Workforce are fewer and shorter.
+- Staff who wait for a picture, a download or a long build aren't called stuck.
+- When you dismiss an approval card, the team can close the work without treating it as approved.
+- Staff can open another task's full brief and result by its id.
+
 ## 0.2.12 - 2026-12-28
 
 - When something you asked for is finished, you get a notification with the answer, if notifications are on. A tap opens the report.

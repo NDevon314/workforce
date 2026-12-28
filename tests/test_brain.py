@@ -318,3 +318,19 @@ def test_long_answers_have_bounded_previews_and_full_lookup(tmp_path):
             assert result.endswith(card["text"])
         await org.stop()
     run(go())
+
+
+def test_an_id_gives_the_whole_task_and_answer(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        brief = "Check the kite list. " * 60 + "LAST POINT."
+        t = org.assign(by="human", assignee_id=ceo.id, title="Kite list", instructions=brief)
+        got = await _call(org, ceo, "search_company", {"query": t.id})
+        assert brief in got and "Kite list" in got and "(none yet)" in got
+        q = org.ask(ceo.id, "Which kite? " * 40 + "LAST WORD?", to_id="human")
+        assert "LAST WORD?" in await _call(org, ceo, "search_company", {"query": q.id, "kinds": ["question"]})
+        d = org.directive("Open a kite shop. " * 40 + "LAST LINE.", to_id=ceo.id)
+        assert "LAST LINE." in await _call(org, ceo, "search_company", {"query": d.id})
+        assert "LAST POINT." not in await _call(org, ceo, "search_company", {"query": t.id, "kinds": ["file"]})
+        await org.stop()
+    run(go())

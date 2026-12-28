@@ -45,6 +45,7 @@ LOOKUPS = ("web_search", "fetch_url",      # what a research task has a set numb
            "youtube_search", "youtube_video", "youtube_transcript", "read_feed")
 UNSEEN_RETRIES = 2      # times in a row an ending is held back because a call sent along with it failed
 NOT_REPEATED = ("ERROR: The boss said no", "ERROR: The boss didn't answer", "ERROR: unknown tool")   # repeating is pointless
+SLOW_CALL_S = 60
 BENIGN_REPEATS = {"end_turn", "report_progress", "update_notebook", "team_status", "list_files", "finish",
                   "command_status"}
 
@@ -71,7 +72,7 @@ class BaseRuntime:
         self.job: asyncio.Task | None = None
         self.task_notes: list[str] = []    # notes read during the current task: gone with it if it's interrupted
         self.result_for_log: str | None = None   # set by a tool whose result the activity log keeps masked (tables)
-        self.recent_sigs: deque = deque(maxlen=12)
+        self.recent_sigs: deque = deque(maxlen=40)
         self.shadow_status = agent.status if agent.status not in (PAUSED,) else IDLE
         self._providers: dict = {}
         self._pinned_tier: str | None = None   # brain is fixed for a whole turn/task
@@ -405,6 +406,7 @@ class BaseRuntime:
                 repeats += 1
         if a.stuck and a.stuck_reason.startswith("Repeating") and repeats == 1 and a.kind != "leader":   # leaders: run_turn
             self.org.unflag_stuck(a)
+        began = time.monotonic()
         if tool is None:
             content, err = f"ERROR: unknown tool '{call.name}'. Available: {', '.join(self.tools)}", True
         else:
@@ -425,6 +427,8 @@ class BaseRuntime:
                 errorlog.note("a staff tool", e)
                 content, err = f"ERROR: {type(e).__name__}: {e}", True
         limit = int(self.cfg["limits"]["repeat_call_limit"])
+        if not err and time.monotonic() - began >= SLOW_CALL_S:
+            limit *= 10          # each call waits a minute or more, such as for a picture in the queue: patience, not a loop
         if repeats >= limit and call.name not in ("report_progress",):
             self.repeated = True
             self.org.flag_stuck(a, f"Repeating the same call {repeats}x: {desc}")

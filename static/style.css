@@ -270,7 +270,7 @@ main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
 
 #toasts { position: fixed; bottom: 16px; left: 16px; display: grid; gap: 8px; z-index: 50; }
 .toast { background: var(--panel2); border: 1px solid var(--line2); border-left: 3px solid var(--blue); border-radius: 8px; padding: 9px 12px; max-width: 420px; box-shadow: 0 8px 24px #0008; animation: tin .2s ease; }
-.toast.alert { border-left-color: var(--red); }
+.toast.alert { border-left-color: var(--line2); }
 .toast.report { border-left-color: var(--green); }
 .toast.error { border-left-color: var(--red); color: #ffc9c9; }
 @keyframes tin { from { transform: translateY(8px); opacity: 0; } }
@@ -1433,7 +1433,7 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 #needsRows { display:grid; gap:8px; }
 #needsRows button { white-space:normal; text-align:left; overflow-wrap:anywhere; padding:12px; }
 @media(max-width:760px) {
-  body.simple #mnav { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  body.simple #mnav { grid-template-columns:repeat(6,minmax(0,1fr)); }
   body.simple #app > header a.btn[href="/setup"] { display:inline-flex; }
   .viewMode button { min-height:34px; }
 }
@@ -1478,6 +1478,13 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 #batchResult li { margin-top:10px; }
 #batchResult li button { text-align:left; white-space:normal; }
 
+#ultraChoice { width:min(440px,94vw); max-height:90dvh; overflow:auto; padding:20px; border-radius:14px; border:1px solid var(--line2); color:var(--text); background:var(--panel); }
+#ultraChoice::backdrop { background:#0009; }
+#ultraChoice h2 { margin:0; font-size:19px; overflow-wrap:anywhere; }
+#ultraChoice label { display:flex; align-items:flex-start; gap:10px; padding:12px; margin:8px 0; border:1px solid var(--line); border-radius:9px; cursor:pointer; line-height:1.45; }
+#ultraChoice label:has(:checked) { border-color:var(--blue); background:var(--panel2); }
+#ultraChoice b { display:block; }
+#ultraChoice footer { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
 #ultraToggle[aria-pressed=true] { background:#b9a4ff; border-color:#d1c4ff; color:#191133; font-weight:700; }
 #ultraToggle.resting { background:#f5cf81; border-color:#ffe2aa; color:#321f04; }
 #ultraReason { max-width:min(32ch,100%); font-size:12px; color:#f5cf81; overflow-wrap:anywhere; }
@@ -1520,3 +1527,20 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 /* The welcome page is the one thing to do: no request box or updates beside it. */
 body.welcoming main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 body.welcoming #right { display: none; }
+
+.reportShelf { max-width: 860px; margin: auto; }
+.reportShelf header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+.reportShelf h2 { margin:0 auto 0 0; }
+.reportShelf select { max-width:100%; min-width:0; padding:8px; }
+.reportRow { width:100%; display:grid; gap:6px; border:0; border-bottom:1px solid var(--line); text-align:left; color:var(--text); background:transparent; padding:15px 12px; font:inherit; overflow-wrap:anywhere; cursor:pointer; }
+.reportRow small,.reportRow span { color:var(--muted); }
+.reportRow b { color:var(--blue); margin-right:6px; }
+.reportRow:hover,.reportRow[aria-expanded=true] { background:var(--panel2); }
+.reportRows article { padding:16px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; border-left:2px solid var(--blue); }
+.reportRows article button { margin:12px 6px 0 0; white-space:normal; max-width:100%; }
+
+@media (max-width:760px) {
+  body:not(.simple) #mnav { grid-template-columns:1.1fr .85fr .85fr 1.35fr 1.1fr .85fr .75fr .8fr; }
+  .reportShelf h2 { width:100%; }
+  .reportShelf select { flex:1; }
+}

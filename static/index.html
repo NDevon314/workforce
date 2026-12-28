@@ -64,6 +64,7 @@
         <button class="tab" data-view="tasks">Tasks</button>
         <button class="tab" data-view="messages" title="Talk with anyone on staff: ask, get an answer, or give them work">Messages<span class="nb" id="msgN" hidden></span></button>
         <button class="tab" data-view="inbox" title="Every open question to you, from every business, with one-tap answers and Accept recommended">Inbox<span class="nb" id="inboxN" hidden></span></button>
+        <button class="tab" data-view="reports">Reports</button>
         <button class="tab" data-view="documents">Documents<span class="nb" data-doc-count hidden></span></button>
         <button class="tab" data-view="files">Files</button>
         <details id="moreViews">
@@ -107,6 +108,7 @@
       <div class="view" id="view-goals" hidden></div>
       <div class="view" id="view-evals" hidden></div>
       <div class="view" id="view-tables" hidden></div>
+      <div class="view" id="view-reports" hidden></div>
       <div class="view" id="view-documents" hidden></div>
       <div class="view" id="view-gallery" hidden></div>
       <div class="view" id="view-playbook" hidden></div>
@@ -178,6 +180,7 @@
     <button data-mview="inbox"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<span class="nb" id="mobileInboxN" hidden></span></button>
     <button data-mview="tasks"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Tasks</button>
     <button data-mview="messages"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12v8H8l-3 3v-3H3zM17 9h4v8h-2v3l-3-3h-5v-2"/></svg>Messages<span class="nb" id="mMsg" hidden></span></button>
+    <button data-mview="reports"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></svg>Reports</button>
     <button data-mview="documents" aria-label="Documents"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h5"/></svg>Docs<span class="nb" data-doc-count hidden></span></button>
     <button data-mview="org"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg>Org</button>
     <button data-mview="more"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More<span class="reviewCount" data-review="all" hidden></span></button>
@@ -224,6 +227,7 @@
 <script src="/static/app-menu.js"></script>
 <script src="/static/updates.js"></script>
 <script src="/static/notifications.js"></script>
+<script src="/static/reports.js"></script>
 <script src="/static/notify.js"></script>
 </body>
 </html>

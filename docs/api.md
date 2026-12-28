@@ -23,7 +23,7 @@ Topics: [Live state](#live-state-and-settings), [Businesses](#businesses), [Staf
 | GET | `/api/state` | full snapshot |
 | WS | `/ws` | snapshot, then batched live events |
 | GET | `/api/metrics` | agent, department, directive, tier and company metrics |
-| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, ultra?, claude_daily_token_budget?, claude_plan_local_pct?}`; answers with the settings (below) |
+| POST | `/api/settings` | `{brain_mode?: auto/local/cloud, local_only?, ultra?, ultra_auto?, claude_daily_token_budget?, claude_plan_local_pct?}`; answers with the settings (below) |
 | POST | `/api/budget` | `{tokens, cost_usd?, period?}`: the company budget (as for a team, under [Staff](#staff)) |
 | GET | `/api/recommend?task=` | brain advisor: capacity, tier readiness, recommendations |
 | POST | `/api/gpu/reserve` | `{minutes, why?}` holds local model and image jobs that long (0 ends it); see [Reserving the GPU](how-it-works.md#reserving-the-gpu) |
@@ -33,7 +33,7 @@ Topics: [Live state](#live-state-and-settings), [Businesses](#businesses), [Staf
 | GET | `/`, `/static/...`, `/sw.js`, `/manifest.webmanifest` | the dashboard's own files |
 | GET | `/docs`, `/redoc`, `/openapi.json` | FastAPI's generated reference |
 
-The settings (also `settings` in `/api/state`) include `ultra` (`{on, resting, why}`) and the two plan meters,
+The settings (also `settings` in `/api/state`) include `ultra` (`{on, auto, resting, why}`) and the two plan meters,
 `claude_plan` and `gpt_plan`: `{seen_at, status, windows: {five_hour, seven_day: {pct, resets_at}}}`. `pct` is null when
 there is no current reading. `gpt_plan` also has `limited_until` (when the plan's limit stops stopping GPT, or 0) and
 `on` (false while GPT is switched off or Codex is signed out).

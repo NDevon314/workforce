@@ -129,6 +129,7 @@ function apply(ev) {
   const d = ev.data;
   if (["artifact", "question", "feed", "directive"].includes(ev.type)) window.wfDocuments?.changed();
   if (window.wfNotify) window.wfNotify.event(ev);
+  if (ev.type === "request_done") window.wfReports?.refresh();
   if (["feed", "lesson", "chat_unread", "question", "models"].includes(ev.type)) window.refreshNotices?.();
   if (ev.type === "models") toast(ev.data.text, "report", true);      // the bell has it, and opens the AI models window
   if (window.wfChat && (ev.type === "question" || ev.type === "chat" || ev.type === "chat_unread" || ev.type === "agent")) setTimeout(() => window.wfChat.event(ev), 0);   // chat.js, once S is up to date
@@ -373,22 +374,47 @@ function renderUltra() {
   button.disabled = !available || ultraPending.has(UI.company);
   button.setAttribute("aria-pressed", String(on));
   button.classList.toggle("resting", !!resting);
-  button.textContent = resting ? (state.resting ? "Ultra (resting)" : "Ultra (inactive)") : on ? "Ultra on" : "Ultra";
-  button.title = on ? "Turn Ultra off for this business" : "Use stronger models, more parallel work and extra checks";
+  const label = on && state.auto ? "Ultra: auto" : "Ultra";
+  button.textContent = resting ? label + (state.resting ? " (resting)" : " (inactive)") : on && !state.auto ? "Ultra on" : label;
+  button.title = "Choose Off, Automatic or Always on for this business";
+  button.setAttribute("aria-haspopup", "dialog");
   reason.hidden = !resting;
   reason.textContent = resting ? state.why || "Waiting for more capacity." : "";
 }
 $("#ultraToggle").onclick = async () => {
   const company = UI.company, state = S.settings?.ultra;
   if (!company || typeof state?.on !== "boolean" || ultraPending.has(company)) return;
-  const enable = !state.on;
-  if (enable && !confirm(`Turn on Ultra for ${UI.companyMeta?.name || "this business"}? Staff move to stronger models and do more side by side, so it uses many more tokens and may cost more. Budgets and approvals still apply. It stays on until you turn it off.`)) return;
+  const dialog = document.createElement("dialog");
+  dialog.id = "ultraChoice";
+  dialog.setAttribute("aria-labelledby", "ultraTitle");
+  dialog.innerHTML = `<form method="dialog">
+    <h2 id="ultraTitle">Ultra for <span></span></h2>
+    <p>Stronger models and more work in parallel can use many more tokens and cost more. Budgets and approvals still apply.</p>
+    <label><input type="radio" name="mode" value="off"><span><b>Off</b>Use the usual models and pace.</span></label>
+    <label><input type="radio" name="mode" value="auto"><span><b>Automatic (recommended)</b>Ease off when Claude usage is likely to run ahead of your plan. Resume when there is room.</span></label>
+    <label><input type="radio" name="mode" value="on"><span><b>Always on</b>Use Ultra until a budget or plan limit intervenes.</span></label>
+    <footer><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="save">Save</button></footer>
+  </form>`;
+  $("h2 span", dialog).textContent = UI.companyMeta?.name || "this business";
+  const initial = !state.on ? "off" : state.auto ? "auto" : "on";
+  const choices = $("form", dialog).elements.mode;
+  choices.value = initial;
+  document.body.append(dialog);
+  const closed = new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+  dialog.showModal();
+  $("input:checked", dialog).focus();
+  await closed;
+  const mode = choices.value;
+  dialog.remove();
+  if (dialog.returnValue !== "save" || mode === initial || UI.company !== company) return;
+  const options = mode === "auto" ? {ultra_auto:true} : {ultra:mode === "on"};
+  const previous = S.settings.ultra;
   ultraPending.add(company);
   renderUltra();
   try {
-    const result = await post("/api/settings", { ultra: enable }, company);
+    const result = await post("/api/settings", options, company);
     // An event may already have delivered a newer state while the POST was in flight.
-    if (UI.company === company && S.settings.ultra === state && typeof result?.ultra?.on === "boolean")
+    if (UI.company === company && S.settings.ultra === previous && typeof result?.ultra?.on === "boolean")
       S.settings.ultra = result.ultra;
   } catch { /* api reports failures. Keep the last confirmed state. */ }
   finally { ultraPending.delete(company); renderUltra(); }
@@ -2009,9 +2035,9 @@ function toast(text, kind = "", recorded = false) {
   t.appendChild(close);
   const box = $("#toasts");
   box.appendChild(t);
-  while (box.children.length > 5) box.firstChild.remove();
+  while (box.children.length > 2) box.firstChild.remove();
   // Long enough to read (longer for longer text and for errors), and never gone while the mouse is on it.
-  const ms = Math.min(30000, (kind === "error" || kind === "alert" ? 15000 : 8000) + 60 * String(text).length);
+  const ms = kind === "error" ? 15000 : 5000;
   let timer = setTimeout(() => t.remove(), ms);
   t.onmouseenter = () => clearTimeout(timer);
   t.onmouseleave = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), 5000); };
@@ -2063,7 +2089,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.view) {
     UI.view = t.dataset.view;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b === t));
-    ["org", "tasks", "messages", "inbox", "documents", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
+    ["org", "tasks", "messages", "inbox", "reports", "documents", "files", "gallery", "insights", "brain", "goals", "evals", "tables", "playbook", "import", "audit"].forEach((v) => { const el = $("#view-" + v); if (el) el.hidden = v !== UI.view; });
     $("#orgTools").hidden = UI.view !== "org";
     const more = $("#moreViews");
     if (more && $("#moreLabel")) {
@@ -2077,6 +2103,7 @@ document.addEventListener("click", (e) => {
     else if (UI.view === "brain") renderBrain();
     else if (UI.view === "goals") renderGoals();
     else if (UI.view === "inbox") renderInbox();
+    else if (UI.view === "reports") window.wfReports.show();
     else if (UI.view === "documents") window.wfDocuments.show();
     else if (UI.view === "messages") window.wfChat.show();
     else if (UI.view === "evals") renderEvals();
@@ -4714,6 +4741,7 @@ function openHit(h) {
   if (!h) return;
   srClose();
   const inp = $("#searchBox"); if (inp) inp.blur();
+  if (h.kind === "report" && window.wfReports) return window.wfReports.open(h);
   if (h.company_id && h.company_id !== UI.company) { UI.pendingHit = h; switchCompany(h.company_id); return; }
   const k = h.kind;
   if (k === "report") {
@@ -4814,7 +4842,7 @@ moreViews?.addEventListener("focusout", (event) => {
 
 // Keep one copy of each tab and card
 // so links, checked answers and unsent notes survive switching modes.
-const simpleTabs = ["inbox", "messages", "tasks", "gallery"];
+const simpleTabs = ["inbox", "messages", "tasks", "reports", "gallery"];
 let lastSimple = "inbox", restoreViewMode;
 function updateViewBack(view) {
   if (simpleTabs.includes(view)) lastSimple = view;
