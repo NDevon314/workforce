@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from . import (claude_sessions, codex_agent, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
                research, resume, ultra, winjob)
+from .compute import RUN_WAIT_TEXT
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
 from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
@@ -27,6 +28,7 @@ from .tools import approval as gates
 from .tools.workspace import kill_tree
 
 IS_WINDOWS = os.name == "nt"
+MEMORY_LOOK_S = 2.0   # how often an engineer waiting for memory looks again
 CLI_LOOK_S = 5.0      # how often a whole local agent's run is looked at (hermes_run.py)
 
 
@@ -245,6 +247,12 @@ class BaseRuntime:
         self.agent.activity = text[:300]
         self.org.touch(self.agent)
 
+    def card_note(self, text: str, passing: bool = False) -> None:
+        """A word about their job on the graphics card: in their log, and read before their next step or run."""
+        self.org.log(self.agent, "note", text)
+        if text not in self.pending_notes:
+            self.pending_notes.append(text)
+
     def add_usage(self, tin: int, tout: int, local: bool = False, cost: float = 0.0, tier: str | None = None,
                   subscription: bool = False, cached: int = 0) -> None:
         self.org.told_system(self.agent)
@@ -293,6 +301,26 @@ class BaseRuntime:
             text = "\n".join(notes)
             messages.append({"role": "user", "content": f"[New message(s) arrived]\n{text}"})
             self.org.log(self.agent, "note", f"Received: {text}")
+
+    async def wait_for_memory(self) -> None:
+        """Before an engineer's program starts (compute.may_start_run). The caller calls compute.run_over afterwards."""
+        while True:
+            await self.checkpoint()
+            if await self.memory_allows():
+                return
+            await asyncio.sleep(MEMORY_LOOK_S)
+
+    async def memory_allows(self) -> bool:
+        """One look: whether the program may start now. When not, their activity says what they wait for."""
+        pool = self.org.compute
+        await pool.sample_memory()
+        self.queued = False
+        if pool.may_start_run(self):
+            return True
+        if self.agent.activity != RUN_WAIT_TEXT:
+            self.org.log(self.agent, "system", RUN_WAIT_TEXT + ".")
+        self.note_wait(RUN_WAIT_TEXT)
+        return False
 
     async def _hold_for_restart(self) -> None:
         """A restart is waiting: a worker stops between steps. It goes on from here if the restart is called off."""
@@ -914,7 +942,11 @@ class WorkerRuntime(BaseRuntime):
                 resume.drop(self.org, t.id)       # a whole program starts fresh
             if backend == "claude_code":
                 ran = ultra.settings(self.org, self.agent, tier).get("model")
-                await self._run_claude_code(t, tier)
+                try:
+                    await self.wait_for_memory()
+                    await self._run_claude_code(t, tier)
+                finally:
+                    self.org.compute.run_over(self)
                 if t.infra_service == "claude" and t.status in ("blocked", "failed"):
                     gpt_backup.run_failed(self.org, tier, t.result)
                     if "" not in gpt_backup.limits(self.org) and ran != ultra.settings(self.org, self.agent, tier).get("model"):
@@ -923,7 +955,11 @@ class WorkerRuntime(BaseRuntime):
             if backend == "codex_agent":
                 return await codex_agent.run(self, t, tier)
             if backend == "cli_agent":
-                return await self._run_cli_agent(t, tier)
+                try:
+                    await self.wait_for_memory()     # before the card: waiting while holding it would stop the others
+                    return await self._run_cli_agent(t, tier)
+                finally:
+                    self.org.compute.run_over(self)
             return await self._run_tool_loop(t)
         finally:
             self._pinned_tier = self._whole_tier = self._cover_err = None

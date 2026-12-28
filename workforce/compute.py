@@ -33,7 +33,7 @@ from urllib.parse import urlparse
 import httpx
 
 from . import net
-from . import errorlog
+from . import errorlog, resource_guard
 
 
 @dataclass
@@ -183,6 +183,70 @@ async def _run_quiet(*argv: str, timeout: float = 15) -> str:
     return out.decode(errors="replace")
 
 
+def parse_card_use(text: str) -> tuple[float | None, float | None]:
+    """(GB of graphics memory held in system memory, how busy the busiest engine is in percent) from `typeperf` CSV of
+    Windows' GPU counters. None for one that isn't there."""
+    rows = [r for r in csv.reader(io.StringIO(text.strip())) if r]
+    rows = [r for r in rows if r[0].startswith("(PDH") or r[0][:1].isdigit()]
+    if len(rows) < 2:
+        return None, None
+    shared: dict[str, float] = {}
+    own: dict[str, float] = {}
+    engines: Counter = Counter()      # (card, engine) -> what all programs use of it
+    for name, val in zip(rows[0][1:], rows[-1][1:]):
+        try:
+            v = float(val)
+        except ValueError:
+            continue
+        if m := re.search(r"GPU Adapter Memory\((.+)\)\\(Shared|Dedicated) Usage$", name):
+            (shared if m.group(2) == "Shared" else own)[m.group(1)] = v / 1e9
+        elif m := re.search(r"GPU Engine\(pid_\d+_(luid_\w+?_eng_\d+)_", name):
+            engines[m.group(1)] += v
+    # The card with the most memory of its own in use: graphics built into the processor always use the computer's.
+    card = max(shared, key=lambda k: (own.get(k, 0), shared[k]), default=None)
+    return (round(shared[card], 2) if card else None), (round(max(engines.values()), 1) if engines else None)
+
+
+async def windows_card_use() -> tuple[float | None, float | None]:
+    if os.name != "nt":
+        return None, None
+    return parse_card_use(await _run_quiet("typeperf", r"\GPU Adapter Memory(*)\Shared Usage", r"\GPU Adapter Memory(*)\Dedicated Usage",
+                                           r"\GPU Engine(*)\Utilization Percentage", "-sc", "1", timeout=30))
+
+
+async def listener(port: int) -> int | None:
+    """The process listening on this computer's port: 0 when none is, None when that can't be told."""
+    if os.name != "nt":
+        return None
+    out = await _run_quiet("netstat", "-ano")
+    rows = [r for line in out.splitlines() if len(r := line.split()) == 5 and r[0] == "TCP"]
+    if not rows:
+        return None
+    return next((int(r[4]) for r in rows if r[1].endswith(f":{port}") and r[2] in ("0.0.0.0:0", "[::]:0")), 0)
+
+
+@dataclass
+class CardUse:
+    """One person's turn on the card (a command, or a picture job), as the guard follows it."""
+    tell: object = None         # (text, passing) -> None: a note to them; passing: only worth reading now
+    command: bool = False
+    over: asyncio.Event = field(default_factory=asyncio.Event)      # set when the guard ends a command's turn
+    why: str = ""
+    spill_since: float = 0.0
+    spill_told: bool = False
+    comfy: int = 0              # the ComfyUI process seen during the turn
+    comfy_gone: bool = False
+    idle_since: float = 0.0
+    cpu: object = lambda: None  # () -> seconds of processor time the job has used, None when unknown
+    cpu_seen: tuple[float, float] | None = None     # (when, seconds) at the last look
+
+    def resting(self, now: float) -> bool:
+        """Has the job done next to nothing since the last look? Loading or encoding is work, on an idle card too."""
+        used, before = self.cpu(), self.cpu_seen
+        self.cpu_seen = None if used is None else (now, used)
+        return used is not None and before is not None and used - before[1] <= IDLE_CPU * (now - before[0])
+
+
 async def windows_gpu_memory() -> tuple[float, float] | None:
     """How much of Ollama's runners is in VRAM (dedicated) and in shared system RAM, from Windows' counters."""
     if os.name != "nt":
@@ -246,6 +310,19 @@ def _read_reload_note() -> dict:
 
 MEMORY_NOTE_AFTER_S = 600         # a short squeeze passes by itself: cards and Setup show it, the feed doesn't
 MEMORY_NOTE_EVERY_S = 6 * 3600
+RUN_GAP_S = 20                    # when memory isn't ample, engineers start this far apart: each takes a while to fill it
+START_GB, AMPLE_GB = 3.0, 8.0     # less room than this: no new engineer; more than this: no gap between them
+COMFY_DOWN_S = 120                # ComfyUI closed this long, with work waiting: open it again
+RUN_WAIT_TEXT = "Waiting until the computer has enough free memory"
+CARD_LOOK_S = 15                  # how often a turn on the card is looked at
+SPILL_GB, SPILL_S = 6.0, 120      # this much graphics memory in system memory, for this long, is a job that doesn't fit
+IDLE_PCT, IDLE_S = 5.0, 120       # after ComfyUI stopped: a card this idle for this long is no longer being used
+IDLE_CPU = 0.05                   # ...if the job itself doesn't work either: this much of one processor core
+SPILL_NOTE = ("Your job doesn't fit on the graphics card: about {gb:.0f} GB is in the computer's normal memory, which slows "
+              "everyone. Make it smaller (resolution, batch, model precision, offloading settings) before the next run.")
+COMFY_NOTE = ("ComfyUI stopped during your turn on the graphics card. If your job ran there, it's gone: end your command now "
+              "so the next one can use the card, and find out why before you try again.")
+COMFY_OVER = "Workforce ended this turn on the graphics card: ComfyUI stopped during it and the card then sat idle."
 
 
 def _alerted_recently(now: float, within_s: float = 1800) -> bool:
@@ -361,14 +438,23 @@ class ComputePool:
         self.reserved_why = ""
         self.autostart = None          # async (kind) -> str: start a local Ollama/ComfyUI that stopped (set by the app)
         self._autostart_ts: dict[str, float] = {}
-        from .resource_guard import RamPressure, sample
-        self.ram_pressure = RamPressure()
+        self.work_waiting = lambda: False     # () -> open work blocked for want of pictures, in any business (the app)
+        self.comfy_down_since = 0.0
+        self.ram_pressure = resource_guard.RamPressure()
         self.notice_after = 0.0
         self.memory_since = 0.0
-        self.resource_probe = sample
+        self.resource_probe = resource_guard.sample
         self.resources = {}
         self.memory_wait = ""
         self.sample_after = 0.0
+        self._sampling = asyncio.Lock()
+        self.engineers: set = set()          # the runtimes of the engineer programs going now, in every business
+        self.memory_waiters: set = set()     # ...and of those waiting for memory to start one
+        self.next_run = 0.0
+        self.card_users: list[CardUse] = []
+        self.card_after = 0.0
+        self.card_probe = windows_card_use       # async () -> (shared GB, busy percent), each None when unknown
+        self.listener_probe = listener           # async (port) -> process id, 0 for none, None when unknown
         self.card_gb: float | None = None   # this computer's card, from its driver: for when ComfyUI can't say
 
     # ------------------------------------------------------------------ reserving the GPUs for work outside Workforce
@@ -422,16 +508,8 @@ class ComputePool:
             res = self.reserved()
             if res:
                 end = time.monotonic() + timeout
-            elif self.autostart and time.time() - self._autostart_ts.get(kind, 0) > 600:
-                self._autostart_ts[kind] = time.time()
-                try:
-                    note = await self.autostart(kind)
-                except Exception as e:  # noqa: BLE001
-                    note = f"Starting {kind}: {type(e).__name__}: {e}"
-                if note:
-                    self.notes = (self.notes + [note])[-20:]
-                    if self.on_alert:
-                        self.on_alert(note)
+            else:
+                await self._start_again(kind)
             if time.monotonic() >= end and not res:
                 return False
             if on_wait:
@@ -439,6 +517,35 @@ class ComputePool:
                         else f"Waiting for {'Ollama' if kind == 'ollama' else 'ComfyUI'} to come back (starting it if it's installed)")
             await asyncio.sleep(5)
             await self._shared_refresh()
+
+    async def _start_again(self, kind: str) -> None:
+        """Open a local Ollama or ComfyUI that stopped, at most every 10 minutes however many ask."""
+        if not self.autostart or time.time() - self._autostart_ts.get(kind, 0) <= 600:
+            return
+        self._autostart_ts[kind] = time.time()
+        try:
+            note = await self.autostart(kind)
+        except Exception as e:  # noqa: BLE001
+            note = f"Starting {kind}: {type(e).__name__}: {e}"
+        if note:
+            self.notes = (self.notes + [note])[-20:]
+            if self.on_alert:
+                self.on_alert(note)
+
+    async def revive_comfyui(self) -> None:
+        """This computer's ComfyUI has been closed for a while and someone waits for the card or for pictures: open it,
+        without waiting for an image job to ask."""
+        from .discover import is_local_url
+        here = [h for h in self.hosts if h.kind == "comfyui" and is_local_url(h.url)]
+        if (self.cfg.get("mock_mode") or not here or not (self.cfg.get("comfyui") or {}).get("autostart", True)
+                or any(h.up is not False for h in here)):
+            self.comfy_down_since = 0.0
+            return
+        self.comfy_down_since = self.comfy_down_since or time.monotonic()
+        wanted = (any(h.queued for h in here) or any(len(g.turns) > bool(g.command) or g.image_waiting
+                                                     for g in self.leases.values()) or self.work_waiting())
+        if wanted and not self.reserved() and time.monotonic() - self.comfy_down_since >= COMFY_DOWN_S:
+            await self._start_again("comfyui")
 
     def busy(self) -> bool:
         """Any local model or image work running or waiting, on any machine, from any business."""
@@ -868,7 +975,7 @@ class ComputePool:
         return ids
 
     @asynccontextmanager
-    async def command_turn(self, who, on_wait):
+    async def command_turn(self, who, on_wait, tell=None):
         """One local GPU, FIFO with other turns. External clients cannot be locked out.
         Only wait for their original jobs, never a continuously replenished queue."""
         from .discover import is_local_url
@@ -879,6 +986,7 @@ class ComputePool:
         g = self._lease(next(iter(keys), "local"))
         ticket = object()
         since = time.monotonic()
+        use = None
         async with self._cond:
             g.turns.append(ticket)
         try:
@@ -905,8 +1013,15 @@ class ComputePool:
             await self._clear(g, "unload", on_wait)
             if self.reserved():
                 raise RuntimeError("GPU reserved while preparing the command. Try again when it is free.")
-            yield
+            use = CardUse(tell=tell, command=True)
+            if port := self._comfy_port():
+                use.comfy = await self.listener_probe(port) or 0
+            self.card_users.append(use)
+            self._ensure_watcher()
+            yield use
         finally:
+            if use in self.card_users:
+                self.card_users.remove(use)
             # No await before releasing: a second cancellation can interrupt a condition wait.
             if g.turns[0] is ticket and g.command:
                 g.holders.remove(who)
@@ -1006,7 +1121,7 @@ class ComputePool:
         if self.cfg.get("mock_mode") or self._gpu_cfg()["watch_s"] <= 0 or (self._watcher and not self._watcher.done()):
             return
         from .discover import is_local_url
-        if not any(is_local_url(h.url) or self.shared(self.group_of(h)) for h in self.hosts):
+        if not (self.card_users or any(is_local_url(h.url) or self.shared(self.group_of(h)) for h in self.hosts)):
             return
         try:
             self._watcher = asyncio.get_running_loop().create_task(self._watch_forever())
@@ -1068,17 +1183,61 @@ class ComputePool:
                 await self._check_host_memory(c, g, same)
             await self._guard(c)
         self._reload_alert()
+        await self.watch_card()
+
+    def _comfy_port(self) -> int | None:
+        """The port of this computer's ComfyUI, for watching it (None in the demo, or without one)."""
+        from .discover import is_local_url
+        if self.cfg.get("mock_mode"):
+            return None
+        return next((urlparse(h.url).port or 8188 for h in self.hosts if h.kind == "comfyui" and is_local_url(h.url)), None)
+
+    async def watch_card(self) -> None:
+        """Look at the turns on the card: a job too big for it, and one that ComfyUI's crash left holding the card."""
+        if not self.card_users or time.monotonic() < self.card_after:
+            return
+        self.card_after = time.monotonic() + CARD_LOOK_S
+        shared, busy = await self.card_probe() if self._gpu_cfg()["host_check_s"] > 0 else (None, None)
+        port = self._comfy_port()
+        pid = await self.listener_probe(port) if port and any(u.command for u in self.card_users) else None
+        empty = pid == 0
+        if pid and any(u.comfy_gone or u.comfy not in (0, pid) for u in self.card_users):
+            from .discover import is_local_url
+            try:
+                empty = not await self._poll_pictures([h for h in self.hosts if is_local_url(h.url)])
+            except RuntimeError:
+                pass
+        now = time.monotonic()
+        for u in list(self.card_users):
+            resting = u.resting(now)
+            if shared is None or shared <= SPILL_GB:
+                u.spill_since = 0.0
+            else:
+                u.spill_since = u.spill_since or now
+                if not u.spill_told and now - u.spill_since >= SPILL_S and u.tell:
+                    u.spill_told = True
+                    u.tell(SPILL_NOTE.format(gb=shared), False)
+            if not u.command or pid is None:
+                continue
+            if not u.comfy_gone and u.comfy and pid != u.comfy:
+                u.comfy_gone = True
+                if u.tell:
+                    u.tell(COMFY_NOTE, True)
+            u.comfy = u.comfy or pid
+            if not (u.comfy_gone and busy is not None and busy < IDLE_PCT and empty and resting):
+                u.idle_since = 0.0
+                continue
+            u.idle_since = u.idle_since or now
+            if now - u.idle_since >= IDLE_S:
+                u.why = COMFY_OVER
+                u.over.set()
 
     async def _guard(self, c):
         from .discover import is_local_url
         local = [h for h in self.hosts if is_local_url(h.url)]
         if not local or self.cfg.get("mock_mode") or self._gpu_cfg()["host_check_s"] <= 0:
             return
-        if time.monotonic() >= self.sample_after:
-            self.sample_after = time.monotonic() + 30
-            self.resources = await asyncio.to_thread(self.resource_probe)
-            self.ram_pressure.observe(self.resources)
-            self.on_change()
+        await self.sample_memory()
         leases = self._local_llm_leases()
         problem = self.ram_pressure.reason(any(g.spill or g.host_backed for g in leases))
         if problem and not self.memory_wait:
@@ -1121,6 +1280,45 @@ class ComputePool:
                     g.switching = ""
                     self._cond.notify_all()
                 self.on_change()
+
+    async def sample_memory(self) -> None:
+        """Read the computer's free memory, at most every 30 s: RamPressure counts readings, not calls."""
+        async with self._sampling:       # who asks during the first reading waits for it, instead of starting blind
+            if time.monotonic() < self.sample_after:
+                return
+            try:
+                self.resources = await asyncio.to_thread(self.resource_probe)
+            except Exception as e:  # noqa: BLE001
+                errorlog.note("reading the computer's memory", e)
+                self.resources = {}
+            self.sample_after = time.monotonic() + 30
+            self.ram_pressure.observe(self.resources)
+            self.on_change()
+
+    # ------------------------------------------------------------------ engineer programs and the computer's memory
+    def may_start_run(self, rt) -> bool:
+        """Whether this engineer's program may start now. False while memory is short; when it isn't ample, or others
+        waited, one starts every RUN_GAP_S. When none is going, one starts anyway: nothing of Workforce's would ever
+        free the memory. A paused one isn't going, and neither is a single one that waits for the card or a picture.
+        The caller ends it with run_over, however it goes."""
+        if rt in self.engineers:
+            return True
+        here = [r for r in self.engineers if not (r.paused or r.held)]
+        going = len(here) > 1 or any(not r.queued for r in here)
+        now, room = time.monotonic(), resource_guard.room(self.resources)
+        short = self.ram_pressure.short or room is not None and room < START_GB
+        spaced = bool(self.memory_waiters) or room is not None and room < AMPLE_GB
+        if going and (short or spaced and now < self.next_run):
+            self.memory_waiters.add(rt)
+            return False
+        self.next_run = now + RUN_GAP_S
+        self.memory_waiters.discard(rt)
+        self.engineers.add(rt)
+        return True
+
+    def run_over(self, rt) -> None:
+        self.engineers.discard(rt)
+        self.memory_waiters.discard(rt)
 
     async def _check_host_memory(self, c: httpx.AsyncClient, g: GpuLease, same: list[Host]) -> None:
         """Windows can report shared memory even when Ollama reports a full GPU load."""
@@ -1298,7 +1496,9 @@ class ComputePool:
         while True:
             self._ensure_watcher()
             try:
+                await self.sample_memory()       # also with no local model or picture program to watch
                 await self.refresh()
+                await self.revive_comfyui()
             except Exception as e:
                 errorlog.note("checking the computers", e)
             await asyncio.sleep(every_s)
@@ -1339,7 +1539,7 @@ class ComputePool:
 
     @asynccontextmanager
     async def use(self, kind: str, model: str | None = None, pin: str | None = None, on_wait=None, exclude: set | None = None,
-                  who: str = "", ctx: int | None = None):
+                  who: str = "", ctx: int | None = None, tell=None):
         """Reserve a slot on the best host, and its graphics card if an Ollama and a ComfyUI share it.
         Calls on_wait(text) every few seconds while queued."""
         cands = [h for h in self.candidates(kind, model, pin) if not exclude or h.name not in exclude]
@@ -1427,14 +1627,20 @@ class ComputePool:
                             if g.waiting_keys[key] <= 0:
                                 del g.waiting_keys[key]
         self.on_change()
+        picture = CardUse(tell=tell) if side == "image" and is_local_url(chosen.url) else None
         try:
             if lease is not None and work:
                 await self._clear(lease, work, on_wait)
             if lease is not None and key:
                 await self._make_room(lease, chosen, key, on_wait)
+            if picture:
+                self.card_users.append(picture)
+                self._ensure_watcher()
             yield chosen
             chosen.served += 1
         finally:
+            if picture in self.card_users:
+                self.card_users.remove(picture)
             async with self._cond:
                 chosen.inflight -= 1
                 if lease is not None:

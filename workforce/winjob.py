@@ -1,13 +1,18 @@
 """Windows job objects: a process and everything it starts, ended together.
 
 taskkill /T follows parents, so it loses the children of a launcher that has already exited. A job object doesn't, and
-Windows ends what's in it when the last handle closes, so nothing outlives Workforce either, even if it crashes."""
+Windows ends what's in it when the last handle closes, so nothing outlives Workforce either, even if it crashes.
+
+Whatever is held also gives way to the owner's own programs: staff can start a dozen heavy tests and encoders at once, so
+they run below normal priority (on Linux and macOS: niced). Workforce, Ollama and ComfyUI aren't held, and keep theirs."""
 from __future__ import annotations
 
 import ctypes
 import os
 
 KILL_ON_CLOSE = 0x2000
+PRIORITY_CLASS, BELOW_NORMAL = 0x20, 0x4000    # the job's limit: a program in it can't raise itself again
+NICE = 5
 ACCOUNTING, EXTENDED_LIMITS = 1, 9
 SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
 
@@ -38,14 +43,28 @@ def _kernel():
     return k
 
 
+def _give_way(pid: int) -> None:
+    """Linux and macOS: nice the run's process group. Never a reason for the run to fail."""
+    try:
+        which = os.PRIO_PGRP if os.getpgid(pid) == pid else os.PRIO_PROCESS     # never the group Workforce is in
+        os.setpriority(which, pid, max(NICE, os.getpriority(which, pid)))
+    except (OSError, AttributeError):
+        pass
+
+
 def hold(pid: int) -> int | None:
-    """Put a process that just started in its own job. None when that isn't possible (then kill_tree is all there is)."""
+    """Put a process that just started in its own job, at low priority. None when there's no job (then kill_tree is all
+    there is)."""
     if os.name != "nt":
+        _give_way(pid)
         return None
     k = _kernel()
     job, process = k.CreateJobObjectW(None, None), k.OpenProcess(SET_QUOTA_AND_TERMINATE, False, pid)
-    limits = _Limits(flags=KILL_ON_CLOSE)
-    ok = (job and process and k.SetInformationJobObject(job, EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))
+    def limit(limits: _Limits) -> bool:
+        return k.SetInformationJobObject(job, EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))
+
+    ok = (job and process and (limit(_Limits(flags=KILL_ON_CLOSE | PRIORITY_CLASS, priority=BELOW_NORMAL))
+                               or limit(_Limits(flags=KILL_ON_CLOSE)))       # ending together matters most
           and k.AssignProcessToJobObject(job, process))
     if process:
         k.CloseHandle(process)
@@ -60,6 +79,14 @@ def active(job: int | None) -> int:
     if not job or not _kernel().QueryInformationJobObject(job, ACCOUNTING, ctypes.byref(a), ctypes.sizeof(a), None):
         return 0
     return a.active
+
+
+def cpu(job: int | None) -> float | None:
+    """Seconds of processor time everything in the job has used so far. None when that isn't known."""
+    a = _Accounting()
+    if not job or not _kernel().QueryInformationJobObject(job, ACCOUNTING, ctypes.byref(a), ctypes.sizeof(a), None):
+        return None
+    return (a.times[0] + a.times[1]) / 1e7      # user and kernel time, in 100 ns
 
 
 def end(job: int | None) -> None:

@@ -1,5 +1,14 @@
 # What's new
 
+## 0.2.19 - 2026-12-28
+
+- Programs that staff start give way to yours, so the computer stays quick while they work.
+- When memory runs low, engineers wait and start one at a time, across all businesses. Their card says so.
+- An engineer whose job doesn't fit on the graphics card is told to make it smaller.
+- If ComfyUI crashes and leaves a job doing nothing, the graphics card goes to the next in line after about two minutes.
+- ComfyUI is opened again by itself when it closed and staff need it, and never twice.
+- Fixed: the button that starts ComfyUI said it was gone when it was installed in an unusual place.
+
 ## 0.2.18 - 2026-12-28
 
 - Workforce no longer stops for a second or more each time it asks Ollama or ComfyUI something.

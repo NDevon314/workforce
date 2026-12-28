@@ -66,23 +66,33 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         return await rt._run_tool_loop(t)
     resume.drop(rt.org, t.id)       # Codex starts fresh
     turns = _turns(rt.cfg)
-    while True:
-        await rt.checkpoint()
-        if turns.locked():
-            rt.note_wait("Waiting for another GPT engineer to finish")
-        try:
-            async with asyncio.timeout(15):      # not wait_for: on 3.11 it can swallow a Stop
-                await turns.acquire()
-        except asyncio.TimeoutError:
-            continue
-        rt.queued = False
-        if not rt.paused:
-            break
-        turns.release()      # paused while waiting: let the others go first
     try:
-        await _run_codex(rt, t, tier_name)
+        while True:
+            await rt.checkpoint()
+            if turns.locked():
+                rt.note_wait("Waiting for another GPT engineer to finish")
+            try:
+                async with asyncio.timeout(15):      # not wait_for: on 3.11 it can swallow a Stop
+                    await turns.acquire()
+            except asyncio.TimeoutError:
+                continue
+            rt.queued = False
+            try:
+                may = not rt.paused and await rt.memory_allows()
+            except BaseException:       # a Stop during that look: the turn goes back
+                turns.release()
+                raise
+            if may:
+                break
+            turns.release()      # paused, or short of memory: let the others go first
+            if not rt.paused:
+                await asyncio.sleep(2)
+        try:
+            await _run_codex(rt, t, tier_name)
+        finally:
+            turns.release()
     finally:
-        turns.release()
+        rt.org.compute.run_over(rt)
 
 
 def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:

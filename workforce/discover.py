@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -428,25 +429,28 @@ def _split_cmdline(line: str) -> list[str]:
         return line.split()
 
 
-def _python_procs() -> list[tuple[int, str]]:
-    """(process id, command line) of the Python processes running now."""
+def _python_procs() -> list[tuple[int, str]] | None:
+    """(process id, command line) of the Python processes running now. None when they can't be listed."""
     try:
         if IS_WINDOWS:
             ps = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
                   "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }")
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
-                                 timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            done = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                  timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
-            out = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, timeout=30).stdout
+            done = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
+    out = done.stdout
+    if done.returncode or not out.strip():       # Workforce itself is a Python program: an empty list is a failed one
+        return None
     rows = [ln.strip().split(None, 1) for ln in out.splitlines() if "python" in ln.lower()]
     return [(int(r[0]), r[1]) for r in rows if len(r) == 2 and r[0].isdigit()]
 
 
 def _python_cmdlines() -> list[str]:
     """Command lines of the Python processes running now."""
-    return [line for _, line in _python_procs()]
+    return [line for _, line in _python_procs() or []]
 
 
 def _port_in(argv: list[str]) -> str:
@@ -540,6 +544,32 @@ def quit_log(message: str) -> None:
         pass  # disk full or read-only: never prevent saving or closing
 
 
+def comfy_running(port: int) -> bool:
+    """Is a ComfyUI for this port running? One that is still opening doesn't answer on its port for a minute or more.
+    Yes when that can't be told: a second one would race the first."""
+    procs = _python_procs()
+    return procs is None or any(_is_comfy(line, port) for _, line in procs)
+
+
+_OPENING = threading.Lock()
+_OPENED: dict[int, float] = {}      # port -> when it was last started here
+OPENING_S = 120                     # a .bat starts Python a while after it returns: until then it isn't in the list
+
+
+def open_comfy(port: int, closing=lambda: False) -> str | None:
+    """Start this computer's ComfyUI, hidden. "" when one is already running or opening (a second would race it for
+    the port), None when there's none to start. The start-up and a waiting job can ask at the same moment."""
+    with _OPENING:
+        if time.monotonic() - _OPENED.get(port, float("-inf")) < OPENING_S or comfy_running(port):
+            return ""
+        plan = comfy_autostart_plan(port)
+        if not plan or closing():
+            return None
+        started = start_comfy(plan, hidden=True)
+        _OPENED[port] = time.monotonic()        # only one that started: a failed one may be tried again
+        return started
+
+
 def _other_workforce(procs: list[tuple[int, str]]) -> bool:
     """Ignore this process and its venv launcher. Never log command lines."""
     mine = {os.getpid(), os.getppid()}
@@ -614,7 +644,7 @@ def stop_helpers(cfg: dict, hosts) -> list[str]:
     if not (ollama or comfy):
         return []
     quit_log(f"Checking for another Workforce before stopping helpers. Parent pid={os.getppid()}.")
-    procs = _python_procs()
+    procs = _python_procs() or []
     if _other_workforce(procs):
         return []
     closed = []

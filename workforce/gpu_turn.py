@@ -36,6 +36,17 @@ async def cli_turns(rt, env):
         task = asyncio.current_task()
         clients.add(task)
         monitor = None
+
+        def say(text):
+            if not writer.is_closing():
+                writer.write(b"note " + text.encode() + b"\n")     # the helper prints it, where the engineer reads
+
+        def tell(text, passing):
+            if passing:      # stale by the next run: said now, and logged
+                rt.org.log(rt.agent, "note", text)
+            else:
+                rt.card_note(text)
+            say(text)
         try:
             async with asyncio.timeout(5):
                 line = (await reader.readline()).decode().strip().split()
@@ -44,23 +55,30 @@ async def cli_turns(rt, env):
             minutes = int(line[1])
             if not 1 <= minutes <= 60:
                 return
+            worked = {}
+
             async def disconnect():
                 try:
-                    await reader.read(1)
-                except OSError:       # killed, not closed: Windows resets the connection, and the turn must end all the same
+                    while line := await reader.readline():
+                        if line.startswith(b"cpu "):
+                            worked["s"] = float(line[4:])
+                except (OSError, ValueError):       # killed, not closed: Windows resets the connection, and the turn must end all the same
                     pass
                 if not task.cancelling():
                     task.cancel()
             monitor = asyncio.create_task(disconnect())
             async with asyncio.timeout(7200) as waiting:
-                async with rt.org.compute.command_turn(rt.agent.name, show_status):
+                async with rt.org.compute.command_turn(rt.agent.name, show_status, tell) as use:
                     waiting.reschedule(None)
+                    use.cpu = lambda: worked.get("s")
                     show_status(_deadline_text(minutes))
                     writer.write(b"ready\n")
                     await writer.drain()
                     try:
                         async with asyncio.timeout(minutes * 60):
-                            await asyncio.Future()  # disconnected, deadline reached or task stopped
+                            await use.over.wait()   # ...or disconnected, deadline reached or task stopped
+                        rt.org.log(rt.agent, "note", use.why)
+                        say(use.why)
                     finally:
                         # Tell a live helper to stop and allow it to reap its tree before the next grant.
                         if not reader.at_eof():

@@ -481,7 +481,8 @@ async def generate_image(rt, args):
         add_loras(workflow, loras)
     not_ready = {h.name for h in pool.candidates("comfyui", pin=cc.get("host"))} - {h.name for h in ready}
     try:
-        async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt)) as host:
+        async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt),
+                            tell=getattr(rt, "card_note", None)) as host:
             base = host.url
             prompt_id, done = "", False
             rt.queued = False

@@ -318,7 +318,7 @@ async def _watch(job: Job, limit=None) -> None:
     job.ended = time.time()
 
 
-async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0) -> str:
+async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0, use=None) -> str:
     running = [j.id for j in rt.jobs.values() if j.running()]
     if len(running) >= MAX_JOBS:
         raise ToolError(f"{MAX_JOBS} background commands are already running ({', '.join(running)}). "
@@ -337,13 +337,24 @@ async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0) -> str:
     job = rt.jobs[job_id] = Job(job_id, proc, rel, time.time(), held=winjob.hold(proc.pid))
     if turn:
         started = False
+        if use:
+            use.cpu = lambda: winjob.cpu(job.held)
 
         async def watch_gpu():
             nonlocal started
             started = True
+
+            async def cut():
+                await use.over.wait()
+                job.note = f" (ended: {use.why})"
+                job.end()
+
+            cutter = asyncio.create_task(cut()) if use else None
             try:
                 await _watch(job, minutes * 60)
             finally:
+                if cutter:
+                    cutter.cancel()
                 try:
                     if not job.ended:
                         job.end()
@@ -386,20 +397,20 @@ async def run_command(rt, args):
         minutes = args.get("gpu_minutes", 15)
         if type(minutes) is not int or not 1 <= minutes <= 60:
             raise ToolError("gpu_minutes must be 1 to 60.")
-        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait)
+        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait, getattr(rt, "card_note", None))
         transfer = False
         try:
             async with asyncio.timeout(7200):
-                await turn.__aenter__()
+                use = await turn.__aenter__()
         except (RuntimeError, TimeoutError) as e:
             raise ToolError(str(e) or "Timed out waiting for a GPU turn.") from e
         try:
             deadline(rt, minutes)
             if said_yes(args.get("background")):
-                result = await _start_job(rt, args["command"], cwd, turn=turn, minutes=minutes)
+                result = await _start_job(rt, args["command"], cwd, turn=turn, minutes=minutes, use=use)
                 transfer = True
                 return result + f" GPU limit: {minutes} minutes."
-            return await _foreground(rt, args, cwd, minutes * 60)
+            return await _foreground(rt, args, cwd, minutes * 60, use)
         finally:
             if not transfer:
                 await turn.__aexit__(None, None, None)
@@ -420,7 +431,7 @@ async def _output(proc) -> tuple[bytes, int]:
     return bytes(kept), total
 
 
-async def _foreground(rt, args, cwd, gpu_limit=None):
+async def _foreground(rt, args, cwd, gpu_limit=None, use=None):
     limit = int(rt.cfg["tools"]["shell_timeout_s"])
     if gpu_limit:
         limit = min(limit, gpu_limit)
@@ -430,6 +441,20 @@ async def _foreground(rt, args, cwd, gpu_limit=None):
         start_new_session=True, env=scrubbed_env())
     held = winjob.hold(proc.pid) if gpu_limit else None
     rt.attach_process(proc)
+
+    def end_all():
+        nonlocal held
+        kill_tree(proc, group=True)
+        job, held = held, None
+        winjob.end(job)
+
+    async def cut():
+        await use.over.wait()
+        end_all()       # also what a launcher that has exited left behind: its open output would hold the turn
+
+    if use:
+        use.cpu = lambda: winjob.cpu(held)
+    cutter = asyncio.create_task(cut()) if use else None
     try:
         async with asyncio.timeout(timeout):       # as above
             out, total = await _output(proc)
@@ -438,10 +463,13 @@ async def _foreground(rt, args, cwd, gpu_limit=None):
         more = f" The limit here is {limit}s: run longer work with background=true." if timeout >= limit else ""
         raise ToolError(f"Command timed out after {timeout}s.{more}")
     finally:
+        if cutter:
+            cutter.cancel()
         if gpu_limit:
-            kill_tree(proc, group=True)
-            winjob.end(held)
+            end_all()
         rt.attach_process(None)
+    if use and use.over.is_set():
+        raise ToolError(use.why)
     text = out.decode(errors="replace")
     text = keep_start(text, len(text) - 1) if total > len(out) else text
     much = f" ({total / 1e6:.0f} MB of output, only the start is kept)" if total > len(out) else ""

@@ -27,14 +27,27 @@ def main():
         held = winjob.hold(proc.pid)
         try:
             sock.settimeout(0.25)
+            heard, tell_at = b"", 0.0
             while proc.poll() is None:
                 if time.monotonic() >= end:
                     sys.exit("GPU turn expired")
+                if time.monotonic() >= tell_at:       # Workforce can't see this job: how much it has worked so far
+                    tell_at = time.monotonic() + 5
+                    if (used := winjob.cpu(held)) is not None:
+                        try:
+                            sock.sendall(f"cpu {used:.2f}\n".encode())
+                        except OSError:
+                            sys.exit("Workforce ended this GPU turn")
                 try:
-                    sock.recv(1)
-                    sys.exit("Workforce ended this GPU turn")
+                    got = sock.recv(4096)
                 except socket.timeout:
-                    pass
+                    continue
+                *lines, heard = (heard + got).split(b"\n")
+                for line in lines:
+                    if line.startswith(b"note "):
+                        print("Workforce: " + line[5:].decode(errors="replace"), flush=True)
+                if not got or heard.startswith(b"stop"):
+                    sys.exit("Workforce ended this GPU turn")
             return proc.returncode
         finally:
             if os.name == "nt":

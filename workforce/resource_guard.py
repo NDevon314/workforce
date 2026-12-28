@@ -24,6 +24,21 @@ def _mac_pressure() -> int:
                                        timeout=2, stderr=subprocess.DEVNULL))
 
 
+def _linux_memory():
+    """What programs can still get without swapping (cache that can be given back included), and all there is."""
+    with open("/proc/meminfo", encoding="ascii") as f:
+        kb = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in f if ":" in line)}
+    return {"ram_free": round(kb["MemAvailable"] * 1024 / 1e9, 1), "ram_total": round(kb["MemTotal"] * 1024 / 1e9, 1)}
+
+
+def room(stats) -> float | None:
+    """GB that programs can still get: free memory, or what Windows can still promise when that's less (at 0 programs
+    fail, however much memory is free). None when it isn't known, and on a Mac, whose own word counts instead."""
+    if "pressure" in stats:
+        return None
+    return min((stats[k] for k in ("ram_free", "commit_free") if stats.get(k) is not None), default=None)
+
+
 def sample():
     result = {}
     try:
@@ -40,6 +55,11 @@ def sample():
             result["pressure"] = _mac_pressure()
         except (OSError, ValueError, subprocess.SubprocessError):
             result["pressure"] = None     # not known: never a reason to wait
+    if sys.platform.startswith("linux"):
+        try:
+            result.update(_linux_memory())
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
     if sys.platform != "win32":
         return result
 
@@ -81,7 +101,7 @@ class RamPressure:
             low = (stats["pressure"] or 0) >= 4
             self.short, self.previous_low = low and (self.short or self.previous_low), low
             return
-        free = stats.get("ram_free")
+        free = room(stats)
         if free is None:
             return
         if free > 3:

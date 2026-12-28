@@ -72,6 +72,7 @@ class Companies:
         self.ledger = ClaudeLedger()
         self.compute = ComputePool(cfg, on_change=self._compute_changed)
         self.compute.on_alert = self._compute_alert
+        self.compute.work_waiting = lambda: any(o.waits_for_pictures() for o in list(self.orgs.values()))
         self.meta: dict[str, dict] = {}
         self.orgs: dict[str, Org] = {}
         self.metrics: dict[str, Metrics] = {}

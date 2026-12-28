@@ -253,6 +253,7 @@ class Org:
         self.compute = compute or ComputePool(cfg, on_change=lambda: self.bus.emit("compute", {"hosts": self.compute.status()}))
         if self.owns_compute:
             self.compute.on_alert = lambda text: self._feed("alert", text, from_id="system")
+            self.compute.work_waiting = self.waits_for_pictures
         self.ledger = ledger or ClaudeLedger()
         self.ledger.orgs.append(self)
         self.history_on = False              # this folder has a git history Workforce saves (history.py)
@@ -1234,6 +1235,11 @@ class Org:
 
     def _service_back(self, t: Task, now: float) -> bool:
         return self._svc_back(t.infra_service, t.blocked_ts, t.retries, now)
+
+    def waits_for_pictures(self) -> bool:
+        """Open work here that's blocked until ComfyUI is back (the pool then opens it: compute.revive_comfyui)."""
+        return not self.halted and any(t.open and t.status == "blocked" and t.infra_service == "comfyui"
+                                       for t in self.tasks.values())
 
     def _svc_back(self, service: str, blocked_ts: float, retries: int, now: float) -> bool:
         lim = self.cfg["limits"]

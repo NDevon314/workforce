@@ -755,9 +755,15 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 started = discover.start_ollama(env=discover.ollama_env(org.cfg))
             elif body.what == "comfyui":
                 installs = await asyncio.to_thread(discover.find_comfy_installs)
-                if not 0 <= body.index < len(installs):
-                    raise HTTPException(404, "That ComfyUI install isn't there any more. Scan again.")
-                started = discover.start_comfy(installs[body.index])
+                if 0 <= body.index < len(installs):
+                    started = discover.start_comfy(installs[body.index])
+                else:       # none in the usual places: the way it was last started here
+                    here = next((h.url for h in org.compute.hosts if h.kind == "comfyui" and discover.is_local_url(h.url)), "")
+                    started = await open_comfy(here) if here and not installs else None
+                    if started is None:
+                        raise HTTPException(404, "That ComfyUI install isn't there any more. Scan again.")
+                    if not started:
+                        return {"ok": True, "message": "ComfyUI is already running or opening. It can take a minute."}
             else:
                 raise HTTPException(400, "Start what? (ollama or comfyui)")
         except (OSError, ValueError) as e:
@@ -798,6 +804,14 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                                        force=body.force or bool(model), model=model))
         return {"ok": True, "message": "Checking and setting up; progress shows below.", "agents": agent_setup.states(org.cfg)}
 
+    async def open_comfy(url: str) -> str | None:
+        """discover.open_comfy, unless its port already answers."""
+        u = urlparse(url)
+        port = u.port or 8188
+        if await asyncio.to_thread(_listening, u.hostname or "127.0.0.1", port):
+            return ""
+        return await asyncio.to_thread(discover.open_comfy, port, lambda: r.closing)
+
     async def start_again(kind: str) -> str:
         """The scheduler found a local Ollama/ComfyUI down mid-run: start it the way Workforce does at launch."""
         org = get_org()
@@ -805,10 +819,10 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         local = [h for h in org.compute.hosts if h.kind == kind and discover.is_local_url(h.url)]
         if r.closing or cfg.get("mock_mode") or not local or any(h.up for h in local):
             return ""
-        u = urlparse(local[0].url)
-        if await asyncio.to_thread(_listening, u.hostname or "127.0.0.1", u.port or (11434 if kind == "ollama" else 8188)):
-            return ""   # something answers on its port but is broken or hung: a second copy wouldn't help
         if kind == "ollama":
+            u = urlparse(local[0].url)
+            if await asyncio.to_thread(_listening, u.hostname or "127.0.0.1", u.port or 11434):
+                return ""   # something answers on its port but is broken or hung: a second copy wouldn't help
             found = await asyncio.to_thread(discover.find_ollama)
             if not cfg["ollama"].get("autostart", True) or not (found["bin"] or found["app"]):
                 return ""
@@ -819,10 +833,8 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         cc = cfg.get("comfyui", {})
         if not cc.get("enabled", True) or not cc.get("autostart", True):
             return ""
-        plan = await asyncio.to_thread(discover.comfy_autostart_plan, urlparse(local[0].url).port or 8188)
-        if not plan or r.closing:
-            return ""
-        return f"ComfyUI had stopped: started {discover.start_comfy(plan, hidden=True)} again."
+        started = await open_comfy(local[0].url)
+        return f"ComfyUI had stopped: started {started} again." if started else ""
 
     async def on_start() -> None:
         """Once Workforce is up: start Ollama if it's installed but not running, then set up local agents."""
@@ -872,6 +884,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         local = [h for h in org.compute.hosts if h.kind == "comfyui" and discover.is_local_url(h.url)]
         if not cc.get("enabled", True) or not local:
             return
+        started = None
         try:
             up = [h for h in local if h.up]
             if up:
@@ -880,29 +893,29 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
                 return
             if not cc.get("autostart", True):
                 return
-            port = urlparse(local[0].url).port or 8188
-            plan = await asyncio.to_thread(discover.comfy_autostart_plan, port)
-            if not plan:
+            started = await open_comfy(local[0].url)
+            if r.closing:
+                return
+            if started is None:
                 org.compute.notes.append("ComfyUI isn't running and Workforce didn't find one it can start: start it "
                                          "yourself once, and Workforce will start it the same way next time.")
                 return
-            if r.closing:
-                return
-            started = discover.start_comfy(plan, hidden=True)
-            org.compute.notes.append(f"Started {started} (it wasn't running).")
+            org.compute.notes.append(f"Started {started} (it wasn't running)." if started
+                                     else "ComfyUI is already opening: waiting for it.")
             for _ in range(45):
                 await asyncio.sleep(4)
                 await org.compute.refresh()
                 if any(h.up for h in local):
                     break
             else:
-                org.compute.on_alert("Workforce started ComfyUI, but it isn't answering after 3 minutes. Its log is "
-                                     "~/.workforce/logs/comfyui.log.")
+                org.compute.on_alert("ComfyUI is running or was just started, but it isn't answering after 3 minutes. "
+                                     "If Workforce started it, its log is ~/.workforce/logs/comfyui.log.")
         except Exception as e:  # noqa: BLE001
             errorlog.note("starting ComfyUI", e)
             org.compute.notes.append(f"Starting ComfyUI: {type(e).__name__}: {e}")
         finally:
-            org.compute._autostart_ts.pop("comfyui", None)
+            if not started:         # one that was started and crashed waits its 10 minutes like any other
+                org.compute._autostart_ts.pop("comfyui", None)
 
     r.closing = False        # Workforce is quitting: start nothing more
     r.on_start = lambda: jobs.spawn(on_start())
