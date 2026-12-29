@@ -1,5 +1,17 @@
 # What's new
 
+## 0.2.25 - 2026-12-28
+
+- Click anyone on staff to see what they're doing now, their last steps, what's next and what they finished today, with
+  links to the files. Model, history and management buttons are folded away below.
+- GPT engineers can now make pictures, run any ComfyUI job, use local models and read web pages. Workforce does that part
+  for them, in the same queue and with the same approvals, so their own commands stay in the sandbox. A program's own
+  window and scripts that need the graphics card itself are still for Claude engineers.
+- Every engineer can run a ComfyUI workflow of their own and get back the pictures, videos and sound it makes. Only with
+  the nodes that come with ComfyUI: add-ons and paid cloud nodes are refused.
+- Staff take a question back as soon as the work can go on without your answer. They no longer keep one open just in case.
+- When Claude is back, whoever asked you about work GPT couldn't reach hears why it failed, and takes the question back.
+
 ## 0.2.24 - 2026-12-28
 
 - Choose GPT for cloud roles in Settings, or keep Claude and let GPT cover when needed.

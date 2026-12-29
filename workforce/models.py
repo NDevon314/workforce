@@ -221,6 +221,7 @@ class Question:
     closed_ts: float | None = None
     owner_note: str = ""     # original line breaks, including notes delivered separately from a choice
     request_id: str = ""     # ordinary questions sent with a directive
+    cover_told: bool = False # whoever asked was told that GPT's lack of access was behind it (cover_failures.py)
     replied: bool = False    # the asker has replied to the boss's answer (once)
     outcome: str = ""        # a plan's or roadmap's answer, as Workforce took it: go | change | stop | keep (the old roadmap)
 

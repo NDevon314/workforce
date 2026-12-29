@@ -74,13 +74,36 @@ def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
 
 
 # Codex's sandbox. Here rather than in the tier's use_for, which an older config.yaml may have in its own words.
-CODEX_LIMITS = (" For workspace edits and local tests: its commands can't go online or see which programs are open. "
-                "Route downloads, installs, ComfyUI calls, writes outside the workspace and steps that need a program to be "
-                "closed first to another capable engineer.")
+CODEX_LIMITS = (" For workspace edits, local tests, and ComfyUI jobs and local models through Workforce's own tools: its commands can't go "
+                "online or see which programs are open. Route downloads, installs, scripts that need the graphics card themselves, "
+                "writes outside the workspace and steps that need a program to be closed first to another capable engineer.")
 SANDBOXED = ("Your commands run in a sandbox: they can't go online or reach programs on this computer, such as ComfyUI "
              "(127.0.0.1:8188) and Ollama, even while those run. No answer from them says nothing about whether they're on, so "
              "never report them as closed or ask for a restart. Nor can they see which programs are open. If the task needs one, do what you can without it and finish "
              "with FAILED: and what an engineer without a sandbox still has to do.")
+
+
+def sandboxed_note(org: "Org") -> str:
+    """What a GPT engineer's own commands can't do, and what Workforce does for it instead (gpt_tools.py)."""
+    cfg, can = org.cfg, []
+    if cfg["comfyui"].get("enabled"):
+        can.append("generate_image for a picture, run_workflow for any other ComfyUI workflow you write (other models, video, "
+                   "enlarging, sound), list_image_models for what's installed")
+    if cfg["ollama"].get("enabled"):
+        can.append("ask_local_model for a local model")
+    if cfg.get("web", {}).get("enabled", True):
+        can.append("fetch_url for a web page")
+    if not can:
+        return SANDBOXED
+    return ("Your own commands run in a sandbox: they can't go online or reach programs on this computer, such as ComfyUI "
+            "(127.0.0.1:8188) and Ollama, even while those run. No answer from them says nothing about whether they're on, so never "
+            "report them as closed or ask for a restart. Nor can they see which programs are open.\n"
+            "Workforce does that part for you, through the tools of its server \"workforce\": " + "; ".join(can) + ". They wait for "
+            "your turn on the graphics card by themselves, so one call can take long: let it finish, never send it twice. They read "
+            "and write files in the workspace." + (" A script here that talks to ComfyUI itself won't work for you: take the workflow "
+            "it sends, save it as a file and use run_workflow." if cfg["comfyui"].get("enabled") else "") + "\n"
+            "Only for what neither can do (a program's own window, a script that needs the graphics card itself, a download, an "
+            "install), do what you can without it and finish with FAILED: and what an engineer without a sandbox still has to do.")
 
 
 def tier_table(org: "Org", names: list[str]) -> str:
@@ -724,7 +747,7 @@ def waking_note(org: "Org") -> str:
 
 def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: bool = False,
                        sandboxed: bool = False) -> str:
-    """subagents: Claude Code or Codex, which can run their own. sandboxed: Codex, which can't reach ComfyUI or Ollama."""
+    """subagents: Claude Code or Codex, which can run their own. sandboxed: Codex, which reaches ComfyUI and Ollama only through Workforce."""
     boss = org.agents.get(a.parent_id) if a.parent_id else None
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
@@ -742,7 +765,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
         parts.append(HISTORY_NOTE)
     parts.append(NO_WINDOWS if running.system() == "Windows" else OWNERS_SCREEN)
     if sandboxed:
-        parts.append(SANDBOXED)
+        parts.append(sandboxed_note(org))
     elif waking_note(org):
         parts.append(waking_note(org))
     if org.cfg.get("web", {}).get("enabled", True):
@@ -868,6 +891,11 @@ def boss_asked_back(org: "Org", a: "Agent") -> str:
         "\nEach is still open. Explain it in plain words; don't ask it again and don't withdraw it.")
 
 
+# A card kept open "until it works" asks the boss for something nobody needs from them any more.
+NOT_IN_CASE = (" A question stays open only while the work needs that very answer now. When the team can go on without it, or is "
+               "trying another way, withdraw it at once, and ask again if that fails: never keep one in case.")
+
+
 def my_open_questions(org: "Org", a: "Agent", comms: bool = False) -> str:
     """The agent's own unanswered questions, so it withdraws or replaces stale ones instead of piling up new ones."""
     qs = org.open_questions_from(a.id)
@@ -883,7 +911,7 @@ def my_open_questions(org: "Org", a: "Agent", comms: bool = False) -> str:
     else:
         rule = ("If one is stale (settled, overtaken, or superseded), withdraw it with withdraw_question, or pass its id in "
                 "replaces when you ask a newer one. Don't ask the same thing twice.")
-    return "## Your open questions (asked, not answered yet)\n" + "\n".join(lines) + "\n" + rule
+    return "## Your open questions (asked, not answered yet)\n" + "\n".join(lines) + "\n" + rule + NOT_IN_CASE
 
 
 def context_watch(org: "Org") -> str:

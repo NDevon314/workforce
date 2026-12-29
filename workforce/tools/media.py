@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
 import re
+import tempfile
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -466,6 +469,42 @@ async def generate_image(rt, args):
                and node.get("inputs", {}).get("image") == "{{reference_image}}"]
     if reference and not loaders:
         raise ToolError("This workflow needs a LoadImage node with {{reference_image}}.")
+
+    async def prepare(c, base):
+        if reference:
+            uploaded = await _upload_reference(c, base, reference)
+            for loader in loaders:
+                loader["image"] = uploaded
+
+    async def save(c, base, entry):
+        images = [img for node in entry.get("outputs", {}).values() for img in node.get("images", [])]
+        if not images:
+            raise ToolError("ComfyUI finished but produced no images. Check the workflow's SaveImage node.")
+        saved = []
+        for i, img in enumerate(images):
+            v = await c.get(f"{base}/view", params={"filename": img["filename"], "subfolder": img.get("subfolder", ""),
+                                                    "type": img.get("type", "output")})
+            v.raise_for_status()
+            target = out if i == 0 else out.with_name(f"{out.stem}_{i}{out.suffix or '.png'}")
+            if reference and target.resolve() == safe_path(rt.org.root, ref):
+                raise ToolError("An additional output would overwrite the reference. Change output_path.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(v.content)
+            record_from_tool(rt, target)
+            saved.append(target.relative_to(rt.org.root).as_posix())
+        return saved
+    ready = await _comfy_ready(rt)
+    ready, loras = await check_image_args(ready, args)
+    set_sampler(workflow, values.get("sampler"), values.get("scheduler"), values.get("cfg"))
+    if loras:
+        add_loras(workflow, loras)
+    saved = await _render(rt, ready, workflow, args["output_path"], "This picture", int(cc["timeout_s"]), prepare, save)
+    return f"Saved {len(saved)} image(s): {', '.join(saved)} (seed {values['seed']})."
+
+
+async def _comfy_ready(rt) -> list:
+    """The ComfyUI machines that work right now. Raises a ToolError when none does."""
+    cc = rt.cfg["comfyui"]
     pool = rt.org.compute
     # Fail in seconds, before the GPU is cleared for this job, when ComfyUI is down or broken.
     ready, why = await pool.comfyui_ready(cc.get("host"))
@@ -475,10 +514,13 @@ async def generate_image(rt, args):
         ready, why = await pool.comfyui_ready(cc.get("host"))   # it came back (or was started): check it properly
     if not ready:
         raise ToolError(why or "No ComfyUI machine is reachable.")
-    ready, loras = await check_image_args(ready, args)
-    set_sampler(workflow, values.get("sampler"), values.get("scheduler"), values.get("cfg"))
-    if loras:
-        add_loras(workflow, loras)
+    return ready
+
+
+async def _render(rt, ready: list, workflow: dict, what: str, it: str, limit: int, prepare, save) -> list[str]:
+    """Run a workflow on ComfyUI when it's this one's turn on the card, and save what it made. limit: seconds of rendering.
+    prepare(client, base) uploads what the workflow reads; save(client, base, entry) keeps the results."""
+    cc, pool = rt.cfg["comfyui"], rt.org.compute
     not_ready = {h.name for h in pool.candidates("comfyui", pin=cc.get("host"))} - {h.name for h in ready}
     try:
         async with pool.use("comfyui", pin=cc.get("host"), on_wait=rt.note_wait, exclude=not_ready, who=_who(rt),
@@ -489,10 +531,7 @@ async def generate_image(rt, args):
             rt.note_activity(f"Rendering on {host.name}")
             try:
                 async with net.client(timeout=30) as c:
-                    if reference:
-                        uploaded = await _upload_reference(c, base, reference)
-                        for loader in loaders:
-                            loader["image"] = uploaded
+                    await prepare(c, base)
                     r = await c.post(f"{base}/prompt", json={"prompt": workflow, "client_id": getattr(pool, "client_id", uuid.uuid4().hex)})
                     if r.status_code >= 500:
                         pool.mark_down(host, comfyui_restart_msg(host, r.status_code))
@@ -501,8 +540,8 @@ async def generate_image(rt, args):
                         raise ToolError(f"ComfyUI rejected the workflow: {r.text[:800]}")
                     prompt_id = r.json()["prompt_id"]
                     pool.note_our_prompt(prompt_id)     # so it isn't taken for an image job outside Workforce
-                    rt.note_activity(f"ComfyUI rendering {args['output_path']}")
-                    limit, longest = int(cc["timeout_s"]), int(cc.get("queue_timeout_s", 7200))
+                    rt.note_activity(f"ComfyUI rendering {what}")
+                    longest = int(cc.get("queue_timeout_s", 7200))
                     asked = began = time.monotonic()        # began: when it started to render, as far as we know
                     look, in_line = 0.0, False
                     entry = None
@@ -517,10 +556,10 @@ async def generate_image(rt, args):
                                 began = now
                                 n = place[1] if place else 0
                                 rt.note_wait("Waiting in ComfyUI's queue" + (f": {n} job{'s' if n > 1 else ''} before " if n else " with ")
-                                             + args["output_path"])
+                                             + what)
                             elif rt.queued:
                                 rt.queued = False
-                                rt.note_activity(f"ComfyUI rendering {args['output_path']}")
+                                rt.note_activity(f"ComfyUI rendering {what}")
                         if now - (asked if in_line else began) >= (longest if in_line else limit):
                             break
                         h = await c.get(f"{base}/history/{prompt_id}")
@@ -537,9 +576,9 @@ async def generate_image(rt, args):
                     if entry is None:
                         gone = await asyncio.shield(_take_back(base, prompt_id))
                         done = gone                 # else it's tried once more on the way out
-                        what = (f"waited {longest // 60} minutes in ComfyUI's queue" if in_line else
-                                f"wasn't finished after {limit} seconds of rendering")
-                        raise ToolError(f"This picture {what}" + (", so it was taken out." if gone else
+                        how = (f"waited {longest // 60} minutes in ComfyUI's queue" if in_line else
+                               f"wasn't finished after {limit} seconds of rendering")
+                        raise ToolError(f"{it} {how}" + (", so it was taken out." if gone else
                                         ". ComfyUI didn't confirm that it stopped: look at its queue before you try again.") +
                                         ("" if in_line else " The graphics card may be busy or short of memory: a smaller "
                                          "picture or fewer steps is quicker."))
@@ -547,21 +586,7 @@ async def generate_image(rt, args):
                     status = entry.get("status", {})
                     if status.get("status_str") == "error":
                         raise ToolError(f"ComfyUI error: {json.dumps(status.get('messages', []))[:800]}")
-                    images = [img for node in entry.get("outputs", {}).values() for img in node.get("images", [])]
-                    if not images:
-                        raise ToolError("ComfyUI finished but produced no images. Check the workflow's SaveImage node.")
-                    saved = []
-                    for i, img in enumerate(images):
-                        v = await c.get(f"{base}/view", params={"filename": img["filename"], "subfolder": img.get("subfolder", ""),
-                                                                "type": img.get("type", "output")})
-                        v.raise_for_status()
-                        target = out if i == 0 else out.with_name(f"{out.stem}_{i}{out.suffix or '.png'}")
-                        if reference and target.resolve() == safe_path(rt.org.root, ref):
-                            raise ToolError("An additional output would overwrite the reference. Change output_path.")
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(v.content)
-                        record_from_tool(rt, target)
-                        saved.append(target.relative_to(rt.org.root).as_posix())
+                    saved = await save(c, base, entry)
             finally:
                 if prompt_id and not done:              # stopped, timed out or lost: before the card goes to someone else
                     await asyncio.shield(_take_back(base, prompt_id))
@@ -569,4 +594,155 @@ async def generate_image(rt, args):
         raise ToolError(f"ComfyUI unreachable: {e}")
     except (httpx.HTTPError, RuntimeError) as e:
         raise ToolError(f"ComfyUI error: {e}")
-    return f"Saved {len(saved)} image(s): {', '.join(saved)} (seed {values['seed']})."
+    return saved
+
+
+# ------------------------------------------------------------------ any workflow, not only the picture templates
+WORKFLOW_MB = 500
+FROM_WORKSPACE = "workspace:"
+_OUTSIDE = re.compile(r"^\s*(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|(?:file|https?|ftp)://)|(?:^|[\\/])\.\.(?:[\\/]|\s*$)", re.I)
+_BUILT_IN = re.compile(r"(?:nodes|comfy_extras)(?:\.|$)")      # what comes with ComfyUI and runs on this computer
+
+
+def _inputs(workflow: dict):
+    """Every text a workflow's nodes are given: (the list or dict that holds it, its place there, the text)."""
+    todo = [n["inputs"] for n in workflow.values()]
+    while todo:
+        x = todo.pop()
+        for k, v in list(x.items() if isinstance(x, dict) else enumerate(x)):
+            if isinstance(v, str):
+                yield x, k, v
+            elif isinstance(v, (dict, list)):
+                todo.append(v)
+
+
+async def _built_in_only(hosts: list, workflow: dict) -> list:
+    """The machines whose own, built-in nodes can run it. An add-on's node may run any code, open any file or go online, and
+    ComfyUI's cloud nodes cost money, so both are refused by where ComfyUI says a node comes from, not by its name."""
+    kinds, ok, why = sorted({n["class_type"] for n in workflow.values()}), [], []
+    async with net.client(timeout=httpx.Timeout(20, connect=3)) as c:
+        for h in hosts:
+            bad = []
+            for kind in kinds:
+                try:
+                    r = await c.get(f"{h.url}/object_info/{quote(kind, safe='')}")
+                    info = r.json().get(kind) if r.status_code == 200 else None
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    info = None
+                if not isinstance(info, dict):
+                    bad.append(f"{kind} isn't installed")
+                elif info.get("api_node") or not _BUILT_IN.match(str(info.get("python_module") or "")):
+                    bad.append(f"{kind} is a paid cloud node" if info.get("api_node") else f"{kind} comes from an add-on")
+            if bad:
+                why += bad
+            else:
+                ok.append(h)
+    if not ok:
+        raise ToolError("Only nodes that come with ComfyUI and run on this computer are allowed here: "
+                        + "; ".join(list(dict.fromkeys(why))[:8]) + ". Use built-in nodes instead.")
+    return ok
+
+
+def _free_name(folder: Path, name: str) -> Path:
+    """An empty new file that is ours from now on: the first free name, also when others are saving here."""
+    folder.mkdir(parents=True, exist_ok=True)
+    stem, end, n = Path(name).stem, Path(name).suffix, 1
+    while True:
+        target = folder / (name if n == 1 else f"{stem}-{n}{end}")
+        try:
+            target.open("xb").close()
+            return target
+        except FileExistsError:
+            n += 1
+
+
+@ctool("run_workflow",
+       "Run any ComfyUI workflow you saved in the workspace (API format, as POST /prompt takes it), wait for it, and save every "
+       "picture, video or sound it makes. For work generate_image can't do: another model, video, enlarging, talking faces. "
+       "Workforce waits for your turn on the graphics card. Files it reads: write \"workspace:art/face.png\" as the node's input "
+       "and Workforce uploads that file. Only nodes that come with ComfyUI. Model names: list_image_models.",
+       {"workflow_path": S("The workflow's JSON file in the workspace."),
+        "output_folder": S("Workspace folder for the results. Existing files are kept: a new one gets a number."),
+        "minutes": I("How long it may render, 1 to 60. Default 15. Waiting for its turn doesn't count.")},
+       ["workflow_path", "output_folder"])
+async def run_workflow(rt, args):
+    root = rt.org.root
+    path = safe_path(root, args["workflow_path"])
+    minutes = args.get("minutes", 15)
+    if type(minutes) is not int or not 1 <= minutes <= 60:
+        raise ToolError("minutes must be 1 to 60.")
+    if not path.is_file():
+        raise ToolError(f"{args['workflow_path']} doesn't exist.")
+    refuse_boss_answers(rt, args["output_folder"])
+    folder = safe_path(root, args["output_folder"])
+    try:
+        workflow = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError) as e:
+        raise ToolError(f"{args['workflow_path']} isn't readable JSON: {e}")
+    if isinstance(workflow, dict) and isinstance(workflow.get("prompt"), dict):
+        workflow = workflow["prompt"]
+    if not isinstance(workflow, dict) or not workflow or not all(
+            isinstance(n, dict) and isinstance(n.get("class_type"), str) and isinstance(n.get("inputs"), dict) for n in workflow.values()):
+        raise ToolError("That isn't an API-format workflow: {\"1\": {\"class_type\": ..., \"inputs\": {...}}, ...}. In ComfyUI, use "
+                        "Export (API), not Save.")
+    uploads: dict[str, list] = {}
+    for holder, key, text in _inputs(workflow):
+        if text.startswith(FROM_WORKSPACE):
+            uploads.setdefault(text[len(FROM_WORKSPACE):].strip(), []).append((holder, key))
+        elif _OUTSIDE.search(text):
+            raise ToolError(f"This input points outside the workspace: {text[:120]!r}. Put the file in the workspace and write "
+                            "\"workspace:folder/file\" instead; name models as list_image_models shows them.")
+    files = {}
+    for rel in uploads:
+        f = safe_path(root, rel)
+        if not f.is_file():
+            raise ToolError(f"{rel} doesn't exist in the workspace.")
+        if f.stat().st_size > WORKFLOW_MB * 1024 * 1024:
+            raise ToolError(f"{rel} is over {WORKFLOW_MB} MB.")
+        files[rel] = f
+
+    async def prepare(c, base):
+        for rel, f in files.items():
+            name = f"workforce-{uuid.uuid4().hex}{f.suffix.lower()}"
+            with f.open("rb") as data:
+                r = await c.post(f"{base}/upload/image", files={"image": (name, data)}, timeout=300)
+            if r.status_code != 200 or r.json().get("name") != name:
+                raise ToolError(f"ComfyUI didn't take {rel} (HTTP {r.status_code}).")
+            for holder, key in uploads[rel]:
+                holder[key] = name
+
+    async def save(c, base, entry):
+        made = [x for node in entry.get("outputs", {}).values() if isinstance(node, dict) for group in node.values()
+                if isinstance(group, list) for x in group if isinstance(x, dict) and x.get("filename")]
+        made = [x for x in made if x.get("type", "output") == "output"] or made       # previews only when there's nothing else
+        if not made:
+            raise ToolError("ComfyUI finished but saved no files. Check that the workflow ends in a node that saves its result.")
+        saved = []
+        for x in made:
+            name = Path(str(x["filename"]).replace("\\", "/")).name
+            safe_path(root, f"{args['output_folder']}/{name}")
+            target, part, kept = _free_name(folder, name), None, False
+            try:
+                fd, made_as = tempfile.mkstemp(prefix=".saving-", dir=folder)
+                os.close(fd)
+                part = Path(made_as)
+                async with c.stream("GET", f"{base}/view", params={k: x.get(k, d) for k, d in
+                                    (("filename", ""), ("subfolder", ""), ("type", "output"))}, timeout=300) as v:
+                    v.raise_for_status()
+                    with part.open("wb") as out:
+                        async for chunk in v.aiter_bytes(1 << 20):
+                            out.write(chunk)
+                            rt.touch()
+                part.replace(target)
+                kept = True
+            finally:
+                if part:
+                    part.unlink(missing_ok=True)
+                if not kept:
+                    target.unlink(missing_ok=True)
+            record_from_tool(rt, target)
+            saved.append(target.relative_to(root.resolve()).as_posix())
+        return saved
+    ready = await _built_in_only(await _comfy_ready(rt), workflow)
+    saved = await _render(rt, ready, workflow, args["workflow_path"], "This workflow", minutes * 60, prepare, save)
+    return f"Saved {len(saved)} file(s): {', '.join(saved)}"

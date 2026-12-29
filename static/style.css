@@ -1560,3 +1560,14 @@ body.welcoming #right { display: none; }
   body:not(.simple) #pausedBar b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   body:not(.simple).statusOpen #computeStrip { max-height: 24dvh; overflow: auto; }
 }
+
+#drawer .dbody { grid-template-columns: minmax(0,1fr); }
+#drawer .staffOverview, #drawer .staffMore > div { display:grid; gap:16px; min-width:0; overflow-wrap:anywhere; }
+#drawer .staffNow { background:var(--panel2); border-radius:10px; padding:14px; }
+#drawer .staffNow p { margin:6px 0; }
+#drawer .staffNow small { display:block; color:var(--muted); }
+#drawer .staffRow { display:flex; gap:12px; border-top:1px solid var(--line); padding:8px 0; }
+#drawer .staffRow time { flex:none; font-variant-numeric:tabular-nums; color:var(--muted); }
+#drawer .staffFile { display:block; padding:6px 0; }
+#drawer .staffMore > summary { padding:14px 0; border-top:1px solid var(--line2); cursor:pointer; }
+#drawer .dh h2 { overflow-wrap:anywhere; min-width:0; }

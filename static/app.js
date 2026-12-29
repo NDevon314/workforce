@@ -1820,6 +1820,43 @@ $("#view-files").addEventListener("drop", async (e) => {
 });
 
 // ---------------------------------------------------------------- drawer
+function staffOverview(a, assigned, delegated) {
+  const current = assigned.find(t => t.id === a.current_task_id) || assigned.find(t => t.status === "in_progress");
+  const heading = text => '<div class="section-h">' + esc(text) + '</div>';
+  const row = (text, ts) => '<div class="staffRow">' + (ts ? '<time>' + clock(ts) + '</time>' : '') +
+    '<span>' + esc(text) + '</span></div>';
+  const active = current ? '<strong>' + esc(current.title) + '</strong>' + taskChain(current) : "";
+  const state = a.status === "paused" ? "Paused" : a.status === "idle" && !current ? "No current assignment" :
+    a.activity ? plainText(a.activity) : a.status;
+  let html = '<section class="staffNow">' + heading("Right now") + active + '<p>' + esc(state) + '</p>' +
+    (current && a.progress != null ? '<progress max="100" value="' + esc(a.progress) + '"></progress> ' + esc(a.progress) + '%' : "") +
+    '<small>Updated ' + ago(a.last_activity_ts) + ' ago</small></section>';
+  const steps = [];
+  for (const entry of (S.logs[a.id] || []).slice(-100).reverse()) {
+    if (entry.kind !== "tool") continue;
+    const text = plainText(entry.text, "tool");
+    if (steps.at(-1)?.text !== text) steps.push({text, ts:entry.ts});
+    if (steps.length === 6) break;
+  }
+  if (steps.length) html += '<section>' + heading("Recent steps") + steps.map(e => row(e.text, e.ts)).join("") + '</section>';
+  const queue = (a.queue || []).map(id => S.tasks[id]).filter(t => t && assigned.includes(t) && t !== current);
+  const next = [...queue, ...assigned.filter(t => t !== current && !queue.includes(t))];
+  if (next.length) html += '<section>' + heading("Up next") + next.map(t => row(t.status === "blocked" ?
+    "Waiting · " + t.title + (t.waiting_for || t.infra ? " — " + (t.waiting_for || t.infra) : "") : t.title)).join("") + '</section>';
+  if (delegated.length) html += '<section>' + heading("With the team") +
+    delegated.slice(0,6).map(t => row(t.title + " · " + (t.assignee_id ? nameOf(t.assignee_id) : "Unassigned"))).join("") + '</section>';
+  const midnight = new Date().setHours(0,0,0,0) / 1000;
+  const done = Object.values(S.tasks).filter(t => t.assignee_id === a.id && t.status === "done" && t.updated_ts >= midnight)
+    .sort((a,b) => b.updated_ts - a.updated_ts);
+  if (done.length) html += '<section>' + heading("Finished today · " + done.length) + done.map(t => {
+    const paths = new Set();
+    findPaths(String(t.result || "").slice(0, 12000), (shown, path) => { paths.add(path); return shown; });
+    return row(t.title,t.updated_ts) + (paths.size ? "<small>Files mentioned in the report</small>" : "") + [...paths].map(path => '<a class="fp staffFile" href="#" data-fp="' +
+      esc(path) + '" data-fpco="' + esc(UI.company) + '">' + esc(path) + '</a>').join("");
+  }).join("") + '</section>';
+  return '<div class="staffOverview">' + html + '</div>';
+}
+
 function renderDrawer() {
   const dr = $("#drawer");
   const a = S.agents[UI.sel];
@@ -1833,8 +1870,9 @@ function renderDrawer() {
   const history = (a.task_history || []).slice(-10).reverse().map((id) => S.tasks[id]).filter(Boolean);
   const actions = !isAlive ? "" : `<div class="actions">
       ${a.status === "paused" ? `<button class="btn small" data-act="resume">▶ Resume</button>` : `<button class="btn small" data-act="pause">⏸ Pause</button>`}
+      <button class="btn small" data-act="message">✉ Message</button></div>`;
+  const manage = !isAlive ? "" : `<div class="actions">
       ${a.status === "error" ? `<button class="btn small" data-act="resume">↻ Retry</button>` : ""}
-      <button class="btn small" data-act="message">✉ Message</button>
       ${a.kind === "worker" ? `<button class="btn small" data-act="assign">＋ Assign task</button>` : ""}
       ${a.kind === "leader" ? `<button class="btn small" data-act="directive">➜ Give directive</button><button class="btn small" data-act="hire">+ Hire report</button>
         <button class="btn small" data-act="layer">⧉ Insert layer above team</button>` : ""}
@@ -1847,7 +1885,7 @@ function renderDrawer() {
       <button class="btn small danger" data-act="replace">♻ Fire &amp; replace</button>
       <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
   const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
-      ${pipBadge(a)}${tierChip(a)}<button class="x" data-act="close">×</button></div>
+      ${pipBadge(a)}<button class="x" data-act="close">×</button></div>
       <div style="color:var(--muted)">${esc(titled(a) ? a.kind : a.title + " · " + a.kind)}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}${mateOf(a) ? " · assists " + esc(mateOf(a).name) : ""}</div>
       ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ ${esc(a.stuck_plain || "Stuck: " + a.stuck_reason)}</div>` : ""}
       ${!isAlive ? `<div class="banner" style="margin:0">Fired by ${esc(nameOf(a.fired_by))}: ${esc(a.fire_reason)}${a.replaced_by ? " · replaced by " + esc(nameOf(a.replaced_by)) : ""}</div>` : ""}
@@ -1873,17 +1911,21 @@ function renderDrawer() {
     ${a.kind === "leader" && a.last_turn_summary ? `<div><div class="section-h">Last turn</div><div class="box" style="margin-top:6px">${readable(a.last_turn_summary)}</div></div>` : ""}
     <div><div class="section-h">Activity log</div><div class="log" id="dlog" style="margin-top:6px"></div></div>
     ${history.length ? `<div><div class="section-h">Task history</div>${history.map((t) => `<div class="box" style="margin-top:6px"><b>${esc(t.title)}</b> <span class="badge">${t.status}</span>\n${esc(t.result)}</div>`).join("")}</div>` : ""}`;
-  const key = JSON.stringify([a, S.metrics.agents[a.id], myTasks.map((t) => t.status), delegated.map((t) => t.status + t.assignee_id), history.length, Math.floor(now() / 5)]);
+  const key = JSON.stringify([UI.company, S.logs[a.id]?.at(-1)?.ts, a, S.metrics.agents[a.id], myTasks.map((t) => t.status), delegated.map((t) => t.status + t.assignee_id), history.length, Math.floor(now() / 5)]);
   if (dr.dataset.k !== key) {
     const logEl = $("#dlog");
     const keepScroll = logEl && UI.logRendered.id === a.id ? logEl.scrollTop : null;
     const stick = logEl ? logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 30 : true;
     // The same person's window redraws every few seconds: keep your place in it, and in the boxes inside it.
-    const same = dr.dataset.who === a.id, inner = () => dr.querySelectorAll(".dbody .box, .dbody .le .tx");
+    const same = dr.dataset.who === a.id && dr.dataset.company === UI.company, inner = () => dr.querySelectorAll(".dbody .box, .dbody .le .tx");
     const top = same && $(".dbody", dr) ? $(".dbody", dr).scrollTop : 0;
     const boxes = new Map(same ? [...inner()].filter((x) => x.scrollTop > 0).map((x) => [x.textContent, x.scrollTop]) : []);
     const expanded = new Set(same ? [...dr.querySelectorAll("details[open]")].map((x) => x.textContent) : []);
-    dr.innerHTML = head + `<div class="dbody">${body}</div>`;
+    const overview = isAlive ? staffOverview(a, myTasks, delegated) : "";
+    const wasOpen = same && dr.querySelector(".staffMore")?.open;
+    dr.dataset.company = UI.company;
+    dr.innerHTML = head + `<div class="dbody">${overview}<details class="staffMore" ${wasOpen || !isAlive ? "open" : ""}>
+      <summary>Manage staff, model and history</summary><div>${manage}${body}</div></details></div>`;
     dr.dataset.k = key;
     dr.dataset.who = a.id;
     UI.logRendered = { id: null, n: 0 };

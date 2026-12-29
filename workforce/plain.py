@@ -84,7 +84,7 @@ _LINES = {
     "add_brain_fact": "Saving a fact for the whole team", "ask_local_model": "Asking a model on this computer for help",
     "recommend_brains": "Choosing who suits the work", "list_local_models": "Checking which models are installed",
     "list_image_models": "Checking which picture models are installed",
-    "list_workflows": "Checking how pictures can be made", "generate_image": "Making a picture",
+    "list_workflows": "Checking how pictures can be made", "generate_image": "Making a picture", "run_workflow": "Running a ComfyUI job",
     "draft_email_reply": "Drafting an email for you to check", "update_goal": "Updating a goal",
     "propose_goal": "Suggesting a goal", "propose_eval_case": "Suggesting a test",
     "table_list": "Looking through the records", "table_query": "Looking up records",

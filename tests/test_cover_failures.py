@@ -5,6 +5,7 @@ import pytest
 from conftest import run
 from test_gpt_backup import LIMIT, _org, world  # noqa: F401  (world is a fixture)
 
+from workforce.models import Question
 from workforce import cover_failures, gpt_backup
 from workforce.models import Task
 
@@ -107,3 +108,45 @@ def test_a_long_list_comes_in_parts_and_none_is_left_out(tmp_path, world):  # no
 def test_access_failures_for_cover_and_handback(text):
     assert cover_failures.lacks_access(text)
     assert not cover_failures.lacks_access("FAILED: input CSV contains duplicate rows, validation failed")
+
+
+def test_whoever_asked_the_boss_about_it_hears_why_too(tmp_path, world):  # noqa: F811
+    async def go():
+        org, ceo, w = await _shop(tmp_path)
+        chief = org.comms_agent()
+        old = org.ask(chief.id, "What colour is the sign?", "human")
+        old.ts -= 5000
+        gpt_backup.note_limit(org, LIMIT, resets=time.time() + 600)
+        _fail(org, ceo, w, "Paint the bell")
+        q = org.ask(chief.id, "Who supports the picture queue?", "human")
+        world.offset = 100_000
+        for _ in range(3):
+            cover_failures.tick(org, time.time())
+        text, = _told(chief)
+        assert q.id in text and old.id not in text and "withdraw_question" in text and len(_told(ceo)) == 1
+        assert q.status == "open", "whoever asked decides"
+        later = org.ask(chief.id, "Which bell do you like?", "human")
+        later.ts += cover_failures.ASKED_S + 60
+        chief.inbox.clear()
+        cover_failures.tick(org, time.time())
+        assert not _told(chief), "once per question, and not about a later one"
+        await org.stop()
+    run(go())
+
+
+def test_a_question_from_before_an_update_is_explained_too(tmp_path, world):  # noqa: F811
+    """The version before told only the leaders."""
+    async def go():
+        org, ceo, w = await _shop(tmp_path)
+        chief = org.comms_agent()
+        gpt_backup.note_limit(org, LIMIT, resets=time.time() + 600)
+        t = _fail(org, ceo, w, "Paint the bell")
+        q = org.ask(chief.id, "Who supports the picture queue?", "human")
+        t.cover_told = True
+        world.offset = 100_000
+        for _ in range(3):
+            cover_failures.tick(org, time.time())
+        assert len(_told(chief)) == 1 and q.id in _told(chief)[0] and not _told(ceo)
+        assert Question(**{**q.to_saved()}).cover_told
+        await org.stop()
+    run(go())

@@ -30,6 +30,7 @@ def test_chief_of_staff_replaces_and_withdraws_questions_to_the_boss(tmp_path):
         q_crash = crash.split("(")[1].split(")")[0]
         assert "Your open questions" in prompts.comms_briefing(org, zoe, [])
         assert "Keep at most ONE open question per topic" in prompts.comms_briefing(org, zoe, [])
+        assert prompts.NOT_IN_CASE in prompts.comms_briefing(org, zoe, [])
         r2 = await _call(org, zoe, "report_to_boss", {"message": "Name pick needed: d or e?", "needs_reply": True,
                                                        "replaces": [q1]})
         q2 = r2.split("(")[1].split(")")[0]

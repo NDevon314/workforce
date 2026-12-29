@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from . import cover_failures, cover_review, gpt_plan, plain, prompts, resume, ultra
+from . import cover_failures, cover_review, gpt_plan, gpt_tools, plain, prompts, resume, ultra
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import redact, scrubbed_env
@@ -213,7 +213,9 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         try:
             if thread:
                 cmd[-1:] = ["resume", thread, "-"]
-            await turn.go(cmd, (resume.CARRY_ON + "\n\n" if thread else "") + prompt, deadline)
+            async with gpt_tools.server(rt, f"Working on: {t.title}") as (settings, turn.env):
+                cmd[2:2] = settings
+                await turn.go(cmd, (resume.CARRY_ON + "\n\n" if thread else "") + prompt, deadline)
         except asyncio.CancelledError:
             if persistent and not turn.done:
                 _remember(rt, t, identity, turn.thread_id)
@@ -276,12 +278,13 @@ class _Turn:
         self.reply = self.error = self.sandbox_error = ""
         self.thread_id = None
         self.rc: int | None = None
+        self.env: dict = {}                 # what Workforce's own tools for this run need (gpt_tools.py)
         self.close_by: float | None = None  # set when the work is done
 
     async def go(self, cmd: list[str], prompt: str, deadline: float | None) -> None:
         # Codex must only ever bill the ChatGPT plan, and its commands get none of the other keys on this computer.
         safe = scrubbed_env()
-        env = {k: v for k, v in codex_login.subscription_env(self.rt.cfg).items() if k in safe}
+        env = {k: v for k, v in codex_login.subscription_env(self.rt.cfg).items() if k in safe} | self.env
         async with codex_login.start_turn() as self.starting:   # one Codex starts at a time: they share a sign-in file
             proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=str(self.rt.org.root), env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -383,6 +386,9 @@ class _Turn:
                 rt.org.log(a, "error", "The file change was not applied.")
         elif kind == "web_search" and over:
             self._tool("web_search", {"query": item.get("query")})
+        elif kind == "mcp_tool_call" and item.get("server") == gpt_tools.SERVER:
+            if stage == "started":          # exec_tool logs it and shows it
+                self._used(str(item.get("tool")))
         elif kind == "mcp_tool_call" and stage == "started":
             self._tool(f"{item.get('server')}.{item.get('tool')}", item.get("arguments"))
         elif kind == "tool_call" and stage == "started":
@@ -396,12 +402,16 @@ class _Turn:
 
     def _tool(self, name: str, args) -> None:
         args = args if isinstance(args, dict) else {"input": args}
+        self._used(name)
+        self.rt.org.log(self.rt.agent, "tool", f"{name} {json.dumps(args, default=str)[:600]}")
+        self.rt.set_status(ACTING, plain.doing(self.rt.org, name, args))
+
+
+    def _used(self, name: str) -> None:
         if self.rt._covering_code:
             cover_review.record(self.rt, tools=[name])
         self.worked = True
         self.rt.agent.steps += 1
-        self.rt.org.log(self.rt.agent, "tool", f"{name} {json.dumps(args, default=str)[:600]}")
-        self.rt.set_status(ACTING, plain.doing(self.rt.org, name, args))
 
 
 def _inside(path: str, rt: "WorkerRuntime") -> bool:
