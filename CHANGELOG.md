@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.27 - 2026-12-28
+
+- Staff pages describe what each person is doing in everyday language.
+- Finished work shows the four latest tasks first. Expand earlier tasks and file lists when you need them.
+
 ## 0.2.26 - 2026-12-28
 
 - The Inbox puts businesses with open questions and nobody working first, unless you paused them.

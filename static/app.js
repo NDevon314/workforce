@@ -1276,7 +1276,10 @@ function taskChain(t) {
   for (let p = S.tasks[t.parent_task_id], n = 0; p && n < 12; p = S.tasks[p.parent_task_id], n++) up.unshift(p);
   if (!d && !up.length) return "";
   const origin = d && d.origin_id && S.directives[d.origin_id];
-  const short = (x) => esc(x.length > 90 ? x.slice(0, 90) + "…" : x);
+  const short = (text) => {
+    const x = plainText(text);
+    return esc(x.length > 90 ? x.slice(0, 90) + "…" : x);
+  };
   const steps = up.map((p) => `${short(p.title)} <span class="muted">(${esc(p.assignee_id ? nameOf(p.assignee_id) : "nobody")})</span>`);
   return `<div class="tchain">${d ? `<div>For your request: <a href="#" data-dtree="${esc(origin ? origin.id : d.id)}">${short(origin ? origin.text : d.text)}</a>${origin ? ` <span class="muted">(brief: ${short(d.text)})</span>` : ""}</div>` : ""}
     ${steps.length ? `<div class="muted">Via: ${steps.join(" › ")} › <b>this task</b></div>` : ""}</div>`;
@@ -1820,21 +1823,25 @@ $("#view-files").addEventListener("drop", async (e) => {
 });
 
 // ---------------------------------------------------------------- drawer
+function staffStatus(a) {
+  return ({acting:"Working", thinking:"Planning", waiting:"Waiting for the team", blocked:"Waiting for an answer", idle:"Idle", paused:"Paused", error:"Needs attention"})[a.status] || a.status;
+}
+
 function staffOverview(a, assigned, delegated) {
   const current = assigned.find(t => t.id === a.current_task_id) || assigned.find(t => t.status === "in_progress");
-  const heading = text => '<div class="section-h">' + esc(text) + '</div>';
+  const heading = text => '<div class="section-h">' + esc(plainText(text)) + '</div>';
   const row = (text, ts) => '<div class="staffRow">' + (ts ? '<time>' + clock(ts) + '</time>' : '') +
-    '<span>' + esc(text) + '</span></div>';
-  const active = current ? '<strong>' + esc(current.title) + '</strong>' + taskChain(current) : "";
+    '<span>' + esc(plainText(text)) + '</span></div>';
+  const active = current ? '<strong>' + esc(plainText(current.title)) + '</strong>' + taskChain(current) : "";
   const state = a.status === "paused" ? "Paused" : a.status === "idle" && !current ? "No current assignment" :
-    a.activity ? plainText(a.activity) : a.status;
+    a.activity ? plainText(a.activity) : staffStatus(a);
   let html = '<section class="staffNow">' + heading("Right now") + active + '<p>' + esc(state) + '</p>' +
     (current && a.progress != null ? '<progress max="100" value="' + esc(a.progress) + '"></progress> ' + esc(a.progress) + '%' : "") +
     '<small>Updated ' + ago(a.last_activity_ts) + ' ago</small></section>';
   const steps = [];
   for (const entry of (S.logs[a.id] || []).slice(-100).reverse()) {
     if (entry.kind !== "tool") continue;
-    const text = plainText(entry.text, "tool");
+    const text = PlainWords.staffStep(entry.text);
     if (steps.at(-1)?.text !== text) steps.push({text, ts:entry.ts});
     if (steps.length === 6) break;
   }
@@ -1848,12 +1855,16 @@ function staffOverview(a, assigned, delegated) {
   const midnight = new Date().setHours(0,0,0,0) / 1000;
   const done = Object.values(S.tasks).filter(t => t.assignee_id === a.id && t.status === "done" && t.updated_ts >= midnight)
     .sort((a,b) => b.updated_ts - a.updated_ts);
-  if (done.length) html += '<section>' + heading("Finished today · " + done.length) + done.map(t => {
+  if (done.length) html += '<section>' + heading("Finished today · " + done.length) + done.map((t, index) => {
     const paths = new Set();
     findPaths(String(t.result || "").slice(0, 12000), (shown, path) => { paths.add(path); return shown; });
-    return row(t.title,t.updated_ts) + (paths.size ? "<small>Files mentioned in the report</small>" : "") + [...paths].map(path => '<a class="fp staffFile" href="#" data-fp="' +
-      esc(path) + '" data-fpco="' + esc(UI.company) + '">' + esc(path) + '</a>').join("");
-  }).join("") + '</section>';
+    const files = [...paths].map(path => '<a class="fp staffFile" href="#" data-fp="' +
+      esc(path) + '" data-fpco="' + esc(UI.company) + '" title="' + esc(path) + '">' +
+      esc(path.split(/[\\/]/).pop()) + '</a>').join("");
+    return (index === 4 ? '<details><summary>Show ' + (done.length - 4) + ' earlier tasks</summary>' : '') +
+      row(t.title, t.updated_ts) + (paths.size ? '<details><summary>' + paths.size +
+      (paths.size === 1 ? ' file' : ' files') + ' mentioned in the report</summary>' + files + '</details>' : '');
+  }).join("") + (done.length > 4 ? '</details>' : '') + '</section>';
   return '<div class="staffOverview">' + html + '</div>';
 }
 
@@ -1884,7 +1895,7 @@ function renderDrawer() {
       <button class="btn small" data-act="move">⇄ Move</button>
       <button class="btn small danger" data-act="replace">♻ Fire &amp; replace</button>
       <button class="btn small danger" data-act="fire">✕ Fire</button></div>`;
-  const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(a.status)}</span>
+  const head = `<div class="dh"><div class="r"><span class="dot s-${a.status}"></span><h2>${esc(a.name)}</h2><span class="pill">${esc(staffStatus(a))}</span>
       ${pipBadge(a)}<button class="x" data-act="close">×</button></div>
       <div style="color:var(--muted)">${esc(titled(a) ? a.kind : a.title + " · " + a.kind)}${boss ? " · reports to " + esc(boss.name) : " · reports to you"}${mateOf(a) ? " · assists " + esc(mateOf(a).name) : ""}</div>
       ${a.stuck ? `<div class="stuckmsg card" style="width:auto;cursor:default;padding:6px 9px;border-color:var(--red)">⚠ ${esc(a.stuck_plain || "Stuck: " + a.stuck_reason)}</div>` : ""}

@@ -33,13 +33,18 @@ def exercise(browser, width):
       S.directives.d={id:"d",text:"Create a guide"};
       S.tasks={t:{id:"t",title:"Check <draft>",directive_id:"d",assignee_id:"a",status:"in_progress"},
         n:{id:"n",title:"Next sample",status:"queued",assignee_id:"a"},
-        f:{id:"f",title:"Draft",status:"done",assignee_id:"a",updated_ts:now(),result:"Saved docs/guide.pdf"}};
+        f:{id:"f",title:"Draft tk_abc123",status:"done",assignee_id:"a",updated_ts:now(),result:"Saved docs/guide.pdf"}};
       S.logs.a=[{kind:"tool",text:'read_file {"path":"docs/guide.pdf"}',ts:now()}];
       renderDrawer();
     }""")
     panel=page.locator("#drawer")
     for phrase in ("Check <draft>", "Create a guide", "Recent steps", "Next sample", "Finished today", "Message", "Pause"):
         assert phrase.lower() in panel.inner_text().lower(), panel.inner_text()
+    for phrase in ("Working", "Reading a document", "1 file mentioned"):
+        assert phrase in panel.inner_text()
+    assert "guide.pdf" not in panel.inner_text() and "tk_abc123" not in panel.inner_text()
+    panel.get_by_text("1 file mentioned", exact=False).first.click()
+    assert panel.locator(".staffFile").inner_text() == "guide.pdf"
     assert panel.locator(".staffFile").get_attribute("data-fp") == "docs/guide.pdf"
     assert not panel.locator("[data-act=fire]").is_visible()
     assert panel.locator(".dbody").evaluate("e=>e.scrollWidth<=e.clientWidth")

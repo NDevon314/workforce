@@ -10,6 +10,8 @@ const PlainWords = (() => {
     websearch: "Searching the web", web_search: "Searching the web", web_fetch: "Reading a web page",
     send_message: "Sending a message", ask_boss: "Asking for a decision", report_to_boss: "Sending an update",
     assign_task: "Assigning work", complete_task: "Reporting a result", team_status: "Checking team progress",
+    fetch_url: "Reading a web page", run_workflow: "Running a saved workflow",
+    ask_local_model: "Consulting the local AI", finish: "Finishing this step",
     report_progress: "Updating progress", end_turn: "Finishing this step", hire: "Hiring a team member",
     set_tier: "Changing a model", generate_image: "Making an image", submit_plan: "Sharing a plan"
   };
@@ -32,6 +34,16 @@ const PlainWords = (() => {
       .replace(/\b(?:read_file|write_file|list_files|run_command|assign_task|send_message|ask_boss|report_to_boss|team_status|set_tier)\b/g,
         key => actions[key].toLowerCase());
   }
-  return { describe };
+  function staffStep(text) {
+    const action = describe(text, {}, "tool").split(" - ")[0];
+    if (!action.endsWith(" a file")) return action;
+    const ext = /"(?:file_path|path)"\s*:\s*"[^"]+\.([a-z0-9]+)"/i.exec(text)?.[1].toLowerCase();
+    const type = /^(png|jpg|jpeg|webp|svg)$/.test(ext) ? "an image" :
+      /^(js|py|ps1|sh|ts)$/.test(ext) ? "a script" :
+      /^(csv|xlsx)$/.test(ext) ? "a spreadsheet" :
+      /^(pdf|txt|docx|md)$/.test(ext) ? "a document" : "a file";
+    return action.replace(/a file$/, type);
+  }
+  return { describe, staffStep };
 })();
 if (typeof module !== "undefined") module.exports = PlainWords;
