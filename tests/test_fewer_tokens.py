@@ -96,6 +96,7 @@ def test_everyone_is_told_to_be_sparing(tmp_path):
         w = org.hire(kind="worker", tier="senior", title="Kite Tester", specialty="", parent_id=ceo.id, by="human")
         assert prompts.SPARING in prompts.worker_system(org, w)
         assert "Never have a check checked" in prompts.leader_system(org, ceo)
+        assert "One task, one outcome" in prompts.leader_system(org, ceo)
         assert "question" not in runtime.CAN_WAIT and "task_failed" not in runtime.CAN_WAIT
         await org.stop()
     run(go())

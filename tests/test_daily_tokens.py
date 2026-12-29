@@ -63,3 +63,33 @@ def test_static_text_is_utf8():
         if path.is_file() and path.suffix not in {".png", ".ico"}:
             text = path.read_text(encoding="utf8")
             assert "\xc2" not in text and "\xe2\u20ac" not in text, path
+
+
+def test_observed_work_is_bounded_private_and_resets(monkeypatch):
+    task = Task("a", "Sample", "", "human")
+    org = SimpleNamespace(tasks={"a": task}, daily_tokens=daily_tokens.fresh())
+    a = SimpleNamespace(current_task_id="a", id="w", name="Tester")
+    rt = SimpleNamespace(org=org, agent=a)
+    companies = SimpleNamespace(orgs={"one": org}, meta={"one": {"name": "Made up"}})
+    for name in ("Bash", "shell", "run_command"):
+        daily_tokens.observe(rt, name, {"command": "echo secret"})
+    daily_tokens.observe(rt, "Read", {"file_path": "private.txt"})
+    daily_tokens.observe(rt, "read_file", {"path": "private.txt", "offset": 40})
+    daily_tokens.observe(rt, output="secret result")
+    assert not daily_tokens.snapshot(companies)["businesses"][0]["tasks"]
+    daily_tokens.record(org, 100, task, a)
+    data = daily_tokens.snapshot(companies)
+    assert data["businesses"][0]["tasks"][0]["counts"] == dict(
+        steps=5, commands=3, repeat_commands=2, reads=2, repeat_reads=1, characters=13)
+    assert "secret" not in str(org.daily_tokens) and "private.txt" not in str(org.daily_tokens)
+    assert "recent_" not in str(data)
+    daily_tokens.observe(rt, "shell", {"command": "powershell.exe -Command Get-Content -Path private.txt"})
+    daily_tokens.observe(rt, "shell", {"command": "bash -lc 'cat private.txt'"})
+    daily_tokens.observe(rt, "shell", {"command": "echo cat private.txt"})
+    assert org.daily_tokens["tasks"]["a"]["counts"]["repeat_reads"] == 3
+    for i in range(100):
+        daily_tokens.observe(rt, "shell", {"command": str(i)})
+    assert len(org.daily_tokens["tasks"]["a"]["recent_commands"]) == 64
+    monkeypatch.setattr(daily_tokens, "today", lambda: "new day")
+    daily_tokens.observe(rt, "shell", {"command": "99"})
+    assert org.daily_tokens["tasks"]["a"]["counts"] == {"steps": 1, "commands": 1}

@@ -18,7 +18,8 @@ def exercise(browser, width):
         path = urlparse(r.request.url).path
         if path == "/api/daily-tokens":
             calls.append(1)
-            task = dict(title="Check <draft>", people=["Sam"], tokens=9225000, possible_review=True, references_other=True)
+            task = dict(title="Check <draft>", people=["Sam"], tokens=9225000, possible_review=True, references_other=True,
+                        counts=dict(steps=118, commands=14, repeat_commands=3, reads=1, characters=3400))
             return r.fulfill(json=dict(total=12300000, businesses=[
                 dict(name="Orange", tokens=9225000, tasks=[task]), dict(name="Blue", tokens=3075000, tasks=[])]))
         if path == "/":
@@ -37,6 +38,7 @@ def exercise(browser, width):
     assert "75%" in panel.inner_text() and "Check <draft>" in panel.inner_text()
     assert "12.3M tokens today" in panel.inner_text()
     assert "Sam \xb7 Possible review of a teammate's work" in panel.inner_text()
+    assert "118 steps, 14 commands (3 repeated), 1 file read, 3.4K output characters" in panel.inner_text()
     assert panel.evaluate("e=>e.scrollWidth<=e.clientWidth")
     assert calls == [1]
     panel.get_by_text("Close").click()

@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (claude_sessions, codex_agent, cover_review, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
+from . import (claude_sessions, codex_agent, cover_review, daily_tokens, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
                research, resume, ultra, winjob)
 from .compute import RUN_WAIT_TEXT
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
@@ -457,6 +457,7 @@ class BaseRuntime:
             self.recent_sigs.append(sig)
         desc = describe_call(call.name, call.args)
         from .tables import log_args   # private table values never reach the log (shown live, saved, in handoffs)
+        daily_tokens.observe(self, call.name, call.args)
         self.org.log(a, "tool", f"{call.name} {json.dumps(log_args(self.org, call.name, call.args), default=str)[:600]}")
         self.set_status(ACTING, None if call.name in ("report_progress", "end_turn", "finish") else
                         plain.doing(self.org, call.name, call.args))
@@ -512,6 +513,7 @@ class BaseRuntime:
         content += "" if err else left
         shown = content if err or not getattr(self, "result_for_log", None) else redact(self.result_for_log)
         self.result_for_log = None
+        daily_tokens.observe(self, output=content)
         self.org.log(a, "error" if err else "result", shown[:1500])
         self.org.touch(a)
         return {"id": call.id, "name": call.name, "content": content, "is_error": err}
@@ -1312,6 +1314,7 @@ class WorkerRuntime(BaseRuntime):
                         self.agent.activity = block["text"].strip().splitlines()[0][:200]
                     elif block.get("type") == "tool_use":
                         a.steps += 1
+                        daily_tokens.observe(self, block.get("name"), block.get("input"))
                         self.org.log(a, "tool", f"{block.get('name')} {json.dumps(block.get('input'), default=str)[:600]}")
                         self.set_status(ACTING, plain.doing(self.org, block.get("name", "?"), block.get("input")))
             elif etype == "user":
@@ -1319,6 +1322,7 @@ class WorkerRuntime(BaseRuntime):
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         c = block.get("content")
                         text = c if isinstance(c, str) else json.dumps(c, default=str)
+                        daily_tokens.observe(self, output=text)
                         self.org.log(a, "error" if block.get("is_error") else "result", text[:800])
             elif etype == "rate_limit_event" and isinstance(ev.get("rate_limit_info"), dict):
                 self.org.note_plan(ev["rate_limit_info"])
@@ -1407,6 +1411,7 @@ class WorkerRuntime(BaseRuntime):
             await asyncio.sleep(CLI_LOOK_S)
             for step in await asyncio.to_thread(seen.read):
                 a.steps += 1
+                daily_tokens.observe(self, "cli_step")
                 self.org.log(a, "note", step)
             if self.paused:
                 seen.hear()

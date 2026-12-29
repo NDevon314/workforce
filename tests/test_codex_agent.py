@@ -128,6 +128,9 @@ def test_runs_a_task_in_the_sandbox_and_logs_what_it_did(tmp_path, codex, monkey
         assert t.status == "done" and t.result == "Built app.py, tests pass.", t.result
         assert readings == [(org, False)], "a finished run is when the ChatGPT plan meter is due a new reading"
         assert (w.tokens_in, w.tokens_out, t.tokens) == (900, 50, 950)
+        counts = org.daily_tokens["tasks"][t.id]["counts"]
+        assert counts["commands"] == 1 and counts["characters"] == len("2 passed")
+        assert counts["steps"] >= 2
         assert org.claude_usage["tokens"] == used, "GPT tokens aren't Claude's plan use"
         assert org.settings()["gpt_usage"]["cached_input_tokens"] == 800
         assert org.settings()["gpt_usage"]["tokens"] == 950

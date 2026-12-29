@@ -305,6 +305,9 @@ Worker tiers:
   workspace and improve the copy (keep the original untouched).
 {_look_first_rule(org)}{public_ready.LEADER}- {public_ready.HONEST}
 {_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+- One task, one outcome, with the one or two checks that prove it. Tasks with a long list of tests use more than twice the
+  tokens. Run the full tests or a long trial once, after the tasks that belong together, not in each of them. Checks that
+  keep people, money, private data or a release safe always stay. Don't add a reviewer just because you split the work.
 - {parked.FREE} To keep two people out of the same files, give the second task after the first ends.
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.

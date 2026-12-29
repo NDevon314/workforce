@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from . import cover_failures, cover_review, gpt_plan, gpt_tools, plain, prompts, resume, ultra
+from . import cover_failures, cover_review, daily_tokens, gpt_plan, gpt_tools, plain, prompts, resume, ultra
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import redact, scrubbed_env
@@ -378,6 +378,7 @@ class _Turn:
                 self._tool("shell", {"command": item.get("command")})
             elif over:
                 out = str(item.get("aggregated_output") or "")
+                daily_tokens.observe(rt, output=out)
                 bad = item.get("status") != "completed" or bool(item.get("exit_code"))
                 if bad and _SANDBOX.search(out):
                     self.sandbox_error = out[:500]
@@ -406,6 +407,7 @@ class _Turn:
 
     def _tool(self, name: str, args) -> None:
         args = args if isinstance(args, dict) else {"input": args}
+        daily_tokens.observe(self.rt, name, args)
         self._used(name)
         self.rt.org.log(self.rt.agent, "tool", f"{name} {json.dumps(args, default=str)[:600]}")
         self.rt.set_status(ACTING, plain.doing(self.rt.org, name, args))

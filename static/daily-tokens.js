@@ -13,6 +13,16 @@
 
   function show(data) {
     const number = new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format;
+    function activity(c) {
+      if (!c?.steps) return "";
+      const parts = [];
+      for (const [key, label] of [["steps", "step"], ["commands", "command"], ["reads", "file read"], ["characters", "output character"]]) {
+        if (!c[key]) continue;
+        const again = c["repeat_" + key];
+        parts.push(number(c[key]) + " " + label + (c[key] === 1 ? "" : "s") + (again ? " (" + number(again) + " repeated)" : ""));
+      }
+      return "<small>" + esc(parts.join(", ")) + "</small>";
+    }
     const totals = '<b>' + number(data.total) + ' tokens today, including cached input.</b>';
     rows.innerHTML = totals + data.businesses.map(b => {
       const share = data.total ? b.tokens * 100 / data.total : 0;
@@ -22,7 +32,7 @@
         '</b><progress max="100" value="' + share + '"></progress>' + since +
         b.tasks.map(t => '<div><span>' + esc(PlainWords.describe(t.title)) +
           '<small>' + esc(t.people.join(", ")) + (t.references_other ? ' · Possible review of a teammate\'s work' : t.possible_review ? ' · Possible review' : '') +
-          '</small></span><b>' + number(t.tokens) + '</b></div>').join("") + '</section>';
+          '</small>' + activity(t.counts) + '</span><b>' + number(t.tokens) + '</b></div>').join("") + '</section>';
     }).join("");
   }
   button.onclick = async () => {

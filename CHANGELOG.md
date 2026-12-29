@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.30 - 2026-12-28
+
+- Tokens today shows recorded steps, commands, file reads and output size. Repeats count the last 64 distinct commands or files.
+- Leaders give out one outcome per task and run the full tests once for work that belongs together. Tasks with long test lists
+  used more than twice the tokens.
+
 ## 0.2.29 - 2026-12-28
 
 - Tokens today shows each business's share and its five largest tasks. Tracking starts when installed.
