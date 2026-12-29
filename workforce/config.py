@@ -130,6 +130,8 @@ DEFAULTS: dict = {
         "ultra_rest_pct": 90,             # Ultra mode rests from this share of the Claude plan's 5-hour or weekly use (0 = never)
         "max_steps_per_task": 60,
         "max_steps_per_turn": 25,
+        "leader_gather_s": 90,            # after a turn, a leader reads what can wait (reports, finished work, notes) together
+                                          # after this long, instead of one turn for each (0 = off)
         "done_check_bounces": 2,          # a task whose done checks fail goes back to its assignee this many times, then fails
         "stuck_after_s": 180,
         "repeat_call_limit": 3,

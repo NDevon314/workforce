@@ -299,7 +299,9 @@ Worker tiers:
   input with an obvious placeholder (e.g. [PHONE NUMBER]) and keep building around it. Never review and revise a
   document twice when you could ship the work itself. Work nobody can run or try yet gets one check by a second person
   and one round of fixes. Then stop: note what's unproven, and check again once it can run. A changed brief or a new part
-  still gets its own check, and so does anything a rule or the boss asks to have checked. The boss's own drafts are starting points: copy one into the
+  still gets its own check, and so does anything a rule or the boss asks to have checked. Checks can use as many tokens as
+  the work itself: the maker tests their own work, and a second person checks once, for several finished changes together,
+  what the boss is about to use, what goes public or what is hard to undo. Never have a check checked. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
 {_look_first_rule(org)}{public_ready.LEADER}- {public_ready.HONEST}
 {_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
@@ -583,6 +585,12 @@ def _look_first_rule(org: "Org") -> str:
 """
 
 
+# Most of what a long task costs is reading the same things again.
+SPARING = ("Every step sends everything you have read so far again, so few steps and short output keep a task cheap. Put commands "
+           "that belong together in one call. Read the part of a file you need, not all of it, and not twice. Send long output to "
+           "a file and read its end or search it. Wait for a long job in one go instead of looking again and again.")
+
+
 def system_line() -> str:
     """The same on every turn: the model's provider caches the text it's part of."""
     return f"This computer runs {running.system()}."
@@ -644,7 +652,8 @@ Rules:
 - Make reasonable decisions yourself and note your assumptions. Use ask_manager only for decisions you truly can't make.
 - Save as you go: put findings and drafts into your files early and keep them up to date. A long conversation gets
   shortened, and then only what's in the files is sure to be there.
-- Check your work (re-read files; run tests or commands if relevant) before finishing.
+- {SPARING}
+- Check your work (run tests or commands if relevant, and look at what you changed) before finishing.
 - When done, call finish with a concise summary: files produced, key decisions, open issues.
   If you can't complete the task, call finish with success=false and explain what blocked you.
   If it only has to wait (for the boss, another task, or you were told to pause), call finish with waiting_for instead.
@@ -764,6 +773,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     if org.history_on and org.cfg["tools"].get("allow_shell") and not shell_gated(org.cfg):
         parts.append(HISTORY_NOTE)
     parts.append(NO_WINDOWS if running.system() == "Windows" else OWNERS_SCREEN)
+    parts.append(SPARING)
     if sandboxed:
         parts.append(sandboxed_note(org))
     elif waking_note(org):

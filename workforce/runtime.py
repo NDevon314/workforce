@@ -604,6 +604,10 @@ class BaseRuntime:
         return True
 
 
+# What a leader can read a minute later. Anything else, and anything from the boss, starts a turn at once.
+CAN_WAIT = {"task_done", "report", "fyi", "message", "review", "retro", "withdrawn"}
+
+
 class LeaderRuntime(BaseRuntime):
     """Event-driven: wakes on inbox events, runs a bounded turn from a fresh briefing, then sleeps."""
 
@@ -614,6 +618,7 @@ class LeaderRuntime(BaseRuntime):
         self.turn_tools: list[str] = []
         self.turn_refused: list[tuple[str, str]] = []      # (tool, why) for what this turn tried to do and was refused
         self.empty_end = False
+        self.turn_over = 0.0         # when the last turn ended
 
     def end_turn(self, summary: str) -> None:
         self._end_turn = summary
@@ -621,11 +626,30 @@ class LeaderRuntime(BaseRuntime):
     def unfinished_events(self) -> list[dict]:
         return list(self.current_events) if self.job and not self.job.done() else []
 
+    async def _gather(self) -> None:
+        """Soon after a turn, let what can wait add up: every turn sends the whole briefing again, so five reports read
+        together cost about as much as one."""
+        until = self.turn_over + float(self.cfg["limits"].get("leader_gather_s", 90) or 0)
+        while (not self.stopped and not self.paused and not self.org.ledger.restarting and self.agent.inbox
+               and (left := until - time.monotonic()) > 0
+               and all(e.get("kind") in CAN_WAIT and e.get("from") != "human" for e in self.agent.inbox)):
+            self.set_status(WAITING, "Waiting a moment for more reports, to read them together")
+            self.wake_evt.clear()
+            try:
+                async with asyncio.timeout(left):
+                    await self.wake_evt.wait()
+            except TimeoutError:
+                return
+
     async def _main(self) -> None:
         while not self.stopped:
             await self.wake_evt.wait()
             self.wake_evt.clear()
             while self.agent.inbox and not self.stopped:
+                if self.turn_over:
+                    await self._gather()
+                if self.stopped or not self.agent.inbox:
+                    break
                 if self.paused:
                     await self.resume_evt.wait()
                 if self.org.ledger.restarting:
@@ -643,6 +667,7 @@ class LeaderRuntime(BaseRuntime):
                     ok = True
                 finally:
                     self.job = None
+                    self.turn_over = time.monotonic()
                 if not ok:
                     break  # provider failure; wait for a new event or a human resume
             if self.shadow_status != ERROR:

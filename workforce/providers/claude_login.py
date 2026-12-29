@@ -75,6 +75,11 @@ LEAN_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false",       # don't fetch the clau
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}        # no CLAUDE.md of any kind
 
 
+# Claude Code asks Claude to remember what it read for an hour, which costs twice the normal input price to write. A worker's
+# steps follow each other within seconds, so five minutes (1.25 times) does the same for them. Leaders' turns are further apart.
+SHORT_MEMORY = {"FORCE_PROMPT_CACHING_5M": "1"}
+
+
 def lean(cmd: list[str], env: dict) -> tuple[list[str], dict]:
     """A `claude` command and its environment with your own Claude Code setup switched off, for a staff run. The one
     place to change what staff runs leave out (brain steps here, Claude Code workers in runtime.py)."""
@@ -277,6 +282,8 @@ class ClaudeLoginProvider(Provider):
 
     async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:
         cmd, env = lean(cmd, subscription_env(self.cfg))
+        if getattr(getattr(self.rt, "agent", None), "kind", "") == "worker":
+            env.update(SHORT_MEMORY)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

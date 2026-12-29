@@ -1,5 +1,14 @@
 # What's new
 
+## 0.2.28 - 2026-12-28
+
+- Fewer tokens for the same work. Claude workers' steps are saved for five minutes instead of an hour, which is cheaper to
+  write: a test step cost 28% less.
+- Leaders read reports that arrive soon after a turn together, instead of one turn for each. Your messages, questions and
+  problems still get an answer at once. `limits.leader_gather_s` sets how long (90 seconds, 0 = off).
+- Staff check each other's work once, for several changes together, and never check a check. Engineers are told to use
+  fewer steps and shorter output.
+
 ## 0.2.27 - 2026-12-28
 
 - Staff pages describe what each person is doing in everyday language.
