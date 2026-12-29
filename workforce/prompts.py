@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import found_tools, parked, running, ultra
+from . import found_tools, parked, public_ready, running, ultra
 
 if TYPE_CHECKING:
     from .models import Agent
@@ -278,7 +278,8 @@ Worker tiers:
   and one round of fixes. Then stop: note what's unproven, and check again once it can run. A changed brief or a new part
   still gets its own check, and so does anything a rule or the boss asks to have checked. The boss's own drafts are starting points: copy one into the
   workspace and improve the copy (keep the original untouched).
-{_look_first_rule(org)}{_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
+{_look_first_rule(org)}{public_ready.LEADER}- {public_ready.HONEST}
+{_checkin_rule(org)}{roadmap_rule}- Good assignments state: the outcome, context, constraints, deliverables (exact file paths), and acceptance criteria.
 - {parked.FREE} To keep two people out of the same files, give the second task after the first ends.
 - When the deliverable is files, add done_checks to assign_task so "done" means the files really exist.
   Give each department its own workspace folder (e.g. `marketing/`) and say so in charters and briefs.
@@ -615,6 +616,7 @@ Rules:
 - Do the actual work with tools and produce real files in the shared workspace (paths relative to its root).
   Work in the folder your brief names; if none is named, use your department's folder.
 - {place_line(org)}
+- {public_ready.HONEST}
 - Call report_progress at each milestone. Management watches it to see what you're doing.
 - Make reasonable decisions yourself and note your assumptions. Use ask_manager only for decisions you truly can't make.
 - Save as you go: put findings and drafts into your files early and keep them up to date. A long conversation gets
@@ -698,6 +700,8 @@ def worker_task_message(org: "Org", a: "Agent", t, first: bool = True) -> str:
         parts.append("Before you finish, check your work once against the task, point by point, and fix what falls short.")
     if moved := moved_note(org, a):
         parts.append(moved)
+    if checks := public_ready.block(f"{t.title}\n{t.instructions}"):
+        parts.append(checks)
     parts.append("Begin. Use tools; finish with the finish tool.")
     return "\n\n".join(parts)
 
@@ -750,6 +754,9 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     from .donechecks import task_note
     if task_note(t):
         parts.append(task_note(t))
+    parts.append(public_ready.HONEST)
+    if checks := public_ready.block(f"{t.title}\n{t.instructions}"):
+        parts.append(checks)
     if notes:
         parts.append("## Messages from management\n" + "\n".join(notes))
     if a.guidance:

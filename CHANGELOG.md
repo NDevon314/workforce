@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.22 - 2026-12-28
+
+- Before a website, app or shop goes public, a second person checks it: privacy, terms and refund pages, consent, only the
+  data that's needed, the full price up front, and that everyone can use it. Legal pages are marked as drafts for a lawyer to read.
+- Staff who design screens follow the same short guide: big targets, few choices, quick answers, motion that explains.
+- No invented reviews, unproven claims, hidden fees or tricks, in any business.
+
 ## 0.2.21 - 2026-12-28
 
 - Your businesses share a list of the free programs and skills staff tried: what each is for, its licence, and whether it
