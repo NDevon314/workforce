@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 import time
 
+from .models import ACTIVE_STATES
+
 # First line of a result, from the finish tool's waiting_for or written by an agent that has no tools.
 _MARK = re.compile(r"\W{0,4}WAITING FOR:[ \t]*(.+)")
 _ID = re.compile(r"\b(?:tk|q)_[0-9a-f]{6}\b")
@@ -161,6 +163,7 @@ def _resume(org, t, a, news: str, log: str) -> bool:
 
 def park(org, t, result: str, waiting_for: str):
     t.status, t.result, t.waiting_for, t.reminded = "blocked", result, waiting_for, False
+    t.standstill_told = False
     t.infra = t.infra_service = ""
     t.blocked_ts = t.updated_ts = time.time()
     t.pending_at_park = [i for i in _ids(t) if _coming(org, i, {t.id}) == "coming"]
@@ -232,3 +235,46 @@ def check(org, t, now: float) -> bool:
         f"Reminder (only this once): {t.id} \"{t.title}\" is still parked, waiting for {t.waiting_for}. It won't resume by "
         f"itself{'' if not stuck else ' (what it named has failed, gone or already arrived)'}. {how}"})
     return False
+
+
+def standstill(org) -> list:
+    """The parked tasks of a business where nobody is at work and nothing will start by itself; [] in any other case."""
+    if org.halted or any(q.status == "open" and q.to_id == "human" for q in org.questions.values()):
+        return []
+    for a in org.agents.values():
+        if a.alive and (a.status in ACTIVE_STATES or org._busy_inbox(a)):
+            return []
+    left = []
+    for t in org.tasks.values():
+        a = org.agents.get(t.assignee_id or "")
+        if t.status == "blocked":
+            if not t.waiting_for:            # held up by a plan limit or a program: Workforce retries it
+                return []
+            left.append(t)
+        elif t.open and not (a and a.kind == "leader"):      # a leader's own task is only as alive as what they handed out
+            return []
+    return left
+
+
+def nudge(org, now: float) -> None:
+    """Every job parked on another one, and the leader ended their turn: say so after ten quiet minutes, once for the same
+    jobs, to whoever can decide. From then on they count as standing still (stalled), so the usual stall checks apply."""
+    left = standstill(org)
+    if not left:
+        return
+    quiet = now - max([a.last_activity_ts for a in org.agents.values() if a.alive] + [t.blocked_ts for t in left])
+    if quiet < float(org.cfg["limits"].get("standstill_s", 600)) or all(t.standstill_told for t in left):
+        return
+    by: dict = {}
+    for t in left:
+        t.reminded = t.standstill_told = True
+        by.setdefault(_resumer(org, t), []).append(t)
+    org._dirty = True
+    for to, tasks in by.items():
+        org.notify(to, {"kind": "task_blocked", "ref": tasks[0].id, "from": "system", "text":
+            "Nobody in the business is working, and nothing here starts by itself. Still parked:\n"
+            + "\n".join(f"- {t.id} \"{t.title}\" ({org.name_of(t.assignee_id)}), waiting for {t.waiting_for}" for t in tasks[:12])
+            + (f"\n- and {len(tasks) - 12} more" if len(tasks) > 12 else "")
+            + "\nDecide in this turn. Find what the first one really needs: if a task it waited for failed, give that part out "
+              "again. Then reassign_task the ones that can go on, cancel what isn't wanted, and ask the boss only what is theirs "
+              "to decide. A message saying they stay parked moves nothing."})

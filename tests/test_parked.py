@@ -356,3 +356,29 @@ def test_a_permission_is_never_settled_by_workforce(tmp_path, wait):
         assert not org.retry_blocked() and t.status == "blocked"
         await org.stop()
     run(go())
+
+
+def test_when_every_job_is_parked_the_leader_is_told_to_decide(tmp_path):
+    async def go():
+        org, ceo, w, other = await _org(tmp_path)
+        org.cfg["limits"]["park_remind_s"] = 7200
+        first = _task(org, ceo, other, "Cut the paper")
+        t = _task(org, ceo, w)
+        org.complete(t.id, by=w.id, result=f"WAITING FOR: {first.id}, then the go-ahead", ok=True)
+        told = lambda: [e for e in ceo.inbox if e["text"].startswith("Nobody in the business")]
+        def quiet(after=700):
+            ceo.inbox[:] = told()
+            for e in ceo.inbox:
+                e["quiet"] = True
+            org.retry_blocked(time.time() + after)
+        quiet()
+        assert not told(), "someone is still at work"
+        org.complete(first.id, by=other.id, result="WAITING FOR: the leader's word", ok=True)
+        quiet(60)
+        assert not told(), "not straight away"
+        quiet()
+        assert len(told()) == 1 and all(x.id in told()[0]["text"] for x in (first, t)) and t.reminded and first.reminded
+        quiet(9000)
+        assert len(told()) == 1 and first.to_dict()["standstill_told"], "once for the same jobs, also after a restart"
+        await org.stop()
+    run(go())

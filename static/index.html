@@ -12,12 +12,14 @@
   <link rel="stylesheet" href="/static/chat-extra.css">
   <link rel="stylesheet" href="/static/document-content.css">
   <link rel="stylesheet" href="/static/documents.css">
+<link rel="stylesheet" href="/static/activity.css">
 </head>
 <body>
 <div id="app">
   <header>
     <div class="brand"><span class="logo" role="img" aria-label="Workforce"></span><span class="brandName" aria-hidden="true">Workforce</span> <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
+    <button class="btn small" id="showActivity" aria-haspopup="dialog">Activity</button>
     <div class="viewMode" role="group" aria-label="View">
       <button data-mode="simple">Simple</button><button data-mode="advanced">Advanced</button>
     </div>
@@ -220,6 +222,7 @@
 <script src="/static/plain.js"></script>
 <script src="/static/welcome.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/activity.js"></script>
 <script src="/static/document-content.js"></script>
 <script src="/static/documents.js"></script>
 <script src="/static/chat.js"></script>

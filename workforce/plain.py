@@ -66,7 +66,7 @@ _LINES = {
     "search_files": "Searching the files", "grep": "Searching the files", "search_company": "Looking up earlier work",
     "company_overview": "Checking how the whole business is doing", "team_status": "Checking on the team",
     "run_command": "Running a command on this computer", "command_status": "Checking on a command",
-    "bash": "Running a command on this computer",
+    "bash": "Running a command on this computer", "exec": "Running a command on this computer",
     "shell": "Running a command on this computer", "powershell": "Running a command on this computer",
     "fetch_url": "Reading a web page", "webfetch": "Reading a web page",
     "youtube_video": "Reading about a video", "youtube_transcript": "Reading what a video says", "read_feed": "Reading a news feed",

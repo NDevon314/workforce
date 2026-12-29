@@ -358,6 +358,11 @@ def create_app(cfg: dict) -> FastAPI:
             return {"ok": False, "error": CANT_STOP}
         return {"ok": True}
 
+    @app.get("/api/activity")
+    async def activity_monitor():
+        from .activity_monitor import snapshot
+        return JSONResponse(snapshot(companies), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/companies")
     async def list_companies():
         return {"current": cur_id(), "companies": companies.list(), "view": companies.view,

@@ -178,6 +178,9 @@ class Task:
     first_started_ts: float = 0.0   # when a worker first started it (0 = never)
     stale_check: bool = False       # this start is the first, after a long wait in the queue (prompts.stale_task_note)
     chat_id: str = ""  # originating staff conversation, saved across restarts
+    under_cover: bool | None = None   # failed while GPT did it in Claude's place (cover_failures.py). None: not noted
+    standstill_told: bool = False     # its leader heard that it's parked and nobody is working (parked.nudge)
+    cover_told: bool = False          # ...and its leader was told, once Claude was back
     pending_at_park: list[str] = field(default_factory=list)  # break ties on coarse clocks (parked.py)
 
     @property

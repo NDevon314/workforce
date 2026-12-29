@@ -1,5 +1,12 @@
 # What's new
 
+## 0.2.23 - 2026-12-28
+
+- Activity, at the top of every page: all your businesses on one screen. What each one is doing or waiting for, what it finished
+  today, and for every person what they're working on, their last steps and what's next.
+- When Claude is back after its limit, leaders hear which jobs failed only because GPT was covering, and give them out again.
+- When every job in a business waits for another one, its leader is told to decide after ten minutes, not two hours.
+
 ## 0.2.22 - 2026-12-28
 
 - Before a website, app or shop goes public, a second person checks it: privacy, terms and refund pages, consent, only the

@@ -136,6 +136,7 @@ DEFAULTS: dict = {
         "tool_output_chars": 12000,
         "question_timeout_s": 900,
         "auto_replace_stuck": False,
+        "standstill_s": 600,              # everything parked and nobody at work: tell the leader to decide after this long
         "stall_retries": 2,               # wake a leader this many times when it leaves a directive with nothing moving
         "directive_idle_after_s": 300,
         "local_outage_wait_s": 120,       # Ollama/ComfyUI down: start it if installed and wait this long before failing (0 = fail at once)

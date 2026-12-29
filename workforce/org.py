@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, checkins, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
+from . import (budgets, checkins, cover_failures, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
 from . import claude_sessions, errorlog, resume, running, ultra
 from .bus import LOG_NAME, EventBus
@@ -1111,6 +1111,8 @@ class Org:
             self.found_tools.note(self, result)
         t.updated_ts = time.time()
         a = self.agents.get(t.assignee_id or "")
+        if not ok:
+            cover_failures.note(self, t, a)
         history.later(self, t.title, a.name if a else history.NAME, t.id)
         if a:
             if a.current_task_id == t.id:
@@ -1304,6 +1306,8 @@ class Org:
                 self.notify(t.assigned_by, {"kind": "task_failed", "ref": t.id, "text":
                             f"{t.id} \"{t.title}\" can run again ({t.infra} is over), but nobody has it. Use reassign_task."})
             done.append(t)
+        if not done:
+            parked.nudge(self, now)
         return done
 
     def infra_excuse(self, a: Agent, reason: str = "") -> str:
@@ -3320,7 +3324,8 @@ class Org:
                     ("blocked tasks", lambda: self.retry_blocked(now)),
                     ("held leaders", lambda: self.resume_held(now)),
                     ("GPT standing in", lambda: self._watch_claude(now)),
-                    ("GPT backup", lambda: gpt_backup.tick(self)), ("budgets", lambda: budgets.tick(self, now)),
+                    ("GPT backup", lambda: gpt_backup.tick(self)), ("work GPT couldn't do", lambda: cover_failures.tick(self, now)),
+                    ("budgets", lambda: budgets.tick(self, now)),
                     ("roadmap", lambda: roadmaps.tick(self, now)),
                     ("wide research", self._research_tick),
                     ("waiting work", lambda: self.check_waiting_work(now)),
