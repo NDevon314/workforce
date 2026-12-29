@@ -408,6 +408,14 @@ def create_app(cfg: dict) -> FastAPI:
         except CompanyError as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/api/pause-all", dependencies=[Depends(same_site)])
+    async def pause_all():
+        return await companies.pause_all(True)
+
+    @app.post("/api/resume-all", dependencies=[Depends(same_site)])
+    async def resume_all():
+        return await companies.pause_all(False)
+
     @app.post("/api/companies/{cid}/archive", dependencies=[Depends(same_site)])
     async def archive_company(cid: str):
         try:

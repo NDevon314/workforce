@@ -479,7 +479,7 @@ body.co-paused #app:has(> #recoveryBar) { grid-template-rows: auto auto auto min
 @media (max-width: 760px) {
   body.co-paused #app, #app:has(> #recoveryBar) { grid-template-rows: auto auto minmax(0, 1fr) auto; }
   body.co-paused #app:has(> #recoveryBar) { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
-  #coPause { display: none; }   /* the business menu and the bar have the same button */
+  #coPause, #pauseAll { display: none; }   /* the business menu and the bar have the same buttons */
 }
 header > .stats .stat.alert { order: -1; }
 header > .stats { mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); padding-right: 16px; }

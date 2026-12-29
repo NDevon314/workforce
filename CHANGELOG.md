@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.31 - 2026-12-29
+
+- Pause all, at the top of the page, stops every business at once. Resume all starts them again, except the ones you had
+  paused yourself.
+
 ## 0.2.30 - 2026-12-28
 
 - Tokens today shows recorded steps, commands, file reads and output size. Repeats count the last 64 distinct commands or files.

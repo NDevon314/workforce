@@ -17,7 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import decisions, storage_place
+from . import decisions, errorlog, storage_place
 from .compute import ComputePool
 from .metrics import Metrics
 from .org import NEWER, ClaudeLedger, Org, OrgError, is_newer
@@ -366,6 +366,7 @@ class Companies:
                 raise CompanyError("That business is archived. Restore it first.")
             if org.halted != paused:
                 self.meta[cid]["paused"] = paused
+                self.meta[cid].pop("paused_by_all", None)     # the boss decided about this one by itself
                 self._save_registry()         # first, so a crash partway still comes back the way the boss asked
                 if paused:
                     await org.halt()
@@ -375,6 +376,45 @@ class Companies:
                 for other in self.active_orgs():
                     other.bus.emit("companies", {"list": self.list()})
             return self.summary(cid)
+
+    async def pause_all(self, paused: bool) -> dict:
+        """Pause every business that runs, or unpause the ones this paused. A business the boss paused by itself stays as
+        it is, both ways. One that fails doesn't keep the others going."""
+        async with self._pausing:
+            ids = [cid for cid, org in self.orgs.items()
+                   if (not org.halted if paused else org.halted and self.meta[cid].get("paused_by_all"))]
+            for cid in ids:
+                self.meta[cid]["paused"] = paused
+                if paused:
+                    self.meta[cid]["paused_by_all"] = True
+                else:
+                    self.meta[cid].pop("paused_by_all", None)
+            if ids:
+                self._save_registry()         # first, as in set_paused
+
+            async def one(cid):
+                if paused:
+                    await self.orgs[cid].halt()
+                else:
+                    self.orgs[cid].unhalt()
+            results = await asyncio.gather(*(one(cid) for cid in ids), return_exceptions=True)
+            failed = []
+            for cid, r in zip(ids, results):
+                if isinstance(r, BaseException):
+                    errorlog.note("pausing a business" if paused else "unpausing a business", r)
+                    failed.append(self.meta[cid]["name"])
+                    halted = self.orgs[cid].halted      # what it really is now, so the boss can try again
+                    self.meta[cid]["paused"] = halted
+                    if halted:
+                        self.meta[cid]["paused_by_all"] = True
+                    else:
+                        self.meta[cid].pop("paused_by_all", None)
+                self.orgs[cid].bus.emit("reload", {"paused": self.orgs[cid].halted})
+            if failed:
+                self._save_registry()
+            for other in self.active_orgs():
+                other.bus.emit("companies", {"list": self.list()})
+            return {"changed": len(ids) - len(failed), "failed": failed, "companies": self.list()}
 
     async def archive(self, cid: str) -> dict:
         async with self._pausing:
@@ -387,6 +427,7 @@ class Companies:
             raise CompanyError("You can't archive your only running business.")
         await self._stop_one(cid)
         self.meta[cid]["archived"] = True
+        self.meta[cid].pop("paused_by_all", None)
         self.meta[cid].pop("paused", None)    # Restore starts it working again
         self.meta[cid]["archived_at"] = time.time()
         self._save_registry()

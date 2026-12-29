@@ -422,3 +422,64 @@ def test_a_paused_businesss_questions_are_kept_but_not_shown(tmp_path):
         assert c.post(f"/api/companies/{cid}/unpause", headers=h).status_code == 200
         assert shown() == (1, 0, 1, 1)
         assert c.get("/api/notifications").json()["unread"] >= 1
+
+
+def test_pause_all_and_resume_all_leave_the_ones_paused_by_hand(tmp_path):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        first = c.get("/api/companies").json()["current"]
+        for name in ("Bike Shop", "Kite Shop"):
+            c.post("/api/companies", json={"name": name})
+        c.post("/api/companies/kite-shop/pause")
+        assert c.post("/api/pause-all", headers={"Origin": "https://evil.example"}).status_code == 403
+        r = c.post("/api/pause-all").json()
+        assert r["changed"] == 2 and not r["failed"] and all(x["paused"] for x in r["companies"])
+        assert not any(_running(o) for o in c.app.state.companies.orgs.values())
+        assert c.post("/api/pause-all").json()["changed"] == 0
+    with TestClient(create_app(make_cfg(tmp_path))) as c:      # Workforce restarted
+        orgs = c.app.state.companies.orgs
+        assert all(o.halted for o in orgs.values())
+        c.post("/api/companies/bike-shop/unpause")
+        c.post("/api/companies/bike-shop/pause")
+        assert c.post("/api/resume-all").json()["changed"] == 1
+        assert _running(orgs[first]) and orgs["kite-shop"].halted
+        assert orgs["bike-shop"].halted, "paused again by hand since"
+
+
+def test_one_business_that_fails_to_pause_does_not_keep_the_others_going(tmp_path, monkeypatch):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        first = c.get("/api/companies").json()["current"]
+        c.post("/api/companies", json={"name": "Bike Shop"})
+        orgs = c.app.state.companies.orgs
+
+        async def broken():
+            raise OSError("disk")
+        monkeypatch.setattr(orgs[first], "halt", broken)
+        r = c.post("/api/pause-all").json()
+        assert r["changed"] == 1 and len(r["failed"]) == 1 and orgs["bike-shop"].halted
+        assert {x["id"]: x["paused"] for x in r["companies"]} == {first: False, "bike-shop": True}
+
+
+def test_a_business_that_fails_to_resume_can_be_resumed_again(tmp_path, monkeypatch):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        first = c.get("/api/companies").json()["current"]
+        c.post("/api/companies", json={"name": "Bike Shop"})
+        orgs = c.app.state.companies.orgs
+        c.post("/api/pause-all")
+
+        def broken():
+            raise OSError("disk")
+        with monkeypatch.context() as m:
+            m.setattr(orgs[first], "unhalt", broken)
+            r = c.post("/api/resume-all").json()
+        assert r["changed"] == 1 and len(r["failed"]) == 1
+        assert {x["id"]: x["paused"] for x in r["companies"]} == {first: True, "bike-shop": False}
+        assert c.post("/api/resume-all").json()["changed"] == 1 and _running(orgs[first])
+
+
+def test_pause_all_again_after_one_was_started_by_itself(tmp_path):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        c.post("/api/companies", json={"name": "Bike Shop"})
+        c.post("/api/pause-all")
+        c.post("/api/companies/bike-shop/unpause")
+        assert c.post("/api/pause-all").json()["changed"] == 1
+        assert c.post("/api/resume-all").json()["changed"] == 2, "both were stopped by Pause all"

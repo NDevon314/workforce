@@ -2411,7 +2411,9 @@ function renderCompanies() {
   const menu = $("#coMenu");
   if (menu.hidden) return;
   const active = list.filter((c) => !c.archived), archived = list.filter((c) => c.archived);
+  const all = allPause(active);
   menu.innerHTML = `<div class="cohead">Your businesses</div>
+    ${all.pause || all.resume ? `<div class="corow">${all.pause ? pauseAllButton("pause", "small") : ""}${all.resume ? pauseAllButton("resume", "small") : ""}</div>` : ""}
     ${active.map((c) => `<div class="corow"><button class="coitem ${c.id === cur.id ? "on" : ""}" data-co="${esc(c.id)}"><span class="codot" style="background:${esc(c.color)}"></span>
       <span class="coname">${esc(c.name)}</span><span class="cobs">${coBadges(c)}</span><span class="hint">${c.staff ?? 0} staff</span></button>
       <button class="btn small" data-copause="${esc(c.id)}" aria-label="${c.paused ? "Unpause" : "Pause"} ${esc(c.name)}">${c.paused ? "▶ Unpause" : "⏸ Pause"}</button></div>`).join("")}
@@ -2426,9 +2428,48 @@ function renderCompanies() {
       <span class="coname">${esc(c.name)}</span><button class="btn small" data-corestore="${esc(c.id)}">Restore</button>
       <button class="btn small" data-corename="${esc(c.id)}" aria-label="Rename ${esc(c.name)}">Rename</button><button class="btn small danger" data-codelete="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">Delete</button></div>`).join("")}` : ""}`;
 }
+// What Pause all and Resume all would do now, as numbers of businesses. Resume all starts only what Pause all stopped: a
+// business you paused by itself stays paused.
+function allPause(list) {
+  const active = (list || []).filter((c) => !c.archived);
+  return {pause: active.filter((c) => !c.paused).length, resume: active.filter((c) => c.paused && c.paused_by_all).length};
+}
+function pauseAllButton(what, cls) {
+  return `<button class="btn ${cls}" data-pauseall="${what}"${UI.pausing ? " disabled" : ""}>${what === "resume" ? "▶ Resume all" : "⏸ Pause all"}</button>`;
+}
+async function togglePauseAll(what) {
+  if (UI.pausing) return;
+  UI.pausing = "*"; renderCompanies();
+  try {
+    const r = await post(what === "resume" ? "/api/resume-all" : "/api/pause-all");
+    UI.companies = r.companies;
+    const n = `${r.changed} business${r.changed === 1 ? "" : "es"}`;
+    toast(r.failed.length ? `This didn't work for ${r.failed.join(", ")}. Try their own button.` :
+      what === "resume" ? `${n} working again.` : `${n} paused, until you press Resume all. Your messages wait until then.`,
+      r.failed.length ? "alert" : "report");
+  } catch (e) { /* api() already showed why */ }
+  UI.pausing = null;
+  await refreshCompanies();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pauseall]");
+  if (b) togglePauseAll(b.dataset.pauseall);
+});
+// The button at the top stops everyone while anyone can still work. The business menu has both when both can do something.
+function renderPauseAll() {
+  const btn = $("#pauseAll"), all = allPause(UI.companies);
+  if (!btn) return;
+  const what = all.pause ? "pause" : "resume", label = all.pause ? "Pause all" : "Resume all";
+  btn.hidden = !all[what]; btn.disabled = !!UI.pausing;
+  btn.dataset.pauseall = what;
+  btn.textContent = UI.pausing === "*" ? "…" : (all.pause ? "⏸ " : "▶ ") + label;
+  btn.setAttribute("aria-label", label);
+  btn.title = all.pause ? "Stop everyone in every business until you press Resume all" : "Start the businesses that Pause all stopped";
+}
 // The header button and the bar under the header for the business on screen.
 function renderPaused(cur) {
-  const btn = $("#coPause"), bar = $("#pausedBar"), busy = UI.pausing === cur.id;
+  renderPauseAll();
+  const btn = $("#coPause"), bar = $("#pausedBar"), busy = !!UI.pausing;
   if (!btn || !bar || !cur.id) return;
   btn.hidden = false; btn.disabled = busy;
   btn.innerHTML = busy ? "…" : cur.paused ? `▶<span class="lbl"> Unpause</span>` : `⏸<span class="lbl"> Pause</span>`;
@@ -2437,7 +2478,7 @@ function renderPaused(cur) {
   bar.hidden = !cur.paused;
   renderFinishedWork();
   document.body.classList.toggle("co-paused", !!cur.paused);
-  const html = cur.paused ? `<b>⏸ ${esc(cur.name)} is paused.</b> <span>Nobody is working. You can still send messages: they wait until you unpause.</span> <button class="btn primary" data-copause="${esc(cur.id)}"${busy ? " disabled" : ""}>▶ Unpause</button>` : "";
+  const html = cur.paused ? `<b>⏸ ${esc(cur.name)} is paused.</b> <span>Nobody is working. You can still send messages: they wait until you unpause.</span> ${cur.paused_by_all ? pauseAllButton("resume", "primary") + " " : ""}<button class="btn${cur.paused_by_all ? "" : " primary"}" data-copause="${esc(cur.id)}"${busy ? " disabled" : ""}>▶ Unpause${cur.paused_by_all ? " only this one" : ""}</button>` : "";
   if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }   // redrawn only when it changes, so a click always lands
 }
 async function togglePause(id) {
@@ -2466,8 +2507,9 @@ async function refreshCompanies() {
 $("#coSwitch").onclick = (e) => { e.stopPropagation(); const m = $("#coMenu"); m.hidden = !m.hidden; if (!m.hidden) { renderCompanies(); refreshCompanies(); } };
 document.addEventListener("click", (e) => { if (!e.target.closest("#coMenu,#coSwitch")) closeCoMenu(); });
 $("#coMenu").addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-co],[data-coact],[data-corestore],[data-copause],[data-corename],[data-codelete]"); if (!t) return;
+  const t = e.target.closest("[data-pauseall],[data-co],[data-coact],[data-corestore],[data-copause],[data-corename],[data-codelete]"); if (!t) return;
   e.stopPropagation();
+  if ("pauseall" in t.dataset) return togglePauseAll(t.dataset.pauseall);
   if (t.dataset.copause) return togglePause(t.dataset.copause);
   if (t.dataset.co) return switchCompany(t.dataset.co);
   if (t.dataset.corestore) { await post(`/api/companies/${encodeURIComponent(t.dataset.corestore)}/restore`); await refreshCompanies(); return switchCompany(t.dataset.corestore); }
