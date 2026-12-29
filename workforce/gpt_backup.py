@@ -110,10 +110,14 @@ def missing(org: "Org") -> bool:
     return bool(getattr(org, "claude_key_missing", False))
 
 
+def primary(org: "Org") -> bool:
+    return bool(org.cfg.get("codex", {}).get("primary"))
+
+
 def can_stand_in(org: "Org") -> bool | None:
     """May GPT do Claude's work while Claude is missing? The switch is on and Codex is signed in; a reached limit doesn't
     change that. None: Codex hasn't said yet."""
-    if not org.cfg.get("codex", {}).get("backup") or not any(
+    if not (primary(org) or org.cfg.get("codex", {}).get("backup")) or not any(
             real_provider(tc) in GPT and tc.get("gpt_backup_for") for tc in org.cfg["tiers"].values()):
         return False
     ready = codex_login.login_ready(org.cfg)        # also asks Codex again when the answer is old
@@ -143,7 +147,13 @@ def cover(org: "Org", tier: str, now: float | None = None, agent=None) -> str | 
     """The GPT tier standing in for this Claude tier right now, or None: no limit, switched off, or GPT can't run.
     With Claude missing it's there for as long as that lasts; while GPT is at its own limit, a local model that can
     answer goes first, else the GPT tier says when it's back and the work waits for that."""
-    if org.brain_mode == "local" or not org.cfg.get("codex", {}).get("backup"):
+    if org.brain_mode == "local":
+        return None
+    if agent and getattr(org.tasks.get(agent.current_task_id), "needs_claude", False) and not primary(org):
+        return None
+    if primary(org):
+        return _stand_in(org, tier) if real_provider(org.cfg["tiers"].get(tier, {})) in PAID else None
+    if not org.cfg.get("codex", {}).get("backup"):
         return None
     if missing(org):
         if real_provider(org.cfg["tiers"].get(tier, {})) not in PAID or not can_stand_in(org):
@@ -161,12 +171,14 @@ def cover(org: "Org", tier: str, now: float | None = None, agent=None) -> str | 
 def picks_up(org: "Org", a: "Agent | None", tier: str, key: str, why: str, stopped_ts: float, now: float) -> bool:
     """Can GPT take over work the Claude limit stopped? Straight away the first time. If that fails too, again after 2
     minutes, 8, 32 and so on, so a GPT that doesn't work can't send the same work round and round."""
+    if getattr(org.tasks.get(key), "needs_claude", False):
+        return False
     if not a or not a.alive or not infra.plan_limit(why):
         return False
     gpt = cover(org, org.effective_for(tier), now, a)
     if not gpt or real_provider(org.cfg["tiers"][gpt]) not in GPT:
         return False
-    picks = org.ledger.claude_limit["picks"]
+    picks = org.ledger.claude_limit.setdefault("picks", {})
     n = picks.get(key, 0)
     if n and now - stopped_ts < 120 * 4 ** (n - 1):
         return False
@@ -188,7 +200,7 @@ def tick(org: "Org") -> None:
     for rt in list(org.runtimes.values()):
         rt.effective_tier()
     active = _active(org, now)
-    if not active or missing(org):       # with no Claude at all, a saved limit of its plan is no news
+    if primary(org) or not active or missing(org):       # with no Claude at all, a saved limit of its plan is no news
         return
     from .model_picker import route
     covered = {model_of(org, t, a) for a in org.agents.values() if a.alive

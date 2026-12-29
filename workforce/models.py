@@ -159,6 +159,7 @@ class Task:
     tokens: int = 0           # tokens spent on it
     restarts: int = 0         # times its worker was restarted with a fresh context
     handoff_notes: str = ""
+    needs_claude: bool = False  # GPT cover hit a sandbox restriction
     recovery: list = field(default_factory=list)   # automatic recoveries tried (recovery.py): [{ts, kind, action, why, tier}]
     run_tier: str = ""        # set by an automatic recovery: run this task on a stronger tier than the worker's own
     attempts: list[str] = field(default_factory=list)

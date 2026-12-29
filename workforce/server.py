@@ -187,6 +187,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     def full_snapshot() -> dict:
         snap = org.snapshot()
+        snap["recovery_ms"] = app.state.recovery_ms
         snap["metrics"] = metrics.compute()
         cid = cur_id()
         snap["company"] = {k: companies.meta[cid].get(k) for k in ("id", "name", "color")}
@@ -197,7 +198,7 @@ def create_app(cfg: dict) -> FastAPI:
     async def lifespan(app: FastAPI):
         errorlog.watch_server()   # here: uvicorn has set up its own logging by now
         if app.state.mark_running:
-            running.mark(companies.base, True)      # before any business writes anything
+            app.state.recovery_ms = running.mark(companies.base, True)      # before any business writes anything
         await companies.start(load=not cfg.get("fresh"))
         updates.start()
         backups.start()
@@ -254,6 +255,7 @@ def create_app(cfg: dict) -> FastAPI:
     app.state.keep_helpers = False
     app.state.close_helpers = False   # the real app turns this on: quitting closes Ollama and ComfyUI too
     app.state.serving = lambda: True  # ...but not one that never got its port: another program may be using them
+    app.state.recovery_ms = 0
     app.state.mark_running = False    # and this: running.json is there while it runs (see running.py)
     app.state.only_copy = -1          # ...and this: what running.only_copy() returned
     app.state.org = companies.orgs[companies.default_id]
@@ -435,6 +437,13 @@ def create_app(cfg: dict) -> FastAPI:
             return resp
 
     app.mount("/static", _RevalidatedStatic(directory=STATIC), name="static")
+
+    @app.post("/api/recovery/{stamp}/dismiss", dependencies=[Depends(same_site)])
+    async def dismiss_recovery(stamp: int):
+        if stamp and stamp == app.state.recovery_ms:
+            running.dismiss_recovery(companies.base, stamp)
+            app.state.recovery_ms = 0
+        return {"recovery_ms": app.state.recovery_ms}
 
     @app.get("/api/state")
     async def state():

@@ -17,10 +17,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from . import gpt_plan, plain, prompts, resume, ultra
+from . import cover_failures, cover_review, gpt_plan, plain, prompts, resume, ultra
 from .models import ACTING
 from .providers import ProviderError, codex_login
-from .secrets import scrubbed_env
+from .secrets import redact, scrubbed_env
 from .tools import approval as gates
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ _SANDBOX = re.compile(r"windows[ -]sandbox|\bmxc\b", re.I)
 def _turns(cfg: dict) -> asyncio.Semaphore:
     """How many GPT engineers work at once, across every business (codex.agent_max_concurrent)."""
     return codex_login._per_loop("agents", lambda: asyncio.Semaphore(
-        max(1, int(cfg.get("codex", {}).get("agent_max_concurrent", 3)))))
+        max(1, int(cfg.get("codex", {}).get("agent_max_concurrent", 6)))))
 
 
 def may_use_shell(cfg: dict) -> bool:
@@ -93,6 +93,17 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
             turns.release()
     finally:
         rt.org.compute.run_over(rt)
+
+
+def _access_stop(rt, t, report):
+    if rt._cover_err:
+        t.needs_claude = True
+        t.handoff_notes += "\nGPT cover stopped at a sandbox restriction. Check partial work before continuing.\n" + redact(report)[:1800]
+        return _fail(rt, t, report)
+    rt.org.complete(t.id, by=rt.agent.id, ok=False, result=(
+        "This task needs access outside the Codex sandbox. Use an authorized Claude Code engineer (coder tier) "
+        "if available. Workforce manages the graphics card queue itself. No external support team is needed.\n"
+        + redact(report)[:1800]))
 
 
 def _fail(rt: "WorkerRuntime", t: "Task", why: str, flag: str = "") -> None:
@@ -229,6 +240,8 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         gpt_plan.after_step(rt.org)
         ok = bool(turn.reply) and not turn.reply.upper().startswith("FAILED")
         result = turn.reply or "Codex finished without a reply."
+        if not ok and cover_failures.lacks_access(result):
+            return _access_stop(rt, t, result)
         if not ok and turn.sandbox_error:
             return _no_sandbox(rt, t, f"{result}\n{turn.sandbox_error}")
         rt.org.complete(t.id, by=rt.agent.id, result=result, ok=ok)
@@ -348,6 +361,8 @@ class _Turn:
         if kind == "agent_message":
             text = str(item.get("text") or "").strip()
             if over and text:
+                if rt._covering_code:
+                    cover_review.record(rt, text)
                 self.worked, self.reply = True, text
                 rt.org.log(a, "thought", text)
                 a.activity = text.splitlines()[0][:200]
@@ -381,6 +396,8 @@ class _Turn:
 
     def _tool(self, name: str, args) -> None:
         args = args if isinstance(args, dict) else {"input": args}
+        if self.rt._covering_code:
+            cover_review.record(self.rt, tools=[name])
         self.worked = True
         self.rt.agent.steps += 1
         self.rt.org.log(self.rt.agent, "tool", f"{name} {json.dumps(args, default=str)[:600]}")

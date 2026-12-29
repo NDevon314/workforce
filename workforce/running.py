@@ -58,15 +58,32 @@ def left_open(base: Path) -> str:
     return ""
 
 
-def mark(base: Path, is_open: bool) -> None:
-    """Note who has the folder, or that they closed it cleanly."""
+def _store_record(base: Path, record: dict) -> None:
     tmp = base / "opened.tmp"
+    tmp.write_text(json.dumps(record), encoding="utf-8")
+    os.replace(tmp, base / RECORD)
+
+
+def mark(base: Path, is_open: bool) -> int:
+    """Carry an unacknowledged recovery across clean restarts. Only a new start can create one."""
+    previous = _read(base / RECORD)
+    recovery = previous.get("recovery_ms", 0)
+    if type(recovery) is not int or not 0 < recovery < 10**14:
+        recovery = 0
+    if is_open and previous.get("open") is True:
+        recovery = time.time_ns() // 1_000_000
     try:
-        tmp.write_text(json.dumps({"system": system(), "computer": computer(), "open": is_open, "ts": time.time()}),
-                       encoding="utf-8")
-        os.replace(tmp, base / RECORD)
+        _store_record(base, {"system": system(), "computer": computer(), "open": is_open,
+                             "ts": time.time(), "recovery_ms": recovery})
     except OSError as e:
         print(f"Couldn't write {base / RECORD}: {e}")
+    return recovery
+
+
+def dismiss_recovery(base: Path, stamp: int) -> None:
+    record = _read(base / RECORD)
+    if record.get("recovery_ms") == stamp:
+        _store_record(base, {**record, "recovery_ms": 0})
 
 
 def _read(file: Path) -> dict:

@@ -231,7 +231,7 @@ def test_codex_card_shows_sign_in_and_limit(tmp_path, monkeypatch):
         cat = c.get("/api/install/catalog").json()
         item = next(i for i in cat["items"] if i["key"] == "codex")
         assert item["installed"] and item["setup"] == "codex login" and "https://chatgpt.com/codex/install" in item["command"]
-        assert cat["gpt"] == {"installed": True, "enabled": True, "backup": True, "signed_in": False,
+        assert cat["gpt"] == {"installed": True, "enabled": True, "primary": False, "backup": True, "signed_in": False,
                               "reason": "Codex is not signed in", "limited_until": 1234.0}
         # Sign in runs Codex's own login, and the page then looks again instead of using the cached answer.
         assert c.post("/api/install/setup", json={"key": "codex"}).json()["opened"]

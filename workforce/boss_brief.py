@@ -253,7 +253,7 @@ async def _worded(org, f: dict, base: dict) -> dict | None:
     if org.halted or tier not in org.cfg["tiers"] or org._over_budget(None):
         return None
     tier = org.effective_for(tier)
-    if (gpt_backup.missing(org) and real_provider(org.cfg["tiers"].get(tier, {})) in PAID
+    if ((gpt_backup.primary(org) or gpt_backup.missing(org)) and real_provider(org.cfg["tiers"].get(tier, {})) in PAID
             or gpt_backup.limited_until(org, tier=tier) and gpt_backup.on_plan(org, tier)):
         tier = gpt_backup.cover(org, tier) or ""
     if not tier or real_provider(org.cfg["tiers"][tier]) in ("claude_code", "codex_agent", "cli_agent"):

@@ -49,6 +49,7 @@ class ApprovalsIn(BaseModel):
 
 class GPTIn(BaseModel):
     backup: bool
+    primary: bool | None = None
 
 
 class PreferenceIn(BaseModel):
@@ -173,8 +174,10 @@ def load_gpt_choice(cfg: dict) -> None:
         data = yaml.safe_load(_codex_file(cfg).read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
         return
-    if isinstance(data, dict) and isinstance(data.get("backup"), bool):
-        cfg.setdefault("codex", {})["backup"] = data["backup"]
+    if isinstance(data, dict):
+        for key in ("backup", "primary"):
+            if isinstance(data.get(key), bool):
+                cfg.setdefault("codex", {})[key] = data[key]
 
 
 def _key_env(org) -> str:
@@ -251,6 +254,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         return {
             "has_config": _config_path(org).exists(),
             "config_path": str(_config_path(org)),
+            "gpt_primary": bool(org.cfg.get("codex", {}).get("primary")),
             "has_api_key": bool(key),
             "key_env": env,
             "key_source": source,
@@ -374,7 +378,7 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
         """GPT on the ChatGPT plan: installed, signed in, at its limit? Asks Codex; never reads its sign-in file."""
         c = cfg.get("codex", {})
         out = {"installed": bool(inst.installed_path(cfg, "codex")), "enabled": bool(c.get("enabled", True)),
-               "backup": bool(c.get("backup", True)), "signed_in": False, "reason": "",
+               "primary": bool(c.get("primary", False)), "backup": bool(c.get("backup", True)), "signed_in": False, "reason": "",
                "limited_until": codex_login.limited_until()}
         if cfg.get("mock_mode"):
             out["reason"] = "(demo) Your ChatGPT sign-in isn't checked."
@@ -387,12 +391,20 @@ def setup_router(get_org, all_orgs=None) -> APIRouter:
 
     @r.post("/api/setup/gpt", dependencies=[Depends(same_site)])
     async def put_gpt(body: GPTIn):
-        """Whether GPT covers when Claude hits its limit or isn't connected. Applies right away to every business; saved in codex.yaml."""
         cfg = get_org().cfg
-        for c in {id(o.cfg): o.cfg for o in [get_org(), *all_orgs()]}.values():
-            c.setdefault("codex", {})["backup"] = body.backup
-        _codex_file(cfg).write_text("# Saved from the Settings page: GPT covers when Claude hits its limit or isn't connected. Overrides config.yaml.\n"
-                                    + yaml.safe_dump({"backup": body.backup}), encoding="utf-8")
+        if body.primary and not cfg.get("mock_mode"):
+            if not (await asyncio.to_thread(gpt_view, cfg))["signed_in"]:
+                raise HTTPException(409, "Enable Codex and sign in with ChatGPT first.")
+        primary = cfg.get("codex", {}).get("primary", False) if body.primary is None else body.primary
+        choice = {"backup": body.backup, "primary": primary}
+        path = _codex_file(cfg)
+        pending = path.with_suffix(".yaml.tmp")
+        pending.write_text(yaml.safe_dump(choice), encoding="utf-8")
+        pending.replace(path)
+        for org in [get_org(), *all_orgs()]:
+            org.cfg.setdefault("codex", {}).update(choice)
+        if body.primary is not None:
+            return {"ok": True, **choice}
         return {"ok": True, "backup": body.backup}
 
     @r.post("/api/setup/restart_hint")

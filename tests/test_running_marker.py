@@ -119,3 +119,23 @@ def test_a_marker_that_cant_be_written_or_removed_stops_nothing(tmp_path, marker
     with TestClient(_app(tmp_path, 8765)):
         assert _until(marker.exists)
     assert marker.exists()
+
+def test_recovery_notice_survives_clean_restarts_until_dismissed(tmp_path):
+    with TestClient(_app(tmp_path, 8765)) as c:
+        assert not c.get("/api/state").json()["recovery_ms"]
+    with TestClient(_app(tmp_path, 8765)) as c:
+        assert not c.get("/api/state").json()["recovery_ms"]
+    running.mark(tmp_path, True)  # previous process never reached shutdown
+    with TestClient(_app(tmp_path, 8765)) as c:
+        stamp = c.get("/api/state").json()["recovery_ms"]
+        assert stamp > 0
+    with TestClient(_app(tmp_path, 8765)) as c:
+        assert c.get("/api/state").json()["recovery_ms"] == stamp
+        assert c.post(f"/api/recovery/{stamp-1}/dismiss").json()["recovery_ms"] == stamp
+        assert not c.post(f"/api/recovery/{stamp}/dismiss").json()["recovery_ms"]
+        assert json.loads((tmp_path / running.RECORD).read_text())["open"] is True
+    with TestClient(_app(tmp_path, 8765)) as c:
+        assert not c.get("/api/state").json()["recovery_ms"]
+    running.mark(tmp_path, True)
+    with TestClient(_app(tmp_path, 8765)) as c:
+        assert c.get("/api/state").json()["recovery_ms"] > stamp

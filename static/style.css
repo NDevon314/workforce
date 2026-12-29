@@ -470,10 +470,15 @@ header .stat, header .badge, header .btn, .seg button { white-space: nowrap; }
 #pausedBar[hidden] { display: none; }
 #pausedBar b { color: var(--amber); }
 #pausedBar span { flex: 1 1 260px; }
-body.co-paused #app { grid-template-rows: auto auto minmax(0, 1fr); }
+#recoveryBar { display:flex; align-items:center; gap:12px; padding:9px 14px; background:#342611; color:#ffe1a1; }
+#recoveryBar span { flex:1; }
+#recoveryBar button { min-height:36px; }
+body.co-paused #app, #app:has(> #recoveryBar) { grid-template-rows: auto auto minmax(0, 1fr); }
+body.co-paused #app:has(> #recoveryBar) { grid-template-rows: auto auto auto minmax(0, 1fr); }
 @media (max-width: 1650px) { #coPause .lbl { display: none; } header #searchBox { width: 180px; } }   /* keep Quit on screen */
 @media (max-width: 760px) {
-  body.co-paused #app { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  body.co-paused #app, #app:has(> #recoveryBar) { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  body.co-paused #app:has(> #recoveryBar) { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
   #coPause { display: none; }   /* the business menu and the bar have the same button */
 }
 header > .stats .stat.alert { order: -1; }

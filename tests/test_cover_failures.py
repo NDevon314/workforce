@@ -95,3 +95,15 @@ def test_a_long_list_comes_in_parts_and_none_is_left_out(tmp_path, world):  # no
         assert not _told(ceo)
         await org.stop()
     run(go())
+
+
+@pytest.mark.parametrize("text", [
+    "could not be rendered in the sandbox", "inaccessible from this sandbox",
+    "zero speech recognizers in the sandbox", "the sandbox prevented verification of the result",
+    "Sandbox DNS restrictions prevented the required live check",
+    "an engineer outside the sandbox must run the check", "generate_image is unavailable in this session",
+    "Failed to connect to 127.0.0.1 port 8188", "live queue and history remain inaccessible",
+])
+def test_access_failures_for_cover_and_handback(text):
+    assert cover_failures.lacks_access(text)
+    assert not cover_failures.lacks_access("FAILED: input CSV contains duplicate rows, validation failed")

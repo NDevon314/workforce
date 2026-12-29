@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, checkins, cover_failures, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
+from . import (budgets, checkins, cover_failures, cover_review, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
 from . import claude_sessions, errorlog, resume, running, ultra
 from .bus import LOG_NAME, EventBus
@@ -241,6 +241,8 @@ class Org:
         self.ultra = False                   # Ultra mode (ultra.py): many more tokens for faster, better work
         self.ultra_limited: set[str] = set() # tasks stopped by the limit of the stronger model Ultra gave them
         self.ultra_resting = False           # ...and the feed said it's resting, and hasn't said it's back
+        self.cover_reviews = {}
+        self.review_after = 0.0
         self.gpt_cover_said: dict = {}       # the feed said GPT covers for Claude, and hasn't said Claude is back yet
         self.claude_via: str | None = None   # how the Claude API tiers reach Claude: "api", "login" or None
         self.claude_key_missing = False      # ...and it's None although staff need it
@@ -1284,6 +1286,10 @@ class Org:
                     done.append(t)
                 continue
             a = self.agents.get(t.assignee_id or "")
+            if t.needs_claude and t.infra_service == "claude" and a and a.alive and self.brain_mode != "local":
+                if (gpt_backup.primary(self) or gpt_backup.missing(self)
+                        or gpt_backup.limited_until(self, tier=t.run_tier or model_picker.route(self.cfg, a), agent=a)):
+                    continue
             gpt = t.infra_service == "claude" and gpt_backup.picks_up(
                 self, a, t.run_tier or model_picker.route(self.cfg, a) if a else "", t.id, t.result, t.blocked_ts, now)
             usual = t.id in self.ultra_limited
@@ -1843,8 +1849,8 @@ class Org:
     def set_brain_mode(self, mode: str, reason: str = "Set by the boss", say: str = "") -> None:
         if mode not in ("auto", "local", "cloud"):
             raise OrgError("brain_mode must be auto, local or cloud")
-        if mode == "cloud" and getattr(self, "claude_key_missing", False):
-            raise OrgError("Cloud mode needs a Claude API key. Add one in Setup first.")
+        if mode == "cloud" and (self.claude_key_missing or gpt_backup.primary(self)) and not gpt_backup.can_stand_in(self):
+            raise OrgError("Cloud mode needs a connected provider. Check GPT or Claude in Settings.")
         if self.brain_mode == mode:
             if mode == "local" and reason == "Set by the boss":     # now your own choice, not a forced one
                 self.local_reason, self._dirty = reason, True
@@ -1855,8 +1861,8 @@ class Org:
         self.local_reason = reason if mode == "local" else ""
         for rt in self.runtimes.values():
             rt.effective_tier()
-        msg = {"local": f"LOCAL mode ({reason}): paid Claude tiers now run on their local fallbacks.",
-               "cloud": f"CLOUD mode ({reason}): everything runs on Claude for speed; local tiers are upgraded.",
+        msg = {"local": f"LOCAL mode ({reason}): cloud roles now use their local fallbacks.",
+               "cloud": f"CLOUD mode ({reason}): eligible local roles switch to cloud models through GPT or Claude.",
                "auto": f"AUTO mode ({reason}): each person runs on their own tier; leadership picks local when it's good enough."}[mode]
         msg = say or msg
         self._feed("alert" if mode == "local" and "budget" in reason.lower() else "system", msg, from_id="system")
@@ -1913,6 +1919,7 @@ class Org:
                 "ultra": ultra.status(self),
                 "gpt_usage": dict(self.ledger.gpt_usage),
                 "claude_key_missing": getattr(self, "claude_key_missing", False),
+                "gpt_primary": gpt_backup.primary(self),
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
                 "claude_plan": self.ledger.plan_view(),
@@ -3326,6 +3333,7 @@ class Org:
                     ("GPT standing in", lambda: self._watch_claude(now)),
                     ("GPT backup", lambda: gpt_backup.tick(self)), ("work GPT couldn't do", lambda: cover_failures.tick(self, now)),
                     ("budgets", lambda: budgets.tick(self, now)),
+                    ("Claude handback", lambda: cover_review.due(self)),
                     ("roadmap", lambda: roadmaps.tick(self, now)),
                     ("wide research", self._research_tick),
                     ("waiting work", lambda: self.check_waiting_work(now)),
@@ -3680,7 +3688,7 @@ class Org:
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
                          "gpt_plan": self.ledger.gpt_plan, "gpt_usage": self.ledger.gpt_usage,
                          "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
-                         "gpt_standin": self.gpt_standin,
+                         "cover_reviews": self.cover_reviews, "review_after": self.review_after, "gpt_standin": self.gpt_standin,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
                          "kickoff_next": self.kickoff_next,
                          "system": running.system(), "agent_system": self.agent_system,
@@ -3766,6 +3774,8 @@ class Org:
             self.ledger.merge_saved_gpt_plan(st.get("gpt_plan"))
             self.ledger.claude_limit = self.ledger.claude_limit or st.get("claude_limit") or {}
             self.gpt_cover_said = st.get("gpt_cover_said") or {}
+            self.cover_reviews = dict(list((st.get("cover_reviews") or {}).items())[-cover_review.MAX_RECORDS:])
+            self.review_after = st.get("review_after") or 0.0
             self.gpt_standin = bool(st.get("gpt_standin"))
             self.kickoff_next = bool(st.get("kickoff_next"))
             if st.get("claude_plan_local_pct") and not self.cfg["limits"].get("claude_plan_local_pct"):

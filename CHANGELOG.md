@@ -1,5 +1,13 @@
 # What's new
 
+## 0.2.24 - 2026-12-28
+
+- Choose GPT for cloud roles in Settings, or keep Claude and let GPT cover when needed.
+  Claude reviews work done during temporary cover when it returns.
+- GPT can handle six requests and six engineering runs at once by default, up from three each.
+- Engineers who hit access restrictions during temporary GPT cover keep their notes for Claude.
+- The dashboard tells you when Workforce restarts after an unexpected shutdown.
+
 ## 0.2.23 - 2026-12-28
 
 - Activity, at the top of every page: all your businesses on one screen. What each one is doing or waiting for, what it finished

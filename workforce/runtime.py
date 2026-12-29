@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (claude_sessions, codex_agent, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
+from . import (claude_sessions, codex_agent, cover_review, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
                research, resume, ultra, winjob)
 from .compute import RUN_WAIT_TEXT
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
@@ -78,6 +78,7 @@ class BaseRuntime:
         self.shadow_status = agent.status if agent.status not in (PAUSED,) else IDLE
         self._providers: dict = {}
         self._pinned_tier: str | None = None   # brain is fixed for a whole turn/task
+        self._covering_code = False
         self._whole_tier: str | None = None    # the Claude Code (or covering GPT) run going on right now
         self._cover_err: ProviderError | None = None   # ...and the Claude limit error GPT is covering for in it
         self._proc: asyncio.subprocess.Process | None = None
@@ -162,7 +163,9 @@ class BaseRuntime:
         if self.agent.effective_tier != new:
             self.agent.effective_tier = new
             why = f"{self.org.brain_mode} mode"
-            if new and new == gpt:
+            if new and new == gpt and gpt_backup.primary(self.org):
+                why = "GPT selected in Settings"
+            elif new and new == gpt:
                 why = ("GPT is covering for Claude" if real_provider(self.cfg["tiers"][gpt]) in GPT else
                        "the ChatGPT plan's limit is reached")
             self.org.log(self.agent, "system", f"Now running on {shown}" + (f" ({why})" if new else ""))
@@ -380,6 +383,11 @@ class BaseRuntime:
                 # A stronger model that didn't answer gets one try a step: then the usual one does it.
                 brain = self.provider_for(use, usual=True) if attempt and ultra.active(self.org) else self.provider_for(use)
                 reply = await brain.chat(system, messages, specs)
+                provider = real_provider(self.cfg["tiers"][use])
+                if (use != tier or self._covering_code) and provider in GPT and not gpt_backup.primary(self.org):
+                    cover_review.record(self, reply.text or "", [c.name for c in reply.tool_calls])
+                if provider != "anthropic":
+                    self._review_batch = {}
                 self.agent.steps += 1
                 self.add_usage(reply.tokens_in, reply.tokens_out, cost=reply.cost_usd, tier=use,
                                subscription=reply.subscription, cached=reply.cached_input_tokens)
@@ -388,7 +396,7 @@ class BaseRuntime:
                     self.org.note_plan(reply.plan)
                 return reply
             except ProviderError as e:
-                last_err = self._cover_err or (gpt_backup.claude_error(self.org) if use != tier else None) or e
+                last_err = self._cover_err or (gpt_backup.claude_error(self.org) if use != tier and not gpt_backup.primary(self.org) else None) or e
                 self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
                 if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier, agent=self.agent):
                     continue                  # the Claude plan's limit: the same step again, on GPT
@@ -396,7 +404,7 @@ class BaseRuntime:
                     if gpt_backup.cover(self.org, tier, agent=self.agent) not in (None, use):
                         continue              # a local model takes this step
                     break
-                if e.limit == "gpt" and use == tier or (
+                if e.limit == "gpt" and (use == tier or gpt_backup.primary(self.org)) or (
                         use != tier and gpt_backup.limited_until(self.org) and not gpt_backup.cover(self.org, tier, agent=self.agent)):
                     break                     # GPT is at its limit too: trying again won't help
                 attempt += 1
@@ -416,6 +424,7 @@ class BaseRuntime:
                 # what resume_held waits for. A stand-in whose context is too small would never be over.
                 self.org.log(self.agent, "error", f"The local fallback couldn't do it either: {e}")
                 raise (e if infra.describe(str(e)) and not infra.describe(str(last_err)) else last_err) from e
+            self._review_batch = {}
             self.agent.steps += 1
             self.add_usage(reply.tokens_in, reply.tokens_out, tier=fb, cached=reply.cached_input_tokens)
             self.org.note_model_call(self.agent, reply.tokens_in, fb)
@@ -649,6 +658,7 @@ class LeaderRuntime(BaseRuntime):
         self.empty_end = False
         self.repeated = False
         self.recent_sigs.clear()
+        self._review_batch = {}
         self.current_events = events
         kinds = ", ".join(sorted({e.get("kind", "event") for e in events}))
         self.org.log(a, "system", f"Turn {a.turns} started with {len(events)} event(s): {kinds}")
@@ -662,6 +672,8 @@ class LeaderRuntime(BaseRuntime):
                 # Not cleared by the first call of a turn: guidance that wakes a leader would then alert its boss again,
                 # every lap. A turn with no repeat is what ends it.
                 self.org.unflag_stuck(a)
+            if self._review_batch:
+                cover_review.finish(self.org, self._review_batch, self._end_turn or "")
             self.org.after_turn(a, self.turn_tools, self.empty_end, self.turn_refused)
         return ok
 
@@ -691,6 +703,11 @@ class LeaderRuntime(BaseRuntime):
             system, text = prompts.comms_system(self.org, a), prompts.comms_briefing(self.org, a, events)
         else:
             system, text = prompts.leader_system(self.org, a), prompts.briefing(self.org, a, events)
+        if (any(e.get("kind") == cover_review.EVENT for e in events)
+                and real_provider(self.cfg["tiers"][self._pinned_tier]) == "anthropic"
+                and not gpt_backup.cover(self.org, self._pinned_tier, agent=a)):
+            self._review_batch, review = cover_review.brief(self.org)
+            text += review
         messages: list[dict] = [{"role": "user", "content": text, "steady": max(0, text.find(prompts.NOW))}]
         max_steps = ultra.more(self.org, int(self.cfg["limits"]["max_steps_per_turn"]))
         held = 0
@@ -934,7 +951,8 @@ class WorkerRuntime(BaseRuntime):
         try:
             if real_provider(self.cfg["tiers"][tier]) == "claude_code":    # one run does the whole task: pick its brain now
                 gpt = gpt_backup.cover(self.org, tier, agent=self.agent)
-                self._cover_err = gpt_backup.claude_error(self.org) if gpt else None
+                self._cover_err = gpt_backup.claude_error(self.org) if gpt and not gpt_backup.primary(self.org) else None
+                self._covering_code = bool(gpt) and not gpt_backup.primary(self.org)
                 tier = self._whole_tier = gpt or tier
                 self.effective_tier()
             backend = self.cfg["tiers"][tier]["provider"]
@@ -962,6 +980,7 @@ class WorkerRuntime(BaseRuntime):
                     self.org.compute.run_over(self)
             return await self._run_tool_loop(t)
         finally:
+            self._covering_code = False
             self._pinned_tier = self._whole_tier = self._cover_err = None
 
     async def _run_tool_loop(self, t: "Task") -> None:

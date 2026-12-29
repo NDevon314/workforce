@@ -53,8 +53,8 @@ DEFAULTS: dict = {
                     "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
     # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
     # its limit, that work runs on GPT until Claude is back.
-    "codex": {"enabled": True, "bin": "codex", "backup": True, "brain_max_concurrent": 3, "brain_timeout_s": 600,
-              "agent_max_concurrent": 3, "agent_timeout_s": 3600, "resume_agents": False,
+    "codex": {"enabled": True, "bin": "codex", "backup": True, "primary": False, "brain_max_concurrent": 6, "brain_timeout_s": 600,
+              "agent_max_concurrent": 6, "agent_timeout_s": 3600, "resume_agents": False,
               "windows_sandbox": "unelevated", "extra_args": []},
     # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.
     "cli_agents": {
@@ -409,6 +409,10 @@ def cloud_ready(cfg: dict, tier: str) -> bool:
     import os
     tc = cfg["tiers"].get(tier, {})
     rp = real_provider(tc)
+    if rp in PAID and cfg.get("codex", {}).get("primary"):
+        from .providers.codex_login import gpt_ready
+        return gpt_ready(cfg) and any(real_provider(t) in GPT and tier in t.get("gpt_backup_for", [])
+                                      for t in cfg["tiers"].values())
     if rp == "anthropic":
         if cfg.get("mock_mode") or os.environ.get(cfg.get("anthropic", {}).get("api_key_env", "ANTHROPIC_API_KEY")):
             return True

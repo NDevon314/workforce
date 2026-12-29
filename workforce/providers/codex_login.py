@@ -350,6 +350,7 @@ _SAME = r"(?:[^.!?\n]|\.(?=\w))"      # inside one sentence: the dot in "notes.m
 # One sentence that says the tools aren't there. "tools", never one "tool" or what a tool has been used to find.
 # "executor" is our own word for what runs them (PROTOCOL).
 _NO_TOOLS = re.compile(
+    r"\bexecutor(?: catalog)? (?:did not|does not|doesn't|didn't) expose (?:the )?workspace actions\b|"
     rf"\b(?:can['\u2019]?t|cannot|couldn['\u2019]?t|unable to|not able to) (?:access|call|use|invoke|run|reach|see|find)\b"
     rf"{_SAME}{{0,120}}\btools\b"
     rf"|\b(?:finish|session|available|workforce|workspace|required|editing|image|file)[\w/, -]{{0,30}}\btools?\b(?: calls?)?"
@@ -388,7 +389,10 @@ def gave_up(reply: Reply, messages: list[dict], tools: list[dict]) -> bool:
             and any(not r.get("is_error") for r in results):
         return False
     said = [reply.text or "", *(str(v) for c in reply.tool_calls for v in c.args.values())]
-    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) for x in said)
+    offered = {t["name"].lower() for t in tools}
+    missing = r"\b(\w+)\b\W{0,3}(?:is not available|is unavailable|isn't available) in this (?:session|executor)\b"
+    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) or
+               any(name in offered for name in re.findall(missing, x.lower())) for x in said)
 
 
 def without_give_ups(messages: list[dict]) -> list[dict]:
@@ -472,7 +476,7 @@ class CodexLoginProvider(Provider):
         st = await asyncio.to_thread(login_status, self.cfg)   # may start a program: off the event loop
         if not st.get("loggedIn"):
             raise ProviderError(f"GPT can't be used: {st.get('reason')}.")
-        turns = _per_loop("brains", lambda: asyncio.Semaphore(max(1, int(self.cx.get("brain_max_concurrent", 3)))))
+        turns = _per_loop("brains", lambda: asyncio.Semaphore(max(1, int(self.cx.get("brain_max_concurrent", 6)))))
         while True:
             try:
                 async with asyncio.timeout(15):      # not wait_for: on 3.11 it can swallow a Stop

@@ -324,7 +324,7 @@ def test_stopping_kills_the_run(tmp_path, codex, how, monkeypatch):
             assert t.result.endswith("The last thing it said: Half the suites pass.")
         await asyncio.sleep(max(0.0, calls()[0]["start"] + 5 - time.time()))
         assert not (tmp_path / "late").exists(), "the run was killed"
-        assert codex_agent._turns(org.cfg)._value == 3, "its turn is free again"
+        assert codex_agent._turns(org.cfg)._value == org.cfg["codex"]["agent_max_concurrent"], "its turn is free again"
         if how != "stop":
             await org.stop()
     run(go())

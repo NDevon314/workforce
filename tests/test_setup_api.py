@@ -94,3 +94,14 @@ def test_gpt_backup_switch_applies_and_survives_a_restart(tmp_path, monkeypatch)
     (tmp_path / "codex.yaml").write_text("backup: [broken")
     with _client(tmp_path, monkeypatch) as c:
         assert c.app.state.org.cfg["codex"]["backup"] is True
+
+
+def test_primary_survives_legacy_backup_update_and_restart(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        choice = {"primary": True, "backup": False}
+        assert c.post("/api/setup/gpt", json=choice).json() == {"ok": True, **choice}
+        assert c.post("/api/setup/gpt", json={"backup": True}).is_success
+    with _client(tmp_path, monkeypatch) as c:
+        assert c.get("/api/install/catalog").json()["gpt"]["primary"] is True
+        assert c.post("/api/setup/gpt", json={"primary": False, "backup": True}).is_success
+        assert not c.app.state.org.cfg["codex"]["primary"]

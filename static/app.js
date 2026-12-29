@@ -93,7 +93,32 @@ function noteOpened(id) {
   fetch(`/api/companies/${encodeURIComponent(id)}/opened`, { method: "POST" }).catch(() => {});
 }
 window.addEventListener("focus", () => { if (UI.ready && UI.company) { UI.openedNoted = null; noteOpened(UI.company); } });   // another device may have opened another one since
+function showRecovery(stamp) {
+  const old = $("#recoveryBar");
+  if (!stamp) { old?.remove(); return; }
+  if (old?.dataset.stamp === String(stamp)) return;
+  old?.remove();
+  const bar = document.createElement("div");
+  bar.id = "recoveryBar";
+  bar.dataset.stamp = stamp;
+  bar.setAttribute("role", "alert");
+  const text = document.createElement("span");
+  text.textContent = `Workforce restarted after an unexpected shutdown on ${new Date(stamp).toLocaleString()}. Check recent tasks for interrupted work.`;
+  const button = document.createElement("button");
+  button.className = "btn small";
+  button.textContent = "Dismiss";
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const result = await post(`/api/recovery/${stamp}/dismiss`);
+      if (bar.isConnected) showRecovery(result.recovery_ms);
+    } catch { button.disabled = false; }
+  };
+  bar.append(text, button);
+  $("#pausedBar").before(bar);
+}
 function loadSnapshot(d) {
+  showRecovery(d.recovery_ms);
   S.agents = Object.fromEntries(d.agents.map((a) => [a.id, a]));
   S.tasks = Object.fromEntries(d.tasks.map((t) => [t.id, t]));
   S.questions = Object.fromEntries(d.questions.map((q) => [q.id, q]));
@@ -428,6 +453,8 @@ function renderSettings() {
   const st = S.settings, u = st.claude_usage || {}, budget = st.claude_daily_token_budget || 0;
   const tok = u.tokens || 0, pct = budget ? Math.min(100, (tok / budget) * 100) : 0;
   const mode = brainMode();
+  const cloud = document.querySelector('#brainMode [data-mode="cloud"]');
+  if (cloud) cloud.title = S.settings?.gpt_primary ? "Cloud: prefer GPT for cloud roles" : "Cloud: prefer Claude for cloud roles. GPT can cover if enabled in Settings.";
   document.querySelectorAll("#brainMode button").forEach((b) => { const on = b.dataset.mode === mode; b.classList.toggle("on", on); b.setAttribute("aria-checked", on ? "true" : "false"); });
   const over = budget && tok >= budget;
   $("#claudeMeter").className = "stat meter" + (over ? " alert" : "");

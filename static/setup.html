@@ -198,12 +198,13 @@ comfyui:
       <p>Optional. GPT staff run on your ChatGPT plan through OpenAI's Codex program, not on an API key. Install Codex above,
         click <b>Sign in with ChatGPT</b>, and sign in yourself in the page that opens. Workforce never sees your password.</p>
       <ul>
-        <li><b>It's a helper, not a full replacement for Claude.</b> ChatGPT Plus allows a limited number of messages every
-          5 hours and every week, shared with your own ChatGPT use. Each step an agent takes counts as a message.</li>
+        <li>Use GPT for Claude roles across all businesses, or keep Claude as the default and let GPT cover outages.
+          Local roles stay local. Your ChatGPT plan limits apply.</li>
         <li><b>Credits:</b> past the limit, Codex spends any ChatGPT credits you already bought. To never spend anything, hold
           no credits and leave automatic reload off.</li>
       </ul>
-      <label><input type="checkbox" id="gptBackup"><span>Let GPT cover when Claude hits its limit or isn't connected</span></label>
+      <label><input type="checkbox" id="gptPrimary"><span>Use GPT instead of Claude for cloud roles</span></label>
+      <label><input type="checkbox" id="gptBackup"><span>Let GPT cover when Claude hits its limit or isn't connected. Claude reviews that work on return.</span></label>
       <div class="msg" id="gptMsg"></div>
     </div>
     <div id="reachBox" class="checks">

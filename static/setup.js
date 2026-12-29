@@ -32,10 +32,12 @@ async function loadStatus() {
     return;
   }
   const local = s.ollama.some((host) => host.up && host.models?.length);
+  const preferGpt = !s.local_only && s.gpt_primary;
   const cloud = !s.local_only && (s.has_api_key || s.claude_code_logged_in);
-  title.textContent = s.mock ? "Demo mode" : cloud ? "Claude access configured" :
+  title.textContent = s.mock ? "Demo mode" : preferGpt ? "GPT selected for cloud roles" : cloud ? "Claude access configured" :
     local ? "Local model detected" : "Check your model setup";
   next.textContent = s.mock ? "You can explore the dashboard with simulated staff. No API key is needed for the demo." :
+    preferGpt ? "Check your ChatGPT sign-in and plan availability below." :
     cloud ? (s.has_api_key ? "A Claude API key is configured." : "Claude Code is signed in. You can skip the API key section.") :
     local ? "An Ollama machine is online with an installed model. Review assignments in Agents and models." :
     s.local_only ? "Local-only mode is on. Check your GPU machines and installed models." :
@@ -122,16 +124,29 @@ function renderGpt(g) {
   if (!$("#gptBox") || !g) return;   // an old cached setup.html has no such box
   const [text, cls] = gptBadge(g);
   $("#gptBadge").textContent = text; $("#gptBadge").className = "badge " + cls;
-  if (!$("#gptBackup").disabled) $("#gptBackup").checked = g.backup;
+  if (savingGpt) return;
+  const primary = $("#gptPrimary"), backup = $("#gptBackup");
+  if (primary) primary.checked = !!g.primary;
+  backup.checked = g.backup;
+  backup.disabled = !!g.primary;
 }
-if ($("#gptBackup")) $("#gptBackup").onchange = async (e) => {
-  const box = e.target, want = box.checked;
-  box.disabled = true;
+let savingGpt = false;
+for (const box of document.querySelectorAll("#gptPrimary, #gptBackup")) box.onchange = async () => {
+  const primary = $("#gptPrimary"), backup = $("#gptBackup");
+  savingGpt = true;
+  if (primary) primary.disabled = true;
+  backup.disabled = true;
   try {
-    await call("POST", "/api/setup/gpt", { backup: want });
-    msg($("#gptMsg"), want ? "Saved. GPT takes over Claude's work at the limit, and hands it back when Claude returns." : "Saved. GPT won't cover for Claude.", true);
-  } catch (err) { box.checked = !want; msg($("#gptMsg"), err.message, false); }
-  box.disabled = false;
+    const result = await call("POST", "/api/setup/gpt", { backup: backup.checked, primary: primary?.checked });
+    if (primary && result.primary !== primary.checked) throw new Error("Update Workforce to change the preferred provider.");
+    loadStatus();
+    msg($("#gptMsg"), primary?.checked ? "Saved. GPT will handle Claude roles." : backup.checked ? "Saved. Claude is preferred with GPT as backup." : "Saved. GPT backup is off.", true);
+  } catch (err) { box.checked = !box.checked; msg($("#gptMsg"), err.message, false); }
+  finally {
+    savingGpt = false;
+    if (primary) primary.disabled = false;
+    backup.disabled = !!primary?.checked;
+  }
 };
 // Extra research sources (YouTube, feeds). Guarded: an old cached setup.html has no such box.
 function renderReach(r, jobs) {

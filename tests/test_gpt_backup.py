@@ -553,3 +553,140 @@ def test_an_owner_with_claude_sees_no_change(tmp_path, no_claude):
         assert no_claude.calls == ["claude"] and not _said(org, "ChatGPT") and not _said(org, "isn't connected")
         await org.stop()
     run(go())
+
+
+def test_primary_skips_claude_and_does_not_build_review_queue(tmp_path, world):
+    async def go():
+        org, ceo = await _org(tmp_path)
+        org.cfg["codex"].update(primary=True, backup=False)
+        await _step(org, ceo)
+        assert world.calls == ["gpt"]
+        assert not org.cover_reviews
+        await org.stop()
+    run(go())
+
+
+def test_review_preserves_newer_work(tmp_path, world):
+    from workforce import cover_review
+
+    async def go():
+        org, ceo = await _org(tmp_path)
+        world.claude = limit_error(resets=world.now + 3600)
+        await _step(org, ceo)
+        batch, prompt = cover_review.brief(org)
+        assert batch and "GPT REVIEW:" in prompt
+        await _step(org, ceo)
+        cover_review.finish(org, batch, "GPT REVIEW: checked")
+        assert org.cover_reviews
+        latest, _ = cover_review.brief(org)
+        cover_review.finish(org, latest, "GPT REVIEW: ")
+        assert org.cover_reviews
+        cover_review.finish(org, latest, "GPT REVIEW: checked")
+        assert not org.cover_reviews
+        await org.stop()
+    run(go())
+
+
+def test_returning_claude_receives_and_completes_cover_review(tmp_path, world):
+    from workforce import cover_review
+
+    async def go():
+        org, ceo = await _org(tmp_path)
+        try:
+            world.claude = limit_error(resets=world.now + 3600)
+            await _step(org, ceo)
+            assert org.cover_reviews
+            cover_review.due(org)
+            assert not org.review_after
+            world.offset, world.claude = 3700, None
+            world.script = lambda who: Reply(text="GPT REVIEW: Checked the decision.", tokens_in=100,
+                                            tokens_out=10, subscription=True)
+            gpt_backup.tick(org)
+            cover_review.due(org)
+            assert await wait_for(lambda: not org.cover_reviews)
+            assert world.calls[-1] == "claude"
+            assert _said(org, "Claude reviewed GPT cover")
+        finally:
+            await org.stop()
+    run(go())
+
+
+def test_review_restart_limits_and_missing_acknowledgement(tmp_path, world):
+    from workforce import cover_review
+
+    async def go():
+        org, ceo = await _org(tmp_path)
+        rt = org.runtimes[ceo.id]
+        cover_review.record(rt, tools=["read_file"])
+        assert not org.cover_reviews
+        for i in range(65):
+            ceo.turns = i
+            cover_review.record(rt, str(i))
+        assert len(org.cover_reviews) == 60
+        batch, _ = cover_review.brief(org)
+        assert len(batch) == 6 and org.review_after > time.time() + 1700
+        org.save_state()
+        await org.stop()
+        restored = Org(make_cfg(tmp_path / "a"))
+        assert restored.load_state()
+        assert restored.review_after == org.review_after
+        assert restored.cover_reviews == org.cover_reviews
+        cover_review.finish(restored, batch, "No verdict")
+        retry, _ = cover_review.brief(restored)
+        assert set(retry) == set(batch)
+        cover_review.finish(restored, retry, "Still no verdict")
+        assert not set(cover_review.eligible(restored)).intersection(batch)
+        cover_review.eligible(restored)
+        assert len(_said(restored, "Automatic reminders stopped")) == 1
+    run(go())
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_sandbox_blocked_cover_waits_for_claude_once(tmp_path, world, monkeypatch, local):
+    from workforce import codex_agent
+
+    async def go():
+        org, ceo = await _org(tmp_path)
+        org.cfg["tiers"]["coder"]["provider"] = "claude_code"
+        org.cfg["tiers"]["gpt_coder"]["provider"] = "codex_agent"
+        org.cfg["limits"]["infra_retry_claude_s"] = 0
+        worker = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
+        calls = []
+
+        async def cover(rt, t, tier):
+            calls.append(tier)
+            report = "FAILED: ComfyUI timed out from the sandbox. Saved draft."
+            assert codex_agent.cover_failures.lacks_access(report)
+            assert not codex_agent.cover_failures.lacks_access("FAILED: duplicate values in CSV")
+            codex_agent._access_stop(rt, t, report)
+
+        async def claude(rt, t, tier):
+            calls.append(tier)
+            org.complete(t.id, by=worker.id, result="Checked draft", ok=True)
+
+        monkeypatch.setattr(codex_agent, "run", cover)
+        monkeypatch.setattr(runtime_mod.WorkerRuntime, "_run_claude_code", claude)
+        try:
+            gpt_backup.note_limit(org, LIMIT, world.now + 3600)
+            t = org.assign(by="human", assignee_id=worker.id, title="Build", instructions="Build")
+            assert await wait_for(lambda: t.status == "blocked")
+            assert t.needs_claude and t.infra_service == "claude" and "Saved draft" in t.handoff_notes
+            org.save_state()
+            restored = Org(org.cfg)
+            assert restored.load_state() and restored.tasks[t.id].needs_claude
+            assert not org.retry_blocked()
+            assert not gpt_backup.picks_up(org, worker, "coder", t.id, t.result, t.blocked_ts, time.time())
+            if local:
+                org.pause(worker.id)
+                org.brain_mode = "local"
+                assert t in org.retry_blocked(world.now + 3700)
+                assert t.status == "queued" and calls == ["gpt_coder"]
+                return
+            world.offset = 3700
+            org.retry_blocked(world.now)
+            assert await wait_for(lambda: t.status == "done")
+            org.retry_blocked(world.now)
+            assert calls == ["gpt_coder", "coder"]
+        finally:
+            await org.stop()
+    run(go())

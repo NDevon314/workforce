@@ -15,12 +15,19 @@ from .secrets import redact
 RECENT_S = 24 * 3600
 MOST = 12
 _SAID = re.compile(r"\bsandbox|WF_GPU_HELPER|\b(?:unavailable|not available) in this session|\b(?:executor|tool) catalog"
+                   r"|\bfailed to connect to (?:https?://)?(?:127\.0\.0\.1|localhost)\b"
+                   r"|\b(?:live )?queue and history (?:remain|are) inaccessible\b"
                    r"|\b(?:comfyui|127\.0\.0\.1|gpu scheduler)\b[^.\n]{0,80}\b(?:timed out|unreachable|refused|unavailable|inaccessible)", re.I)
+
+
+def lacks_access(text: str) -> bool:
+    """Recognize a reported access restriction, without treating every task failure as one."""
+    return bool(_SAID.search(text or "") or says_no_tools(text or ""))
 
 
 def note(org, t, a) -> None:
     """A task just failed: was GPT doing it in Claude's place?"""
-    t.under_cover = bool(a and real_provider(org.cfg["tiers"].get(a.tier, {})) in PAID
+    t.under_cover = bool(a and not gpt_backup.primary(org) and real_provider(org.cfg["tiers"].get(a.tier, {})) in PAID
                          and gpt_backup.cover(org, org.effective_for(a.tier), agent=a))
 
 
@@ -33,13 +40,13 @@ def _failed(org, now: float) -> list:
             continue
         d = org.directives.get(t.directive_id or "")
         # None: it failed before Workforce noted who was covering. The report has to say it either way.
-        if (not d or d.status == "open") and t.under_cover is not False and (_SAID.search(t.result or "") or says_no_tools(t.result)):
+        if (not d or d.status == "open") and t.under_cover is not False and lacks_access(t.result):
             out.append(t)
     return sorted(out, key=lambda t: t.updated_ts, reverse=True)
 
 
 def tick(org, now: float) -> None:
-    if org.halted or org.brain_mode == "local" or gpt_backup.missing(org) or gpt_backup.limits(org):
+    if org.halted or org.brain_mode == "local" or gpt_backup.primary(org) or gpt_backup.missing(org) or gpt_backup.limits(org):
         return
     by: dict = {}
     for t in _failed(org, now):

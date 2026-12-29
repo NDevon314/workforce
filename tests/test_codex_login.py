@@ -518,3 +518,18 @@ def test_gpt_is_paid_but_not_claude_everywhere(tmp_path, monkeypatch, codex_logi
     codex_login.note_limit(time.time() + 60)
     assert "limit" in recovery.room(org, None, "gpt_lead")
     assert "gpt_senior" in evals.chat_tiers(cfg) and "gpt_coder" not in evals.chat_tiers(cfg)
+
+
+def test_cover_only_retries_missing_named_tools_actually_offered():
+    from workforce.providers.base import Reply, ToolCall
+
+    tools = [{"name": "finish"}, {"name": "generate_image"}]
+
+    def stopped(reason):
+        return Reply(text="", tool_calls=[ToolCall("1", "finish", {"success": False, "result": reason})])
+
+    claim = stopped("generate_image is not available in this session")
+    assert codex_login.gave_up(claim, [], tools)
+    assert not codex_login.gave_up(claim, [], tools[:1])
+    assert not codex_login.gave_up(claim, [{"role": "tool", "results": [{"is_error": True}]}], tools)
+    assert codex_login.gave_up(stopped("The available executor catalog did not expose workspace actions."), [], tools)
