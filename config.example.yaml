@@ -224,7 +224,7 @@ tiers:
      local_fallback: [hermes, local]}
   gpt_coder:
     {provider: codex_agent, model: gpt-6.3-astra, effort: medium, label: "GPT engineer (Codex)",
-     use_for: "Multi-file software work in the workspace, on GPT.", gpt_backup_for: [coder],
+     use_for: "Code, ComfyUI jobs, local models and web pages through Workforce.", gpt_backup_for: [coder],
      local_fallback: [openclaw, hermes, local]}
 
 auto_setup_agents: true                    # set up OpenClaw/Hermes on local Ollama when installed but not set up

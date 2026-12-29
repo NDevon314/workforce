@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.26 - 2026-12-28
+
+- The Inbox puts businesses with open questions and nobody working first, unless you paused them.
+- Setup and hiring explain which tools GPT engineers can use through Workforce.
+
 ## 0.2.25 - 2026-12-28
 
 - Click anyone on staff to see what they're doing now, their last steps, what's next and what they finished today, with

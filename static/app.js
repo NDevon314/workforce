@@ -1976,7 +1976,7 @@ function tierOptions(kind, includeTop) {
   return [...new Set(names)].map((n) => {
     const t = S.config.tiers[n] || {};
     const na = t.available === false;
-    return { value: n, disabled: na, label: `${n}: ${t.label || ""}${isFree(n) ? " · free" : ""}${na ? " (not installed)" : ""}` };
+    return { value: n, disabled: na, label: `${n}: ${t.label || ""}${n === "gpt_coder" ? " · Code, ComfyUI, local models and web pages" : ""}${isFree(n) ? " · free" : ""}${na ? " (not installed)" : ""}` };
   });
 }
 function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
@@ -3392,11 +3392,13 @@ function ibxCard(e) {
 }
 function inboxHtml(d, returned) {
   if (!returned && !d.count && !d.businesses.some((b) => b.held)) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
-  return d.businesses.filter((b) => b.count || b.held || b.id === returned).map((b) => {
+  return d.businesses.filter((b) => b.count || b.held || b.id === returned)
+    .sort((a,b) => Number(!!b.waiting_on_you) - Number(!!a.waiting_on_you)).map((b) => {
     const rows = d.questions.filter((e) => e.business_id === b.id);
     return `<section class="ibgroup" data-ibbiz="${esc(b.id)}"><div class="ibhead"><span class="codot" style="background:${esc(ibxColor(b.color))}"></span>
       <h3 class="section-h">${esc(b.name)}${b.held ? "" : ` <span class="muted">· ${esc(b.count)}</span>`}</h3>
       ${b.ready ? `<button class="btn primary" data-ibbulk="${esc(b.id)}">✓ Accept recommended (${esc(b.ready)})</button>` : ""}</div>
+      ${b.waiting_on_you ? '<div class="ibWaiting">Nobody is working here. Awaiting your reply.</div>' : ""}
       ${b.held ? `<div class="empty">${heldLine(b.held)}</div>` : !rows.length ? `<div class="empty">No open questions for this business.</div>` : ""}${rows.map(ibxCard).join("")}</section>`;
   }).join("");
 }

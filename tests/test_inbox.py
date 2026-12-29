@@ -849,3 +849,28 @@ def test_answered_history_keeps_special_questions_and_context(tmp_path):
     assert {row["kind"]: row["context"] for row in rows} == {
         "Plan": "Design a kite", "First questions": "Design a kite", "Roadmap": "docs/kite.md", "Approval": "send_message"}
     assert all(row["note"] == "Test note" and row["answer"] == "A" for row in rows)
+
+
+def test_inbox_flags_inactive_business_with_visible_questions(tmp_path):
+    async def go():
+        org, ceo, chief = await _org(tmp_path)
+        try:
+            def waiting():
+                return decisions.inbox([org])["businesses"][0]["waiting_on_you"]
+            assert not waiting()
+            org.ask(chief.id, "Which colour?", to_id="human")
+            assert waiting()
+            ceo.status = "acting"
+            assert not waiting()
+            ceo.activity = "Waiting for a turn on the graphics card"
+            assert not waiting(), "it goes on by itself"
+            ceo.status, ceo.activity = "idle", ""
+            assert waiting()
+            ceo.queue.append("tk_next")
+            assert not waiting(), "about to start"
+            ceo.queue.clear()
+            org.halted = True
+            assert not waiting()
+        finally:
+            await org.stop()
+    run(go())

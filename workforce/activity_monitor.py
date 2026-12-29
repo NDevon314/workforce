@@ -53,6 +53,8 @@ def now(org, staff, questions):
         return dict(state="paused", text="Paused. Nothing runs until you resume it.")
     if working:
         return dict(state="working", text=f"{_people(working)} working now.")
+    if any(p["state"] in ("waiting", "queued") and p["starting"] for p in staff):
+        return dict(state="starting", text="About to start: waiting for a free turn.")
     if questions:
         return dict(state="you", text="Nobody is working. " + ("A question is" if questions == 1 else f"{questions} questions are")
                     + " waiting for your answer.")
@@ -60,8 +62,6 @@ def now(org, staff, questions):
     if held:
         return dict(state="held", text=short(f"{_jobs(len(held))} held up by {held[0].infra or 'a program that is not running'}. "
                                              "It carries on by itself."))
-    if any(p["state"] in ("waiting", "queued") and p["starting"] for p in staff):
-        return dict(state="starting", text="About to start: waiting for a free turn.")
     if stands := parked.standstill(org):
         t = stands[0]
         lead = org.agents.get(parked._resumer(org, t) or "")
@@ -72,6 +72,37 @@ def now(org, staff, questions):
     if left:
         return dict(state="standstill", text=f"Nobody is working, with {_jobs(left)} still open.")
     return dict(state="quiet", text="Nothing to do right now.")
+
+
+def staff_state(org, a, task):
+    state = a.status
+    if org.halted or state == "paused":
+        state = "paused"
+    elif a.stuck or state == "error" or (task and task.status == "blocked"):
+        state = "blocked"
+    elif state in ACTIVE_STATES and a.activity.lower().startswith("waiting for a turn"):
+        state = "waiting"
+    elif state in ACTIVE_STATES:
+        state = "working"
+    elif state == "idle" and (a.queue or a.inbox):
+        state = "queued"
+    return state
+
+
+def starting(org, a):
+    return bool(a.queue or org._busy_inbox(a) or a.status in ACTIVE_STATES)
+
+
+def nobody_working(org):
+    """Nobody works and nobody is about to: between two turns, or waiting for a free one, isn't standing still."""
+    if org.halted:
+        return False
+    for a in org.agents.values():
+        if a.status != FIRED and not a.fired_ts:
+            state = staff_state(org, a, org.tasks.get(a.current_task_id))
+            if state == "working" or state in ("waiting", "queued") and starting(org, a):
+                return False
+    return True
 
 
 def business(cid, name, org):
@@ -94,20 +125,10 @@ def business(cid, name, org):
         task = org.tasks.get(a.current_task_id)
         if task and not task.open:
             task = None
-        state = a.status
-        if org.halted or state == "paused":
-            state = "paused"
-        elif a.stuck or state == "error" or (task and task.status == "blocked"):
-            state = "blocked"
-        elif state in ACTIVE_STATES and a.activity.lower().startswith("waiting for a turn"):
-            state = "waiting"
-        elif state in ACTIVE_STATES:
-            state = "working"
-        elif state == "idle" and (a.queue or a.inbox):
-            state = "queued"
+        state = staff_state(org, a, task)
         recent = sorted(history[a.id], key=lambda t: t.updated_ts, reverse=True)[:3]
         staff.append(dict(id=a.id, name=a.name, role=a.title, steps=steps(org, a), state=state,
-                          starting=bool(a.queue or org._busy_inbox(a) or a.status in ACTIVE_STATES), updated=a.last_activity_ts,
+                          starting=starting(org, a), updated=a.last_activity_ts,
                           activity=short(a.activity), reason=short(a.stuck_plain or a.stuck_reason),
                           task=short(task.title) if task else "", started=task.first_started_ts if task else 0,
                           progress=a.progress if task else None, tier=a.effective_tier or a.tier,

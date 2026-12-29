@@ -87,7 +87,10 @@ Optional. GPT staff run through OpenAI's `codex` program on your ChatGPT sign-in
 
 1. In **⚙ Settings → Agents and models**, click **Install** on the Codex card.
 2. Click **Sign in with ChatGPT** and sign in yourself. Workforce never sees your password.
-3. Choose whether to keep **Let GPT cover when Claude hits its limit or isn't connected** on.
+3. Choose GPT as your primary cloud provider or let it cover for Claude.
+
+**GPT engineers** can code, run ComfyUI jobs, ask local models and read web pages through Workforce.
+They can’t control app windows, manage downloads or installs, or run GPU scripts directly.
 
 | Role | Default model | Covers for |
 |---|---|---|
@@ -97,16 +100,16 @@ Optional. GPT staff run through OpenAI's `codex` program on your ChatGPT sign-in
 
 While you're signed in, leaders can hire GPT or Claude, whichever suits the job. Tell your Chief of Staff if you want more of one.
 
-**Cover.** When your Claude plan hits its limit, work on it moves to the GPT role above until Claude resets. If only one Claude model is limited, only that model's work moves. Nobody's own setting changes. Cover needs Codex signed in, and doesn't happen in Local mode or for work billed to an API key.
+**Optional backup.** When backup is on and your Claude plan hits its limit, work on it moves to the GPT role above until Claude resets. If only one Claude model is limited, only that model's work moves. Nobody's own setting changes. Cover needs Codex signed in, and doesn't happen in Local mode or for work billed to an API key.
 
-**No Claude at all.** A ChatGPT plan is enough. With no Claude key or sign-in, the Claude roles run on the GPT roles above, and the feed says so once. Choose **Local** to keep your plan out of it.
+**When Claude is preferred but unavailable.** A ChatGPT plan is enough. With no Claude key or sign-in, the Claude roles run on the GPT roles above, and the feed says so once. Choose **Local** to keep your plan out of it.
 
 - Sign in to Claude later and work moves back to Claude. Sign out of ChatGPT and the company goes Local.
 - At the ChatGPT limit, a local model takes over if one is ready. If not, work waits until the limit resets.
 - With the cover switch off, GPT doesn't do Claude's work, so the company runs Local.
 - Without Claude Code installed, new engineers are hired on `gpt_coder`, not `coder`.
 
-**Limits.** Treat GPT as a helper or short backup. Your ChatGPT plan has 5-hour and weekly limits, shared with your own use, and each Workforce step counts as a message. Smaller models go much further ([current numbers](https://learn.chatgpt.com/docs/pricing)). At the limit, Workforce waits until it resets.
+**Limits.** Workforce and your own Codex sessions share your plan limits. Check the ChatGPT meter for remaining time.
 
 **Spending.** After the limit, Codex spends any ChatGPT credits you already bought. To spend nothing, hold no credits and leave automatic reload off.
 

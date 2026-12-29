@@ -51,7 +51,7 @@ CATALOG: dict[str, dict] = {
     },
     "codex": {
         "name": "Codex", "bin": "codex", "tier": "gpt_coder",
-        "what": "OpenAI's coding agent. GPT staff use it, on your ChatGPT plan (not an API key).",
+        "what": "GPT engineers use your ChatGPT plan for coding and Workforce tools.",
         "windows": "irm https://chatgpt.com/codex/install.ps1 | iex",
         "unix": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
         "setup": "codex login", "setup_note": "Sign in to ChatGPT yourself in the browser page it opens.",

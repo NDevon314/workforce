@@ -65,6 +65,12 @@ def exercise(browser, width):
     page.goto("http://localhost/")
     try:
         page.wait_for_selector("[data-ibtext]")
+        assert page.evaluate("""() => {
+          const el = document.createElement("div");
+          el.innerHTML = inboxHtml({count:2, questions:[], businesses:[
+            {name:"Busy",id:"a",count:1},{name:"Quiet",id:"b",count:1,waiting_on_you:true}]});
+          return el.firstElementChild.dataset.ibbiz === "b" && el.querySelectorAll(".ibWaiting").length === 1;
+        }""")
         nav = "#mnav button:visible" if width < 760 else ".tabs .tab:visible"
         print(width, page.locator(nav).all_inner_texts(), page.evaluate("document.body.scrollWidth"))
         assert page.locator(nav).count() == (5 if width < 760 else 4) + page.locator('[data-view="reports"]').count()

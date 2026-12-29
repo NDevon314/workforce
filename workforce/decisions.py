@@ -876,6 +876,7 @@ def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dic
     """Open questions to the boss in every business (in the order given), newest first in each."""
     now = time.time() if now is None else now
     meta = meta or {}
+    from .activity_monitor import nobody_working
     out, groups = [], []
     for org in orgs:
         open_qs = shown_questions(org)
@@ -884,7 +885,8 @@ def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dic
         handled = _handled(org) if open_qs else {}
         rows = [entry(org, q, open_qs, now, handled, biz) for q in reversed(open_qs)]
         out += rows
-        groups.append({**biz, "count": len(rows), "held": kept, "stale": sum(r["stale"] for r in rows),
+        groups.append({**biz, "waiting_on_you": bool(rows) and nobody_working(org),
+                       "count": len(rows), "held": kept, "stale": sum(r["stale"] for r in rows),
                        "ready": sum(r["ready"] for r in rows)})
     return {"count": len(out), "stale": sum(r["stale"] for r in out), "businesses": groups, "questions": out}
 

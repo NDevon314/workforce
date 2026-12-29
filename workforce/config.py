@@ -114,7 +114,7 @@ DEFAULTS: dict = {
                        "gpt_backup_for": ["senior", "junior"], "local_fallback": ["hermes", "local"]},
         "gpt_coder": {"provider": "codex_agent", "model": "gpt-6.3-astra", "effort": "medium", "label": "GPT engineer (Codex)",
                       "stuck_after_s": 900,     # Codex says nothing while a long command runs
-                      "use_for": "Multi-file software work in the workspace, on GPT.",
+                      "use_for": "Code, ComfyUI jobs, local models and web pages through Workforce.",
                       "gpt_backup_for": ["coder"], "local_fallback": ["openclaw", "hermes", "local"]},
     },
     "hiring": {

@@ -376,8 +376,7 @@ uses your logins. Staff look for the same facts elsewhere, or tell you what they
 
 Off until you turn on **Let staff use these sources** in [Settings](features.md#settings) (`reach.enabled`). It applies at once.
 Workers then get four more read-only tools: `youtube_search`, `youtube_video`, `youtube_transcript` (from subtitles or
-automatic captions) and `read_feed` (RSS and Atom). Leaders don't, and neither do staff running on an agent program
-(Claude Code, Codex, OpenClaw or Hermes), which use their own web tools. `web.enabled: false` turns these off too.
+automatic captions) and `read_feed` (RSS and Atom). GPT engineers can use these through Workforce. Leaders, Claude Code, OpenClaw and Hermes do not receive them. `web.enabled: false` turns these off too.
 
 **What it uses.** YouTube is read with [Agent Reach](https://github.com/Panniantong/Agent-Reach) (free, MIT) and the yt-dlp
 that comes with it, in a folder of its own, `~/.workforce/agent-reach`. The **Install** button in Settings puts it there, at

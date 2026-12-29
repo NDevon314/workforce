@@ -46,7 +46,8 @@ Manual checks: `python scripts/check_secrets.py --all` (tracked files) and `--hi
   `["Bash(python *)"]`), or to `[]` for none.
 - `claude_code.permission_mode: acceptEdits` is the careful setting. `bypassPermissions` lets Claude Code run any command
   unattended. Hermes with `--yolo` is similar.
-- GPT engineers run in Codex's own sandbox, which can change files in the workspace only.
+- Workforce always runs GPT engineers in Codex’s sandbox. Codex can change files only in the workspace.
+  Workforce provides ComfyUI, local models and web access under your configured approval rules.
 
 ### Approval gates
 

@@ -819,6 +819,7 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
   .historyFilters > *, .historySwitch .btn, #ibxMore { min-height: 44px; }
   .historyFilters input { flex-basis: 100%; }
 }
+.ibWaiting { color: var(--amber); border-left: 3px solid currentColor; padding: 5px 10px; overflow-wrap: anywhere; }
 .ibgroup { display: grid; gap: 10px; }
 .ibhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .ibhead .section-h { margin-right: auto; }
