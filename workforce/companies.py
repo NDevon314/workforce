@@ -21,6 +21,7 @@ from . import decisions, storage_place
 from .compute import ComputePool
 from .metrics import Metrics
 from .org import NEWER, ClaudeLedger, Org, OrgError, is_newer
+from .found_tools import FILE as FOUND_TOOLS, FoundTools
 from .shared_playbook import SharedPlaybook
 
 COLORS = ["#4f8cff", "#34d399", "#f59e0b", "#f472b6", "#a78bfa", "#22d3ee", "#f87171", "#a3e635"]
@@ -67,6 +68,8 @@ class Companies:
         self.base = self.default_root.parent
         mock = bool(cfg.get("mock_mode"))
         self.registry = self.base / ("companies.demo.json" if mock else "companies.json")
+        self.found_tools = FoundTools(self.base / ("found-tools.demo.json" if mock else FOUND_TOOLS),
+                                      names=lambda: [m.get("name") for m in list(self.meta.values())])
         self.shared = SharedPlaybook(self.base / ("shared-playbook.demo.json" if mock else "shared-playbook.json"),
                                      on_change=self._shared_changed)
         self.ledger = ClaudeLedger()
@@ -148,7 +151,8 @@ class Companies:
         m = self.meta[cid]
         org = Org(self.cfg, root=self._abs(m["workspace"]), compute=self.compute, ledger=self.ledger,
                   company_id=cid, company_name=m["name"])
-        org.shared = self.shared
+        self.shared.names = self.found_tools.names
+        org.shared, org.found_tools = self.shared, self.found_tools
         self.orgs[cid] = org
         self.metrics[cid] = Metrics(org)
         for fn in self.on_make:

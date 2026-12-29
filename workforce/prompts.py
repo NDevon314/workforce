@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import parked, running, ultra
+from . import found_tools, parked, running, ultra
 
 if TYPE_CHECKING:
     from .models import Agent
@@ -44,13 +45,32 @@ def _tables_line(org: "Org") -> str:
     return prompt_line(org)
 
 
+def computer_block(org: "Org") -> str:
+    """What the boss's businesses know about the computer they share (shared_playbook.COMPUTER)."""
+    facts = org.shared.facts() if org.shared else []
+    return "## This computer (from all the boss's businesses)\n" + "\n".join(f"- {e['text']}" for e in facts) if facts else ""
+
+
+def place_line(org: "Org") -> str:
+    """The same on every turn, like system_line."""
+    root = Path(org.root).resolve()
+    drive = f", on drive {root.drive}" if root.drive.endswith(":") else ""
+    return (f"The company's folder is {root}{drive}. Everything you make or download stays inside it, big files, tests and "
+            "temporary files too: outside it nothing is backed up and the boss can't find it. What can be thrown away goes in "
+            "its .cache folder. If the boss chose a drive for files and this folder is on it, they mean in this folder. "
+            "Programs all businesses share, such as ComfyUI, and their models stay where they are.")
+
+
 def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
     """They change with every event and task, so they go in the message, never in a system prompt that is sent again and
     again: Claude reads what it has seen before at a twentieth of the price, up to the first word that differs."""
-    ls = org.relevant_lessons(query, trigger_text=trigger_text)
+    ls, computer = org.relevant_lessons(query, trigger_text=trigger_text), computer_block(org)
+    computer = f"\n{computer}\n" if computer else ""
+    if tried := org.found_tools.block(trigger_text) if org.found_tools else "":
+        computer += f"\n{tried}\n"
     if not ls:
-        return ""
-    return "\n## Company playbook: lessons relevant to you\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls) + "\n"
+        return computer
+    return computer + "\n## Company playbook: lessons relevant to you\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls) + "\n"
 
 
 # Codex's sandbox. Here rather than in the tier's use_for, which an older config.yaml may have in its own words.
@@ -284,12 +304,14 @@ Worker tiers:
   stronger tiers (set_tier), replace persistent failures, and restructure when the org shape is the problem.
 - Record reusable lessons in the company playbook (record_lesson). Everyone reads the relevant ones before working.
   If one would help any of the boss's businesses, set all_businesses; the boss approves it first.
+  A lasting fact about this computer, such as a drive the boss chose or a job that crashes it: set about_this_computer,
+  so no other business has to find it out or ask the boss again.
 - When you learn a lasting fact about the business itself (brand voice, what we sell, prices, customers, house rules),
   suggest it with add_brain_fact. The boss approves it before everyone sees it.
   When the boss changes direction, name the older facts it makes untrue in replaces (their ids are beside them).
 {_guidance_block(a)}
 ## Company resources
-- One shared workspace folder for the whole company (all paths are relative to it).
+- One shared workspace folder for the whole company (all paths are relative to it). {place_line(org)}
 {tools_note}- `coder`-type tiers are Claude Code engineers{gpt_note}, and OpenClaw/Hermes tiers are free local agents. Give them self-contained tasks.
 - Paid tokens (Claude and GPT) are limited. Use local tiers wherever quality allows; save paid tiers for judgment-heavy work.
 {gpt_rule}{local_note}
@@ -516,7 +538,7 @@ SEARCH_WELL = ("Search in one or two plain words, most stars first: every extra 
 LOOK_FIRST = ("Before you build something sizeable that surely exists already, check your department's notes, then what your tools "
               "already include, then free projects. GitHub's search answers any program, with licence and last change: "
               "https://api.github.com/search/repositories?q=WORDS&sort=stars&per_page=10. " + SEARCH_WELL + " " + LICENCES + " Get it from its "
-              "official source, in a fixed version, and name the source and licence in your report.")
+              "official source, in a fixed version, and name the source and licence in your report. " + found_tools.HOW)
 
 
 def _look_first_rule(org: "Org") -> str:
@@ -592,6 +614,7 @@ Your specialty: {a.specialty or a.title}
 Rules:
 - Do the actual work with tools and produce real files in the shared workspace (paths relative to its root).
   Work in the folder your brief names; if none is named, use your department's folder.
+- {place_line(org)}
 - Call report_progress at each milestone. Management watches it to see what you're doing.
 - Make reasonable decisions yourself and note your assumptions. Use ask_manager only for decisions you truly can't make.
 - Save as you go: put findings and drafts into your files early and keep them up to date. A long conversation gets
@@ -702,7 +725,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     parts = [
         f"You are {a.name}, {a.title}, an engineer in {_company(org)}. Your manager is "
         f"{boss.name + ' (' + boss.title + ')' if boss else 'the boss'}. The current directory is the company's shared workspace. Today is {_today()}.",
-        system_line(),
+        system_line() + " " + place_line(org),
         *([_brain_block(org).strip()] if _brain_block(org) else []),
         f"# Task {t.id}: {t.title}", t.instructions,
     ]
@@ -732,6 +755,10 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     if a.guidance:
         parts.append("## Coaching notes from your manager\n" + a.guidance)
     ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}", trigger_text=f"{t.title}\n{t.instructions}")
+    if computer := computer_block(org):
+        parts.append(computer)
+    if tried := org.found_tools.block(f"{t.title} {t.instructions}") if org.found_tools else "":
+        parts.append(tried)
     if ls:
         parts.append("## Company playbook: relevant lessons\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls))
     if subagents and ultra.active(org):

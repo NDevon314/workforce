@@ -235,6 +235,7 @@ def test_claude_code_workers_get_workforces_prompt_not_the_owners_own_setup(tmp_
         org = Org(cfg)
         await org.start(load=False)
         ceo = org.top_leaders()[0]
+        org.pause(ceo.id)          # the pretend leader sometimes fires a worker, on a slow computer before the last task
         w = org.hire(kind="worker", tier="coder", title="Engineer", specialty="", parent_id=ceo.id, by="human")
         for title, brief, lean in (("Build", "Build the app", True),
                                    ("Resume", "Finish it.\n" + imp.resume_line("11111111-2222-4333-8444-555555555555", str(proj)), True),

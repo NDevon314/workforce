@@ -264,6 +264,7 @@ class Org:
         self.reverted_lessons: dict[str, float] = {}   # id -> when the boss reverted it: the clean-up waits 7 days
         self.lesson_history: dict | None = None  # per-lesson versions (.workforce/lesson_history.json, lesson_history.py)
         self.lesson_history_readonly = False     # the file couldn't be read this session: never write over it
+        self.found_tools = None              # programs and skills staff tried, for all businesses (found_tools.py)
         self.shared = None                   # the Playbook all businesses read (shared_playbook.py); Companies sets it
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
         self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
@@ -1106,6 +1107,8 @@ class Org:
         t.result = result
         t.infra, t.infra_service = (why[1], why[0]) if why else ("", "")
         guardrails.forget(self, t.id)
+        if self.found_tools and by == t.assignee_id:
+            self.found_tools.note(self, result)
         t.updated_ts = time.time()
         a = self.agents.get(t.assignee_id or "")
         history.later(self, t.title, a.name if a else history.NAME, t.id)
@@ -2784,11 +2787,11 @@ class Org:
         first. Lessons without triggers are ranked by word overlap with query, newest first on ties.
         Lessons shared by all businesses (shared_playbook.py) get up to a third of the places, and any this business's
         own leave free."""
+        from .shared_playbook import COMPUTER, same
         n = n or int(self.cfg.get("improvement", {}).get("max_lessons_in_prompt", 8))
-        shared = self.shared.active() if self.shared else []
+        shared = [e for e in self.shared.active() if e["topic"] != COMPUTER] if self.shared else []
         if not shared:
             return self._rank_lessons(self.lessons, query, n, trigger_text)
-        from .shared_playbook import same
         theirs = {same(t): e for e in shared for t in (e.get("original"), e["text"]) if t}
         both = self._rank_lessons(shared, query, n, trigger_text)
         out, ids = both[:n // 3], {e["id"] for e in both[:n // 3]}

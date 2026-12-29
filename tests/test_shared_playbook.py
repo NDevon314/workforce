@@ -224,3 +224,61 @@ def test_duplicate_generated_id_keeps_both_lessons_after_restart(tmp_path, monke
     second = book.add(org, "general", "Include the due date.")
     assert SharedPlaybook(book.path).entries == [first, second]
     assert first["id"] != second["id"]
+
+
+def test_a_fact_about_the_computer_reaches_every_business_at_once_and_the_boss_can_stop_it(tmp_path):
+    from workforce import prompts
+    fact = "Training a model on the graphics card crashed its driver once: ask the boss before trying it."
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        cos = c.app.state.companies
+        bike = c.post("/api/companies", json={"name": "Bike Shop"}).json()["id"]
+        first, other = cos.orgs[cos.default_id], cos.orgs[bike]
+        rt = SimpleNamespace(org=other, agent=other.top_leaders()[0])
+
+        def note(text):
+            return c.portal.call(_fn(record_lesson), rt, {"topic": "x", "lesson": text, "about_this_computer": True})
+        before = len(other.lessons)
+        assert note(fact) == note(fact.upper()) == "Every business reads it now." and len(other.lessons) == before
+        assert [e["text"] for e in first.shared.facts()] == [fact] and any(fact in e.text for e in other.feed)
+        for org in (first, other):
+            assert prompts._lessons_block(org, "anything").count(fact) == 1 and fact not in _texts(org, "graphics card driver")
+        for bad in ("Bike Shop keeps its films on W:.", "x" * 300):
+            with pytest.raises(Exception):
+                note(bad)
+        entry = first.shared.facts()[0]
+        assert c.post(f"/api/shared-lessons/{entry['id']}/retire").status_code == 200
+        assert "stopped" in note(fact) and not first.shared.facts(), "staff can't bring back what the boss stopped"
+
+
+def test_only_a_few_facts_about_the_computer(tmp_path):
+    from workforce.shared_playbook import MAX_FACTS
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        book = SharedPlaybook(tmp_path / "shared.json")
+        who = org.top_leaders()[0].id
+        for i in range(MAX_FACTS):
+            book.add_fact(org, who, f"Fact number {i}.")
+        with pytest.raises(OrgError):
+            book.add_fact(org, who, "One more.")
+        assert len(SharedPlaybook(book.path).facts()) == MAX_FACTS
+        await org.stop()
+    run(go())
+
+
+def test_everyone_is_told_which_folder_and_drive_is_theirs(tmp_path):
+    from workforce import prompts
+
+    async def go():
+        org = Org(make_cfg(tmp_path))
+        await org.start(load=False)
+        line = prompts.place_line(org)
+        assert str(org.root.resolve()) in line and "they mean in this folder" in line
+        boss = org.top_leaders()[0]
+        w = org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=boss.id, by="human")
+        t = org.assign(by="human", assignee_id=w.id, title="Note", instructions="Write")
+        assert line in prompts.worker_system(org, w) and line in prompts.claude_code_prompt(org, w, t, [])
+        assert line in prompts.leader_system(org, boss)
+        await org.stop()
+    run(go())

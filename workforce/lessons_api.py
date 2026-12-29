@@ -31,6 +31,10 @@ class ShareIn(BaseModel):
     suggest: bool = False       # put it on the waiting list instead of sharing it straight away
 
 
+class ToolIn(BaseModel):
+    id: str
+
+
 class SharedTextIn(BaseModel):
     text: str
 
@@ -62,6 +66,16 @@ def lessons_router(cur_org, same_site) -> APIRouter:
         return guard(lambda: lesson_history.pin(cur_org(), lesson_id, body.pinned, by="human"))
 
     # ------------------------------------------------------------------ shared by all businesses
+    @r.get("/api/found-tools")
+    async def tools_found():
+        found = cur_org().found_tools
+        return {"tools": sorted(found.visible(), key=lambda e: -e["ts"]) if found else []}
+
+    @r.post("/api/found-tools/remove", dependencies=[Depends(same_site)])
+    async def tool_remove(body: ToolIn):
+        cur_org().found_tools.remove(body.id)
+        return {"ok": True}
+
     def shared():
         org = cur_org()
         if not org.shared:

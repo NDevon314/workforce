@@ -2642,17 +2642,40 @@ function sharedCard(e) {
 }
 function sharedBlock(list) {
   const sug = list.filter((e) => e.status === "suggested").sort((a, b) => b.ts - a.ts);
-  const live = list.filter((e) => e.status === "active").sort((a, b) => b.ts - a.ts);
+  const active = list.filter((e) => e.status === "active").sort((a, b) => b.ts - a.ts);
+  const facts = active.filter(e => e.topic === "this computer");
+  const live = active.filter(e => e.topic !== "this computer");
   return `${sug.length ? `<section><h3 class="section-h">Suggested for all your businesses <span class="muted">· not shared until you approve</span></h3>${sug.map(sharedCard).join("")}</section>` : ""}
+    ${facts.length ? `<section><h3 class="section-h">About this computer</h3>${facts.map(sharedCard).join("")}</section>` : ""}
     <section><h3 class="section-h">Shared by all your businesses <span class="muted">· ${live.length}</span></h3>${live.map(sharedCard).join("") || `<p class="muted">Nothing shared yet. Press Share on a lesson below to give it to every business, new ones too.</p>`}</section>`;
 }
+function findingCard(item) {
+  const tool = item.kind === "tool";
+  let link = "";
+  if (tool) {
+    try {
+      const url = new URL(item.link);
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+        link = `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(url.host)}</a>`;
+      }
+    } catch { /* A bad link need not hide the finding. */ }
+  }
+  return `<article class="bfact" style="overflow-wrap:anywhere">
+    <div class="bt"><strong>${esc(item.name)}</strong>${tool && item.use ? " · " + esc(item.use) : ""}</div>
+    <div class="bt">${esc(item.why)}</div>
+    <div class="bm">${tool ? `<span class="badge">${esc(item.verdict)}</span> ${esc(item.licence)} ${link}` : ""}
+      <span class="bacts"><button class="btn small" data-remove-finding="${esc(item.id)}" aria-label="Remove ${esc(item.name)}">Remove</button></span>
+    </div></article>`;
+}
+let playbookRequest = 0;
 async function renderPlaybook() {
   const el = $("#view-playbook");
-  let pb = null;
-  try {
-    const r = await fetch("/api/playbook", { headers: coHeaders() });
-    if (r.ok) pb = await r.json();
-  } catch {}
+  const request = ++playbookRequest, company = UI.company;
+  const read = path => fetch(path, { headers: coHeaders() }).then(r => r.ok ? r.json() : null).catch(() => null);
+  const [pb, found] = await Promise.all([read("/api/playbook"), read("/api/found-tools")]);
+  if (request !== playbookRequest || company !== UI.company) return;
+  const findings = Array.isArray(found?.tools) ? found.tools : null;
+  const limit = UI.findingsLimit || 6;
   if (!pb) { el.innerHTML = `<div class="empty">Playbook not available yet.</div>`; return; }
   if (!$("#pbForm", el)) {
     el.innerHTML = `<form class="pbform" id="pbForm"><span class="section-h">Add a lesson</span>
@@ -2674,6 +2697,10 @@ async function renderPlaybook() {
   const shared = pb.shared || [], keys = (st) => new Set(shared.filter((e) => e.status === st).flatMap((e) => [sharedKey(e.text), sharedKey(e.original)]));
   const isShared = keys("active"), isWaiting = keys("suggested");
   const html = `<div class="playbook">${sharedBlock(shared)}
+    <section id="pbFindings"><h3 class="section-h">What your businesses found out</h3>
+      ${findings?.length ? findings.slice(0, limit).map(findingCard).join("") : `<p class="muted">${findings ? "No findings shared yet." : "Findings unavailable. Try again later."}</p>`}
+      ${findings?.length > limit ? '<button class="btn" data-more-findings>Show more</button>' : ""}
+    </section>
     <p class="muted">What the company has learned: lessons recorded by agents and curated by management. New hires get the relevant ones in their briefings.</p>
     ${pb.text ? `<section><h3 class="section-h">Company playbook</h3><div class="box pbtext">${esc(pb.text)}</div></section>` : ""}
     ${Object.keys(groups).length ? Object.entries(groups).map(([topic, ls]) => `<section><h3 class="section-h">${esc(topic)} <span class="muted">· ${ls.length}</span></h3>
@@ -2685,6 +2712,20 @@ async function renderPlaybook() {
   const body = $("#pbBody");
   if (body.dataset.h !== html) { body.innerHTML = html; body.dataset.h = html; }
   body.onclick = async (e) => {
+    if (e.target.closest("[data-more-findings]")) {
+      UI.findingsLimit = limit + 6;
+      return renderPlaybook();
+    }
+    const remove = e.target.closest("[data-remove-finding]");
+    if (remove) {
+      if (!confirm("Remove this finding from the shared list for all businesses?")) return;
+      remove.disabled = true;
+      try {
+        await post("/api/found-tools/remove", { id: remove.dataset.removeFinding }, company);
+        await renderPlaybook();
+      } catch { remove.disabled = false; }
+      return;
+    }
     const sh = e.target.closest("[data-shact]");
     if (sh) {
       const act = sh.dataset.shact, url = `/api/shared-lessons/${encodeURIComponent(sh.dataset.shid)}/${act}`;

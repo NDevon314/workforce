@@ -12,6 +12,10 @@ ALL_BUSINESSES = ("Optional. true suggests the lesson for all the boss's busines
                   "the boss likes things or how to work well in any trade, worded without this business's names, "
                   "products or customers.")
 
+ABOUT_COMPUTER = ("Optional. true when it's a lasting fact about the computer all the boss's businesses run on: a drive the boss "
+                  "chose for files, a program or job that crashes it, a limit of its graphics card. Every business reads it at "
+                  "once. Only what you saw happen or the boss said, in one sentence, and nothing about this business's work.")
+
 
 def said_yes(v) -> bool:
     """A true/false argument as models send it: the text "false" is a no."""
@@ -36,10 +40,13 @@ def _org_err(fn):
         "triggers": A("Optional words that bring this lesson up, e.g. ['comfyui', 'png']. With triggers it is shown only "
                       "when one appears in a task's title or brief (or a leader's events), keeping prompts short. "
                       "Leave out for lessons that apply broadly."),
-        "all_businesses": B(ALL_BUSINESSES)},
+        "all_businesses": B(ALL_BUSINESSES), "about_this_computer": B(ABOUT_COMPUTER)},
        ["topic", "lesson"])
 @_org_err
 async def record_lesson(rt, args):
+    if said_yes(args.get("about_this_computer")) and rt.org.shared:
+        e = rt.org.shared.add_fact(rt.org, rt.agent.id, args["lesson"])
+        return "The boss stopped sharing that one: nothing was added." if e["status"] != "active" else "Every business reads it now."
     l = rt.org.record_lesson(rt.agent.id, args["topic"], args["lesson"], triggers=args.get("triggers"))
     return f"Recorded lesson {l['id']}" + (f" (triggers: {', '.join(l['triggers'])})." if l.get("triggers") else ".") + (
         " Suggested for all businesses; the boss decides." if said_yes(args.get("all_businesses"))

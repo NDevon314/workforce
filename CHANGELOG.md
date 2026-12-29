@@ -1,5 +1,14 @@
 # What's new
 
+## 0.2.21 - 2026-12-28
+
+- Your businesses share a list of the free programs and skills staff tried: what each is for, its licence, and whether it
+  worked. Staff see the ones that fit their task, so nobody looks for the same thing twice. Nothing is installed from it.
+- What one business learns about a kind of job, such as what works for short videos, reaches the others that do that job.
+- They also share facts about this computer, such as a drive you chose for files or a job that crashes it, so you're asked
+  once. You can stop sharing any of them in the Playbook tab.
+- Staff keep everything they make inside their business's own folder, big files and tests too.
+
 ## 0.2.20 - 2026-12-28
 
 - Your everyday choices, what waits for your yes, and extra research sources follow your businesses to your other system.

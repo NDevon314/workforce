@@ -2,7 +2,9 @@
 
 Each business learns its own lessons (org.lessons). A lesson that would help any business, such as how the boss likes
 things or how to work well, can be shared: staff suggest it, the boss approves it, and from then on every business gets
-it, new ones too. Nothing a business learned reaches another one without the boss's yes.
+it, new ones too. Nothing a business learned reaches another one without the boss's yes, except facts about the computer
+they all run on (COMPUTER): which drive the boss wants big files on, what crashes it. Those count at once, a few short
+ones, said in the feed, and the boss can stop any of them in the Playbook tab.
 
 An entry is {id, topic, text, original, triggers, status, company_id, company, by, ts}. status:
 - "suggested": waiting for the boss, in nobody's prompts
@@ -19,11 +21,14 @@ import shutil
 import time
 from pathlib import Path
 
+from .found_tools import private
 from .models import OrgError, new_id
 from .secrets import redact
 
 MAX_TEXT = 600               # the same cap as a business's own lesson
 MAX_ACTIVE = 100
+COMPUTER = "this computer"   # the topic of those facts
+MAX_FACTS, MAX_FACT = 12, 250     # they're in every prompt, so few and short
 MAX_SUGGESTED = 20           # waiting for the boss; more than this and new suggestions are dropped
 MAX_GONE = 300               # declined and retired ones remembered
 
@@ -68,6 +73,7 @@ class SharedPlaybook:
     def __init__(self, path: Path, on_change=None):
         self.path, self.on_change = Path(path), on_change
         self.entries: list[dict] = []
+        self.names = lambda: ()      # what the owner's businesses are called: never in a fact for all of them
         self.problem = ""            # the file couldn't be read: nothing is written over it this session
         self._load()
 
@@ -119,6 +125,10 @@ class SharedPlaybook:
     def active(self) -> list[dict]:
         return [e for e in self.entries if e["status"] == "active"]
 
+    def facts(self) -> list[dict]:
+        return [e for e in self.active() if e["topic"] == COMPUTER and len(e["text"]) <= MAX_FACT
+                and not private(e["text"], self.names())][:MAX_FACTS]
+
     def visible(self) -> list[dict]:
         """What the Playbook tab shows: waiting for the boss, and shared."""
         return [dict(e) for e in self.entries if e["status"] in ("suggested", "active")]
@@ -140,7 +150,8 @@ class SharedPlaybook:
         if len(self.active()) >= MAX_ACTIVE:
             raise OrgError(f"The shared Playbook is full ({MAX_ACTIVE} lessons). Stop sharing an old one first.")
 
-    def add(self, org, topic: str, text: str, triggers=None, *, by: str = "human", suggested: bool = False) -> dict:
+    def add(self, org, topic: str, text: str, triggers=None, *, by: str = "human", suggested: bool = False,
+            quiet: bool = False) -> dict:
         """Share a lesson (the boss), or suggest one. A lesson that's already here isn't added twice, and one the boss
         turned down or stopped sharing comes back only when the boss shares it."""
         text = _clean(text)
@@ -168,9 +179,29 @@ class SharedPlaybook:
              "by": "human" if by == "human" else org.name_of(by)}
         self._save([*self.entries, e])
         org.audit(by, "shared_lesson_suggest" if suggested else "shared_lesson_add", e["id"], {"text": text})
-        if suggested:
+        if suggested and not quiet:
             org._feed("system", f"{org.name_of(by)} suggests a lesson for all your businesses: \"{text}\". "
                                 "Approve it in the Playbook tab.", from_id=by)
+        return e
+
+    def add_fact(self, org, by: str, text: str) -> dict:
+        """Staff learned something about the computer itself. One that's known, or that the boss stopped, isn't added."""
+        text = _clean(text)
+        if len(text) > MAX_FACT:
+            raise OrgError(f"Keep a fact about this computer under {MAX_FACT} characters.")
+        if private(text, (org.company_name, *self.names())):
+            raise OrgError("Every business reads this: leave out names of businesses, people's details and folder paths.")
+        known = self.find(text)
+        if not known and len(self.facts()) >= MAX_FACTS:
+            raise OrgError(f"There are already {MAX_FACTS} facts about this computer. Tell the boss if this one matters more.")
+        if known and known["status"] != "suggested":
+            return known
+        e = known or self.add(org, COMPUTER, text, by=by, suggested=True, quiet=True)
+        e = {**e, "status": "active", "topic": COMPUTER, "ts": time.time()}
+        self._save([e if x["id"] == e["id"] else x for x in self.entries])
+        org.audit(by, "computer_fact_add", e["id"], {"text": text})
+        org._feed("system", f"{org.name_of(by)} noted for all your businesses, about this computer: \"{text}\". "
+                            "Not right? Stop sharing it in the Playbook tab.", from_id=by)
         return e
 
     def _set(self, org, entry_id: str, action: str, **change) -> dict:
