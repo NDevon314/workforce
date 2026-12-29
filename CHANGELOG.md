@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.29 - 2026-12-28
+
+- Tokens today shows each business's share and its five largest tasks. Tracking starts when installed.
+- GPT engineers use less context in standard mode. Ultra still lets them call on extra Codex helpers.
+
 ## 0.2.28 - 2026-12-28
 
 - Fewer tokens for the same work. Claude workers' steps are saved for five minutes instead of an hour, which is cheaper to

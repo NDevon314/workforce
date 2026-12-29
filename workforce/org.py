@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import (budgets, checkins, cover_failures, cover_review, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
-from . import claude_sessions, errorlog, resume, running, ultra
+from . import claude_sessions, daily_tokens, errorlog, resume, running, ultra
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
 from .secrets import redact
@@ -219,6 +219,7 @@ class Org:
             self.bus.logfile = self.meta / LOG_NAME
         self.agents: dict[str, Agent] = {}
         self.runtimes: dict = {}
+        self.daily_tokens = daily_tokens.fresh()
         self.tasks: dict[str, Task] = {}
         self.questions: dict[str, Question] = {}
         self.directives: dict[str, Directive] = {}
@@ -632,6 +633,7 @@ class Org:
         cur_task = self.tasks.get(a.current_task_id or "")
         if cur_task:
             cur_task.tokens += tin + tout
+        daily_tokens.record(self, tin + tout, cur_task, a)
         self._plan_usage(tin, tout, cost, paid, subscription, gpt, cached)
         # team and company budgets: warn at 80%, pause the team and ask the boss at 100%
         budgets.note_usage(self, a, tin + tout, cost, paid)
@@ -641,6 +643,7 @@ class Org:
         """A model call made for nobody in particular (an eval run): Claude's daily use, the subscription log and the
         company budget, but no agent's or team's counts."""
         self._plan_usage(tin, tout, cost, paid, subscription, gpt, cached)
+        daily_tokens.record(self, tin + tout)
         budgets.note_company_usage(self, tin + tout, cost, paid)
 
     def _plan_usage(self, tin: int, tout: int, cost: float, paid: bool, subscription: bool, gpt: bool, cached: int = 0) -> None:
@@ -3663,6 +3666,7 @@ class Org:
             return
         data = {
             "version": STATE_VERSION,
+            "daily_tokens": self.daily_tokens,
             "agents": [{**a.to_dict(), "log": [e.to_dict() for e in list(a.log)[-150:]]} for a in self.agents.values()],
             "tasks": [t.to_dict() for t in self.tasks.values()],
             "questions": [q.to_saved() for q in self.questions.values()],
@@ -3707,6 +3711,7 @@ class Org:
         if is_newer(path):
             self.newer = True
             raise OrgError(NEWER)
+        self.daily_tokens = data.get("daily_tokens") or daily_tokens.fresh()
         for d in data.get("agents", []):
             log = d.pop("log", [])
             a = Agent(**known(Agent, d))

@@ -160,6 +160,7 @@ def test_the_engineer_gets_workforces_prompt_not_the_owners_own_codex_setup(tmp_
         assert {"--ignore-user-config", "--ignore-rules"} <= set(args)
         assert conf["features.plugins"] == conf["features.apps"] == conf["features.hooks"] == "false"
         assert conf["skills.include_instructions"] == conf["skills.bundled.enabled"] == "false"
+        assert conf["agents.enabled"] == "false"
         assert conf["project_doc_max_bytes"] == "0"
         # the personal AGENTS.md can't be left out: Codex is told, whole, that it isn't for the engineer
         assert conf["developer_instructions"] == codex_login.NOT_YOURS
@@ -170,6 +171,11 @@ def test_the_engineer_gets_workforces_prompt_not_the_owners_own_codex_setup(tmp_
         await org.stop()
     run(go())
     assert codex_agent.command({}, {}, "codex", "x", [])[1:-1].count("-c") >= 8
+
+
+def test_ultra_keeps_nested_workers():
+    args = codex_agent.command({}, {}, "codex", "x", [], subagents=True)
+    assert "agents.enabled=false" not in args
 
 
 def test_an_unavailable_model_is_retried_once_on_codexs_default(tmp_path, codex):

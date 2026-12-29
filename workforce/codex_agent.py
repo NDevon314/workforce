@@ -43,13 +43,16 @@ def may_use_shell(cfg: dict) -> bool:
     return bool(cfg.get("tools", {}).get("allow_shell", True)) and not gates.shell_gated(cfg)
 
 
-def command(cfg: dict, tier: dict, path: str, root: str, extra: list[str]) -> list[str]:
+def command(cfg: dict, tier: dict, path: str, root: str, extra: list[str], *, subagents: bool = False) -> list[str]:
     """The whole `codex exec` line. base_args also keeps your own Codex setup out (codex_login.OWN_OFF): the engineer
     gets Workforce's prompt and no list of your skills, and is told that your personal AGENTS.md isn't meant for it."""
     sub, *shared = codex_login.base_args(cfg, tier, "workspace-write", root)
     cmd = [path, sub, *extra, *shared]   # ours last: they win
     for s in ("project_doc_max_bytes=0", "features.hooks=false", "features.apps=false", "features.plugins=false"):
         cmd += ["-c", s]
+    # Only Ultra asks for nested Codex workers. Workforce delegation stays available.
+    if not subagents:
+        cmd += ["-c", "agents.enabled=false"]
     return [*cmd, "-"]       # "-": the prompt comes on stdin
 
 
@@ -189,7 +192,8 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                             f"{datetime.fromtimestamp(back).strftime('%b %d, %H:%M')}.")
 
     notes = rt.take_notes()
-    prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes, subagents=True, sandboxed=True)
+    subagents = ultra.active(rt.org)
+    prompt = prompts.claude_code_prompt(rt.org, rt.agent, t, notes, subagents=subagents, sandboxed=True)
     run_tier = ultra.codex_tier(rt.org, tier)
     limit_s, started = float(cx.get("agent_timeout_s") or 0), time.time()
     deadline = time.monotonic() + limit_s if limit_s else None
@@ -203,7 +207,7 @@ async def _run_codex(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
     persistent = cx.get("resume_agents") is True and not rt._cover_err
     first = True
     while True:
-        cmd = command(cfg, run_tier, status["path"], str(rt.org.root), extra)
+        cmd = command(cfg, run_tier, status["path"], str(rt.org.root), extra, subagents=subagents)
         if persistent:
             cmd.remove("--ephemeral")
         thread = _claim(rt, t, cmd, persistent) if first else None
