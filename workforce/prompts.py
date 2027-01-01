@@ -66,7 +66,7 @@ def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
     again: Claude reads what it has seen before at a twentieth of the price, up to the first word that differs."""
     ls, computer = org.relevant_lessons(query, trigger_text=trigger_text), computer_block(org)
     computer = f"\n{computer}\n" if computer else ""
-    if tried := org.found_tools.block(trigger_text) if org.found_tools else "":
+    if tried := org.found_tools.block(trigger_text, own=found_tools.own(org)) if org.found_tools else "":
         computer += f"\n{tried}\n"
     if not ls:
         return computer
@@ -800,7 +800,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
     ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}", trigger_text=f"{t.title}\n{t.instructions}")
     if computer := computer_block(org):
         parts.append(computer)
-    if tried := org.found_tools.block(f"{t.title} {t.instructions}") if org.found_tools else "":
+    if tried := org.found_tools.block(t.instructions, t.title, found_tools.own(org)) if org.found_tools else "":
         parts.append(tried)
     if ls:
         parts.append("## Company playbook: relevant lessons\n" + "\n".join(f"- [{l['topic']}] {l['text']}" for l in ls))

@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.32 - 2027-01-01
+
+- Businesses with similar work hear more of what the others found out. Staff get the findings about the same kind of job,
+  not those that only share everyday words with their task, and at most two of the six come from their own business.
+
 ## 0.2.31 - 2026-12-29
 
 - Pause all, at the top of the page, stops every business at once. Resume all starts them again, except the ones you had

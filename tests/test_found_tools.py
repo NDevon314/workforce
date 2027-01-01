@@ -143,3 +143,27 @@ def test_a_business_named_later_is_left_out_of_what_was_saved_before(tmp_path):
         assert org.found_tools.block("cutting long video") and cos.shared.facts() and c.get("/api/found-tools").json()["tools"]
         assert c.post("/api/companies", json={"name": "Harbour Films"}).status_code == 200
         assert not org.found_tools.block("cutting long video") and not cos.shared.facts() and not c.get("/api/found-tools").json()["tools"]
+
+
+def _ways(tmp_path, *rows):
+    found = FoundTools(tmp_path / "found.json")
+    found.entries = [{"id": str(i), "kind": "way", "name": n, "link": "", "licence": "", "use": "", "verdict": "", "why": w, "ts": i}
+                     for i, (n, w) in enumerate(rows)]
+    return found
+
+
+def test_findings_are_picked_by_the_kind_of_job_not_by_everyday_words(tmp_path):
+    found = _ways(tmp_path,
+                  ("drawing hands with FLUX.2 klein", "Edit a good picture of one hand to add the second."),
+                  *[(f"checking a fix for lost settings {i}", "Run the test twice before you look at the files and the last result.")
+                    for i in range(8)])
+    got = found.block("Before you look at the files, run the test twice. Keep the last result. The picture is made with FLUX klein.",
+                      "Checking the picture with two hands")
+    assert "drawing hands" in got and "lost settings" not in got
+    assert not found.block("Check the files twice and keep the last result", "Checking the test")
+
+
+def test_a_business_s_own_findings_leave_room_for_the_others(tmp_path):
+    found = _ways(tmp_path, *[(f"rendering kites in ComfyUI {i}", f"Kite render tip {i}.") for i in range(10)])
+    got = found.block("Render the kites in ComfyUI", own={"5", "6", "7", "8", "9"})
+    assert sum(f"tip {i}." in got for i in range(5, 10)) == 2 and sum(f"tip {i}." in got for i in range(5)) == 4
