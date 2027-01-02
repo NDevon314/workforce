@@ -23,7 +23,7 @@
     body.dataset.mpane = p;
     updateViewBack(p);
     const buttons = nav.querySelectorAll("[data-mview]");
-    const current = Array.from(buttons).find(b => b.dataset.mview === p)
+    const current = Array.from(buttons).find(b => b.dataset.mview === p && (!body.classList.contains("simple") || !["reports","gallery","feed"].includes(p)))
       || nav.querySelector('[data-mview="more"]');
     buttons.forEach((b) => {
       b.classList.toggle("on", b === current);
@@ -53,7 +53,7 @@
     setPane(b.dataset.mview);
     if (!window.matchMedia("(max-width: 760px)").matches) return;
     if (b.dataset.mview === "more") {
-      document.querySelector("#mmore [data-mview]")?.focus();
+      [...document.querySelectorAll("#mmore [data-mview]")].find(el => el.offsetWidth)?.focus();
     } else if (fromMore) {
       const view = document.getElementById("view-" + b.dataset.mview);
       if (view) {

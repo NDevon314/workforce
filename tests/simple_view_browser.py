@@ -73,8 +73,14 @@ def exercise(browser, width):
         }""")
         nav = "#mnav button:visible" if width < 760 else ".tabs .tab:visible"
         print(width, page.locator(nav).all_inner_texts(), page.evaluate("document.body.scrollWidth"))
-        assert page.locator(nav).count() == (5 if width < 760 else 4) + page.locator('[data-view="reports"]').count()
+        assert page.locator(nav).count() == (4 if width < 760 else 4 + page.locator('[data-view="reports"]').count())
+        assert page.locator("#notices #notifyBtn").count() == 1
+        assert not page.is_visible(".viewMode")
+        assert page.locator("#viewSettings a[href='/setup']").count() == 1
+        assert not page.is_visible("[data-ibexplain]")
+        page.click("[data-extra]")
         assert page.is_visible("[data-ibexplain]")
+        page.click("[data-extra]")
         assert not page.is_visible("#ultraToggle")
         page.evaluate("() => { UI.company='demo'; S.settings.ultra={on:false}; renderSettings(); }")
         page.click("#ultraToggle")
@@ -85,6 +91,7 @@ def exercise(browser, width):
             page.check(f'#ultraChoice input[value="{mode}"]')
             page.click('#ultraChoice button[value="save"]')
             page.wait_for_function("label => document.querySelector('#ultraToggle').textContent === label", arg=label)
+        page.click("#quickSettings")
         page.click("[data-mode=advanced]")
         page.evaluate("""() => {
           S.settings.ultra = {on:true, resting:true, why:"Close to plan limit <example>"};
@@ -102,6 +109,7 @@ def exercise(browser, width):
         page.wait_for_selector('#ultraToggle[aria-pressed="false"]')
         assert changes == [{"ultra_auto": True}, {"ultra": True}, {"ultra": False}]
         assert not page.is_visible("#ultraReason")
+        page.click("#quickSettings")
         page.click("[data-mode=simple]")
         page.evaluate("""() => {
           S.compute = [{name:"Sample",kind:"local",up:true}];
@@ -120,7 +128,8 @@ def exercise(browser, width):
             assert page.is_visible(selector), selector
         assert "Staff" not in page.inner_text("#stats")
         if width < 760:
-            page.tap("#mnav [data-mview=feed]")
+            page.tap("#mnav [data-mview=more]")
+            page.tap("#mmore [data-mview=feed]")
             assert page.is_visible("#dirText") and page.is_visible("#feed")
         page.fill("#dirText", "Review sample")
         page.check("#dirPlan")
@@ -140,6 +149,7 @@ def exercise(browser, width):
         page.fill("[data-ibtext]", "Draft")
         page.click("[data-extra]")
         assert page.is_visible(".cardMeta") and page.is_visible(".ibmore .qbody")
+        page.click("#quickSettings")
         page.click("[data-mode=advanced]")
         # Advanced phone layout keeps the compute details behind Status.
         if width <= 760:
@@ -152,6 +162,7 @@ def exercise(browser, width):
             page.tap("#phoneStatus")
             assert not page.is_visible("#computeStrip")
         assert page.evaluate("document.querySelector('#brainMode button').onclick === null")
+        page.click("#quickSettings")
         page.click("[data-mode=simple]")
         assert page.input_value("[data-ibtext]") == "Draft"
         page.evaluate("""() => {
@@ -206,6 +217,7 @@ def exercise(browser, width):
         page.click(".detailLink")
         assert page.is_visible(".tcard .tx")
         with page.expect_response("**/api/view"):
+            page.click("#quickSettings")
             page.click("[data-mode=advanced]")
         page.reload()
         page.wait_for_load_state("networkidle")
@@ -219,6 +231,6 @@ def exercise(browser, width):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         chromium = pw.chromium.launch()
-        for size in (1440, 390):
+        for size in (1366, 1024, 375):
             exercise(chromium, size)
         chromium.close()

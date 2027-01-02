@@ -156,3 +156,13 @@ def test_a_business_kept_to_local_models_stays_out(app):
 def test_the_demo_gives_a_sample_report(tmp_path):
     with TestClient(create_app(make_cfg(tmp_path))) as c:
         assert c.post("/api/manager/run").json()["report"].startswith("Demo report")
+
+
+def test_the_summary_says_which_big_tasks_are_finished(app):
+    from workforce import daily_tokens
+    from workforce.manager import SYSTEM, facts
+    org = app.orgs["bike-shop"]
+    t = _task(org, "tk_big", "Refit the shop page (not live yet)", status="done")
+    daily_tokens.record(org, 5000, t, org.top_leaders()[0])
+    row = next(b for b in facts(app.app.state.companies, time.time())["businesses"] if b["id"] == "bike-shop")
+    assert row["most_tokens"] == ["Refit the shop page (not live yet) (done): 5000"] and "not how things stand now" in SYSTEM

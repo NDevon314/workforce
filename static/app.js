@@ -2144,7 +2144,7 @@ function toast(text, kind = "", recorded = false) {
   close.textContent = "\u00d7";
   close.onclick = () => t.remove();
   t.appendChild(close);
-  const box = $("#toasts");
+  const box = $("#allPanel")?.open ? $("#allNotices") : $("#toasts");
   box.appendChild(t);
   while (box.children.length > 2) box.firstChild.remove();
   // Long enough to read (longer for longer text and for errors), and never gone while the mouse is on it.
@@ -3456,8 +3456,9 @@ function ibxCard(e) {
     ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
     ${e.items.some((it) => it.options.length) ? `<div class="hint">Changed your mind? Tap your choice again to clear it, or <button type="button" class="linkbtn" data-ibclear>clear them all</button>.</div>` : ""}
     ${threadHtml(e, e.business_id)}
-    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button><button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>
+    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn primary" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button></div>
     <button type="button" class="simpleOnly linkbtn" data-extra aria-expanded="false">Show details</button>
+    <button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button>
     <div class="simpleOnly cardMeta">Asked by ${esc(e.from)} · ${esc(when(e.ts))}</div>
     <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
       ${!e.stale ? "" : `<div class="ibskip">${e.can_dismiss ? `<button class="btn" data-ibdismiss>Skip this question</button>` : ""}<span>${esc(e.dismiss_effect)}</span></div>`}
@@ -5135,7 +5136,10 @@ function updateNeeds() {
     setMode("simple");
     if (UI.view === "org" && !UI.sel && !location.hash && !location.search) goView("inbox");
   };
+  $("#quickSettings").onclick = () => $("#viewSettings").showModal();
+  $("#closeSettings").onclick = () => $("#viewSettings").close();
   document.querySelectorAll(".viewMode [data-mode]").forEach(b => b.onclick = () => {
+    $("#viewSettings").close();
     chosen = true;
     const view = b.dataset.mode;
     setMode(view);

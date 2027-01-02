@@ -43,6 +43,7 @@ def exercise(browser, width, mode):
     page.goto("http://localhost/")
     page.wait_for_selector("[data-ibtext]")
     if mode == "advanced":
+        page.click("#quickSettings")
         page.click("[data-mode=advanced]")
     group = page.locator("[data-ibbiz=middle]")
     box = group.locator("[data-ibtext]").last

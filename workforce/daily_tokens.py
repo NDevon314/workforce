@@ -104,7 +104,7 @@ def _summary(org, key, row):
             if target and target.assignee_id and target.assignee_id not in row["people"]:
                 other = True
                 break
-    return {"title": title, "tokens": row["tokens"], "people": list(row["people"].values()),
+    return {"title": title, "status": task.status if task else "", "tokens": row["tokens"], "people": list(row["people"].values()),
             "counts": dict(row.get("counts", {})), "possible_review": review, "references_other": other}
 
 

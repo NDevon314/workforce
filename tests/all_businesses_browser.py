@@ -47,7 +47,11 @@ def exercise(browser, width):
         if path == "/api/companies":
             return r.fulfill(json={"companies": rows, "view": "simple"})
         if path == "/api/decisions":
-            return r.fulfill(json={"questions": [], "businesses": [], "count": 0})
+            biz = dict(id="1", name="Lab", count=1)
+            question = dict(id="q", business=biz, business_id="1", from_name="Rae", ts=123,
+                            text="Sample?", kind="question", items=[], images=[], thread=[], recommended=[], options=[])
+            question["from"] = "lead"
+            return r.fulfill(json={"questions": [question], "businesses": [biz], "count": 1})
         if r.request.method == "POST" and path != "/api/notifications":
             calls.append(path)
             if path == "/api/companies/1/pause":
@@ -70,6 +74,9 @@ def exercise(browser, width):
     first = page.locator(".allRow").first
     assert "Editing <proof>" in first.inner_text() and "75%" in first.inner_text()
     assert page.locator("#allPanel").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.evaluate("toast('Could not pause', 'error', true)")
+    page.get_by_text("Could not pause", exact=False).first.wait_for()
+    assert page.locator("#allNotices .toast").is_visible()
     assert "42%" in page.locator(".allStats").inner_text()
     assert "Review <sample>" in page.locator("#allManager").inner_text()
     assert not calls
@@ -95,7 +102,7 @@ def exercise(browser, width):
     assert [r["paused"] for r in rows] == [False, True, True]
     assert calls[-4:] == ["/api/companies/1/pause", "/api/pause-all", "/api/resume-all", "/api/ultra-off-all"], calls
     first.locator("[data-act=inbox]").click()
-    page.wait_for_selector("#ibxOpen")
+    page.wait_for_selector('[data-ibbiz="1"] [data-ibtext]')
     assert not errors, errors
     page.close()
     print(width, "passed")
@@ -104,6 +111,6 @@ def exercise(browser, width):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROME"))
-        for width in (1024, 375):
+        for width in (1024, 375, 1366):
             exercise(browser, width)
         browser.close()

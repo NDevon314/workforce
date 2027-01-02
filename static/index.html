@@ -20,9 +20,6 @@
     <div class="brand"><span class="logo" role="img" aria-label="Workforce"></span><span class="brandName" aria-hidden="true">Workforce</span> <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
     <button class="btn small" id="allOpen" aria-haspopup="dialog">All businesses</button>
-    <div class="viewMode" role="group" aria-label="View">
-      <button data-mode="simple">Simple</button><button data-mode="advanced">Advanced</button>
-    </div>
     <button class="btn small" id="reviewNeeds" hidden>Needs you <span class="reviewCount" data-review="all"></span></button>
     <button class="btn small" id="viewBack" hidden>Back</button>
     <button class="btn" id="ultraToggle" hidden aria-pressed="false" aria-describedby="ultraReason">Ultra</button>
@@ -50,7 +47,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 1 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7ZM10 20a2.5 2.5 0 0 0 4 0"/></svg><span hidden></span>
     </button>
     <button class="btn" id="notifyBtn" data-notify hidden title="Get a notification when an agent asks you something">🔔 Notify me</button>
-    <a class="btn" href="/setup" title="API key, GPU machines, local agents, config">⚙ Settings</a>
+    <button id="quickSettings" class="btn" aria-haspopup="dialog">⚙ Settings</button>
     <button class="btn" id="appMenuBtn" data-app-menu aria-haspopup="dialog">Menu</button>
     <button class="btn sbtn" id="searchBtn" aria-label="Search" title="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg></button>
     <button class="btn" id="phoneStatus" aria-expanded="false" aria-controls="stats planMeter gptPlanMeter computeStrip">Status</button>
@@ -159,6 +156,8 @@
     <!-- phone layout: the "More" panel (shown by the bottom bar below; hidden on wider screens) -->
     <section id="mmore">
       <h3 class="section-h">More</h3>
+      <button class="btn simpleOnly" data-mview="feed">Updates</button>
+      <button class="btn simpleOnly" data-mview="reports">Reports</button>
       <button class="btn" data-mview="files">Files</button>
       <button class="btn" data-mview="gallery">Outputs<span class="reviewCount" hidden></span></button>
       <button class="btn" data-mview="insights">Insights</button>
@@ -221,8 +220,17 @@
 <div id="drawer"></div>
 <div id="modal"></div>
 <div id="toasts" aria-live="polite" aria-relevant="additions"></div>
+<dialog id="viewSettings" aria-labelledby="settingsTitle">
+  <div class="allBar"><h2 id="settingsTitle">Settings</h2><button class="btn" id="closeSettings">Close</button></div>
+  <p>Dashboard view</p>
+    <div class="viewMode" role="group" aria-label="View">
+      <button data-mode="simple">Simple</button><button data-mode="advanced">Advanced</button>
+    </div>
+  <p><a class="btn" href="/setup">All settings →</a></p>
+</dialog>
 <dialog id="allPanel" aria-labelledby="allTitle">
   <div class="allBar"><h2 id="allTitle">All businesses</h2><button class="btn" id="allClose">Close</button></div>
+  <div id="allNotices" role="status"></div>
   <div id="allManager" hidden></div>
   <div id="allBody" aria-live="polite"></div>
   <div class="allBar">

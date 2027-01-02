@@ -1430,7 +1430,7 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 #app > header { flex-wrap:wrap; }
 body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreViews,
 .simple .tabs > .tab:is([data-view=org],[data-view=documents],[data-view=files]),
-.simple #mnav > :is([data-mview=org],[data-mview=documents],[data-mview=more]),
+.simple #mnav > :is([data-mview=org],[data-mview=documents],[data-mview=gallery],[data-mview=feed],[data-mview=reports]),
 .simple .ibq .qh > .muted, .simple [data-extra][aria-expanded=false] ~ .cardMeta,
 .simple [data-extra][aria-expanded=false] ~ .ibacts [data-ibopen] { display:none !important; }
 .simple :is(.tabs,#mnav) > :is([data-view=inbox],[data-mview=inbox]) { order:-3; }
@@ -1446,7 +1446,7 @@ body:not(.simple) .simpleOnly, body:not(.simple) #reviewNeeds, .simple #moreView
 #needsRows { display:grid; gap:8px; }
 #needsRows button { white-space:normal; text-align:left; overflow-wrap:anywhere; padding:12px; }
 @media(max-width:760px) {
-  body.simple #mnav { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  body.simple #mnav { grid-template-columns:repeat(4,minmax(0,1fr)); }
   body.simple #app > header a.btn[href="/setup"] { display:inline-flex; }
   .viewMode button { min-height:34px; }
 }
@@ -1604,3 +1604,11 @@ body.welcoming #right { display: none; }
 #allManager blockquote { white-space:pre-wrap; margin:8px 0; border-left:3px solid var(--blue); padding:8px; background:var(--bg); }
 #allManager [aria-checked=true] { color:var(--green); }
 #allManager summary { cursor:pointer; padding-top:8px; }
+
+#viewSettings { width:min(370px,94vw); background:var(--panel); color:var(--text); border:1px solid var(--line2); border-radius:14px; padding:18px; }
+#viewSettings::backdrop { background:#0009; }
+#viewSettings .btn { text-decoration:none; }
+#notices #notifyBtn:not([hidden]) { display:inline-flex; margin:10px 16px; }
+.simple [data-extra][aria-expanded=false] ~ [data-ibexplain] { display:none; }
+#allNotices { position:sticky; top:0; z-index:5; }
+#allNotices .toast { max-width:100%; }

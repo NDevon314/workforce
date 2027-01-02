@@ -5,6 +5,8 @@
   dialog.setAttribute("aria-labelledby", "noticeTitle");
   dialog.innerHTML = '<div><h2 id="noticeTitle">Notifications</h2><button class="btn">Close</button></div><section></section>';
   document.body.appendChild(dialog);
+  const notify = document.getElementById("notifyBtn");
+  if (notify) dialog.insertBefore(notify, dialog.querySelector("section"));
   const list = dialog.querySelector("section");
   dialog.querySelector("button").onclick = () => dialog.close();
   const labels = {message:"Message", question:"Question", alert:"Alert", lesson:"New lesson", briefing:"Briefing", models:"AI models", report:"Report", page:"Update"};

@@ -1,5 +1,13 @@
 # What's new
 
+## 0.2.37 - 2027-01-01
+
+- Businesses that wait for you come first in All businesses, and each count opens those questions.
+- Phones have four tabs in the Simple view: Inbox, Tasks, Messages and More.
+- In a question the suggested answer stands out, and Explain this is under Show details.
+- Simple and Advanced are in Settings, and Notify me is in the bell.
+- The manager over all businesses sees which big tasks are finished.
+
 ## 0.2.36 - 2027-01-01
 
 - While your Claude plan is fuller than your ChatGPT plan, leaders give new code and script tests to GPT engineers. They can

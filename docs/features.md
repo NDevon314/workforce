@@ -45,7 +45,7 @@ What you can see and use in the dashboard. For what happens behind the scenes, r
 
 ## Simple and Advanced
 
-Choose **Simple** or **Advanced** in the header. Simple is the default. Your choice is saved.
+Choose **Simple** or **Advanced** under **Settings**. Simple is the default. Your choice is saved.
 
 | View | What you get |
 | --- | --- |
@@ -89,7 +89,7 @@ When everything is done, a **Finished.** note shows the last report.
 | **⏸ Pause** | Stops everyone in this business until you unpause. You can still send messages. Its open questions are hidden, with no notifications for them, until you unpause; they're kept. |
 | **Search everything** | See [Search](#search). |
 | Bell | Past notifications. The number is unread ones. |
-| **🔔 Notify me** | Alerts on this computer or phone. See [Notifications](phone.md#notifications). |
+| **🔔 Notify me** | In the bell. Alerts on this computer or phone. See [Notifications](phone.md#notifications). |
 | **⚙ Settings** | Opens [Settings](#settings). |
 | **⏻ Quit** | Saves and closes Workforce, plus Ollama and ComfyUI on this computer. |
 | **● live** | Connection to Workforce. |

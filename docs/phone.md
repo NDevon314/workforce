@@ -1,6 +1,6 @@
 # Use Workforce on your phone
 
-Keep Workforce running on your computer. In **Simple** view, use the bottom bar to open **Updates**, **Inbox**, **Tasks**, **Messages** or **Outputs**. Tap **Updates** to send a request.
+Keep Workforce running on your computer. In **Simple** view, use the bottom bar to open **Inbox**, **Tasks** or **Messages**. **More** has **Updates**, **Reports** and **Outputs**. Tap **Updates** to send a request.
 
 ## At home, on the same Wi-Fi
 
@@ -23,7 +23,7 @@ Open the HTTPS address Tailscale gives you and sign in to Workforce. Keep that a
 
 ## Notifications
 
-Open the HTTPS address. On iPhone, add the site to your Home Screen and open it from there. In Advanced view, tap **More → Notify me** and allow notifications.
+Open the HTTPS address. On iPhone, add the site to your Home Screen and open it from there. Tap the bell, then **Notify me**, and allow notifications.
 
 For silent nights, turn on **Quiet at night** in Settings. Nothing is pushed in those hours; when they end, one notification
 says how many cards wait.
