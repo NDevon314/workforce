@@ -370,6 +370,7 @@ CARD_LOOK_S = 15                  # how often a turn on the card is looked at
 SPILL_GB, SPILL_S = 6.0, 120      # this much graphics memory in system memory, for this long, is a job that doesn't fit
 IDLE_PCT, IDLE_S = 5.0, 120       # after ComfyUI stopped: a card this idle for this long is no longer being used
 IDLE_CPU = 0.05                   # ...if the job itself doesn't work either: this much of one processor core
+DISK_NOTE_EVERY_S = 6 * 3600       # the note that the businesses' drive is nearly full
 SPILL_NOTE = ("Your job doesn't fit on the graphics card: about {gb:.0f} GB is in the computer's normal memory, which slows "
               "everyone. Make it smaller (resolution, batch, model precision, offloading settings) before the next run.")
 COMFY_NOTE = ("ComfyUI stopped during your turn on the graphics card. If your job ran there, it's gone: end your command now "
@@ -377,17 +378,17 @@ COMFY_NOTE = ("ComfyUI stopped during your turn on the graphics card. If your jo
 COMFY_OVER = "Workforce ended this turn on the graphics card: ComfyUI stopped during it and the card then sat idle."
 
 
-def _alerted_recently(now: float, within_s: float = 1800) -> bool:
+def _alerted_recently(now: float, within_s: float = 1800, what: str = "alerted_ts") -> bool:
     """The "model is in system RAM" alert was already posted in the last half hour (before a restart)."""
     try:
-        return now - float(_read_reload_note().get("alerted_ts", 0)) < within_s
+        return now - float(_read_reload_note().get(what, 0)) < within_s
     except (ValueError, TypeError):
         return False
 
 
-def _remember_alerted(now: float) -> None:
+def _remember_alerted(now: float, what: str = "alerted_ts") -> None:
     d = _read_reload_note()
-    d["alerted_ts"] = now
+    d[what] = now
     try:
         os.makedirs(os.path.dirname(_reload_note()), exist_ok=True)
         with open(_reload_note(), "w", encoding="utf-8") as f:
@@ -1346,6 +1347,11 @@ class ComputePool:
             self.sample_after = time.monotonic() + 30
             self.ram_pressure.observe(self.resources)
             self.on_change()
+            low, now = resource_guard.low_disk(self.resources), time.time()      # also without a graphics card or local models
+            if (low and self.on_alert and not self.cfg.get("mock_mode")
+                    and not _alerted_recently(now, DISK_NOTE_EVERY_S, "disk_ts")):
+                _remember_alerted(now, "disk_ts")
+                self._alert(low)
 
     # ------------------------------------------------------------------ engineer programs and the computer's memory
     def may_start_run(self, rt) -> bool:

@@ -39,10 +39,24 @@ def room(stats) -> float | None:
     return min((stats[k] for k in ("ram_free", "commit_free") if stats.get(k) is not None), default=None)
 
 
+PLACE = ""        # where the businesses are saved (companies.py): often another drive than the program's own
+LOW_DISK_GB = 40
+
+
+def low_disk(stats) -> str:
+    """One line for the boss when the businesses' drive is filling up."""
+    free = stats.get("disk_free")
+    if free is None or free >= LOW_DISK_GB:
+        return ""
+    drive = os.path.splitdrive(PLACE)[0]
+    return (f"Only {free:.0f} GB is free{f' on drive {drive}' if drive else ''}, where your businesses are saved. When it's full, "
+            "work fails and files can be lost. Make room, or ask a business to delete what it no longer needs.")
+
+
 def sample():
     result = {}
     try:
-        disk = shutil.disk_usage(os.getcwd())
+        disk = shutil.disk_usage(PLACE or os.getcwd())
         result.update(disk_free=round(disk.free / 1e9, 1), disk_total=round(disk.total / 1e9, 1))
     except OSError:
         pass

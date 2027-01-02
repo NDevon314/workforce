@@ -17,7 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import decisions, errorlog, storage_place
+from . import decisions, errorlog, resource_guard, storage_place
 from .compute import ComputePool
 from .metrics import Metrics
 from .org import NEWER, ClaudeLedger, Org, OrgError, is_newer
@@ -65,7 +65,7 @@ class Companies:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.default_root = Path(cfg["workspace_root"]).resolve()
-        self.base = self.default_root.parent
+        self.base = resource_guard.PLACE = self.default_root.parent
         mock = bool(cfg.get("mock_mode"))
         self.registry = self.base / ("companies.demo.json" if mock else "companies.json")
         self.found_tools = FoundTools(self.base / ("found-tools.demo.json" if mock else FOUND_TOOLS),

@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.44 - 2027-01-01
+
+- The free disk space shown is that of the drive your businesses are saved on, not of the drive Workforce is on.
+- You're told when less than 40 GB is left there, at most every six hours.
+
 ## 0.2.43 - 2027-01-01
 
 - GPT staff are asked again in more cases when they give up a task because they "have no tools", though they do. Of 131 failed
