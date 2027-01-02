@@ -571,7 +571,8 @@ function renderTargets() {
 }
 // ---------------------------------------------------------------- right panel: questions and feed
 // File paths in what agents write ("docs/PLAN.md", "art/cover/") become links that open a small menu (openFileMenu).
-// A path has a folder in it and ends in an extension or a "/"; web addresses, C:\ paths and "before/after" stay text.
+// A path has a folder in it and ends in an extension or a "/"; web addresses and "before/after" stay text, and so do
+// C:\ paths, except those in the business's own folder (fullPaths).
 const FP_EXT = /\.(?!(?:com|org|net|io|ca|uk|co|dev|shop)$)(?:[a-z][a-z0-9]{1,11}|[A-Z][A-Z0-9]{1,11}|7z|3mf|[ch])$/;
 const FP_URL = /:\/\/|www\.|[?&][\w.-]+=|^\W*(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?[/?#]/iu;
 function pathIn(word, spaces) {
@@ -581,6 +582,20 @@ function pathIn(word, spaces) {
   if (segs.some((s) => /^[. ]+$/.test(s) || s.toLowerCase() === ".workforce")) return null;
   if (/@|^localhost$|^(?:\d+\.){3}\d+$|^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}$/iu.test(segs[0])) return null;   // an email or a web address
   return (dir ? segs[0].length > 1 && /\p{L}/u.test(p) : FP_EXT.test(last)) ? p : null;
+}
+// The text with link(shown, path) in place of each full path to something in `root`, the business's own folder. It shows
+// the part after that folder. Between quotes or backticks a path may have spaces.
+function fullPaths(text, root, link) {
+  const base = String(root || "").replace(/[\\/]+$/, "");
+  if (!/[\\/]./.test(base)) return text;
+  const start = base.split(/[\\/]/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\\\/]+"), flags = /^[a-z]:|^\\/i.test(base) ? "gi" : "g";
+  const inside = (rest, spaces) => pathIn(rest, spaces) || (/^[^.\\/][^\\/]*$/.test(rest) && FP_EXT.test(rest) ? rest : null);
+  return text
+    .replace(new RegExp("([`\"])" + start + "[\\\\/]+([^`\"\\n<>|*?:]+)\\1", flags), (s, q, rest) => { const p = inside(rest, true); return p ? q + link(p, p) + q : s; })
+    .replace(new RegExp("(?<![\\p{L}\\p{N}_:\\\\/.-])" + start + "[\\\\/]+([^\\s`\"'<>|*?()[\\]{},;“”‘’…—–]+)", flags + "u"), (s, rest) => {
+      const b = rest.replace(/(?::\d+){0,2}[.:!?]{0,9}$/, ""), p = inside(b);
+      return p ? link(p, p) + rest.slice(b.length) : s;
+    });
 }
 // The text with link(shown, path) in place of each path.
 function findPaths(text, link) {
@@ -595,9 +610,10 @@ function findPaths(text, link) {
 }
 // Escapes the text (fmt) with its paths as links into that business's files. The marks stand in for links meanwhile.
 function linkPaths(text, biz = UI.company, fmt = esc) {
-  const links = [];
-  const marked = findPaths(String(text ?? "").replace(/[\uE000\uE001]/g, ""), (shown, path) => "\uE000" + (links.push(
-    `<a href="#" class="fp" role="button" data-fp="${esc(path)}" data-fpco="${esc(biz)}" title="Open it, show it in its folder or copy its path">${esc(shown)}</a>`) - 1) + "\uE001");
+  const links = [], root = ((UI.companies || []).find((c) => c.id === biz) || {}).workspace_path;
+  const mark = (shown, path) => "\uE000" + (links.push(
+    `<a href="#" class="fp" role="button" data-fp="${esc(path)}" data-fpco="${esc(biz)}" title="Open it, show it in its folder or copy its path">${esc(shown)}</a>`) - 1) + "\uE001";
+  const marked = findPaths(fullPaths(String(text ?? "").replace(/[\uE000\uE001]/g, ""), root, mark), mark);
   // Keep single-line fenced code literal even in messages that also use emphasis.
   const rendered = marked.split(/(?<!`)```([^`\n]+)```(?!`)/g)
     .map((part, i) => i % 2 ? `<code>${esc(part)}</code>` : fmt(part)).join("");

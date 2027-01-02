@@ -3,7 +3,7 @@
 Off until the boss turns it on. One model call at a time, at most every EVERY_S, only when something changed and while the
 plan has room. It never reads a business's files. What it says is data: every suggestion and act is one of the kinds below,
 about a business or task that exists, and is checked here. By itself it does two small things (the boss chose that) and says
-so: Ultra off when the Claude plan runs low, and a task nobody has started that repeats another word for word. Pausing and
+so: Ultra off when the Claude plan runs low (not on Automatic, which rests by itself), and a task nobody has started that repeats another word for word. Pausing and
 telling a business something wait for the boss's click. Spending, posting, deleting and answering questions aren't here at all."""
 from __future__ import annotations
 
@@ -147,8 +147,9 @@ class Manager:
 
     # ------------------------------------------------------------------ the two small things it does by itself
     def ease_off(self, now: float) -> bool:
-        """Ultra off everywhere when the Claude plan is low and would run out before its reset."""
-        on = [o for o in self.companies.active_orgs() if o.ultra]
+        """Ultra off when the Claude plan is low and would run out before its reset. Not where it's on Automatic: that
+        rests by the same forecast and comes back by itself, which switched off it never would."""
+        on = [o for o in self.companies.active_orgs() if o.ultra and not o.ultra_auto]
         if not on:
             return False
         low = [v for v in _plan(on[0].ledger, now).values() if v["used"] >= LOW_PCT and (v["ahead"] or 0) >= ultra.TOO_FAST]

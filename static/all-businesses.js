@@ -25,7 +25,7 @@
         <button class="btn" role="switch" aria-label="Automatic manager" aria-checked="${m.on}" data-m="toggle">${m.on ? "On" : "Off"}</button>
         <button class="btn" data-m="run" ${m.busy ? "disabled" : ""}>${m.busy ? "Looking…" : "Look now"}</button>
       </div>
-      <small>Look now uses tokens. When on, the manager can stop duplicate tasks and turn off Ultra when Claude runs low. It reviews changes at most every six hours.</small>
+      <small>Look now uses tokens. When on, the manager can stop duplicate tasks and turn off Ultra when Claude runs low. Ultra on Automatic rests by itself instead. It reviews changes at most every six hours.</small>
       ${m.at ? `<p><small>${esc(stamp(m.at))}</small><br>${esc(m.report)}</p>` : ""}
       ${(m.suggestions || []).slice(0,3).map(x => `
         <article><b>${esc(x.name)}</b> · ${esc(x.text)}

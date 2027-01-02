@@ -6,7 +6,7 @@ import pytest
 from conftest import make_cfg, run
 from fastapi.testclient import TestClient
 
-from workforce import evals
+from workforce import evals, ultra
 from workforce.models import OrgError, Task
 from workforce.providers.base import Reply
 from workforce.server import create_app
@@ -95,7 +95,9 @@ def test_ultra_goes_off_only_when_the_limit_runs_low(app):
     _plan(bike, 40)
     assert not app.m.ease_off(time.time()) and bike.ultra
     _plan(bike, 80)
-    assert app.m.ease_off(time.time()) and not bike.ultra and not kite.ultra
+    assert app.m.ease_off(time.time()) and not kite.ultra
+    assert bike.ultra and bike.ultra_auto and ultra.why_resting(bike), "Automatic rests by itself"
+    assert not app.m.ease_off(time.time()), "only Automatic is left"
     did = app.get("/api/manager").json()["did"]
     app.post(f"/api/manager/{did[0]['id']}/undo")
     assert bike.ultra and bike.ultra_auto and kite.ultra and not kite.ultra_auto

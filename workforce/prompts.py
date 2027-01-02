@@ -64,7 +64,8 @@ def place_line(org: "Org") -> str:
     return (f"The company's folder is {root}{drive}. Everything you make or download stays inside it, big files, tests and "
             "temporary files too: outside it nothing is backed up and the boss can't find it. What can be thrown away goes in "
             "its .cache folder. If the boss chose a drive for files and this folder is on it, they mean in this folder. "
-            "Programs all businesses share, such as ComfyUI, and their models stay where they are.")
+            "Programs all businesses share, such as ComfyUI, and their models stay where they are. Name a file to the boss by its "
+            "path from the company's folder (docs/plan.md), never by its name alone: Workforce makes that a link.")
 
 
 def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:

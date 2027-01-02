@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.38 - 2027-01-01
+
+- A full file path in a question, such as W:\...\clip.mp4, is a link when the file is in that business's folder. Staff name
+  files by their path, so there's a link to click.
+- The manager leaves Ultra on Automatic alone: it rests by itself when Claude runs low and comes back.
+
 ## 0.2.37 - 2027-01-01
 
 - Businesses that wait for you come first in All businesses, and each count opens those questions.

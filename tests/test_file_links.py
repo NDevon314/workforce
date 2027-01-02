@@ -1,6 +1,7 @@
 """File paths in agents' text become links (app.js findPaths), and the menu they open: the right business, inside its
 workspace only, and never starting a file."""
 import json
+import re
 import shutil
 import subprocess
 
@@ -56,6 +57,30 @@ def test_links_are_escaped_and_carry_their_cards_business():
     assert '<b><a href="#" class="fp"' in html and 'data-fp="docs/a.md"' in html and 'data-fp="docs/b&amp;c.md"' in html
     assert html.count('data-fpco="bike&quot;&gt;&lt;b"') == 2 and html.endswith("0")
     assert 'data-fpco="open-biz"' in _js("linkPaths('docs/a.md')")
+
+
+FULL = [
+    ("Watch W:\\Work\\shops\\bike\\clips\\test one.\nAnd W:\\Work\\shops\\bike\\clips\\ride.mp4. Flicker: w:/work/shops/bike/a/b.mp4:12, ok",
+     ["clips/ride.mp4", "a/b.mp4"]),
+    ('"W:\\Work\\shops\\bike\\My clips\\big ride.mp4" and `W:\\Work\\shops\\bike\\top one.png`, W:\\Work\\shops\\bike\\plan.pdf',
+     ["My clips/big ride.mp4", "top one.png", "plan.pdf"]),
+    ("(W:\\Work\\shops\\bike\\art\\) then docs/a.md", ["art/", "docs/a.md"]),
+    # Another business's folder, one whose name only starts the same, a way out of it, Workforce's own files, a web address.
+    ("W:\\Work\\shops\\cafe\\x\\a.md W:\\Work\\shops\\bike-2\\x\\a.md W:\\Work\\shops\\bike\\..\\cafe\\a.md", []),
+    ("W:\\Work\\shops\\bike\\.workforce\\state.json W:\\Work\\shops\\bike\\.workforce file:///W:/Work/shops/bike/x/a.md", []),
+]
+
+
+def test_full_paths_in_the_businesss_own_folder_are_links_too():
+    def links(text, root):
+        html = _js(f"(UI.companies = [{{ id: 'bike', workspace_path: {json.dumps(root)} }}], mdInline({json.dumps(text)}, 'bike'))")
+        assert "\ue000" not in html and "\ue001" not in html
+        return re.findall(r'data-fp="([^"]*)"', html), html
+    for text, want in FULL:
+        assert links(text, "W:\\Work\\shops\\bike")[0] == want, text
+    got, html = links("See /home/sam/shops/bike/docs/a.md or /home/sam/shops/Bike/docs/b.md", "/home/sam/shops/bike")
+    assert got == ["docs/a.md"] and ">docs/a.md</a>" in html and "/home/sam/shops/Bike/docs/b.md" in html
+    assert links("W:\\Work\\shops\\bike\\x\\a.md\ndocs/b.md", "")[0] == ["docs/b.md"], "the folder isn't known"
 
 
 def test_inbox_cards_use_their_own_business():
