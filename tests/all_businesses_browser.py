@@ -1,0 +1,109 @@
+"""Run against local static files and synthetic companies only."""
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+STATIC = Path(__file__).resolve().parents[1] / "static"
+
+
+def exercise(browser, width):
+    page = browser.new_page(viewport={"width": width, "height": 800})
+    page.set_default_timeout(3500)
+    page.add_init_script("window.WebSocket = class { close() {} };")
+    errors, calls = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    rows = [dict(id=str(i), name=n, questions=int(i == 1), paused=i == 2, ultra=True)
+            for i, n in enumerate(["Studio", "Lab", "Press"])]
+
+    manager = dict(on=False, busy=False, at=100, report="Two updates", suggestions=[
+        dict(id="a", kind="tell", name="Lab", text="Check", why="Sample", message="Review <sample>", button="Tell them"),
+        dict(id="b", kind="pause", name="Press", text="Rest", why="Waiting", button="Pause it")],
+        did=[dict(id="c", text="Turned Ultra off", at=100, undo=True)])
+
+    def route(r):
+        path = urlparse(r.request.url).path
+        if path.startswith("/api/manager"):
+            if r.request.method == "POST":
+                calls.append(path)
+                if path == "/api/manager":
+                    manager.update(r.request.post_data_json)
+                elif path.endswith("/run"):
+                    manager.update(report="Fresh report")
+                elif path.endswith("/undo"):
+                    manager.update(did=[])
+                else:
+                    manager["suggestions"] = [x for x in manager["suggestions"] if x["id"] != path.split("/")[-2]]
+            return r.fulfill(json=manager)
+        if path == "/":
+            return r.fulfill(path=STATIC / "index.html")
+        if path.startswith("/static/") and (STATIC / Path(path).name).is_file():
+            return r.fulfill(path=STATIC / Path(path).name)
+        if path == "/api/activity":
+            return r.fulfill(json={"businesses": [{"id": "1", "now": {"text": "Editing <proof>"}}]})
+        if path == "/api/daily-tokens":
+            return r.fulfill(json={"total": 400, "businesses": [{"id": "1", "tokens": 300}]})
+        if path == "/api/companies":
+            return r.fulfill(json={"companies": rows, "view": "simple"})
+        if path == "/api/decisions":
+            return r.fulfill(json={"questions": [], "businesses": [], "count": 0})
+        if r.request.method == "POST" and path != "/api/notifications":
+            calls.append(path)
+            if path == "/api/companies/1/pause":
+                rows[1]["paused"] = True
+                return r.fulfill(json=rows[1])
+            for c in rows:
+                if path == "/api/ultra-off-all":
+                    c["ultra"] = False
+                elif path == "/api/pause-all" and not c["paused"]:
+                    c.update(paused=True, paused_by_all=True)
+                elif path == "/api/resume-all" and c.get("paused_by_all"):
+                    c.update(paused=False, paused_by_all=False)
+            return r.fulfill(json={"companies": rows, "changed": 1, "failed": []})
+        r.fulfill(json={})
+
+    page.route("**/*", route)
+    page.goto("http://localhost/")
+    page.evaluate("async()=>{UI.company='0'; S.settings={claude_plan:{windows:{five_hour:{pct:42,resets_at:Date.now()/1000+600}}}}; await refreshCompanies()}")
+    page.click("#allOpen")
+    first = page.locator(".allRow").first
+    assert "Editing <proof>" in first.inner_text() and "75%" in first.inner_text()
+    assert page.locator("#allPanel").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    assert "42%" in page.locator(".allStats").inner_text()
+    assert "Review <sample>" in page.locator("#allManager").inner_text()
+    assert not calls
+    page.click("[data-m=toggle]")
+    page.wait_for_selector("[data-m=toggle][aria-checked=true]")
+    page.click("[data-m=run]")
+    page.get_by_text("Fresh report", exact=False).first.wait_for()
+    page.click("[data-m=do][data-key=a]")
+    page.click("[data-m=dismiss][data-key=b]")
+    page.click("#allManager summary")
+    page.click("[data-m=undo]")
+    page.wait_for_selector("#allManager details", state="detached")
+    assert calls == ["/api/manager", "/api/manager/run", "/api/manager/a/do",
+                     "/api/manager/b/dismiss", "/api/manager/c/undo"], calls
+    page.route("**/api/daily-tokens", lambda r: r.fulfill(status=503))
+    page.click("#allRefresh")
+    first.get_by_text("Tokens unavailable", exact=False).first.wait_for()
+    first.locator("[data-act=toggle]").click()
+    page.wait_for_selector('.allRow[data-id="1"] [data-paused="true"]')
+    for action in ["pause", "resume", "off"]:
+        page.click(f'[data-bulk="{action}"]')
+        page.wait_for_selector(f'[data-bulk="{action}"]:disabled')
+    assert [r["paused"] for r in rows] == [False, True, True]
+    assert calls[-4:] == ["/api/companies/1/pause", "/api/pause-all", "/api/resume-all", "/api/ultra-off-all"], calls
+    first.locator("[data-act=inbox]").click()
+    page.wait_for_selector("#ibxOpen")
+    assert not errors, errors
+    page.close()
+    print(width, "passed")
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("CHROME"))
+        for width in (1024, 375):
+            exercise(browser, width)
+        browser.close()

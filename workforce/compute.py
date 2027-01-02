@@ -114,7 +114,7 @@ class GpuLease:
 
     def outside_text(self) -> str:
         r, w = self.outside or (0, 0)
-        return f"image job outside Workforce (ComfyUI queue: {r} running, {w} waiting)"
+        return f"picture job sent straight to ComfyUI, by a staff script or another program ({r} running, {w} waiting)"
 
     def view(self) -> dict:
         who = ", ".join(self.holders)
@@ -837,7 +837,7 @@ class ComputePool:
         if g.switching:
             return f"Waiting for the GPU: {g.switching[0].lower()}{g.switching[1:]}"
         if side == "llm" and g.outside:
-            return f"Waiting for the GPU: an {g.outside_text()}"
+            return f"Waiting for the GPU: {g.outside_text()}"
         cur = self._loaded_now(g, key) if key else None
         if side == "llm" and cur and not same_model(cur, key) and not g.images:
             return (f"Waiting for the GPU: {_key_text(cur)} is loaded; switching to {_key_text(key)} when its work is "

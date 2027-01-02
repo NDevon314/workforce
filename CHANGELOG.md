@@ -1,5 +1,15 @@
 # What's new
 
+## 0.2.35 - 2027-01-01
+
+- All businesses, at the top of the page, shows every business at once: what it does, what waits for you, its tokens today and
+  Ultra, with the buttons for all of them. Staff activity and Tokens today open from there.
+- A manager over all your businesses, off until you turn it on. It reads a short summary of each business and reports what
+  matters across them, with at most three suggestions. By itself it only turns Ultra off when the Claude limit runs low and
+  stops a repeated task nobody has started, and it says so each time.
+- Pictures and sketches on the options of a question open large: click the picture, or Enlarge. That never chooses the option.
+- The graphics card's status says when a picture job may come from a staff script, not only "outside Workforce".
+
 ## 0.2.34 - 2027-01-01
 
 - Staff now get the decisions and facts from your Brain that fit the task they're on. Before, only the newest few reached

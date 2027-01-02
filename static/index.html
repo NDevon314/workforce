@@ -19,7 +19,7 @@
   <header>
     <div class="brand"><span class="logo" role="img" aria-label="Workforce"></span><span class="brandName" aria-hidden="true">Workforce</span> <span id="mockBadge" class="badge mock" hidden>demo mode</span></div>
     <div class="cowrap"><button class="coswitch" id="coSwitch" title="Switch business"></button><div class="comenu" id="coMenu" hidden></div></div>
-    <button class="btn small" id="showActivity" aria-haspopup="dialog">Activity</button>
+    <button class="btn small" id="allOpen" aria-haspopup="dialog">All businesses</button>
     <div class="viewMode" role="group" aria-label="View">
       <button data-mode="simple">Simple</button><button data-mode="advanced">Advanced</button>
     </div>
@@ -28,7 +28,7 @@
     <button class="btn" id="ultraToggle" hidden aria-pressed="false" aria-describedby="ultraReason">Ultra</button>
     <span id="ultraReason" role="status" hidden></span>
     <button class="btn" id="coPause" hidden></button>
-    <button class="btn" id="pauseAll" data-pauseall hidden></button>
+
     <div class="srch" id="srch" role="search">
       <input id="searchBox" type="search" placeholder="Search everything  /" autocomplete="off" spellcheck="false"
              aria-label="Search this business" title="Search tasks, files, outputs, directives, questions, the feed, shared facts, lessons and staff (/ or Ctrl+K)">
@@ -36,7 +36,7 @@
     </div>
     <div class="stats" id="stats"></div>
     <div class="spacer"></div>
-    <button class="btn small" id="showTokens" aria-haspopup="dialog">Tokens today</button>
+
     <button class="stat meter" id="claudeMeter" title="Click to set a daily Claude token budget">Claude today</button>
     <button class="stat meter plan" id="planMeter" hidden>Plan</button>
     <span class="stat meter plan" id="gptPlanMeter" style="cursor:default" hidden>ChatGPT plan</span>
@@ -221,6 +221,16 @@
 <div id="drawer"></div>
 <div id="modal"></div>
 <div id="toasts" aria-live="polite" aria-relevant="additions"></div>
+<dialog id="allPanel" aria-labelledby="allTitle">
+  <div class="allBar"><h2 id="allTitle">All businesses</h2><button class="btn" id="allClose">Close</button></div>
+  <div id="allManager" hidden></div>
+  <div id="allBody" aria-live="polite"></div>
+  <div class="allBar">
+    <button class="btn" id="showActivity" aria-haspopup="dialog">Staff activity</button>
+    <button class="btn" id="showTokens" aria-haspopup="dialog">Tokens today</button>
+    <button class="btn" id="allRefresh">Refresh</button>
+  </div>
+</dialog>
 <script src="/static/plain.js"></script>
 <script src="/static/welcome.js"></script>
 <script src="/static/app.js"></script>
@@ -236,5 +246,6 @@
 <script src="/static/notifications.js"></script>
 <script src="/static/reports.js"></script>
 <script src="/static/notify.js"></script>
+<script src="/static/all-businesses.js"></script>
 </body>
 </html>

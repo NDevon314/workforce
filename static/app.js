@@ -701,12 +701,25 @@ function showLightbox() {
   if (acts) { const a = LB.arts && LB.arts[LB.i]; acts.hidden = !a; acts.innerHTML = a ? galActs(a, "lb") : ""; $("#lightbox").classList.toggle("acting", !!a); }
   if (LB.url === url) return;   // the same picture, just approved: keep the zoom
   LB.url = url; LB.s = 0;
-  $("#lbCap").textContent = `${baseName(p)}  ·  ${LB.i + 1} / ${LB.list.length}  ·  ${matchMedia("(hover: hover)").matches ? "click" : "tap"} to zoom`;
+  $("#lbCap").textContent = `${LB.names?.[LB.i] || baseName(p)}  ·  ${LB.i + 1} / ${LB.list.length}  ·  ${matchMedia("(hover: hover)").matches ? "click" : "tap"} to zoom`;
   $("#lbFile").innerHTML = `<code>${esc(p)}</code><span class="fpacts">${fileBtns(p, LB.biz)}<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">Open full size</a></span>`;
   $("#lbImg").src = url;
   fileInfo(p, LB.biz, $("#lbFile")).then((f) => { if (f.error && LB.url === url) $("#lbFile").textContent = f.error; });
 }
-function openLightbox(list, i, arts, biz = UI.company) {
+function showSketch(button) {
+  const d = document.createElement("dialog"), cell = button.closest(".iccell");
+  d.className = "sketchBig";
+  d.setAttribute("aria-label", cell.querySelector(".icname")?.textContent.trim() || "Sketch");
+  d.innerHTML = `<p></p><form method="dialog"><button class="btn">Close</button></form>`;
+  d.querySelector("p").textContent = d.getAttribute("aria-label");
+  d.prepend(cell.querySelector(".icsketch").cloneNode(true));
+  d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
+  d.addEventListener("close", () => { d.remove(); button.focus({ preventScroll: true }); });
+  document.body.append(d);
+  d.showModal();
+}
+function openLightbox(list, i, arts, biz = UI.company, names = null) {
+  LB.names = names;      // what to call each picture, instead of its file name
   LB.list = list; LB.i = i; LB.biz = biz; LB.arts = arts || null;   // arts: gallery outputs, for Approve / Reject in the viewer
   const box = $("#lightbox");
   closeFileMenu();
@@ -724,8 +737,11 @@ function closeLightbox(fromBack) {
 }
 const lbStep = (d) => { if (LB.list.length) { LB.i = (LB.i + d + LB.list.length) % LB.list.length; showLightbox(); } };
 document.addEventListener("click", (e) => {
-  const th = e.target.closest("[data-img]"), gal = th && th.closest(".gal");
-  if (gal) { e.preventDefault(); e.stopImmediatePropagation(); openLightbox(JSON.parse(gal.dataset.gal), +th.dataset.img, null, gal.dataset.galco); return; }
+  // A click on an option's picture looks closer. The rest of the card still chooses it.
+  const pic = e.target.closest(".icoption img, .icoption .icsketch")?.closest(".iccell")?.querySelector(".icbig");
+  const th = pic || e.target.closest("[data-img],[data-sketchbig]"), gal = th && th.closest("[data-gal]");
+  if (th && "sketchbig" in th.dataset) { e.preventDefault(); e.stopImmediatePropagation(); showSketch(th); return; }
+  if (gal) { e.preventDefault(); e.stopImmediatePropagation(); openLightbox(JSON.parse(gal.dataset.gal), +th.dataset.img, null, gal.dataset.galco, JSON.parse(gal.dataset.galnames || "null")); return; }
   if (e.target.closest("[data-lbnav]")) { e.stopImmediatePropagation(); lbStep(+e.target.closest("[data-lbnav]").dataset.lbnav); return; }
   if (e.target.closest("#lbStage") && LB.moved) { e.stopImmediatePropagation(); return; }   // the end of a drag, not a click
   if (e.target.id === "lbImg") { e.stopImmediatePropagation(); lbZoom(lbAtHome() ? LB.alt : LB.home, e.clientX, e.clientY); return; }
@@ -2466,20 +2482,8 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-pauseall]");
   if (b) togglePauseAll(b.dataset.pauseall);
 });
-// The button at the top stops everyone while anyone can still work. The business menu has both when both can do something.
-function renderPauseAll() {
-  const btn = $("#pauseAll"), all = allPause(UI.companies);
-  if (!btn) return;
-  const what = all.pause ? "pause" : "resume", label = all.pause ? "Pause all" : "Resume all";
-  btn.hidden = !all[what]; btn.disabled = !!UI.pausing;
-  btn.dataset.pauseall = what;
-  btn.textContent = UI.pausing === "*" ? "…" : (all.pause ? "⏸ " : "▶ ") + label;
-  btn.setAttribute("aria-label", label);
-  btn.title = all.pause ? "Stop everyone in every business until you press Resume all" : "Start the businesses that Pause all stopped";
-}
-// The header button and the bar under the header for the business on screen.
 function renderPaused(cur) {
-  renderPauseAll();
+  window.updateAllCount?.();
   const btn = $("#coPause"), bar = $("#pausedBar"), busy = !!UI.pausing;
   if (!btn || !bar || !cur.id) return;
   btn.hidden = false; btn.disabled = busy;
@@ -3354,24 +3358,28 @@ function ibxCheckin(e) {
   if (!e.checkin_cards?.length || e.ambiguous || groups.length !== e.checkin_cards.length ||
       groups.some((g, i) => !g.options.length || g.options.length !== e.checkin_cards[i].options.length)) return null;
   const used = new Set();
+  const cell = (card, big) => `<div class="iccell">${card}${big}</div>`;
   const html = groups.map((it, i) => {
+    const shown = [], names = [];      // this question's pictures, to go through them large
     const cards = it.options.map((o, j) => {
       const data = e.checkin_cards[i].options[j];
       const path = String(data.image || "").replaceAll("\\", "/").replace(/^\.\//, "");
       const picture = path && e.images?.includes(path);
-      if (picture) used.add(path);
-      const content = `${picture ? `<img loading="lazy" alt="" src="${esc(imgUrl(path, e.business_id))}">` : ibxSketch(data.sketch)}
+      if (picture) { used.add(path); shown.push(path); names.push(`${o.key} · ${data.choice}`); }
+      // Beside the card, not in it: looking closer must never choose the option.
+      const sketch = picture ? "" : ibxSketch(data.sketch), big = picture || sketch ? `<button type="button" class="btn small icbig" ${picture ? `data-img="${shown.length - 1}"` : "data-sketchbig"} aria-label="Enlarge picture ${esc(o.key)}">⤢ Enlarge</button>` : "";
+      const content = `${picture ? `<img loading="lazy" alt="" src="${esc(imgUrl(path, e.business_id))}">` : sketch}
         <span class="icname">${esc(o.key)} · ${esc(data.choice)}</span>
         ${o.recommended ? '<span class="icpick">Staff pick</span>' : ""}
         <span class="iccost">${esc(data.leads_to)}</span>`;
-      if (e.picks) return `<div class="icoption done${ibxTag(e, it.n, o.key)[0]}">${content}${ibxTag(e, it.n, o.key)[1]}</div>`;
-      return e.items.length
+      if (e.picks) return cell(`<div class="icoption done${ibxTag(e, it.n, o.key)[0]}">${content}${ibxTag(e, it.n, o.key)[1]}</div>`, big);
+      return cell(e.items.length
         ? `<label class="icoption"><input type="radio" name="ib-${esc(e.business_id)}-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}">${content}</label>`
-        : `<button type="button" class="icoption" data-ibopt="${esc(o.key)}">${content}</button>`;
+        : `<button type="button" class="icoption" data-ibopt="${esc(o.key)}">${content}</button>`, big);
     }).join("");
     return `<fieldset class="icgroup"><legend>${it.n ? esc(it.n) + ". " : ""}${esc(e.checkin_cards[i].title)}</legend>
       <div class="icfound">What we found · ${esc(e.checkin_cards[i].found)}</div>
-      <div class="icgrid">${cards}</div></fieldset>`;
+      <div class="icgrid" data-gal="${esc(JSON.stringify(shown))}" data-galnames="${esc(JSON.stringify(names))}" data-galco="${esc(e.business_id)}">${cards}</div></fieldset>`;
   }).join("");
   return { html: `<div class="icform">${html}</div>`, extras: (e.images || []).filter(x => !used.has(x)) };
 }
@@ -3592,7 +3600,8 @@ async function renderInbox() {
   $("#inboxTitle").textContent = d.count ? `${d.count} question${d.count === 1 ? "" : "s"} for you` : "Inbox";
   UI.ibx = d;
   const body = $("#ibxBody"), key = JSON.stringify({ ...d, revisions: Object.values(S.directives).map((x) => x.plan?.qid).filter(Boolean), questions: d.questions.map((e) => ({ ...e, age_s: 0 })) });
-  const returned = body.dataset.returnTo;
+  const returned = UI.inboxTarget || body.dataset.returnTo;
+  delete UI.inboxTarget;
   delete body.dataset.returnTo;
   if (body.dataset.h !== key || returned) {
     const kept = ibxKeep(body), back = holdPlace(body, "[data-ibq]", "ibq");

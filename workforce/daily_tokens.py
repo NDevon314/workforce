@@ -117,7 +117,7 @@ def snapshot(companies):
             day = {"total": 0, "tasks": {}, "since": 0}
         top = sorted(((k, v) for k, v in day["tasks"].items() if v["tokens"]), key=lambda pair: -pair[1]["tokens"])[:5]
         tasks = [_summary(org, key, row) for key, row in top]
-        rows.append({"name": companies.meta[cid]["name"], "tokens": day["total"], "tasks": tasks,
+        rows.append({"id": cid, "name": companies.meta[cid]["name"], "tokens": day["total"], "tasks": tasks,
                      "since": day["since"]})
     return {"day": date, "total": sum(r["tokens"] for r in rows),
             "businesses": sorted(rows, key=lambda r: -r["tokens"])}

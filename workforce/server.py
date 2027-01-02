@@ -202,6 +202,7 @@ def create_app(cfg: dict) -> FastAPI:
         await companies.start(load=not cfg.get("fresh"))
         updates.start()
         backups.start()
+        managing = asyncio.create_task(app.state.manager.run_forever())
         app.state.push.start()   # says what waits when the phone's quiet hours end
         app.state.on_start()   # find Ollama/ComfyUI, set up OpenClaw/Hermes (in the background)
         marker = companies.base / "running.json"
@@ -215,6 +216,7 @@ def create_app(cfg: dict) -> FastAPI:
             marking.cancel()
             running.remove(marker)   # first, so a slow or stuck shutdown isn't taken for a crash
         _setup.closing = True
+        managing.cancel()
         updates.stop()
         backups.stop()
         app.state.push.stop()
@@ -294,6 +296,9 @@ def create_app(cfg: dict) -> FastAPI:
     from .files_api import files_router; app.include_router(files_router(cur_org, same_site))  # noqa: E702
     from .import_api import import_router; app.include_router(import_router(cur_org, same_site, companies))  # noqa: E702
     from .routines_api import routines_router; app.include_router(routines_router(cur_org, same_site))  # noqa: E702
+    from .manager import Manager, manager_router
+    app.state.manager = Manager(companies)
+    app.include_router(manager_router(app.state.manager, same_site))
     from .boss_brief import boss_brief_router; app.include_router(boss_brief_router(cur_org, same_site))  # noqa: E702
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     from .brain_api import brain_router; app.include_router(brain_router(cur_org, same_site))  # noqa: E702

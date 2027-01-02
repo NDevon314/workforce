@@ -32,6 +32,8 @@ def exercise(browser, width):
     page.route("**/*", route)
     page.goto("http://localhost/")
     assert not calls
+    page.click("#allOpen")
+    page.wait_for_selector("#allBody .allStats")
     page.click("#showActivity")
     panel = page.locator("#activityPanel")
     panel.locator("details:not(.am-done) summary").click()
@@ -44,7 +46,7 @@ def exercise(browser, width):
     assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_timeout(300)
-    assert len(calls) == 2 and panel.locator("details[open]").count() == 1
+    assert len(calls) == 3 and panel.locator("details[open]").count() == 1
     panel.locator("input").fill("unknown")
     assert "No matching" in panel.inner_text()
     panel.locator("input").fill("")

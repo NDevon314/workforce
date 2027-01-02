@@ -435,12 +435,12 @@ def test_image_jobs_outside_workforce_hold_the_card_until_comfyuis_queue_is_empt
         await pool.watch_once()
         lease = pool.status()[0]["gpu_lease"]
         assert lease["outside"] == {"running": 1, "waiting": 3}, "Workforce's own prompts aren't counted"
-        assert "image job outside Workforce (ComfyUI queue: 1 running, 3 waiting)" in lease["text"]
+        assert "by a staff script or another program (1 running, 3 waiting)" in lease["text"]
         assert box.loaded == ["gemma4:12b"], "not unloaded under a running request"
         waits: list[str] = []
         llm2, r2, g2 = await _enter(pool, "ollama", "Bob", waits)
         await _settle()
-        assert not g2.is_set() and any("outside Workforce" in w for w in waits)
+        assert not g2.is_set() and any("sent straight to ComfyUI" in w for w in waits)
         assert infra.service_of(waits[-1]) == "gpu", "waiting for it counts as infrastructure, not stuck"
         rl.set()
         await llm

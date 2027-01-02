@@ -32,6 +32,8 @@ def exercise(browser, width):
     page.goto("http://localhost/")
     assert not calls
     page.evaluate("document.body.classList.add('simple')")
+    page.click("#allOpen")
+    page.wait_for_selector("#allBody .allStats")
     page.locator("#showTokens").click()
     panel = page.locator("#tokenPanel")
     panel.get_by_text("Possible review", exact=False).first.wait_for()
@@ -40,12 +42,14 @@ def exercise(browser, width):
     assert "Sam \xb7 Possible review of a teammate's work" in panel.inner_text()
     assert "118 steps, 14 commands (3 repeated), 1 file read, 3.4K output characters" in panel.inner_text()
     assert panel.evaluate("e=>e.scrollWidth<=e.clientWidth")
-    assert calls == [1]
+    assert calls == [1, 1]
     panel.get_by_text("Close").click()
     page.evaluate("document.body.classList.remove('simple')")
+    page.click("#allOpen")
+    page.wait_for_selector("#allBody .allStats")
     page.locator("#showTokens").click()
     panel.get_by_text("Possible review", exact=False).first.wait_for()
-    assert calls == [1, 1]
+    assert calls == [1] * 4
     print(width, "passed")
     page.close()
 
