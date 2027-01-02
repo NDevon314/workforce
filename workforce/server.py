@@ -412,6 +412,10 @@ def create_app(cfg: dict) -> FastAPI:
     async def pause_all():
         return await companies.pause_all(True)
 
+    @app.post("/api/ultra-off-all", dependencies=[Depends(same_site)])
+    async def ultra_off_all():
+        return companies.ultra_off_all()
+
     @app.post("/api/resume-all", dependencies=[Depends(same_site)])
     async def resume_all():
         return await companies.pause_all(False)

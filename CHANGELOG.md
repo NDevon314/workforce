@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.33 - 2027-01-01
+
+- One button turns Ultra off in every business, in the Ultra window and in the business menu.
+- Ultra on Automatic checks its pace 10 minutes after the Claude plan's 5-hour limit resets, not only after 30.
+
 ## 0.2.32 - 2027-01-01
 
 - Businesses with similar work hear more of what the others found out. Staff get the findings about the same kind of job,

@@ -539,6 +539,8 @@ More: [Brains and tokens](brains-and-tokens.md).
 
 ## Ultra mode
 
+To switch it off everywhere at once, click **Ultra**, then **Turn Ultra off in every business**. The business menu has the same button.
+
 The **Ultra** button lets one business use more tokens for stronger models, more parallel work and extra checks. It asks
 you to confirm and stays on until you turn it off. Budgets, approvals and plans still apply.
 

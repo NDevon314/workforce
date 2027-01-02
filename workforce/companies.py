@@ -275,6 +275,7 @@ class Companies:
                 "open_tasks": sum(1 for t in org.tasks.values() if t.open),
                 "tokens": sum(a.tokens_in + a.tokens_out for a in org.agents.values()),
                 "brain_mode": org.brain_mode,
+                "ultra": org.ultra,
             })
         m["paused"] = bool(m.get("paused")) and not m.get("archived")
         m["workspace_path"] = str(self._abs(m["workspace"]))
@@ -415,6 +416,15 @@ class Companies:
             for other in self.active_orgs():
                 other.bus.emit("companies", {"list": self.list()})
             return {"changed": len(ids) - len(failed), "failed": failed, "companies": self.list()}
+
+    def ultra_off_all(self) -> dict:
+        """Ultra off in every business, paused ones too, so none brings it back later."""
+        on = [org for org in self.active_orgs() if org.ultra]
+        for org in on:
+            org.set_ultra(False)
+        for org in self.active_orgs():
+            org.bus.emit("companies", {"list": self.list()})
+        return {"changed": len(on), "companies": self.list()}
 
     async def archive(self, cid: str) -> dict:
         async with self._pausing:

@@ -43,7 +43,7 @@ def forecast(ledger, name: str, now: float) -> float | None:
             t, before, _ = old[-1]
             return used + max(0.0, used - before) / (now - t) * left
     since = max(now - (resets - SPANS[name][0]), 1.0)
-    if since < 1800 and used < 25:          # a window that just began says little yet
+    if since < 600 or since < 1800 and used < (10 if name == "five_hour" else 25):   # a window that just began says little yet
         return None
     return used + used / since * left
 

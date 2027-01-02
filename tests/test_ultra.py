@@ -1,11 +1,14 @@
 """Ultra mode (ultra.py): a switch per business that spends more tokens on faster, better work."""
 import asyncio
 import time
+from types import SimpleNamespace
 
 from conftest import fake_program, make_cfg, run, wait_for
+from fastapi.testclient import TestClient
 
 from workforce import prompts, research, ultra
 from workforce.org import Org, OrgError
+from workforce.server import create_app
 
 ASK_FIRST = "otherwise ask them"
 
@@ -450,3 +453,27 @@ def test_on_automatic_it_follows_the_pace_of_the_plan(tmp_path, monkeypatch):
         assert org.settings()["ultra"] == {"on": False, "auto": False, "resting": False, "why": ""} and not org.ultra_auto
         await org.stop()
     run(go())
+
+
+def test_off_in_every_business_at_once(tmp_path):
+    with TestClient(create_app(make_cfg(tmp_path))) as c:
+        for name in ("Bike Shop", "Kite Shop"):
+            c.post("/api/companies", json={"name": name})
+        orgs = c.app.state.companies.orgs
+        orgs["bike-shop"].set_ultra(True, auto=True)
+        orgs["kite-shop"].set_ultra(True)
+        c.post("/api/companies/kite-shop/pause")
+        assert c.post("/api/ultra-off-all", headers={"Origin": "https://evil.example"}).status_code == 403
+        r = c.post("/api/ultra-off-all").json()
+        assert r["changed"] == 2 and not any(x["ultra"] for x in r["companies"])
+        assert not any(o.ultra or o.ultra_auto for o in orgs.values())
+
+
+def test_automatic_looks_at_the_pace_soon_after_a_reset():
+    def ahead(minutes, pct, name="five_hour"):
+        span = ultra.SPANS[name][0]
+        ledger = SimpleNamespace(pace=[], plan={"windows": {name: {"pct": pct, "resets_at": 1e9 + span}}})
+        return ultra.forecast(ledger, name, 1e9 + minutes * 60)
+    assert ahead(12, 14) > ultra.TOO_FAST, "a third of it would go in half an hour"
+    assert ahead(5, 14) is None and ahead(12, 4) is None, "too little to go by"
+    assert ahead(12, 11, "seven_day") is None

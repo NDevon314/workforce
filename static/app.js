@@ -395,6 +395,14 @@ function renderGptPlan(st, now = Date.now() / 1000) {
 // Both plan meters again, with no news from the server: a window's reset time or the limit's end may have passed.
 function renderMeters() { if (S.settings) { renderPlan(S.settings); renderGptPlan(S.settings); } }
 const ultraPending = new Set();
+const ultraOn = () => (UI.companies || []).filter((c) => !c.archived && c.ultra).length;
+async function ultraOffAll() {
+  try {
+    const r = await post("/api/ultra-off-all");
+    UI.companies = r.companies; renderCompanies();
+    toast(`Ultra is off in every business (${r.changed} had it on). Steps already running finish first.`, "report");
+  } catch { /* api() already showed why */ }
+}
 function renderUltra() {
   const button = $("#ultraToggle"), reason = $("#ultraReason"), state = S.settings?.ultra;
   const available = !!UI.company && typeof state?.on === "boolean";
@@ -422,8 +430,10 @@ $("#ultraToggle").onclick = async () => {
     <label><input type="radio" name="mode" value="off"><span><b>Off</b>Use the usual models and pace.</span></label>
     <label><input type="radio" name="mode" value="auto"><span><b>Automatic (recommended)</b>Ease off when Claude usage is likely to run ahead of your plan. Resume when there is room.</span></label>
     <label><input type="radio" name="mode" value="on"><span><b>Always on</b>Use Ultra until a budget or plan limit intervenes.</span></label>
+    ${ultraOn() ? `<button type="button" class="btn" value="alloff">Turn Ultra off in every business (${ultraOn()} on)</button>` : ""}
     <footer><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="save">Save</button></footer>
   </form>`;
+  $("[value=alloff]", dialog)?.addEventListener("click", () => dialog.close("alloff"));   // not a submit: Enter never does this
   $("h2 span", dialog).textContent = UI.companyMeta?.name || "this business";
   const initial = !state.on ? "off" : state.auto ? "auto" : "on";
   const choices = $("form", dialog).elements.mode;
@@ -435,6 +445,7 @@ $("#ultraToggle").onclick = async () => {
   await closed;
   const mode = choices.value;
   dialog.remove();
+  if (dialog.returnValue === "alloff") return ultraOffAll();
   if (dialog.returnValue !== "save" || mode === initial || UI.company !== company) return;
   const options = mode === "auto" ? {ultra_auto:true} : {ultra:mode === "on"};
   const previous = S.settings.ultra;
@@ -446,7 +457,7 @@ $("#ultraToggle").onclick = async () => {
     if (UI.company === company && S.settings.ultra === previous && typeof result?.ultra?.on === "boolean")
       S.settings.ultra = result.ultra;
   } catch { /* api reports failures. Keep the last confirmed state. */ }
-  finally { ultraPending.delete(company); renderUltra(); }
+  finally { ultraPending.delete(company); renderUltra(); refreshCompanies(); }
 };
 function renderSettings() {
   renderUltra();
@@ -2413,7 +2424,7 @@ function renderCompanies() {
   const active = list.filter((c) => !c.archived), archived = list.filter((c) => c.archived);
   const all = allPause(active);
   menu.innerHTML = `<div class="cohead">Your businesses</div>
-    ${all.pause || all.resume ? `<div class="corow">${all.pause ? pauseAllButton("pause", "small") : ""}${all.resume ? pauseAllButton("resume", "small") : ""}</div>` : ""}
+    ${all.pause || all.resume || ultraOn() ? `<div class="corow">${all.pause ? pauseAllButton("pause", "small") : ""}${all.resume ? pauseAllButton("resume", "small") : ""}${ultraOn() ? `<button class="btn small" data-ultraoff>Ultra off for all</button>` : ""}</div>` : ""}
     ${active.map((c) => `<div class="corow"><button class="coitem ${c.id === cur.id ? "on" : ""}" data-co="${esc(c.id)}"><span class="codot" style="background:${esc(c.color)}"></span>
       <span class="coname">${esc(c.name)}</span><span class="cobs">${coBadges(c)}</span><span class="hint">${c.staff ?? 0} staff</span></button>
       <button class="btn small" data-copause="${esc(c.id)}" aria-label="${c.paused ? "Unpause" : "Pause"} ${esc(c.name)}">${c.paused ? "▶ Unpause" : "⏸ Pause"}</button></div>`).join("")}
@@ -2507,8 +2518,9 @@ async function refreshCompanies() {
 $("#coSwitch").onclick = (e) => { e.stopPropagation(); const m = $("#coMenu"); m.hidden = !m.hidden; if (!m.hidden) { renderCompanies(); refreshCompanies(); } };
 document.addEventListener("click", (e) => { if (!e.target.closest("#coMenu,#coSwitch")) closeCoMenu(); });
 $("#coMenu").addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-pauseall],[data-co],[data-coact],[data-corestore],[data-copause],[data-corename],[data-codelete]"); if (!t) return;
+  const t = e.target.closest("[data-pauseall],[data-ultraoff],[data-co],[data-coact],[data-corestore],[data-copause],[data-corename],[data-codelete]"); if (!t) return;
   e.stopPropagation();
+  if ("ultraoff" in t.dataset) return ultraOffAll();
   if ("pauseall" in t.dataset) return togglePauseAll(t.dataset.pauseall);
   if (t.dataset.copause) return togglePause(t.dataset.copause);
   if (t.dataset.co) return switchCompany(t.dataset.co);
