@@ -35,6 +35,12 @@ def _brain_block(org: "Org", ids: bool = False) -> str:
     return prompt_block(org, ids=ids)
 
 
+def _fitting_facts(org: "Org", text: str, title: str = "", ids: bool = False) -> str:
+    """The boss's facts about this work that the system prompt has no room for."""
+    from .brain import fitting_block
+    return fitting_block(org, text, title, ids=ids)
+
+
 def _goals_block(org: "Org", a: "Agent") -> str:
     from .goals import prompt_block
     return prompt_block(org, a) if getattr(org, "goals", None) else ""
@@ -493,6 +499,7 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     mine = my_open_questions(org, a)
     if mine:
         parts.append(mine)
+    parts.append(_fitting_facts(org, _events_text(events), ids=True))
     parts.append(_lessons_block(org, a.title + " " + a.specialty, _events_text(events)).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
@@ -681,11 +688,16 @@ Rules:
   not a plan and not a description of what you would do.
 - If the task asks for a format (JSON only, a word limit, one line), reply in exactly that format and nothing else.
 - Make reasonable decisions yourself; don't ask questions.
-{_guidance_block(a) if a else ''}{_lessons_block(org, title + ' ' + specialty + ' ' + task[:500], task)}"""
+{_guidance_block(a) if a else ''}{_fitting_facts(org, instructions, task_title)}
+{_lessons_block(org, title + ' ' + specialty + ' ' + task[:500], task)}"""
 
 
 def worker_lessons(org: "Org", a: "Agent") -> str:
-    return _lessons_block(org, a.title + " " + a.specialty + " " + _current_task_text(org, a), _task_trigger_text(org, a))
+    """What fits the task in hand: the boss's facts and the playbook's lessons."""
+    t = org.tasks.get(a.current_task_id or "")
+    facts = _fitting_facts(org, t.instructions, t.title) if t else ""
+    return (f"\n\n{facts}\n" if facts else "") + _lessons_block(
+        org, a.title + " " + a.specialty + " " + _current_task_text(org, a), _task_trigger_text(org, a))
 
 
 def _current_task_text(org: "Org", a: "Agent") -> str:
@@ -768,6 +780,8 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
         *([_brain_block(org).strip()] if _brain_block(org) else []),
         f"# Task {t.id}: {t.title}", t.instructions,
     ]
+    if facts := _fitting_facts(org, t.instructions, t.title):
+        parts.append(facts)
     if moved := moved_note(org, a):
         parts.append(moved)
     if assist := _assist_lines(org, a, "in your final summary"):
@@ -1012,6 +1026,7 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     watch = context_watch(org)
     if watch:
         parts.append(watch)
+    parts.append(_fitting_facts(org, _events_text(events), ids=True))
     parts.append(_lessons_block(org, "boss preferences communication brief", _events_text(events)).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")

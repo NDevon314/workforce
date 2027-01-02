@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.34 - 2027-01-01
+
+- Staff now get the decisions and facts from your Brain that fit the task they're on. Before, only the newest few reached
+  them, so older ones, such as a name or a look you chose, could be missed.
+
 ## 0.2.33 - 2027-01-01
 
 - One button turns Ultra off in every business, in the Ultra window and in the business menu.

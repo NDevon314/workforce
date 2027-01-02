@@ -334,3 +334,81 @@ def test_an_id_gives_the_whole_task_and_answer(tmp_path):
         assert "LAST POINT." not in await _call(org, ceo, "search_company", {"query": t.id, "kinds": ["file"]})
         await org.stop()
     run(go())
+
+
+def test_facts_left_out_for_space_come_with_the_work_they_fit(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        old = [brain.add(org, 'The boss decided, on "What is the kiosk called?" (for "Paint every lantern"): Juniper Lane', "brand"),
+               brain.add(org, 'The boss decided, on "How are parcels wrapped?": Brown paper and green twine.', "rules")]
+        for i, c in enumerate(old + [brain.add(org, f"Newer fact {i}: " + "x" * 40) for i in range(45)]):
+            c["ts"] = 1_800_000_000 + i
+        w = org.hire(kind="worker", tier="senior", title="Packer", specialty="", parent_id=ceo.id, by="human")
+        always = prompts.worker_system(org, w)
+        assert "Juniper Lane" not in always and "green twine" not in always and "ones that fit a task" in always
+
+        def given(title, text):
+            w.current_task_id = org.assign(by=ceo.id, assignee_id=w.id, title=title, instructions=text).id
+            t = org.tasks[w.current_task_id]
+            told = prompts.worker_lessons(org, w)
+            assert prompts.worker_system(org, w) == always, "the steady part stays the same from task to task"
+            for fact in ("Juniper Lane", "green twine"):
+                assert (fact in told) == (fact in prompts.claude_code_prompt(org, w, t, []))
+                assert (fact in told) == (fact in prompts.eval_system(org, "Packer", "", title, text))
+            return told
+        told = given("Wrap the parcels", "Ten parcels leave today.")
+        assert "green twine" in told and "Juniper Lane" not in told and "[rules, 2027-" in told
+        assert "Juniper Lane" in given("Sign for the kiosk", "Paint it.")
+        assert "More facts" not in given("Paint every lantern", "Two coats."), "the request a fact came from isn't what it's about"
+        assert "More facts" not in given("Sweep up", "The yard.") and "Newer fact" not in told
+
+        ev = [{"kind": "task_done", "text": "The parcels are wrapped"}]
+        for text in (prompts.briefing(org, ceo, ev), prompts.comms_briefing(org, cos, ev)):
+            assert "green twine" in text and old[1]["id"] in text, "leaders name the fact a new one replaces"
+            assert "More facts" not in text[:max(text.find(prompts.NOW), 0)], "never in the part that stays the same"
+        brain.add(org, "Parcels go in reused boxes.", suggested=True, by=ceo.id)
+        assert "reused boxes" not in given("Wrap the parcels", "Parcels in boxes.")
+        await org.stop()
+    run(go())
+
+
+def test_facts_that_fit_stay_few(tmp_path):
+    async def go():
+        org, *_ = await _org(tmp_path)
+        for i in range(40):
+            brain.add(org, f"Teapot glaze rule {i}: " + f"colour{i} " * 20)
+        block = brain.fitting_block(org, "Teapot glaze", "Glaze the teapot")
+        facts = [ln for ln in block.splitlines() if ln.startswith("- [")]
+        assert len(facts) <= brain.FIT_MOST and sum(len(ln) + 1 for ln in facts) <= brain.FIT_CAP
+        assert brain.fitting_block(org, "") == ""
+        await org.stop()
+    run(go())
+
+
+def test_one_telling_word_is_enough_and_a_long_answer_counts(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        long = ('The boss decided, on "How should the checkout work?": ' + " ".join(f"detail{i}" for i in range(44)))
+        quoted = 'The boss decided, on "Which colour are the walls?" (for "Open "Moon Tea" kiosk"): Pale green.'
+        for i, text in enumerate(["Prices are $20-40.", "Never use red.", long, quoted]):
+            brain.add(org, text, automatic=True)["ts"] = 1_800_000_000 + i
+        for i in range(130):         # short ones, so no gap is left that an older fact would fit in
+            brain.add(org, f"Lantern{i}.")["ts"] = 1_800_001_000 + i
+        assert not any(c["text"] in brain.prompt_block(org) for c in org.brain[:4])
+        fit = lambda title, text: brain.fitting_block(org, text, title)   # noqa: E731
+        assert "$20-40" in fit("Write the product page", "Give prices for each mug.")
+        assert "Never use red" in fit("Kiosk sign", "Paint the sign red.") and "Pale green" not in fit("Kiosk sign", "Pick a lock.")
+        assert "Pale green" in fit("Paint the walls", "Two coats.")
+        assert "How should the checkout work" in fit("Build the checkout", "Make it ready to use.")
+        assert fit("Fix the login bug", "Never commit secrets. Always run the tests.") == ""
+        both = fit("Checkout payment page", "Build the basket, bank transfer, receipts, address lookup, and show prices.")
+        assert "How should the checkout work" in both and "$20-40" in both
+        assert "$20-40" in prompts.briefing(org, ceo, [{"kind": "message", "text": "What are our prices?"}])
+        org.brain[0]["ts"] = None
+        assert "- [other] Prices" in fit("Set the prices", "")
+
+        from workforce import chat
+        org.chats[ceo.id] = {"msgs": [{"id": "m1", "by": "boss", "text": "What did I say about red?"}]}
+        assert "Never use red" in chat.system_prompt(org, ceo)
+        await org.stop()
+    run(go())

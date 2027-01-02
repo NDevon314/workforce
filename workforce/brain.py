@@ -11,15 +11,25 @@ business that starts with the kickoff questions (kickoff.py) never asks it: thos
 """
 from __future__ import annotations
 
+import math
+import re
 import time
 
 from . import errorlog
+from .found_tools import _kind, _words
 from .models import new_id
 from .secrets import redact
 
 CATEGORIES = ["brand", "product", "rules", "pricing", "customers", "other"]
 MAX_TEXT = 300               # characters per card
 PROMPT_CAP = 2500            # characters of facts in a prompt
+FIT_CAP = 1500               # characters of facts that come with a task because they fit it
+FIT_MOST = 6
+FIT_MIN = 1.5                # how well a fact must fit: below this it only shares a few ordinary words
+FIT_PART = 0.3               # ...unless what it shares is this much of what the fact is about ("Never use red." and red)
+FIT_NEAR = 0.5               # ...and at least this much of the best one's score
+ORIGIN = re.compile(r'^The boss (?:decided, on|also said)|\(for ".*?"\)(?=: )')    # says where a fact came from, not what it's about
+RULE_WORDS = _words("never always must ask asks get gets use uses")       # in any rule and any brief: they match nothing
 MAX_CARDS = 200
 MAX_SUGGESTED = 20           # waiting for the boss; more than this and leaders are told to wait
 GAP_MIN_CARDS = 5
@@ -173,31 +183,82 @@ def active(org) -> list[dict]:
     return sorted(live, key=lambda c: (not c.get("pinned"), -float(c.get("ts") or 0)))
 
 
-def prompt_block(org, cap: int = PROMPT_CAP, ids: bool = False) -> str:
-    """The "What this business is" section for every agent's system prompt, at most `cap` characters of facts.
-    ids: for leaders, who name the facts a new one replaces."""
-    facts = active(org)
-    if not facts:
-        return ""
-    lines, used = [], 0
-    for c in facts:
-        text = c["text"]
-        if len(text) > MAX_TEXT:
-            suffix = f"… (full: search_company query={c['id']})"
-            prefix = text[:MAX_TEXT - len(suffix)]
-            text = (prefix.rpartition(" ")[0] or prefix).rstrip() + suffix
-        elif ids:
-            text += f" ({c['id']})"
-        line = f"- [{c.get('category', 'other')}] {text}"
+def _line(c: dict, ids: bool, day: bool = False) -> str:
+    text = c["text"]
+    if len(text) > MAX_TEXT:
+        suffix = f"… (full: search_company query={c['id']})"
+        prefix = text[:MAX_TEXT - len(suffix)]
+        text = (prefix.rpartition(" ")[0] or prefix).rstrip() + suffix
+    elif ids:
+        text += f" ({c['id']})"
+    when = f", {time.strftime('%Y-%m-%d', time.localtime(float(c['ts'])))}" if day and c.get("ts") else ""
+    return f"- [{c.get('category', 'other')}{when}] {text}"
+
+
+def _split(org, cap: int, ids: bool) -> tuple[list[str], list[dict]]:
+    """The lines every prompt has room for, and the facts that are left out of them."""
+    lines, left, used = [], [], 0
+    for c in active(org):
+        line = _line(c, ids)
         if used + len(line) + 1 > cap:
+            left.append(c)
             continue
         lines.append(line)
         used += len(line) + 1
-    left = len(facts) - len(lines)
-    more = f"\n({left} older facts left out for space.)" if left else ""
+    return lines, left
+
+
+def prompt_block(org, cap: int = PROMPT_CAP, ids: bool = False) -> str:
+    """The "What this business is" section for every agent's system prompt, at most `cap` characters of facts.
+    ids: for leaders, who name the facts a new one replaces."""
+    lines, left = _split(org, cap, ids)
+    if not lines and not left:
+        return ""
+    more = f"\n({len(left)} older facts left out for space; the ones that fit a task come with it.)" if left else ""
     return ("\n## What this business is (facts)\nThe boss set these. Follow them in everything you write and decide; "
             "they override your own guesses. Newest first (pinned ones lead); where two disagree, the newer one wins.\n"
             + "\n".join(lines) + more + "\n")
+
+
+def fitting_block(org, text: str, title: str = "", ids: bool = False) -> str:
+    """Of the facts prompt_block has no room for, those about this work, for its message: a system prompt must stay the
+    same from one task to the next (prompts._lessons_block). A word few facts have says more than one most of them have,
+    and one in the task's title says twice as much. ids: as in prompt_block, so both leave out the same facts."""
+    left = _split(org, PROMPT_CAP, ids)[1]
+    if not left or not (text or title).strip():
+        return ""
+    named = _kind(title) - RULE_WORDS
+    words = _kind(text) - RULE_WORDS | named
+    about = {c["id"]: _kind(ORIGIN.sub(" ", c["text"])) - RULE_WORDS for c in active(org)}
+    have: dict[str, int] = {}
+    for ws in about.values():
+        for w in ws:
+            have[w] = have.get(w, 0) + 1
+    worth = {w: math.log((len(about) + 1) / n) for w, n in have.items()}
+    hits = []
+    for c in left:
+        every = about[c["id"]]
+        both = words & every
+        if not both:
+            continue
+        shared = sum(worth[w] for w in both)
+        part = shared / (sum(worth[w] for w in every) or 1)
+        score = (shared + sum(worth[w] for w in both & named)) / math.sqrt(min(len(every), 16))   # a long answer isn't held against it
+        # A word in the title that hardly any other fact has is enough by itself.
+        if part >= FIT_PART or any(have[w] <= 2 for w in both & named) or score >= FIT_MIN and (len(both) > 1 or both & named):
+            hits.append((score, float(c.get("ts") or 0), c, part >= FIT_PART))
+    hits.sort(key=lambda h: h[:2], reverse=True)
+    best, used = [], 0
+    for _, _, c, _ in [h for h in hits if h[3] or h[0] >= FIT_NEAR * hits[0][0]]:
+        size = len(_line(c, ids, day=True)) + 1
+        if len(best) < FIT_MOST and used + size <= FIT_CAP:
+            best.append(c)
+            used += size
+    if not best:
+        return ""
+    best.sort(key=lambda c: -float(c.get("ts") or 0))
+    return ("## More facts from the boss that fit this work\nFollow these too. They're older than most under \"What this "
+            "business is\": where two disagree, the newer one wins.\n" + "\n".join(_line(c, ids, day=True) for c in best))
 
 
 # ------------------------------------------------------------------ gap filling
