@@ -11,12 +11,11 @@ business that starts with the kickoff questions (kickoff.py) never asks it: thos
 """
 from __future__ import annotations
 
-import math
 import re
 import time
 
 from . import errorlog
-from .found_tools import _kind, _words
+from .fitting import fits, kind
 from .models import new_id
 from .secrets import redact
 
@@ -25,11 +24,8 @@ MAX_TEXT = 300               # characters per card
 PROMPT_CAP = 2500            # characters of facts in a prompt
 FIT_CAP = 1500               # characters of facts that come with a task because they fit it
 FIT_MOST = 6
-FIT_MIN = 1.5                # how well a fact must fit: below this it only shares a few ordinary words
-FIT_PART = 0.3               # ...unless what it shares is this much of what the fact is about ("Never use red." and red)
-FIT_NEAR = 0.5               # ...and at least this much of the best one's score
+FIT_NEAR = 0.5               # a fact must fit at least this much as well as the best one
 ORIGIN = re.compile(r'^The boss (?:decided, on|also said)|\(for ".*?"\)(?=: )')    # says where a fact came from, not what it's about
-RULE_WORDS = _words("never always must ask asks get gets use uses")       # in any rule and any brief: they match nothing
 MAX_CARDS = 200
 MAX_SUGGESTED = 20           # waiting for the boss; more than this and leaders are told to wait
 GAP_MIN_CARDS = 5
@@ -227,26 +223,8 @@ def fitting_block(org, text: str, title: str = "", ids: bool = False) -> str:
     left = _split(org, PROMPT_CAP, ids)[1]
     if not left or not (text or title).strip():
         return ""
-    named = _kind(title) - RULE_WORDS
-    words = _kind(text) - RULE_WORDS | named
-    about = {c["id"]: _kind(ORIGIN.sub(" ", c["text"])) - RULE_WORDS for c in active(org)}
-    have: dict[str, int] = {}
-    for ws in about.values():
-        for w in ws:
-            have[w] = have.get(w, 0) + 1
-    worth = {w: math.log((len(about) + 1) / n) for w, n in have.items()}
-    hits = []
-    for c in left:
-        every = about[c["id"]]
-        both = words & every
-        if not both:
-            continue
-        shared = sum(worth[w] for w in both)
-        part = shared / (sum(worth[w] for w in every) or 1)
-        score = (shared + sum(worth[w] for w in both & named)) / math.sqrt(min(len(every), 16))   # a long answer isn't held against it
-        # A word in the title that hardly any other fact has is enough by itself.
-        if part >= FIT_PART or any(have[w] <= 2 for w in both & named) or score >= FIT_MIN and (len(both) > 1 or both & named):
-            hits.append((score, float(c.get("ts") or 0), c, part >= FIT_PART))
+    fit = fits({c["id"]: kind(ORIGIN.sub(" ", c["text"])) for c in active(org)}, kind(text), kind(title))
+    hits = [(fit[c["id"]][0], float(c.get("ts") or 0), c, fit[c["id"]][1]) for c in left if c["id"] in fit]
     hits.sort(key=lambda h: h[:2], reverse=True)
     best, used = [], 0
     for _, _, c, _ in [h for h in hits if h[3] or h[0] >= FIT_NEAR * hits[0][0]]:

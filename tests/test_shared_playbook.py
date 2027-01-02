@@ -95,8 +95,8 @@ def test_places_in_a_prompt_and_limits(tmp_path):
             sp.add(org, "general", f"Shared rule {i}.")
         assert len(_texts(org)) == 8, "a business with no lessons of its own gets them all"
         for i in range(20):
-            org.record_lesson("human", "page", f"Write page {i} well.")
-        got = _texts(org)
+            org.record_lesson("human", "kites", f"Fold kite {i} well.")
+        got = _texts(org, "kites")
         assert len(got) == 8 and sum(t.startswith("Shared") for t in got) == 2
         assert len(_texts(org, n=1)) == 1
         for i in range(MAX_SUGGESTED + 3):
@@ -190,12 +190,19 @@ def test_sharing_never_costs_a_business_its_best_lessons(tmp_path):
         got = _texts(org, "glue")
         assert set(got) == best and len(got) == 8
         sp.edit(org, sp.active()[-1]["id"], "Glue step 11, thinly.")
-        assert "Glue step 11, thinly." in _texts(org, "glue") and "Glue step 11." not in _texts(org, "glue")
+        got = _texts(org, "thin glue, thinly")
+        assert "Glue step 11, thinly." in got and "Glue step 11." not in got
         org.record_lesson("human", "glue", "Glue step 11, thinly.")      # its own copy of the new words as well
         for n in (1, 2, 8, 20):
             assert len(set(_texts(org, "glue", n))) == len(_texts(org, "glue", n))
         sp.add(org, "kites", "Fly high.")
         assert _texts(org, "glue", 1) != ["Fly high."], "with one place, its own comes first"
+        for i in range(3):
+            sp.add(org, "glaze", f"Glaze teapot {i} twice.")
+        sp.add(org, "books", "Embed fonts first.", ["pdf"])
+        for i in range(10):
+            org.record_lesson("human", "glaze", f"Glaze teapot and kiln {i}.")
+        assert "Embed fonts first." in _texts(org, "Glaze the teapot in the kiln, then make a pdf")
         await org.stop()
     run(go())
 

@@ -15,10 +15,13 @@ from . import (budgets, checkins, cover_failures, cover_review, donechecks, gpt_
 from . import claude_sessions, daily_tokens, errorlog, resume, running, ultra
 from .bus import LOG_NAME, EventBus
 from .compute import ComputePool
+from .fitting import fits, kind
 from .secrets import redact
 from .models import (ACTIVE_STATES, BLOCKED, ERROR, FIRED, IDLE, PAUSED, WAITING, Agent, Directive, FeedItem, LogEntry,
                      Question, Task, new_id, quoted, known)
 
+TRIGGERED = 2       # lessons whose trigger words came up that go in however many others fit better
+BROAD_LESSONS = 2   # lessons that go in though they don't fit the task, when there is room
 TRIGGER_MIN = 3   # shortest lesson trigger word kept
 STOPWORDS = {"the", "and", "for", "with", "a", "an", "of", "to", "in", "on", "it", "is", "are", "was", "be", "as", "at",
              "by", "or", "if", "this", "that", "these", "those", "from", "but", "not", "you", "your", "our", "we",
@@ -2724,7 +2727,7 @@ class Org:
     def trigger_hit(word: str, hay: str) -> bool:
         """Whether a trigger word (or phrase) appears in lowercase text as a whole word, or as its simple plural:
         "cover" matches "cover" and "covers", not "discover" or "coverage"."""
-        return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?:s|es)?(?![a-z0-9])", hay) is not None
+        return word in hay and re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?:s|es)?(?![a-z0-9])", hay) is not None
 
     def record_lesson(self, by: str, topic: str, text: str, triggers=None) -> dict:
         lesson = {"id": new_id("ls"), "ts": time.time(), "author_id": by, "topic": topic.strip()[:60] or "general",
@@ -2795,19 +2798,23 @@ class Org:
         ids = [s.get("author_id") for s in l.get("sources") or []] or [l.get("author_id")]
         return ", ".join(dict.fromkeys(self.name_of(i) for i in ids))
 
-    def relevant_lessons(self, query: str, n: int | None = None, trigger_text: str | None = None) -> list[dict]:
-        """Lessons for a prompt, at most n. A lesson with triggers goes in only when one of its trigger words appears in
-        trigger_text (the task's title and instructions, or a leader's new events; defaults to query), and those come
-        first. Lessons without triggers are ranked by word overlap with query, newest first on ties.
+    def relevant_lessons(self, query: str, n: int | None = None, trigger_text: str | None = None, title: str = "",
+                         who: "Agent | None" = None) -> list[dict]:
+        """Lessons for a prompt, at most n: those that fit trigger_text best (the task's title and instructions, or a
+        leader's new events; query when there is none). A lesson with triggers goes in only when one of its trigger words
+        appears there, and the best TRIGGERED of those always do. who: the reader, whose own lessons count for more; for a
+        leader, those that fit query (what they lead) do too. When few share a word with it, up to BROAD_LESSONS others still go in, what
+        the boss likes before the newest; leaders get more of what the boss likes.
         Lessons shared by all businesses (shared_playbook.py) get up to a third of the places, and any this business's
         own leave free."""
         from .shared_playbook import COMPUTER, same
         n = n or int(self.cfg.get("improvement", {}).get("max_lessons_in_prompt", 8))
         shared = [e for e in self.shared.active() if e["topic"] != COMPUTER] if self.shared else []
         if not shared:
-            return self._rank_lessons(self.lessons, query, n, trigger_text)
+            return self._rank_lessons(self.lessons, query, n, trigger_text, title, who)
         theirs = {same(t): e for e in shared for t in (e.get("original"), e["text"]) if t}
-        both = self._rank_lessons(shared, query, n, trigger_text)
+        both = self._rank_lessons(shared, query, n, trigger_text, title, who, broad=n)     # the boss chose these for everyone
+        both.sort(key=lambda e: not self.clean_triggers(e.get("triggers")))      # one whose trigger came up first
         out, ids = both[:n // 3], {e["id"] for e in both[:n // 3]}
         own = []
         for l in self.lessons:       # one shared from here still counts as this business's own, in the shared wording
@@ -2817,26 +2824,38 @@ class Org:
             elif e["id"] not in ids:
                 ids.add(e["id"])         # two of its lessons can match one shared lesson (its old and new words)
                 own.append({**l, "text": e["text"]})
-        out += self._rank_lessons(own, query, n - len(out), trigger_text)
+        out += self._rank_lessons(own, query, n - len(out), trigger_text, title, who)
         there = {same(l["text"]) for l in out}
         return out + [e for e in both if same(e["text"]) not in there][:n - len(out)]
 
-    def _rank_lessons(self, lessons: list[dict], query: str, n: int, trigger_text: str | None) -> list[dict]:
+    def _rank_lessons(self, lessons: list[dict], query: str, n: int, trigger_text: str | None, title: str = "",
+                      who: "Agent | None" = None, broad: int = BROAD_LESSONS) -> list[dict]:
         hay = (query if trigger_text is None else trigger_text).lower()
-        trig = {id(l): self.clean_triggers(l.get("triggers")) for l in lessons}   # saved before the stopword rule too
-        triggered = sorted((l for l in lessons if any(self.trigger_hit(w, hay) for w in trig[id(l)])),
-                           key=lambda l: l["ts"], reverse=True)
-        words = {w for w in "".join(c.lower() if c.isalnum() else " " for c in query).split() if len(w) > 3}
-        def score(l):
-            lw = set("".join(c.lower() if c.isalnum() else " " for c in l["topic"] + " " + l["text"]).split())
-            return (len(words & lw), l["ts"])
-        plain = sorted((l for l in lessons if not trig[id(l)]), key=score, reverse=True)
-        # Triggered lessons get about half the places, so relevant plain lessons still go in; the rest fill up after
-        # the plain lessons that match the query, before the ones that don't.
-        cap = max(1, n // 2)
-        relevant = [l for l in plain if score(l)[0] > 0]
-        rest = [l for l in plain if score(l)[0] == 0]
-        return (triggered[:cap] + relevant + triggered[cap:] + rest)[:n]
+        about = {id(l): kind(f"{l['topic']} {l['text']}") for l in lessons}
+        fit = {i: s for i, (s, _) in fits(about, kind(hay.strip() or query), kind(title), least=4, loose=True).items()}
+        leads = who is not None and who.kind == "leader"
+        if leads:           # their events can be a few words: what they lead counts half
+            for i, (s, _) in fits(about, kind(query), least=4, loose=True).items():
+                fit[i] = fit.get(i, 0) + s / 2
+        good, rest = [], []
+        for l in lessons:
+            trig = self.clean_triggers(l.get("triggers"))       # saved before the stopword rule too
+            hits = sum(self.trigger_hit(w, hay) for w in trig)
+            if trig and not hits:
+                continue
+            by = {l.get("author_id"), *(s.get("author_id") for s in l.get("sources") or [])}
+            own = who is not None and (who.id in by or l["topic"] == who.title[:60])     # finish() files a lesson under their title
+            score = fit.get(id(l), 0) + min(hits, 3) / 2 + own
+            (good if trig or id(l) in fit else rest).append((score, l["ts"], l))
+        ranked = [l for _, _, l in sorted(good, key=lambda x: x[:2], reverse=True)]
+        sure = [l for l in ranked if self.clean_triggers(l.get("triggers"))][:min(TRIGGERED, max(1, n // 2))]
+        others = [l for l in ranked if not any(l is s for s in sure)][:max(0, n - len(sure))]
+        out = [l for l in ranked if any(l is x for x in sure + others)]
+        likes = lambda l: "boss" in l["topic"].lower()   # noqa: E731
+        rest.sort(key=lambda x: (likes(x[2]), x[1]), reverse=True)
+        if leads:
+            broad = max(broad, min(n // 2, sum(likes(l) for _, _, l in rest)))
+        return out + [l for _, _, l in rest[:min(n - len(out), broad)]]
 
     def coach(self, by: str, agent_id: str, guidance: str) -> None:
         a = self.live(agent_id)

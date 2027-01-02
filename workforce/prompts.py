@@ -68,10 +68,10 @@ def place_line(org: "Org") -> str:
             "path from the company's folder (docs/plan.md), never by its name alone: Workforce makes that a link.")
 
 
-def _lessons_block(org: "Org", query: str, trigger_text: str = "") -> str:
+def _lessons_block(org: "Org", query: str, trigger_text: str = "", title: str = "", who: "Agent | None" = None) -> str:
     """They change with every event and task, so they go in the message, never in a system prompt that is sent again and
     again: Claude reads what it has seen before at a twentieth of the price, up to the first word that differs."""
-    ls, computer = org.relevant_lessons(query, trigger_text=trigger_text), computer_block(org)
+    ls, computer = org.relevant_lessons(query, trigger_text=trigger_text, title=title, who=who), computer_block(org)
     computer = f"\n{computer}\n" if computer else ""
     if tried := org.found_tools.block(trigger_text, own=found_tools.own(org)) if org.found_tools else "":
         computer += f"\n{tried}\n"
@@ -506,7 +506,7 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     if mine:
         parts.append(mine)
     parts.append(_fitting_facts(org, _events_text(events), ids=True))
-    parts.append(_lessons_block(org, a.title + " " + a.specialty, _events_text(events)).strip())
+    parts.append(_lessons_block(org, a.title + " " + a.specialty, _events_text(events), who=a).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
     parts.append(moved_note(org, a))
@@ -695,7 +695,7 @@ Rules:
 - If the task asks for a format (JSON only, a word limit, one line), reply in exactly that format and nothing else.
 - Make reasonable decisions yourself; don't ask questions.
 {_guidance_block(a) if a else ''}{_fitting_facts(org, instructions, task_title)}
-{_lessons_block(org, title + ' ' + specialty + ' ' + task[:500], task)}"""
+{_lessons_block(org, title + ' ' + specialty + ' ' + task[:500], task, task_title, a)}"""
 
 
 def worker_lessons(org: "Org", a: "Agent") -> str:
@@ -703,7 +703,7 @@ def worker_lessons(org: "Org", a: "Agent") -> str:
     t = org.tasks.get(a.current_task_id or "")
     facts = _fitting_facts(org, t.instructions, t.title) if t else ""
     return (f"\n\n{facts}\n" if facts else "") + _lessons_block(
-        org, a.title + " " + a.specialty + " " + _current_task_text(org, a), _task_trigger_text(org, a))
+        org, a.title + " " + a.specialty + " " + _current_task_text(org, a), _task_trigger_text(org, a), t.title if t else "", a)
 
 
 def _current_task_text(org: "Org", a: "Agent") -> str:
@@ -817,7 +817,7 @@ def claude_code_prompt(org: "Org", a: "Agent", t, notes: list[str], subagents: b
         parts.append("## Messages from management\n" + "\n".join(notes))
     if a.guidance:
         parts.append("## Coaching notes from your manager\n" + a.guidance)
-    ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}", trigger_text=f"{t.title}\n{t.instructions}")
+    ls = org.relevant_lessons(f"{t.title} {t.instructions[:500]} {a.specialty}", trigger_text=f"{t.title}\n{t.instructions}", title=t.title, who=a)
     if computer := computer_block(org):
         parts.append(computer)
     if tried := org.found_tools.block(t.instructions, t.title, found_tools.own(org)) if org.found_tools else "":
@@ -1033,7 +1033,7 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     if watch:
         parts.append(watch)
     parts.append(_fitting_facts(org, _events_text(events), ids=True))
-    parts.append(_lessons_block(org, "boss preferences communication brief", _events_text(events)).strip())
+    parts.append(_lessons_block(org, "boss preferences communication brief", _events_text(events), who=a).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
     parts.append("Handle the new events with tools, then call end_turn.")
     parts.append(moved_note(org, a))

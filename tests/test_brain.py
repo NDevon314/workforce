@@ -1,6 +1,7 @@
 """The Brain: facts about the business that every agent reads, suggested facts waiting for approval, the API, old saves,
 and the once-a-day gap question."""
 import json
+import math
 import time
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from conftest import make_cfg, run
 
 from workforce import brain, prompts
+from workforce.fitting import fits, kind
 from workforce.models import Directive, new_id
 from workforce.org import Org, OrgError
 from workforce.tools import ToolError
@@ -410,5 +412,28 @@ def test_one_telling_word_is_enough_and_a_long_answer_counts(tmp_path):
         from workforce import chat
         org.chats[ceo.id] = {"msgs": [{"id": "m1", "by": "boss", "text": "What did I say about red?"}]}
         assert "Never use red" in chat.system_prompt(org, ceo)
+        await org.stop()
+    run(go())
+
+
+def test_a_short_fact_scores_as_well_as_a_longer_match():
+    """Only lessons count as if they had a few words more (least): a fact of one word keeps its whole score."""
+    about = {"short": {"teapot"}, "long": {"teapot", "walnut", "counter", "harbour", "spring", "morning", "bench", "lamp", "door"},
+             **{f"x{i}": {f"other{i}"} for i in range(8)}}
+    fact = {i: s for i, (s, _) in fits(about, {"teapot", "walnut"}, loose=True).items()}
+    assert fact["short"] == pytest.approx(math.log(11 / 2)) and fact["short"] > fact["long"] > 0
+    lesson = {i: s for i, (s, _) in fits(about, {"teapot", "walnut"}, least=4, loose=True).items()}
+    assert lesson["short"] == pytest.approx(fact["short"] / 2) and lesson["long"] == fact["long"]
+
+
+def test_short_and_long_facts_both_come_with_the_work(tmp_path):
+    async def go():
+        org, *_ = await _org(tmp_path)
+        brain.add(org, "Teapots: blue.")["ts"] = 1
+        brain.add(org, "Teapots go beside the walnut counter near the harbour entrance every spring morning, on the low bench.")["ts"] = 2
+        for i in range(130):
+            brain.add(org, f"Lantern{i}.")["ts"] = 1000 + i
+        block = brain.fitting_block(org, "Put the teapots on the walnut counter.", "Teapots")
+        assert "Teapots: blue." in block and "walnut counter" in block
         await org.stop()
     run(go())

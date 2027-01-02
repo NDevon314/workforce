@@ -1,6 +1,7 @@
 """Definition-of-done checks on tasks, and keyword-triggered playbook lessons."""
 import json
 import struct
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -259,13 +260,73 @@ def test_trigger_words_skip_stopwords_and_leave_room_for_plain_lessons(tmp_path)
     org.lessons.append({"id": "ls_old", "ts": 1.0, "author_id": "human", "topic": "general", "text": "Old one.",
                         "triggers": ["the"]})      # saved before stopwords were dropped: never fires on "the"
     got = [l["text"] for l in org.relevant_lessons("Write the invoices", trigger_text="Make the PDF invoices")]
-    assert len(got) == 4 and all(t.startswith("PDF rule") for t in got[:2]), "triggered lessons get about half first"
-    assert got[2] == "Invoices need the tax number.", "then a relevant plain lesson still gets in"
-    assert got[3].startswith("PDF rule"), "then more triggered ones, before plain lessons that don't match"
+    assert len(got) == 4 and "Invoices need the tax number." in got, "a plain lesson that fits gets in among the triggered ones"
+    assert sum(t.startswith("PDF rule") for t in got) == 3, "triggered ones go before plain lessons that don't fit"
     assert "Old one." not in got and "Keep a changelog." not in got
     # nothing relevant among the plain lessons: triggered ones fill the places
     got = [l["text"] for l in org.relevant_lessons("zzz", trigger_text="pdf")]
     assert sum(t.startswith("PDF rule") for t in got) == 4
+
+
+def test_lessons_fit_the_task_not_its_everyday_words(tmp_path):
+    org = _lessons_org(tmp_path, n=3)
+    org.lessons.clear()
+    me = SimpleNamespace(id="ag_me", title="Painter", kind="worker")
+    org.record_lesson("ag_x", "kilns", "Fire the teapot glaze slowly or it cracks.")
+    for i in range(6):      # newer, and full of words any task has
+        org.record_lesson("ag_x", "other", f"Before the work is done, always check that every file with text {i} has been written.")
+    org.record_lesson("ag_x", "boss preferences", "The boss likes blue.")
+    org.record_lesson("ag_x", "other", "Lanterns need oil.")
+    for i, l in enumerate(org.lessons):
+        l["ts"] = 1000 + i
+    pick = lambda text, title="", who=None: [l["text"] for l in org.relevant_lessons("x", trigger_text=text, title=title, who=who)]  # noqa: E731
+    got = pick("Glaze a teapot\nBefore the work is done, always check every file that has been written with text.", "Glaze a teapot")
+    assert got == ["Fire the teapot glaze slowly or it cracks.", "The boss likes blue.", "Lanterns need oil."], \
+        "what fits, then at most two others: the boss's likes before the newest"
+    # of two that fit alike, the reader's own comes first, also when a clean-up merged it into another
+    a = org.record_lesson("ag_x", "mugs", "Mug handles need slip.")
+    b = org.record_lesson("ag_me", "mugs", "Mug handles need scoring.")
+    a["ts"], b["ts"] = 3000, 2000
+    assert pick("Mug handles")[0] == a["text"] and pick("Mug handles", who=me)[0] == b["text"]
+    b.update(author_id="ag_y", sources=[{"id": "ls_1", "author_id": "ag_me", "ts": 1}])
+    assert pick("Mug handles", who=me)[0] == b["text"]
+    b.update(sources=[], topic="Painter")
+    assert pick("Mug handles", who=me)[0] == b["text"]
+    # more of a lesson's trigger words in the task count for more
+    org.record_lesson("ag_x", "t", "One.", triggers=["shelf", "nail"])["ts"] = 1
+    org.record_lesson("ag_x", "t", "Two.", triggers=["shelf"])["ts"] = 2
+    assert pick("shelf and nail")[:2] == ["One.", "Two."]
+
+
+def test_a_business_about_one_thing_still_gets_its_lessons(tmp_path):
+    org = _lessons_org(tmp_path, n=8)
+    org.lessons.clear()
+    for what in ("cools slowly", "needs dry clay", "wants two coats", "cracks in wind", "sells in spring", "hates salt", "likes ash"):
+        org.record_lesson("ag_x", "pots", f"A teapot {what}.")
+    assert len(org.relevant_lessons("x", trigger_text="Paint the teapot")) == 7
+
+
+def test_role_triggers_and_other_languages_still_bring_lessons_up(tmp_path):
+    org = _lessons_org(tmp_path, n=4)
+    org.lessons.clear()
+    for i in range(6):
+        org.record_lesson("ag_x", "glaze", f"Glaze teapot {i} twice before the kiln.")
+    org.record_lesson("ag_x", "books", "Embed fonts first.", triggers="pdf")
+    for text in ("Лампы требуют масла.", "Чайник надо обжигать медленно."):
+        org.record_lesson("ag_x", "общее", text)
+    for i in range(3):
+        org.record_lesson("ag_x", "boss preferences", f"The boss likes colour {i}.")
+        org.record_lesson("ag_x", "other", f"Lanterns need oil {i}.")
+    texts = lambda *a, **k: [l["text"] for l in org.relevant_lessons(*a, **k)]   # noqa: E731
+    got = texts("x", trigger_text="Glaze the teapot in the kiln, then make a pdf")
+    assert "Embed fonts first." in got and sum("teapot" in t for t in got) == 3, "a trigger that came up isn't crowded out"
+    assert texts("x", trigger_text="Обжигать чайник")[0] == "Чайник надо обжигать медленно."
+    lead, worker = (SimpleNamespace(id="ag_l", title="Lead", kind=k) for k in ("leader", "worker"))
+    role = "Head of kiln and teapot glaze"
+    assert all("teapot" in t for t in texts(role, trigger_text="Ann finished. Done.", who=lead))
+    assert not any("teapot" in t for t in texts(role, trigger_text="Ann finished. Done.", who=worker))
+    org.lessons = [l for l in org.lessons if "teapot" not in l["text"]]
+    assert sum("boss" in t for t in texts(role, trigger_text="Ann finished.", n=8, who=lead)) == 3, "leaders get what the boss likes"
 
 
 def test_trigger_cap_and_prompts(tmp_path):

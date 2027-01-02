@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.42 - 2027-01-01
+
+- Staff get the lessons that fit their task. Everyday words such as "before" and "file" no longer decide which ones they
+  see, and the lessons someone learned themselves count for more.
+- Lessons and facts match words in any alphabet.
+
 ## 0.2.41 - 2027-01-01
 
 - What you're typing is saved while you type. After a restart, an update or a closed window it's back in its box: answers and
