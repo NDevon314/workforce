@@ -1,5 +1,11 @@
 # What's new
 
+## 0.2.45 - 2027-01-01
+
+- Once a day, scratch folders of tasks that ended more than three days ago are deleted for good (`.cache/<task id>`). A folder
+  stays when something in it changed since, when it has a link in it, or when open work, a chat, a note or the Gallery mentions it.
+  `scratch_cleanup: false` in config.yaml turns it off.
+
 ## 0.2.44 - 2027-01-01
 
 - The free disk space shown is that of the drive your businesses are saved on, not of the drive Workforce is on.

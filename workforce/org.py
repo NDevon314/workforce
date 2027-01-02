@@ -358,8 +358,9 @@ class Org:
         self._bg.append(loop.create_task(run_briefings(self)))
         from .memory import run_forever as run_memory_cleanup
         self._bg.append(loop.create_task(run_memory_cleanup(self)))
-        from . import inbox
+        from . import inbox, scratch
         self._bg.append(loop.create_task(inbox.run_forever(self)))
+        self._bg.append(loop.create_task(scratch.run_forever(self)))
         from .chat import run_forever as run_chats
         self._bg.append(loop.create_task(run_chats(self)))
         for t in self._bg:
