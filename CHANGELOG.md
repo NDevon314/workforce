@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.36 - 2027-01-01
+
+- While your Claude plan is fuller than your ChatGPT plan, leaders give new code and script tests to GPT engineers. They can
+  still use a Claude engineer by saying why, such as a download or a look at pictures, and the reason is in their log.
+
 ## 0.2.35 - 2027-01-01
 
 - All businesses, at the top of the page, shows every business at once: what it does, what waits for you, its tokens today and

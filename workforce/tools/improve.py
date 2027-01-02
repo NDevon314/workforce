@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .. import model_picker
 from ..models import PAUSED
-from .base import A, B, S, ToolError, id_list, make_registry
+from .base import WHY_CLAUDE, A, B, S, ToolError, id_list, make_registry
 
 LESSON_TOOLS, ltool = make_registry()
 COACH_TOOLS, ctool = make_registry()
@@ -97,7 +97,8 @@ async def coach(rt, args):
 @ctool("set_tier",
        "Move someone in your organization to a different tier without firing them: upgrade a struggling worker to a stronger "
        "brain, or downgrade a reliable one to a cheaper/free tier to save Claude tokens.",
-       {"agent_id": S("Who."), "tier": S("New tier."), "reason": S("Why.")}, ["agent_id", "tier", "reason"])
+       {"agent_id": S("Who."), "tier": S("New tier."), "reason": S("Why."), "why_claude": WHY_CLAUDE},
+       ["agent_id", "tier", "reason"])
 @_org_err
 async def set_tier(rt, args):
     a = rt.org.set_tier(rt.agent.id, args["agent_id"], args["tier"], args["reason"])

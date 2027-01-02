@@ -63,6 +63,7 @@ def id_list(raw) -> list[str]:
     return [str(x).strip() for x in items if str(x).strip()]
 
 
+WHY_CLAUDE = S("Why this needs a Claude engineer. Only while your briefing sends new code to GPT engineers.")
 REPLACES = A("Ids of your own earlier open questions that this one replaces; they're withdrawn in the same step. "
              "If you attach no images, theirs (and approval_of_images) carry over.")
 

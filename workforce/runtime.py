@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (claude_sessions, codex_agent, cover_review, daily_tokens, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, prompts,
+from . import (claude_sessions, codex_agent, cover_review, daily_tokens, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, plan_share, prompts,
                research, resume, ultra, winjob)
 from .compute import RUN_WAIT_TEXT
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
@@ -478,10 +478,15 @@ class BaseRuntime:
                     raise ToolError(f"Nothing was run: the args aren't valid JSON ({call.args.get('problem')}). The tool works. Send the "
                                     "call again: inside a value, write a quote as \\\" and a line break as \\n. For a long text, "
                                     "make several smaller edits.")
+                to_gpt = plan_share.block(self.org, a, call.name, call.args)     # before the boss is asked to approve it
+                if to_gpt and not plan_share.reason(call.args):
+                    raise ToolError(to_gpt)
                 await self.approve(call.name, call.args)
                 self.result_for_log = None   # a tool may set what the log keeps instead of its result (tables)
                 spent, left = self._lookup(call.name)
                 content, err = spent or await tool.handler(self, call.args), False
+                if to_gpt:
+                    self.org.log(a, "system", f"Kept on Claude ({call.name}): {plan_share.reason(call.args)[:200]}")
             except ToolError as e:
                 content, err = f"ERROR: {e}", True
                 if call.name in LOOKUPS and self._looked and self._failed_looks < self._lookups():      # a page that wouldn't open is free

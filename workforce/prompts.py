@@ -259,7 +259,9 @@ def leader_system(org: "Org", a: "Agent") -> str:
     gpt_rule = ("- Claude and GPT are equals here. For each hire that needs more than a local model, pick whichever suits the "
                 "job: `gpt_lead` beside `manager`, `gpt_senior` beside `senior`, `gpt_coder` beside `coder`. When both suit "
                 "it, share the hires between them: each runs on its own plan with its own limit, so a mixed team keeps "
-                "working longer. Don't re-tier people who are doing well just to even it out. What the boss says about "
+                "working longer. Don't re-tier people who are doing well just to even it out. When your briefing says the Claude "
+                "plan is the fuller one, new code and script tests go to `gpt_coder`; for work only Claude can do, say why in "
+                "why_claude. What the boss says about "
                 "using either one comes first.\n"
                 if "gpt_senior" in h["worker_tiers"] and org.brain_mode != "local" and not limited_until() else "")
     gpt_note = " (`gpt_coder`: GPT, through Codex)" if "gpt_coder" in h["worker_tiers"] else ""
@@ -465,6 +467,9 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append("## Your organization (everyone below you)\n" +
                  _cap_lines(org.render_subtree(a.id), 4 * n, "people (use team_status for the rest)"))
     parts.append(_capacity_line(org))
+    from . import plan_share
+    if share := plan_share.line(org, a):
+        parts.append(share)
     from .budgets import briefing_line
     spend = briefing_line(org, a)
     if spend:

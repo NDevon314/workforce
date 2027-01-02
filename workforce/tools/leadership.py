@@ -6,7 +6,7 @@ import re
 from .. import parked
 from .approval import replaces
 from .base import (IMAGE_NAME, REPLACES, A, B, I, S, ToolError, carry_pictures, id_list, make_registry, picture_warning,
-                   withdraw_replaced)
+                   WHY_CLAUDE, withdraw_replaced)
 
 LEADER_TOOLS, tool = make_registry()
 QUESTION_MAX_WORDS = 220   # a question to the boss longer than this is sent back to be shortened (the rules say ~120)
@@ -36,7 +36,8 @@ def _org_err(fn):
        "title": S("Job title, e.g. 'VP Marketing', 'Art Director', 'Backend Engineer', 'Copywriter'."),
        "description": S("Leaders: the department charter (mission, scope, workspace folder). Workers: what they specialize in."),
        "tier": S("Tier name from the tier table."),
-       "assists": S("Id of your worker this hire is an assistant to. They sit under that worker; you still hand out the work.")},
+       "assists": S("Id of your worker this hire is an assistant to. They sit under that worker; you still hand out the work."),
+       "why_claude": WHY_CLAUDE},
       ["kind", "title", "description"])
 @_org_err
 async def hire(rt, args):
@@ -70,7 +71,8 @@ async def hire(rt, args):
                                       "{\"glob\": \"art/*.png\", \"min\": 18}, {\"image_min\": \"path or glob\", \"w\": 2400, \"h\": 3000}, "
                                       "{\"pdf_pages_min\": \"path\", \"n\": 30}, {\"text_contains\": \"path\", \"text\": \"...\"}."},
        "research_only": B("True for read-only research (search, read, report back) while the directive's plan waits "
-                          "for the boss's Go. Nothing else goes out before Go.")},
+                          "for the boss's Go. Nothing else goes out before Go."),
+       "why_claude": WHY_CLAUDE},
       ["agent_id", "title", "instructions"])
 @_org_err
 async def assign_task(rt, args):
@@ -294,7 +296,8 @@ async def complete_task(rt, args):
       {"agent_id": S("Who."), "reason": S("Why (recorded and shown to the replacement)."),
        "replace": B("Hire a replacement. Default false."), "new_tier": S("Tier for the replacement. Default: same tier."),
        "override_reason": S("Only when firing is refused because their failures were infrastructure (Ollama/ComfyUI "
-                            "down, the rate limit): the real problem with their own work. Logged to the boss's feed.")},
+                            "down, the rate limit): the real problem with their own work. Logged to the boss's feed."),
+       "why_claude": WHY_CLAUDE},
       ["agent_id", "reason"])
 @_org_err
 async def fire(rt, args):

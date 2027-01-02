@@ -100,6 +100,8 @@ They can’t control app windows, manage downloads or installs, or run GPU scrip
 
 While you're signed in, leaders can hire GPT or Claude, whichever suits the job. Tell your Chief of Staff if you want more of one.
 
+**Sharing the two plans.** While your Claude plan is fuller than your ChatGPT plan, leaders give new code and script tests to GPT engineers. Workforce compares the fullest window of each plan and steps in from 5 percentage points. A leader can still use a Claude engineer by saying why, for example for a download or a look at pictures. The reason is in their log. The same goes for hiring one, or moving a GPT engineer to Claude. Work that failed on GPT can be handed to Claude freely. Nobody's model changes by itself.
+
 **Optional backup.** When backup is on and your Claude plan hits its limit, work on it moves to the GPT role above until Claude resets. If only one Claude model is limited, only that model's work moves. Nobody's own setting changes. Cover needs Codex signed in, and doesn't happen in Local mode or for work billed to an API key.
 
 **When Claude is preferred but unavailable.** A ChatGPT plan is enough. With no Claude key or sign-in, the Claude roles run on the GPT roles above, and the feed says so once. Choose **Local** to keep your plan out of it.
