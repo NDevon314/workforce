@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import resource_guard
 import winjob
 
 
@@ -20,7 +21,7 @@ def main():
     minutes, program = float("inf") if memory else int(args[0]), args[1:]
     port, token = os.environ.pop("WF_GPU_TURN").split()
     with socket.create_connection(("127.0.0.1", int(port)), timeout=5) as sock:
-        sock.sendall(f"{token} {'memory ' if memory else ''}{args[0]}\n".encode())
+        sock.sendall(f"{token} {'memory ' if memory else ''}{args[0]}{'' if memory else ' ' + resource_guard.job_label(subprocess.list2cmdline(program))}\n".encode())
         sock.settimeout(7200)
         answers = sock.makefile("rb")
         while (line := answers.readline()).startswith(b"note "):

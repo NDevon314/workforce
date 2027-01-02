@@ -89,7 +89,7 @@ def test_the_wait_shows_in_plain_words_and_ends_by_itself(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("stats, going", [({"ram_free": 4}, 1), ({"ram_free": 0.5}, 1), ({"ram_free": 9, "commit_free": 0.2}, 1),
-                                          ({"ram_free": 9, "commit_free": 20}, 7), ({"ram_free": 40, "commit_free": 9, "commit_total": 70}, 1),
+                                          ({"ram_free": 9, "commit_free": 20}, 5), ({"ram_free": 40, "commit_free": 9, "commit_total": 70}, 1),
                                           ({"ram_free": 40, "commit_free": 40}, 8), ({"ram_free": 1, "pressure": 1}, 8), ({}, 8)])
 def test_eight_at_once_start_together_only_with_ample_memory(tmp_path, stats, going):
     async def go():
@@ -159,7 +159,7 @@ def test_a_stop_during_the_look_gives_the_gpt_turn_back(tmp_path, monkeypatch):
 
 
 class Computer:
-    """31 GB of memory. Windows promises 70 GB, and makes its page file bigger when less than a tenth of that is left."""
+    """31 GB of memory. Windows promises 70 GB, and made its page file bigger with less than 9% of that left, never with more."""
     def __init__(self, monkeypatch, pool, others=48.0):
         self.now, self.others, self.programs, self.grown = 1000.0, others, {}, 0
         monkeypatch.setattr(compute, "time", Fields(monotonic=lambda: self.now, time=lambda: 1.8e9 + self.now))
@@ -181,11 +181,11 @@ class Computer:
     async def tick(self, s=5):
         self.now += s
         await self.pool.sample_memory()
-        self.grown += self.read()["commit_free"] < 7
+        self.grown += self.read()["commit_free"] < 6.3
 
 
 def test_thirty_staff_whose_programs_grow_never_make_the_page_file_bigger(tmp_path, monkeypatch):
-    """Jan 2: eight businesses, thirty engineers, and one in six ran commands of 2.5 GB some minutes later."""
+    """Jan 2: eight businesses, thirty engineers, and one in six ran commands of 1.7 GB some minutes later."""
     async def go():
         pool = ComputePool(make_cfg(tmp_path))
         pc = Computer(monkeypatch, pool)
@@ -199,7 +199,7 @@ def test_thirty_staff_whose_programs_grow_never_make_the_page_file_bigger(tmp_pa
                     pool.run_over(who)
                 elif who not in began and pool.may_start_run(who):
                     began[who] = i
-                    pc.start(who, 0.3, 2.5 if i % 6 == 0 else 0.3, 120 + 40 * (i % 9))
+                    pc.start(who, 0.3, 1.7 if i % 6 == 0 else 0.3, 120 + 40 * (i % 9))
             if pc.now == 1000:
                 assert len(began) <= 17, "thirty ask in the same second"
             most = max(most, len(pc.programs))
@@ -225,7 +225,7 @@ def test_after_a_restart_everyone_asks_at_once_and_only_what_fits_starts(tmp_pat
         assert "19 waiting" in pool._line_text()
         for _ in range(100):
             await pc.tick()
-            assert len(pool.engineers) <= 15
+            assert len(pool.engineers) <= 30
             for who in staff:
                 if pool.may_start_run(who) and who not in pc.programs:
                     pc.start(who)
@@ -236,7 +236,7 @@ def test_after_a_restart_everyone_asks_at_once_and_only_what_fits_starts(tmp_pat
 def test_no_flip_flop_around_the_limit(tmp_path, monkeypatch):
     async def go():
         pool = ComputePool(make_cfg(tmp_path))
-        pc = Computer(monkeypatch, pool, others=59.5)
+        pc = Computer(monkeypatch, pool, others=60.5)
         await pool.sample_memory()
         a, b, c = person(), person(), person()
         assert pool.may_start_run(a)
@@ -244,7 +244,7 @@ def test_no_flip_flop_around_the_limit(tmp_path, monkeypatch):
         assert pool.may_start_run(b)
         pc.start(a), pc.start(b)
         assert not pool.may_start_run(c)
-        for others, goes in ((59, False), (57, True)):
+        for others, goes in ((59.6, False), (59, True)):
             pc.others = others
             await pc.tick(31)
             assert pool.may_start_run(c) is goes
@@ -275,9 +275,9 @@ def test_sizes_are_learned_over_many_runs_and_one_odd_run_hardly_counts(tmp_path
 
     def learn(kind, *peaks):
         for peak in peaks:
-            pool._learn(compute.MemoryUse(1, kind=kind, peak=peak))
+            pool._learn(compute.MemoryUse(1, kind=kind, peak=peak, total=peak, looks=1))
     learn("engineer", .4, .4, .4, .4, 30)
-    assert pool._size("engineer") == 0.8, "too few to tell"
+    assert pool._size("engineer") == 0.5, "too few to tell"
     learn("engineer", *[.4] * 7)
     assert pool._size("engineer") < 0.6
     learn("gpu", *[3] * 11, 60)
@@ -474,4 +474,294 @@ def test_one_that_never_fits_lets_smaller_work_pass_and_is_told_in_the_end(tmp_p
         with pytest.raises(RuntimeError, match="never 20 GB of memory free"):
             await asyncio.wait_for(big, 10)
         assert not pool.memory_waiters and not pool.memory_commands
+    run(go())
+
+
+def test_an_engineer_counts_for_the_average_and_a_card_job_for_its_highest(tmp_path):
+    pool = ComputePool(make_cfg(tmp_path))
+    for kind, uses in (("engineer", (.2, .2, .2, 1.4)), ("gpu", (1, 9))):
+        u = compute.MemoryUse(1, kind=kind)
+        for gb in uses:
+            u.used = lambda: gb
+            u.look()
+        pool._learn(u)
+    assert list(pool.peaks["engineer"]) == [0.5] and list(pool.peaks["gpu"]) == [9]
+
+
+def _card(pool):
+    async def none(hosts):
+        return set()
+    pool._picture_ids = none
+
+
+def test_engineers_who_waited_get_in_between_two_videos(tmp_path, monkeypatch):
+    async def go():
+        pool, free, said, order = ComputePool(make_cfg(tmp_path)), [3.0], [], []
+        now = [1000.0]
+        monkeypatch.setattr(compute, "time", Fields(monotonic=lambda: now[0], time=lambda: 1.8e9 + now[0]))
+        _card(pool)
+        pool.resource_probe = lambda: {"ram_free": free[0], "ram_total": 33}
+        await look(pool)
+        staff = [person() for _ in range(6)]
+        assert pool.may_start_run(staff[0])
+        over = asyncio.Event()
+
+        async def video(name):
+            async with pool.command_turn(name, said.append):
+                order.append(name)
+                await over.wait()
+
+        def ask():
+            return [pool.may_start_run(x) for x in staff[1:] if x not in pool.engineers]
+        free[0] = 30
+        await look(pool)
+        first = asyncio.create_task(video("one"))
+        assert await wait_for(lambda: order == ["one"])
+        free[0] = 3.0
+        await look(pool)
+        assert not any(ask())
+        now[0] += compute.FAIR_S
+        assert not any(ask())
+        second = asyncio.create_task(video("two"))
+        free[0] = 30
+        await look(pool)
+        over.set()
+        await first
+        over.clear()
+        assert await wait_for(lambda: compute.FAIR_TEXT in said) and order == ["one"]
+        for _ in range(compute.FAIR_STARTS):
+            assert sum(ask()) == 1
+            now[0] += compute.RUN_GAP_S
+        assert await wait_for(lambda: order == ["one", "two"], 8)
+        over.set()
+        await second
+        assert not pool.parked and pool.hold_since is None
+    run(go())
+
+
+def test_the_card_waits_for_engineers_only_a_few_minutes_and_not_again_soon(tmp_path, monkeypatch):
+    pool, now, who = ComputePool(make_cfg(tmp_path)), [1000.0], person()
+    monkeypatch.setattr(compute, "time", Fields(monotonic=lambda: now[0], time=lambda: 1.8e9 + now[0]))
+
+    def after(s):
+        now[0] += s
+        pool.memory_waiters[who] = now[0]
+        return pool._engineers_turn()
+    pool.waiting_since[who] = now[0]
+    assert not after(compute.FAIR_S - 1)
+    assert after(1) and after(compute.FAIR_HOLD_S - 1)
+    assert not after(1), "no room for them either: the card goes on"
+    assert not after(compute.FAIR_EVERY_S - 1)
+    assert after(1)
+    now[0] += compute.LINE_S + 1          # nobody asks any more
+    assert not pool._engineers_turn()
+
+
+def test_room_that_comes_free_goes_to_a_waiting_video_but_not_for_ever(tmp_path, monkeypatch):
+    async def go():
+        pool, now = ComputePool(make_cfg(tmp_path)), [1000.0]
+        monkeypatch.setattr(compute, "time", Fields(monotonic=lambda: now[0], time=lambda: 1.8e9 + now[0]))
+        pool.resource_probe = lambda: {"ram_free": 10, "ram_total": 33}
+        await look(pool)
+        assert resource_guard.room(pool.resources) == 10
+        pool.parked["video"], pool.parked_gb["video"] = now[0] - 3000, (9.5, now[0])      # it stood in the card's line before
+        less = compute.BURST_GB
+        assert pool._coming(True) == less
+        now[0] += compute.CLAIM_AFTER_S
+        assert pool._coming(True) == 9.5 + less and pool._coming(False) == 0
+        now[0] += compute.CLAIM_S
+        assert pool._coming(True) == less
+        now[0] += compute.FAIR_EVERY_S
+        assert pool._coming(True) == 9.5 + less, "and another time later"
+        pool.parked_gb["video"] = 10.5, now[0] - compute.CLAIM_AFTER_S
+        assert pool._coming(True) == 10.5 + less, "too big to fit, but it will go alone: not on top of many engineers"
+        pool.resource_probe = lambda: {"ram_free": 2, "ram_total": 33}
+        await look(pool)
+        assert pool._coming(True) == less, "it couldn't go even without engineers"
+    run(go())
+
+
+def test_what_a_video_takes_in_comfyui_counts_for_the_next_one(tmp_path, monkeypatch):
+    async def go():
+        pool = ComputePool(make_cfg(tmp_path))
+        _card(pool)
+        holds = [4.0]
+
+        async def watch():
+            pool.comfy_gb = holds[0]
+            pool.comfy_least = min(holds[0], pool.comfy_least or 99)
+        pool._watch_comfy_memory = watch
+        async with pool.command_turn("Ann", lambda t: None, job="video") as use:
+            use.memory = lambda: 0.5
+            holds[0] = 10.5
+            await watch()
+            await look(pool)
+            assert pool.memory_commands[0].seen == 7.0
+        assert pool._card_need(("Ann", "video")) == (7.0, 6.5, True), "its model is still loaded: only half a GB more"
+        holds[0] = 4.0
+        await watch()
+        assert pool._card_need(("Ann", "video")) == (7.0, 0.0, True)
+        assert pool._card_need(("Ann", "picture")) == pool._card_need(("Ben", "video")) == (6.0, 0.0, False)
+    run(go())
+
+
+@pytest.mark.parametrize("others, least", [(45, 9), (49, 3)])
+def test_engineers_work_beside_videos_made_back_to_back(tmp_path, monkeypatch, others, least):
+    """Jan 2, 03:34: one 10.5 GB video after another. Here each begins a minute after the last, and keeps 8 GB between."""
+    async def go():
+        pool = ComputePool(make_cfg(tmp_path))
+        pc = Computer(monkeypatch, pool, others=others + 10.5)
+        await pool.sample_memory()
+        staff, began, counts = [person() for _ in range(200)], {}, []
+        for step in range(1800):
+            second = step * 5
+            pc.others = others + (8 if second % 960 < 60 else 10.5)
+            for i, who in enumerate(staff):
+                if second < i * 60:
+                    break
+                if who in pc.programs and pc.now - pc.programs[who][0] > 700 + 37 * (i % 13):
+                    del pc.programs[who]
+                    pool.run_over(who)
+                elif who not in began and pool.may_start_run(who):
+                    began[who] = i
+                    pc.start(who, 0.3, 0.9 if i % 6 == 0 else 0.35, 200)
+            if second > 1500 and second % 960 >= 60:
+                counts.append(len(pc.programs))
+            await pc.tick()
+            assert pc.read()["commit_free"] > 6.0, "Windows made its page file bigger from 91% on"
+        assert sorted(counts)[len(counts) // 10] >= least
+    run(go())
+
+
+def test_a_small_job_after_a_big_one_isnt_refused(tmp_path):
+    """Size belongs to the job. A job without a name may go after ten minutes, with the usual size."""
+    async def go():
+        pool = ComputePool(make_cfg(tmp_path))
+        pool.card_jobs = {("Ann", "video"): [(10.5, 0.0)], ("Ann", ""): [(10.5, 0.0)], ("Ann", "mixed"): [(0.5, 0.0), (10.5, 0.0)]}
+        pool.resource_probe = lambda: {"ram_free": 9, "ram_total": 33}
+        await look(pool)
+        late = compute.PATIENCE_S
+        assert pool._card_room(late, ("Ann", "small"))
+        assert not pool._card_room(0, ("Ann", "")) and pool._card_room(late, ("Ann", ""))
+        assert not pool._card_room(0, ("Ann", "mixed")) and pool._card_room(late, ("Ann", "mixed"))
+        assert not pool._card_room(0, ("Ann", "video")) and pool._card_room(late, ("Ann", "video")), "won't fit anyway: its turn"
+        pool.engineers = {person(): compute.MemoryUse(0.5, seen=3.0, started=-1e9) for _ in range(2)}
+        assert not pool._card_room(late, ("Ann", "video")), "fits once the engineers are done"
+        assert pool._card_room(compute.ANYWAY_S, ("Ann", "video")), "but not for ever"
+    run(go())
+
+
+def test_a_job_is_known_by_its_script():
+    label = resource_guard.job_label
+    assert label("python -B video/make.py --one a") == label('"C:\\Program Files\\Python\\python.exe" X:\\w\\video\\make.py --one b') != ""
+    assert label("python video/other.py") != label("python video/make.py")
+    assert label("ffmpeg -i a.mp4 b.mp4") == label("/usr/bin/ffmpeg -i c.mp4") != ""
+    assert label("python -c 1") == label("") == ""
+
+
+def test_a_page_file_that_grew_is_no_room_and_a_restart_remembers(tmp_path, monkeypatch):
+    monkeypatch.setattr(compute, "_reload_note", lambda: str(tmp_path / "note.json"))
+    cfg = {**make_cfg(tmp_path), "mock_mode": False}
+
+    async def read(pool, free, total, boot=5000):
+        pool.resource_probe = lambda: {"ram_free": 20, "commit_free": free, "commit_total": total, "boot": boot}
+        await look(pool)
+        return resource_guard.room(pool.resources)
+
+    async def go():
+        pool = ComputePool(cfg)
+        assert await read(pool, 20, 70) == 13
+        assert await read(pool, 15, 75) == 3, "the 5 GB more are no room"
+        assert await read(pool, 25, 55) == 19.5, "Windows made it smaller: that counts"
+        assert await read(pool, 20, 70) == 13, "and as big as before again"
+        again = ComputePool(cfg)
+        assert await read(again, 15, 75, 5003) == 3, "Workforce restarted"
+        other = ComputePool(cfg)
+        assert await read(other, 20, 75, 90000) == 12.5, "the computer restarted"
+    run(go())
+
+
+def test_a_page_file_that_may_have_grown_already_is_no_measure(tmp_path):
+    """Workforce starts while memory is short: the smallest limit counts until there was a calm moment."""
+    async def go():
+        pool = ComputePool(make_cfg(tmp_path))
+        for free, total, counts in (8, 75, 75), (8, 70, 70), (9, 75, 70), (25, 68, 68), (20, 75, 68):
+            pool.resource_probe = lambda: {"ram_free": 20, "commit_free": free, "commit_total": total}
+            await look(pool)
+            assert pool.resources["commit_total"] == counts
+    run(go())
+
+
+@pytest.mark.parametrize("others", [54, 58])
+def test_videos_go_on_when_the_owners_programs_take_most_of_the_memory(tmp_path, monkeypatch, others):
+    """A video that can't fit even alone still gets its turn, and engineers theirs."""
+    async def go():
+        pool = ComputePool(make_cfg(tmp_path))
+        pc = Computer(monkeypatch, pool, others=others)
+        pool.card_jobs = {("Ann", "video"): [(10.5, 0.0)] * 3}
+        staff, began, videos, asked, ends = [person() for _ in range(200)], {}, [], 1000, 0
+        while pc.now < 1000 + 9000:
+            for who in [w for w in pc.programs if pc.now - began[w] > 900]:
+                del pc.programs[who]
+                pool.run_over(who)
+            if ends and pc.now >= ends:
+                ends, asked, pc.others, pool.memory_commands = 0, pc.now, others, []
+            pool.parked, pool.parked_gb = ({}, {}) if ends else ({"Ann": asked}, {"Ann": (10.5, asked)})     # as command_turn does
+            if not ends and pool._card_room(pc.now - asked, ("Ann", "video")):
+                videos.append(pc.now)
+                ends, pc.others, pool.memory_commands = pc.now + 960, others + 10.5, [compute.MemoryUse(10.5, seen=10.5)]
+            for who in [w for w in staff if w not in began][:int((pc.now - 1000) // 75) + 1 - len(began)]:
+                if pool.may_start_run(who):
+                    began[who] = pc.now
+                    pc.start(who, 0.3, 0.3)
+            await pc.tick()
+        assert len(videos) >= 5 and len(began) >= 10
+    run(go())
+
+
+def test_engineers_leave_room_for_the_bursts_that_were_measured(tmp_path):
+    pool = ComputePool(make_cfg(tmp_path))
+    pool.engineers = {person(): compute.MemoryUse(0.5, seen=0.5, started=-1e9) for _ in range(4)}
+    assert pool._burst() == pytest.approx(2 * compute.BURST_GB) == pytest.approx(pool._coming(False))
+    pool.peaks["engineer"].extend([.4] * 10)
+    pool.tops.extend([1.4] * 9 + [30])
+    assert pool._burst() == pytest.approx(2 * (1.51 - .4))
+
+
+@pytest.mark.parametrize("others", [45, 47, 49])
+def test_the_bursts_measured_that_night_dont_make_the_page_file_grow_and_grow(tmp_path, monkeypatch, others):
+    """Each engineer's commands take their peak for two minutes in every eight, beside a video."""
+    peaks = [1.22, 1.35, 2.55, 1.66, .76, .18, 1.71, 1.11, .83, 1.35, .98, 1.51, .07, 1.05, .27, .8, 1.19, 1.62]
+
+    async def go():
+        pool = ComputePool(make_cfg(tmp_path))
+        pc = Computer(monkeypatch, pool, others=others + 10.5)
+        limit, staff, began = [70], [person() for _ in range(150)], {}
+
+        def used(who):
+            i = began[who]
+            return max(.25, peaks[i % 18]) if (pc.now - pc.programs[who][0] + 173 * i) % 480 < 120 else .25
+        pc.used = used
+
+        def read():
+            total = pc.others + sum(map(used, pc.programs))
+            while limit[0] - total < .09 * limit[0]:
+                limit[0] += 1               # what Windows does; and it reads as free
+            return {"ram_total": 33, "ram_free": max(0.0, 33 - total * .35), "commit_total": limit[0], "commit_free": limit[0] - total}
+        pc.read = pool.resource_probe = read
+        await pool.sample_memory()
+        for step in range(1500):
+            second = step * 6
+            for i, who in enumerate(staff):
+                if second < i * 60:
+                    break
+                if who in pc.programs and pc.now - pc.programs[who][0] > 600 + 37 * (i % 17):
+                    del pc.programs[who]
+                    pool.run_over(who)
+                elif who not in began and pool.may_start_run(who):
+                    began[who] = i
+                    pc.start(who)
+            await pc.tick(6)
+        # Three that happen to peak together can still cost a step or two. It no longer feeds itself: it was 74 to 78.
+        assert limit[0] <= 72 and len(began) >= 25
     run(go())

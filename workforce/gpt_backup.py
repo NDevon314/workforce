@@ -143,10 +143,11 @@ def _stand_in(org: "Org", tier: str) -> str | None:
                  if real_provider(tc) in GPT and tier in (tc.get("gpt_backup_for") or [])), None)
 
 
-def cover(org: "Org", tier: str, now: float | None = None, agent=None) -> str | None:
+def cover(org: "Org", tier: str, now: float | None = None, agent=None, task=None) -> str | None:
     """The GPT tier standing in for this Claude tier right now, or None: no limit, switched off, or GPT can't run.
     With Claude missing it's there for as long as that lasts; while GPT is at its own limit, a local model that can
-    answer goes first, else the GPT tier says when it's back and the work waits for that."""
+    answer goes first, else the GPT tier says when it's back and the work waits for that.
+    While GPT is eased off (gpt_pace.py) it only covers for what can't wait. `task`: when it isn't the agent's current one."""
     if org.brain_mode == "local":
         return None
     if agent and getattr(org.tasks.get(agent.current_task_id), "needs_claude", False) and not primary(org):
@@ -164,8 +165,15 @@ def cover(org: "Org", tier: str, now: float | None = None, agent=None) -> str | 
         return local_model(org, tier) or gpt
     if not limited_until(org, now, tier, agent) or not on_plan(org, tier):
         return None
+    from . import gpt_pace
     gpt = _stand_in(org, tier)
-    return gpt if gpt and codex_login.gpt_ready(org.cfg) else None
+    return gpt if gpt and codex_login.gpt_ready(org.cfg) and not gpt_pace.holds(org, agent, task) else None
+
+
+def too_soon(org: "Org", key: str, stopped_ts: float, now: float) -> bool:
+    """Has GPT taken this over before, and is it too soon to try again?"""
+    n = (org.ledger.claude_limit.get("picks") or {}).get(key, 0)
+    return bool(n) and now - stopped_ts < 120 * 4 ** (n - 1)
 
 
 def picks_up(org: "Org", a: "Agent | None", tier: str, key: str, why: str, stopped_ts: float, now: float) -> bool:
@@ -175,14 +183,18 @@ def picks_up(org: "Org", a: "Agent | None", tier: str, key: str, why: str, stopp
         return False
     if not a or not a.alive or not infra.plan_limit(why):
         return False
-    gpt = cover(org, org.effective_for(tier), now, a)
+    from . import gpt_pace
+    tier = org.effective_for(tier)
+    if real_provider(org.cfg["tiers"].get(tier, {})) in GPT:       # GPT staff whose work ran on Claude (gpt_pace.py)
+        gpt = tier if codex_login.gpt_ready(org.cfg) and not gpt_pace.holds(org, a, org.tasks.get(key)) else None
+    else:
+        gpt = cover(org, tier, now, a, org.tasks.get(key))
     if not gpt or real_provider(org.cfg["tiers"][gpt]) not in GPT:
         return False
-    picks = org.ledger.claude_limit.setdefault("picks", {})
-    n = picks.get(key, 0)
-    if n and now - stopped_ts < 120 * 4 ** (n - 1):
+    if too_soon(org, key, stopped_ts, now):
         return False
-    picks[key] = n + 1
+    picks = org.ledger.claude_limit.setdefault("picks", {})
+    picks[key] = picks.get(key, 0) + 1
     return True
 
 

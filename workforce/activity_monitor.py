@@ -5,7 +5,7 @@ import re
 import time
 from collections import defaultdict
 
-from . import parked, plain
+from . import gpt_pace, parked, plain
 from .models import ACTIVE_STATES, FIRED
 from .secrets import redact
 
@@ -54,6 +54,8 @@ def now(org, staff, questions):
     if working:
         return dict(state="working", text=f"{_people(working)} working now.")
     if any(p["state"] in ("waiting", "queued") and p["starting"] for p in staff):
+        if all(p["activity"] == gpt_pace.WAITING for p in staff if p["state"] in ("waiting", "queued") and p["starting"]):
+            return dict(state="held", text=gpt_pace.WAITING + ". It carries on by itself.")
         return dict(state="starting", text="About to start: waiting for a free turn.")
     if questions:
         return dict(state="you", text="Nobody is working. " + ("A question is" if questions == 1 else f"{questions} questions are")

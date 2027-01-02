@@ -15,11 +15,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (claude_sessions, codex_agent, cover_review, daily_tokens, errorlog, gpt_backup, infra, guardrails, hermes_run, local_models, model_picker, plain, plan_share, prompts,
+from . import (claude_sessions, codex_agent, cover_review, daily_tokens, errorlog, gpt_backup, gpt_pace, infra, guardrails, hermes_run, local_models, model_picker, plain, plan_share, prompts,
                research, resume, ultra, winjob)
 from .compute import RUN_WAIT_TEXT
 from .config import GPT, METERED, real_provider, resolve_cloud, resolve_local
-from .models import ACTING, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
+from .models import ACTING, ACTIVE_STATES, BLOCKED, ERROR, IDLE, PAUSED, THINKING, WAITING
 from .providers import ProviderError, claude_login, make_provider
 from .roadmaps import holds_start
 from .secrets import keep_start, redact, scrubbed_env
@@ -59,6 +59,10 @@ def describe_call(name: str, args: dict) -> str:
     return f"{name}({key[:70]}{'…' if len(key) > 70 else ''})"
 
 
+class ChooseAgain(Exception):
+    """A program was about to start, but by now another brain should do the task (gpt_pace.py)."""
+
+
 class BaseRuntime:
     _looked = _failed_looks = 0      # searches and pages of this run of a research task; those that failed
     def __init__(self, org: "Org", agent: "Agent"):
@@ -80,6 +84,10 @@ class BaseRuntime:
         self._pinned_tier: str | None = None   # brain is fixed for a whole turn/task
         self._covering_code = False
         self._whole_tier: str | None = None    # the Claude Code (or covering GPT) run going on right now
+        self._base_tier: str | None = None     # ...as it would be without GPT's pace (gpt_pace.place)
+        self._program: tuple | None = None     # (task, tier) of the program that waits to start
+        self.gpt_asks = self.gpt_short = False      # waits for a turn on GPT in the middle of a task; found no memory (gpt_pace.turns)
+        self.gpt_wait = False                  # work in line waits while GPT is eased off (gpt_pace.tick wakes them)
         self._cover_err: ProviderError | None = None   # ...and the Claude limit error GPT is covering for in it
         self._proc: asyncio.subprocess.Process | None = None
         self._held: list[tuple] = []     # (process, job object) of its runs, while anything they started is still open
@@ -168,6 +176,8 @@ class BaseRuntime:
             elif new and new == gpt:
                 why = ("GPT is covering for Claude" if real_provider(self.cfg["tiers"][gpt]) in GPT else
                        "the ChatGPT plan's limit is reached")
+            elif new and new == self._whole_tier and real_provider(self.cfg["tiers"].get(tier, {})) in GPT:
+                why = "GPT use is eased off"
             self.org.log(self.agent, "system", f"Now running on {shown}" + (f" ({why})" if new else ""))
             self.org.emit_agent(self.agent)
         return eff
@@ -183,8 +193,8 @@ class BaseRuntime:
         if via != "login" and not (via == "api" and lim.get("spill_with_api_key")):
             return tier                      # an API key is billed per token: only spill when asked to
         up = resolve_cloud(self.cfg, tier)
-        if not up or gpt_backup.cover(org, up):     # Claude is at its limit: GPT covers for Claude's work, not local work
-            return tier
+        if not up or gpt_backup.cover(org, up) or gpt_backup.limited_until(org, tier=up) and gpt_backup.on_plan(org, up):
+            return tier                      # Claude is at its limit: GPT covers for Claude's work, not local work
         if boost:
             org.log(self.agent, "system", f"Running this on {up} instead of {tier} (Ultra mode).")
             return up
@@ -211,6 +221,45 @@ class BaseRuntime:
         org.spilled = getattr(org, "spilled", 0) + 1
         return up
 
+    def paced_tier(self, tier: str) -> str:
+        """For a leader's turn: `tier`, or what does it in its place while GPT is eased off (gpt_pace.py)."""
+        return self._work_on(gpt_pace.place(self.org, self.agent, tier) or tier, tier)
+
+    def _work_on(self, tier: str, usual: str) -> str:
+        self._whole_tier = tier if tier != usual else None
+        self.effective_tier()
+        return tier
+
+    def _brain(self, t: "Task") -> str | None:
+        """The tier that should do this task if it started right now, or None: it waits for its turn on GPT. A program does
+        the whole task, so GPT covering for Claude is settled here too."""
+        tier = gpt_pace.choose(self.org, self.agent, self._base_tier, t)
+        if tier and real_provider(self.cfg["tiers"][tier]) == "claude_code":
+            tier = gpt_backup.cover(self.org, tier, agent=self.agent, task=t) or tier
+        return tier
+
+    async def _next_brain(self, t: "Task", tier: str | None = None) -> str:
+        """Who does this task's next step: `tier`, where it is now, as long as that works. It waits while nobody may."""
+        self._base_tier = self._base_tier or tier
+        try:
+            while not (tier and gpt_pace.can_go_on(self.org, self.agent, tier, t)):
+                if new := self._brain(t):
+                    if new != tier:
+                        self._pinned_tier = self._work_on(new, self._base_tier)
+                    if tier:                 # a step starts now: it takes its place while it's still in the line
+                        use = gpt_backup.cover(self.org, new, agent=self.agent, task=t) or new
+                        gpt_pace.mark(self.org, t, real_provider(self.cfg["tiers"][use]) in GPT)
+                    return new
+                if not self.gpt_asks:
+                    self.gpt_asks, self.org.ledger.gpt_turns = True, None      # now it's in the line: look again
+                    continue
+                self.note_wait(gpt_pace.WAITING)
+                await asyncio.sleep(gpt_pace.LOOK_S)
+                await self.checkpoint()
+            return tier
+        finally:
+            self.gpt_asks = self.queued = False
+
     def provider_for(self, tier: str, usual: bool = False):
         """usual: without Ultra's stronger model."""
         base = model_picker.settings(self.cfg, self.agent, tier)
@@ -230,11 +279,19 @@ class BaseRuntime:
     # ---- helpers used by tools ----
     def set_status(self, status: str, activity: str | None = None) -> None:
         self.shadow_status = status
+        if status not in ACTIVE_STATES:
+            self.leave_gpt()
         if not self.paused:
             self.agent.status = status
         if activity:
             self.agent.activity = activity[:300]
         self.org.touch(self.agent)
+
+    def leave_gpt(self) -> None:
+        """A task that Workforce runs step by step waits for something: GPT doesn't work on it meanwhile. A program goes on."""
+        t = self.org.tasks.get(getattr(self, "_loop_task_id", None) or "")
+        if t:
+            gpt_pace.mark(self.org, t, False)
 
     def note_activity(self, text: str) -> None:
         self.agent.activity = text[:300]
@@ -300,6 +357,7 @@ class BaseRuntime:
     async def checkpoint(self, messages: list | None = None) -> None:
         while True:
             if self.paused:
+                self.leave_gpt()
                 await self.resume_evt.wait()
             if not (self.org.ledger.restarting and self.agent.kind == "worker"):
                 break
@@ -323,8 +381,22 @@ class BaseRuntime:
         pool = self.org.compute
         await pool.sample_memory()
         self.queued = False
+        t, tier = getattr(self, "_program", None) or (None, None)
+        if t:                               # who does it, its place at GPT and its memory: all settled in this one step
+            new = self._brain(t)
+            if new is None:
+                self.gpt_short = False
+                pool.memory_waiters.pop(self, None)      # no place, so it's not in the line for memory either
+                self.note_wait(gpt_pace.WAITING)
+                return False
+            if new != tier:
+                raise ChooseAgain
         if pool.may_start_run(self):
+            if t:
+                gpt_pace.mark(self.org, t, real_provider(self.cfg["tiers"][tier]) in GPT)
+                self.gpt_asks = False
             return True
+        self.gpt_short = True
         if self.agent.activity != RUN_WAIT_TEXT:
             self.org.log(self.agent, "system", RUN_WAIT_TEXT + ".")
         self.note_wait(RUN_WAIT_TEXT)
@@ -382,8 +454,13 @@ class BaseRuntime:
         specs = self.tool_specs()
         attempt = 0
         while attempt < 3:
-            use = gpt_backup.cover(self.org, tier, agent=self.agent) or tier      # GPT while the Claude plan is at its limit
+            t = self.org.tasks.get(getattr(self, "_loop_task_id", None) or "")
+            if t:
+                tier = await self._next_brain(t, tier)
+            use = gpt_backup.cover(self.org, tier, agent=self.agent, task=t) or tier     # GPT while the Claude plan is at its limit
             self.queued = False
+            if t:
+                gpt_pace.mark(self.org, t, real_provider(self.cfg["tiers"][use]) in GPT)
             try:
                 # A stronger model that didn't answer gets one try a step: then the usual one does it.
                 brain = self.provider_for(use, usual=True) if attempt and ultra.active(self.org) else self.provider_for(use)
@@ -400,7 +477,7 @@ class BaseRuntime:
                 if reply.plan:
                     self.org.note_plan(reply.plan)
                 return reply
-            except ProviderError as e:
+            except ProviderError as e:            # a task keeps its place at GPT while it tries again
                 last_err = self._cover_err or (gpt_backup.claude_error(self.org) if use != tier and not gpt_backup.primary(self.org) else None) or e
                 self.org.log(self.agent, "error", f"{e} (attempt {attempt + 1}/3)")
                 if gpt_backup.step_failed(self.org, use, e) and gpt_backup.cover(self.org, tier, agent=self.agent):
@@ -415,6 +492,7 @@ class BaseRuntime:
                 attempt += 1
                 if attempt < 3:
                     await asyncio.sleep(3 * attempt ** 2)
+        self.leave_gpt()
         fb = None
         if self.cfg["limits"].get("fallback_on_error"):
             # With no Claude, only a local model that can answer: a down one would hide why the step failed.
@@ -699,11 +777,11 @@ class LeaderRuntime(BaseRuntime):
         self.current_events = events
         kinds = ", ".join(sorted({e.get("kind", "event") for e in events}))
         self.org.log(a, "system", f"Turn {a.turns} started with {len(events)} event(s): {kinds}")
-        self._pinned_tier = self.spill_tier(self.effective_tier())
+        self._pinned_tier = self.paced_tier(self.spill_tier(self.effective_tier()))
         try:
             ok = await self._turn(a, events)
         finally:
-            self._pinned_tier = None
+            self._pinned_tier = self._whole_tier = None
         if ok and not self.stopped:
             if a.stuck and a.stuck_reason.startswith("Repeating") and not self.repeated:
                 # Not cleared by the first call of a turn: guidance that wakes a leader would then alert its boss again,
@@ -937,9 +1015,12 @@ class WorkerRuntime(BaseRuntime):
                     await self.resume_evt.wait()
                 if self.org.ledger.restarting:
                     break
-                tid = next((i for i in self.agent.queue if not (i in self.org.tasks and
-                                                                holds_start(self.org, self.org.tasks[i]))), None)
-                if tid is None:      # all of it waits for the boss's Go on a roadmap, which wakes us
+                free = [i for i in self.agent.queue if not (i in self.org.tasks and
+                                                            holds_start(self.org, self.org.tasks[i]))]
+                tid = next((i for i in free if not (i in self.org.tasks and
+                                                    gpt_pace.waits(self.org, self.agent, self.org.tasks[i]))), None)
+                self.gpt_wait = bool(free) and tid is None
+                if tid is None:      # all of it waits for the boss's Go on a roadmap, or while GPT is eased off: we're woken
                     await asyncio.sleep(0)      # whatever woke us, the rest of Workforce gets its turn
                     break
                 t = self.org.tasks.get(tid)
@@ -977,48 +1058,60 @@ class WorkerRuntime(BaseRuntime):
             if self.shadow_status != ERROR:
                 self.agent.progress = None
                 self.set_status(IDLE, "Idle: waiting for work" if not self.agent.queue else "Waiting for the restart"
-                                if self.org.ledger.restarting else "Waiting for your Go on the roadmap")
+                                if self.org.ledger.restarting else gpt_pace.WAITING if self.gpt_wait
+                                else "Waiting for your Go on the roadmap")
 
     async def run_task(self, t: "Task") -> None:
         if t.run_tier and t.run_tier in self.cfg["tiers"]:     # an automatic recovery moved this task to a stronger tier
-            tier = self._pinned_tier = self.org.effective_for(t.run_tier)
-            self.org.log(self.agent, "system", f"Running {t.id} on {tier} (automatic recovery).")
+            self._base_tier = self._pinned_tier = self.org.effective_for(t.run_tier)
+            self.org.log(self.agent, "system", f"Running {t.id} on {self._base_tier} (automatic recovery).")
         else:
-            tier = self._pinned_tier = self.spill_tier(self.effective_tier())
+            self._base_tier = self._pinned_tier = self.spill_tier(self.effective_tier())
         try:
-            if real_provider(self.cfg["tiers"][tier]) == "claude_code":    # one run does the whole task: pick its brain now
-                gpt = gpt_backup.cover(self.org, tier, agent=self.agent)
-                self._cover_err = gpt_backup.claude_error(self.org) if gpt and not gpt_backup.primary(self.org) else None
-                self._covering_code = bool(gpt) and not gpt_backup.primary(self.org)
-                tier = self._whole_tier = gpt or tier
-                self.effective_tier()
-            backend = self.cfg["tiers"][tier]["provider"]
-            if backend in ("claude_code", "cli_agent"):
-                resume.drop(self.org, t.id)       # a whole program starts fresh
-            if backend == "claude_code":
-                ran = ultra.settings(self.org, self.agent, tier).get("model")
+            while True:
                 try:
-                    await self.wait_for_memory()
-                    await self._run_claude_code(t, tier)
-                finally:
-                    self.org.compute.run_over(self)
-                if t.infra_service == "claude" and t.status in ("blocked", "failed"):
-                    gpt_backup.run_failed(self.org, tier, t.result)
-                    if "" not in gpt_backup.limits(self.org) and ran != ultra.settings(self.org, self.agent, tier).get("model"):
-                        self.org.ultra_limited.add(t.id)      # only the stronger model is out: go on with the usual one
-                return None
-            if backend == "codex_agent":
-                return await codex_agent.run(self, t, tier)
-            if backend == "cli_agent":
-                try:
-                    await self.wait_for_memory()     # before the card: waiting while holding it would stop the others
-                    return await self._run_cli_agent(t, tier)
-                finally:
-                    self.org.compute.run_over(self)
-            return await self._run_tool_loop(t)
+                    return await self._run_on(t, await self._next_brain(t))
+                except ChooseAgain:          # it waited, and someone else should do it now
+                    self._pinned_tier, self._whole_tier = self._base_tier, None
         finally:
-            self._covering_code = False
-            self._pinned_tier = self._whole_tier = self._cover_err = None
+            gpt_pace.mark(self.org, t, False)
+            self._covering_code = self.gpt_asks = self.gpt_short = False
+            self._base_tier = self._pinned_tier = self._whole_tier = self._cover_err = self._program = None
+
+    async def _run_on(self, t: "Task", tier: str) -> None:
+        """Do a task on the tier chosen for it. A program may still have to wait to start: see memory_allows."""
+        backend, kind = self.cfg["tiers"][tier]["provider"], real_provider(self.cfg["tiers"][tier])
+        covers = (kind in GPT and real_provider(self.cfg["tiers"][self._base_tier]) == "claude_code"
+                  and not gpt_backup.primary(self.org))
+        self._covering_code, self._cover_err = covers, gpt_backup.claude_error(self.org) if covers else None
+        if kind in ("claude_code", "codex_agent"):       # one run does the whole task
+            self._whole_tier = tier
+            self.effective_tier()
+        if backend in ("claude_code", "cli_agent"):
+            resume.drop(self.org, t.id)       # a whole program starts fresh
+        if backend in ("claude_code", "codex_agent", "cli_agent"):
+            self._program, self.gpt_asks, self.gpt_short = (t, tier), True, False
+        if backend == "claude_code":
+            ran = ultra.settings(self.org, self.agent, tier).get("model")
+            try:
+                await self.wait_for_memory()
+                await self._run_claude_code(t, tier)
+            finally:
+                self.org.compute.run_over(self)
+            if t.infra_service == "claude" and t.status in ("blocked", "failed"):
+                gpt_backup.run_failed(self.org, tier, t.result)
+                if "" not in gpt_backup.limits(self.org) and ran != ultra.settings(self.org, self.agent, tier).get("model"):
+                    self.org.ultra_limited.add(t.id)      # only the stronger model is out: go on with the usual one
+            return None
+        if backend == "codex_agent":
+            return await codex_agent.run(self, t, tier)
+        if backend == "cli_agent":
+            try:
+                await self.wait_for_memory()     # before the card: waiting while holding it would stop the others
+                return await self._run_cli_agent(t, tier)
+            finally:
+                self.org.compute.run_over(self)
+        return await self._run_tool_loop(t)
 
     async def _run_tool_loop(self, t: "Task") -> None:
         a = self.agent

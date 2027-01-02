@@ -1,10 +1,12 @@
 """Small, read-only system counters. Never change the page file or power settings."""
 import ctypes as ct
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 def _mac_available_gb():
@@ -49,18 +51,63 @@ def room(stats) -> float | None:
 KEEP_RAM_GB, KEEP_PROMISE_GB = 3.0, 1.5     # the owner's: free memory, and what Windows can promise besides that last tenth
 
 
-def spare(stats) -> float | None:
+def spare(stats, promise=KEEP_PROMISE_GB) -> float | None:
     """GB of room() for new work, with the owner's part left alone. It can be less than nothing. None when unknown."""
     if room(stats) is None:
         return None
     return min(room({k: v for k, v in stats.items() if k in keys}) - keep for keys, keep in (
-        (("ram_free",), KEEP_RAM_GB), (("commit_free", "commit_total"), KEEP_PROMISE_GB)) if stats.get(keys[0]) is not None)
+        (("ram_free",), KEEP_RAM_GB), (("commit_free", "commit_total"), promise)) if stats.get(keys[0]) is not None)
 
 
 def most(stats) -> float | None:
     """GB there could be with every other program closed. None when it isn't known."""
     ram, promise = stats.get("ram_total"), stats.get("commit_total")
     return min((x for x in (ram, promise and promise * (1 - GROWS_AT)) if x), default=None)
+
+
+_SCRIPT = re.compile(r"[^\s\"'/\\]+\.(?:py|js|mjs|ts|ps1|sh|bat|cmd|blend)\b", re.I)
+_RUNNERS = re.compile(r"(?:python|pythonw|py|node|npx|pwsh|powershell|cmd|bash|sh|cd|uv|start)[\d.]*(?:\.exe)?$", re.I)
+
+
+def job_label(command: str) -> str:
+    """Which job a command is, whatever its other arguments: its script, else its program. "" when that says nothing."""
+    if script := _SCRIPT.search(command):
+        name = script[0]
+    else:
+        first = re.match(r"\s*(?:\"([^\"]+)\"|(\S+))", command)
+        name = re.split(r"[\\/]", first[1] or first[2])[-1] if first else ""
+        name = "" if _RUNNERS.match(name) else name
+    return hashlib.sha256(name.lower().encode()).hexdigest()[:12] if name else ""
+
+
+def process_gb(pid: int) -> tuple[float, float] | None:
+    """(GB reserved, GB of RAM) of one program. None when that can't be read, and on a Mac."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+                rss = next(int(line.split()[1]) * 1024 / 1e9 for line in f if line.startswith("VmRSS:"))
+            return rss, rss
+        except (OSError, ValueError, IndexError, StopIteration):
+            return None
+    if sys.platform != "win32":
+        return None
+
+    class Counters(ct.Structure):
+        _fields_ = [("size", ct.c_uint32), ("faults", ct.c_uint32)] + [
+            (k, ct.c_size_t) for k in ("peak_ram", "ram", "a", "b", "c", "d", "reserved", "peak_reserved")]
+    k32 = ct.WinDLL("kernel32")
+    k32.OpenProcess.restype, k32.OpenProcess.argtypes = ct.c_void_p, [ct.c_uint32, ct.c_int, ct.c_uint32]
+    k32.K32GetProcessMemoryInfo.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_uint32]
+    k32.CloseHandle.argtypes = [ct.c_void_p]
+    process = k32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        now = Counters(ct.sizeof(Counters))
+        ok = k32.K32GetProcessMemoryInfo(process, ct.byref(now), ct.sizeof(now))
+        return (now.reserved / 1e9, now.ram / 1e9) if ok else None
+    finally:
+        k32.CloseHandle(process)
 
 
 PLACE = ""        # where the businesses are saved (companies.py): often another drive than the program's own
@@ -115,6 +162,8 @@ def sample():
         result.update(ram_free=round(status.free / 1e9, 1), ram_total=round(status.total / 1e9, 1),
                       commit_free=round(status.commit_free / 1e9, 1),
                       commit_total=round(status.commit_limit / 1e9, 1))
+    ct.windll.kernel32.GetTickCount64.restype = ct.c_uint64
+    result["boot"] = round(time.time() - ct.windll.kernel32.GetTickCount64() / 1000)
     pages = []
 
     @ct.WINFUNCTYPE(ct.c_int, ct.c_void_p, ct.POINTER(FileInfo), ct.c_wchar_p)

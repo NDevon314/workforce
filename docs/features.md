@@ -557,12 +557,21 @@ More: [Brains and tokens](brains-and-tokens.md).
 
 Work starts only when the computer has room for it. Nothing to set up.
 
-- 3 GB stays free for your own programs. On Windows the last tenth of what it can promise stays free too, and 1.5 GB more, because
-  below that it makes its page file bigger. One job on the card that waited ten minutes may use part of it.
-- An engineer's program counts as 0.8 GB and a job on the graphics card as 6 GB, until ten runs have shown what they really take.
+- 3 GB stays free for your own programs. On Windows the last tenth of what it can promise stays free too, because below that it
+  makes its page file bigger. What it added isn't counted as room for more work: the size from a calm moment is the most that
+  counts, until the computer restarts.
+- A card job too big to fit beside your own programs still goes, alone, after ten minutes with 3 GB of room. One that would fit
+  once engineers are done goes after half an hour at the latest. Windows may make its page file bigger for it.
+- Engineers leave some room for moments when their commands take more. If several peak together, the page file can still grow
+  by a GB or two. A job on the card whose size isn't known yet keeps 1.5 GB more free.
+- An engineer's program counts as 0.5 GB and a job on the graphics card as 6 GB, until ten runs have shown what they really take.
 - A job on the graphics card that waits for memory leaves the card to others. What ComfyUI still has loaded counts as room for it.
 - When there is no room, new engineers and big jobs wait in line. Their card says **Waiting until the computer has enough
   free memory**, and the **Compute** line shows how many wait. They go on by themselves. Closing big programs helps.
+- While engineers wait, a model that ComfyUI or Ollama hasn't used for five minutes is unloaded if that lets one start, at most
+  every half hour.
+- Engineers and long jobs take turns. When engineers have waited five minutes, the next job or picture on the card lets up to three
+  start first. A card job that waits for memory gets what comes free before new engineers, for 20 minutes at a time.
 - What already runs is never stopped for this. Staff who only use a cloud model as their brain keep working.
 - An engineer can still start a big program without announcing it. The free 3 GB is there for that.
 - On a Mac, work waits when macOS itself reports that memory is critically low.

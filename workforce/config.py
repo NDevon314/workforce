@@ -52,8 +52,8 @@ DEFAULTS: dict = {
                     "brains_use_login": True, "brain_max_concurrent": 3,
                     "brain_timeout_s": 600, "brain_max_turns": 6, "brain_fallback_model": "sonnet"},
     # GPT through OpenAI's Codex program, on your ChatGPT sign-in (never an API key). backup: when the Claude plan hits
-    # its limit, that work runs on GPT until Claude is back.
-    "codex": {"enabled": True, "bin": "codex", "backup": True, "primary": False, "brain_max_concurrent": 6, "brain_timeout_s": 600,
+    # its limit, that work runs on GPT until Claude is back. pace: GPT eases off when its week is used too fast (gpt_pace.py).
+    "codex": {"enabled": True, "bin": "codex", "backup": True, "primary": False, "pace": True, "brain_max_concurrent": 6, "brain_timeout_s": 600,
               "agent_max_concurrent": 6, "agent_timeout_s": 3600, "resume_agents": False,
               "windows_sandbox": "unelevated", "extra_args": []},
     # Whole local agents that can be hired as workers. {prompt} {workspace} {model} are filled in per task.

@@ -395,10 +395,11 @@ async def run_command(rt, args):
                         "with && on one line, or save the script with write_file and run that file.")
     if said_yes(args.get("gpu")) or "gpu_minutes" in args:
         from ..gpu_turn import deadline
+        from ..resource_guard import job_label
         minutes = args.get("gpu_minutes", 15)
         if type(minutes) is not int or not 1 <= minutes <= 60:
             raise ToolError("gpu_minutes must be 1 to 60.")
-        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait, getattr(rt, "card_note", None), rt)
+        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait, getattr(rt, "card_note", None), rt, job_label(args["command"]))
         transfer = False
         try:
             async with asyncio.timeout(7200):

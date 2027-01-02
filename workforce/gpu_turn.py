@@ -66,9 +66,10 @@ async def cli_turns(rt, env):
             async with asyncio.timeout(5):
                 line = (await reader.readline()).decode().strip().split()
             big = line[1:2] == ["memory"]
-            if len(line) != 2 + big or not secrets.compare_digest(line[0], token):
+            if len(line) not in ((3,) if big else (2, 3)) or not secrets.compare_digest(line[0], token):
                 return
-            minutes = int(line[-1])
+            minutes = int(line[2 if big else 1])
+            job = "" if big else "".join(line[2:])         # which script it is, as a short code
             if not 1 <= minutes <= (999 if big else 60):
                 return
             worked = {}
@@ -86,7 +87,7 @@ async def cli_turns(rt, env):
             if big:
                 return await big_program(minutes, worked, writer)
             async with asyncio.timeout(7200) as waiting:
-                async with rt.org.compute.command_turn(rt.agent.name, show_status, tell, rt) as use:
+                async with rt.org.compute.command_turn(rt.agent.name, show_status, tell, rt, job) as use:
                     waiting.reschedule(None)
                     use.cpu, use.memory = lambda: worked.get("cpu"), lambda: worked.get("mem")
                     show_status(_deadline_text(minutes))
