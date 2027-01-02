@@ -1612,3 +1612,11 @@ body.welcoming #right { display: none; }
 .simple [data-extra][aria-expanded=false] ~ [data-ibexplain] { display:none; }
 #allNotices { position:sticky; top:0; z-index:5; }
 #allNotices .toast { max-width:100%; }
+
+.allRow[hidden] { display:none; }
+.allFilters { border-top:1px solid var(--line2); padding-top:12px; }
+.allFilters [aria-pressed=true] { background:var(--blue); color:#081224; font-weight:650; }
+.allStaff { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.allStaff [data-act=stuck] { color:var(--amber); }
+.allEmpty { color:var(--muted); padding:16px 0; }
+@media(max-width:520px) { .allFilters { display:grid; grid-template-columns:1fr 1fr; } }

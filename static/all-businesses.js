@@ -15,6 +15,7 @@
   }
   const manager = $("#allManager");
   const stamp = ts => new Date(ts * 1000).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
+  let filter = "all";
   let request, sending = false, timer;
   function drawManager(m) {
     clearTimeout(timer);
@@ -91,7 +92,16 @@
       if (ctrl !== request || !panel.open) return;
       UI.companies = list.companies || [];
       renderCompanies();
-      const rows = active().sort((a,b) => (b.questions || 0) - (a.questions || 0));
+      const activityById = new Map((activity.businesses || []).map(b => [b.id,b]));
+      const stuck = c => !c.paused && !!(c.stuck || activityById.get(c.id)?.blocked?.length ||
+        activityById.get(c.id)?.staff?.some(a => a.state === "blocked"));
+      const rows = active().sort((a,b) => (b.questions || 0) - (a.questions || 0) ||
+        Number(stuck(b)) - Number(stuck(a)) || Number(!!a.paused) - Number(!!b.paused));
+      const filters = [
+        ["all", "All", () => true], ["waiting", "Needs you", c => c.questions > 0],
+        ["stuck", "Stuck", stuck], ["paused", "Paused", c => c.paused]
+      ];
+      if (!rows.some(filters.find(([key]) => key === filter)[2])) filter = "all";
       const all = allPause(rows), windows = S.settings?.claude_plan?.windows || {};
       const pct = key => {
         const p = liveWin(windows[key], Date.now()/1000).pct;
@@ -102,36 +112,66 @@
           <span>Claude used · 5 hours <b>${pct("five_hour")}</b> · Week <b>${pct("seven_day")}</b></span>
           <span>Tokens today <b>${daily.total == null ? "—" : number(daily.total)}</b></span></div>
         <div class="allBar">
-          <button class="btn" data-bulk="pause" ${all.pause ? "" : "disabled"}>Pause all</button>
-          <button class="btn" data-bulk="resume" title="Only businesses paused together" ${all.resume ? "" : "disabled"}>Resume all</button>
-          <button class="btn" data-bulk="off" ${ultraOn() ? "" : "disabled"}>Ultra off for all</button>
-        </div>` + rows.map(c => {
-          const now = activity.businesses?.find(b => b.id === c.id)?.now?.text;
+          <button class="btn" data-bulk="pause" ${all.pause ? "" : "disabled"}>Pause all (${all.pause})</button>
+          <button class="btn" data-bulk="resume" title="Only businesses paused together" ${all.resume ? "" : "disabled"}>Resume all (${all.resume})</button>
+          <button class="btn" data-bulk="off" ${ultraOn() ? "" : "disabled"}>Ultra off for all (${ultraOn()})</button>
+        </div>
+        <small class="allScope">These controls apply across businesses, even when filtered. Resume all only restarts those paused together.</small>
+        <div class="allBar allFilters" role="group" aria-label="Filter businesses">
+          ${filters.map(([key,label,test]) => `<button class="btn" data-filter="${key}"
+            aria-pressed="${key === filter}">${label} · ${rows.filter(test).length}</button>`).join("")}
+        </div>
+        <div class="allEmpty" hidden>No businesses match this filter.</div>` + rows.map(c => {
+          const b = activityById.get(c.id), now = b?.now?.text;
+          const count = b?.staff?.length ?? c.staff;
+          const working = b?.staff?.filter(a => a.state === "working").length ?? c.working;
+          const groups = filters.filter(([, ,test]) => test(c)).map(([key]) => key).join(" ");
           const day = daily.businesses?.find(b => b.id ? b.id === c.id :
             b.name === c.name && rows.filter(x => x.name === c.name).length === 1);
           const share = daily.total ? Math.round(100 * day?.tokens / daily.total) : 0;
-          return `<section class="allRow" data-id="${esc(c.id)}">
+          return `<section class="allRow" data-groups="${groups}" data-id="${esc(c.id)}">
             <div><button class="allLink" data-act="open">${esc(c.name)}</button>
               <div>${esc(c.paused ? "Paused" : now || (activity.businesses ? "No update yet" : "Activity unavailable"))}</div>
+              <div class="allStaff">
+                <button class="btn small" data-act="staff" aria-label="Staff at ${esc(c.name)}">Staff${count != null && working != null ? ` · ${working}/${count} working` : ""}</button>
+                ${stuck(c) ? '<button class="btn small" data-act="stuck">See what’s stuck</button>' : ""}
+              </div>
               ${c.questions ? `<button class="btn primary" data-act="inbox">Review ${Number(c.questions)} waiting</button>` : ""}</div>
             <div>${day ? number(day.tokens) + " tokens · " + share + "%" : "Tokens unavailable"}
               <div>Ultra ${c.ultra ? "on" : "off"}</div></div>
             <button class="btn" data-act="toggle" data-paused="${!!c.paused}">${c.paused ? "Resume" : "Pause"}</button></section>`;
         }).join("");
+      applyFilter();
     } catch {
       if (!ctrl.signal.aborted) body.textContent = "Couldn’t load businesses. Try Refresh.";
     }
   }
-  open.onclick = () => { panel.showModal(); refresh(); };
+  function applyFilter() {
+    for (const btn of body.querySelectorAll("[data-filter]"))
+      btn.setAttribute("aria-pressed", String(btn.dataset.filter === filter));
+    for (const row of body.querySelectorAll(".allRow"))
+      row.hidden = !row.dataset.groups.split(" ").includes(filter);
+    body.querySelector(".allEmpty").hidden = !!body.querySelector(".allRow:not([hidden])");
+  }
+  open.onclick = () => { filter = "all"; panel.showModal(); panel.scrollTop = 0; refresh(); };
   $("#allClose").onclick = () => panel.close();
   $("#allRefresh").onclick = refresh;
   panel.onclose = () => { request?.abort(); clearTimeout(timer); };
-  for (const id of ["showTokens","showActivity"]) $("#"+id).addEventListener("click", () => panel.close(), true);
+
   body.onclick = async e => {
     const btn = e.target.closest("button");
     if (!btn) return;
     const id = btn.closest("section")?.dataset.id;
     const {act,bulk} = btn.dataset;
+    if (btn.dataset.filter) {
+      filter = btn.dataset.filter;
+      applyFilter();
+      return;
+    }
+    if (act === "staff" || act === "stuck") {
+      $("#showActivity").dispatchEvent(new CustomEvent("staff", {detail:{id, status:act === "stuck" ? "blocked" : ""}}));
+      return;
+    }
     if (act === "open") { panel.close(); switchCompany(id); return; }
     if (act === "inbox") return inbox(id);
     if (act === "toggle" && !!active().find(c => c.id === id)?.paused !== (btn.dataset.paused === "true")) {

@@ -1,5 +1,9 @@
 # What's new
 
+## 0.2.39 - 2027-01-01
+
+- All businesses can show only the ones that need you, are stuck or are paused, and opens a business's staff or what's stuck.
+
 ## 0.2.38 - 2027-01-01
 
 - A full file path in a question, such as W:\...\clip.mp4, is a link when the file is in that business's folder. Staff name

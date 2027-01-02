@@ -14,7 +14,7 @@
   const find = panel.querySelector("input"), list = panel.querySelector(".am-list");
   const stamp = panel.querySelector("small");
   const esc = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-  let data, timer, request;
+  let data, timer, request, initial;
   function age(ts) {
     if (!ts) return "unknown";
     const s = Math.max(0, Math.floor(data.at - ts));
@@ -99,6 +99,12 @@
         company.innerHTML = options;
         company.value = data.businesses.some(b => b.id === prev) ? prev : "";
       }
+      if (initial) {
+        company.value = initial.id;
+        status.value = initial.status;
+        find.value = "";
+        initial = null;
+      }
       draw();
       stamp.textContent = "Updated " + new Date(data.at * 1000).toLocaleTimeString();
     } catch {
@@ -113,6 +119,7 @@
     if (!button) return;
     const [business, id] = JSON.parse(button.dataset.person);
     panel.close();
+    document.getElementById("allPanel")?.close();
     if (UI.company !== business) switchCompany(business);
     for (let i = 0; i < 100 && !UI.ready && UI.company === business; i++)
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -120,7 +127,21 @@
     if (!UI.ready || !Object.hasOwn(S.agents, id)) return toast("Staff profile unavailable. Try again from Activity.", "alert");
     await selectAgent(id);
   };
-  trigger.onclick = () => { panel.showModal(); stamp.textContent = "Loading…"; find.focus(); refresh(); };
+  function show(id = "", filter = "") {
+    initial = {id, status:filter};
+    data = null;
+    list.replaceChildren();
+    find.value = "";
+    company.replaceChildren();
+    status.value = filter;
+    panel.querySelector("button").textContent = "Back";
+    panel.showModal();
+    stamp.textContent = "Loading…";
+    panel.querySelector("button").focus();
+    refresh();
+  }
+  trigger.onclick = () => show();
+  trigger.addEventListener("staff", e => show(e.detail.id, e.detail.status));
   panel.querySelector("button").onclick = () => panel.close();
   panel.onclose = () => { clearTimeout(timer); request?.abort(); request = null; };
   document.addEventListener("visibilitychange", () => { if (panel.open) refresh(); });

@@ -44,6 +44,7 @@ def exercise(browser, width):
     assert panel.evaluate("e=>e.scrollWidth<=e.clientWidth")
     assert calls == [1, 1]
     panel.get_by_text("Close").click()
+    page.click("#allClose")
     page.evaluate("document.body.classList.remove('simple')")
     page.click("#allOpen")
     page.wait_for_selector("#allBody .allStats")

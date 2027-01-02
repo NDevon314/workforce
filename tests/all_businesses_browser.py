@@ -41,7 +41,10 @@ def exercise(browser, width):
         if path.startswith("/static/") and (STATIC / Path(path).name).is_file():
             return r.fulfill(path=STATIC / Path(path).name)
         if path == "/api/activity":
-            return r.fulfill(json={"businesses": [{"id": "1", "now": {"text": "Editing <proof>"}}]})
+            return r.fulfill(json={"at": 123, "businesses": [
+                dict(id="1", name="Lab", staff=[], blocked=[], now={"text": "Editing <proof>"}),
+                dict(id="0", name="Studio", staff=[], blocked=[dict(title="Missing file", owner="Alex", reason="Asset")]),
+                dict(id="2", name="Press", staff=[], blocked=[], paused=True)]})
         if path == "/api/daily-tokens":
             return r.fulfill(json={"total": 400, "businesses": [{"id": "1", "tokens": 300}]})
         if path == "/api/companies":
@@ -77,6 +80,24 @@ def exercise(browser, width):
     page.evaluate("toast('Could not pause', 'error', true)")
     page.get_by_text("Could not pause", exact=False).first.wait_for()
     assert page.locator("#allNotices .toast").is_visible()
+    for key, target in [("paused", "2"), ("stuck", "0"), ("waiting", "1")]:
+        page.click(f"[data-filter={key}]")
+        visible = page.locator(".allRow:visible")
+        assert visible.count() == 1 and visible.get_attribute("data-id") == target
+        assert page.locator("[data-bulk=pause]").inner_text() == "Pause all (2)"
+        if key == "paused":
+            continue
+        visible.locator("[data-act=stuck]" if key == "stuck" else "[data-act=staff]").click()
+        activity = page.locator("#activityPanel")
+        activity.locator("h3").first.wait_for()
+        assert activity.locator("select").first.input_value() == target
+        assert activity.locator("select").last.input_value() == ("blocked" if key == "stuck" else "")
+        if key == "stuck":
+            assert "Missing file" in activity.inner_text()
+        activity.get_by_text("Back", exact=True).click()
+        assert visible.count() == 1 and visible.get_attribute("data-id") == target
+    page.click("[data-filter=all]")
+    assert page.locator(".allRow:visible").count() == 3
     assert "42%" in page.locator(".allStats").inner_text()
     assert "Review <sample>" in page.locator("#allManager").inner_text()
     assert not calls
