@@ -16,25 +16,59 @@
   const manager = $("#allManager");
   const stamp = ts => new Date(ts * 1000).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
   let filter = "all";
-  let request, sending = false, timer;
+  let request, managerRevision = 0, sending = false, timer;
+  // Keep the composer mounted while reports and other businesses refresh.
+  manager.innerHTML = `
+    <div class="allBar"><strong>Ask the manager</strong>
+      <button class="btn" data-m="forget">Clear chat</button></div>
+    <div class="managerLog" role="log" aria-label="Manager conversation"></div>
+    <div class="managerCompose">
+      <textarea rows="2" maxlength="4000" aria-label="Message the manager" placeholder="Which businesses need me today?"></textarea>
+      <button class="btn primary" data-m="say">Send</button>
+    </div>
+    <small>Chat uses cloud tokens even when automatic reviews are off. Suggestions wait for your click.</small>
+    <div class="chatActions"></div>
+    <div class="managerReport"></div>`;
+  const input = manager.querySelector("textarea"), log = manager.querySelector(".managerLog");
+  const send = manager.querySelector("[data-m=say]");
+  input.oninput = () => send.disabled = sending || input.readOnly || !input.value.trim();
+  input.onkeydown = e => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (!e.repeat) send.click();
+    }
+  };
   function drawManager(m) {
     clearTimeout(timer);
     manager.hidden = !m || typeof m.on !== "boolean";
     if (manager.hidden) return;
-    manager.innerHTML = `
-      <div class="allBar"><strong>Manager</strong>
-        <button class="btn" role="switch" aria-label="Automatic manager" aria-checked="${m.on}" data-m="toggle">${m.on ? "On" : "Off"}</button>
-        <button class="btn" data-m="run" ${m.busy ? "disabled" : ""}>${m.busy ? "Looking…" : "Look now"}</button>
-      </div>
-      <small>Look now uses tokens. When on, the manager can stop duplicate tasks and turn off Ultra when Claude runs low. Ultra on Automatic rests by itself instead. It reviews changes at most every six hours.</small>
-      ${m.at ? `<p><small>${esc(stamp(m.at))}</small><br>${esc(m.report)}</p>` : ""}
-      ${(m.suggestions || []).slice(0,3).map(x => `
+    const cards = chat => (m.suggestions || []).filter(x => !!x.chat === chat).map(x => `
         <article><b>${esc(x.name)}</b> · ${esc(x.text)}
           <div>${esc(x.why)}</div>
           ${x.kind === "tell" ? `<blockquote>${esc(x.message)}</blockquote>` : ""}
           <div class="allBar"><button class="btn primary" data-m="do" data-key="${esc(x.id)}">${esc(x.button)}</button>
             <button class="btn" data-m="dismiss" data-key="${esc(x.id)}">Dismiss</button></div>
-        </article>`).join("")}
+        </article>`).join("");
+    const lines = [...(m.chat || [])];
+    if (m.talking) lines.push({who:"you", text:m.talking}, {who:"manager", text:"Thinking…"});
+    const history = lines.map(x => `<div class="${x.who === "you" ? "mine" : ""}"><b>${x.who === "you" ? "You" : "Manager"}</b> ${esc(x.text)}</div>`).join("");
+    if (log.innerHTML !== history) {
+      log.innerHTML = history;
+      log.scrollTop = log.scrollHeight;
+    }
+    manager.querySelector("[data-m=forget]").disabled = false;
+    input.readOnly = !!m.talking;
+    input.oninput();
+    manager.querySelector("[data-m=forget]").hidden = !m.chat?.length || !!m.talking;
+    manager.querySelector(".chatActions").innerHTML = cards(true);
+    manager.querySelector(".managerReport").innerHTML = `
+      <div class="allBar"><strong>Automatic reviews</strong>
+        <button class="btn" role="switch" aria-label="Automatic manager" aria-checked="${m.on}" data-m="toggle">${m.on ? "On" : "Off"}</button>
+        <button class="btn" data-m="run" ${m.busy ? "disabled" : ""}>${m.busy ? "Looking…" : "Look now"}</button>
+      </div>
+      <small>Look now uses tokens. When on, the manager can stop duplicate tasks and turn off Ultra when Claude runs low. Ultra on Automatic rests by itself instead. It reviews changes at most every six hours.</small>
+      ${m.at ? `<p><small>${esc(stamp(m.at))}</small><br>${esc(m.report)}</p>` : ""}
+      ${cards(false)}
       ${m.did?.length ? `<details><summary>What the manager did (${m.did.length})</summary>
         ${m.did.map(x => `<article><small>${esc(stamp(x.at))}</small> ${esc(x.text)}
           ${x.undo ? `<button class="btn" data-m="undo" data-key="${esc(x.id)}">Undo</button>` : ""}</article>`).join("")}
@@ -44,6 +78,34 @@
       const b = e.target.closest("[data-m]");
       if (!b || sending) return;
       const {m:action, key} = b.dataset;
+      if (action === "forget" && !confirm("Clear the conversation? Pending suggestions will stay.")) return;
+      if (action === "say" || action === "forget") {
+        const text = input.value;
+        if (action === "say" && (!text.trim() || m.talking)) return;
+        managerRevision++;
+        sending = true;
+        input.readOnly = true;
+        clearTimeout(timer);
+        if (action === "say") {
+          input.value = "";
+          drawManager({...m, talking:text});
+        }
+        manager.querySelectorAll("button").forEach(el => el.disabled = true);
+        try {
+          const result = await post("/api/manager/" + action, action === "say" ? {text} : {});
+          sending = false;
+          drawManager(result);
+          if (panel.open) log.scrollTop = log.scrollHeight;
+        } catch (error) {
+          sending = false;
+          input.value = text;
+          drawManager(m);
+          manager.querySelector("[role=status]").textContent = error.message;
+        }
+        if (panel.open && panel.matches(":modal") && !panel.ownerDocument.querySelector("dialog:modal:not(#allPanel)"))
+          input.focus({preventScroll:true});
+        return;
+      }
       const x = m.suggestions?.find(item => item.id === key);
       const path = key ? "/" + encodeURIComponent(key) + "/" + action : action === "run" ? "/run" : "";
       sending = true;
@@ -63,12 +125,26 @@
       }
       if (panel.open) refresh();
     };
-    if (m.busy) timer = setTimeout(() => { if (panel.open && !sending) refresh(); }, 10000);
+    // The sending tab already awaits the POST. Other tabs only need the manager.
+    if (!sending && (m.busy || m.talking)) {
+      const revision = managerRevision;
+      timer = setTimeout(async () => {
+        if (!panel.open || sending) return;
+        try {
+          const r = await fetch("/api/manager", {cache:"no-store", headers:coHeaders()});
+          if (!r.ok) throw Error();
+          const next = await r.json();
+          if (revision === managerRevision && panel.open && !sending) drawManager(next);
+        } catch {
+          if (revision === managerRevision) manager.querySelector("[role=status]").textContent = "Manager unavailable. Try Refresh.";
+        }
+      }, m.talking ? 3000 : 10000);
+    }
   }
   async function refresh() {
     if (sending) return;
     clearTimeout(timer);
-    manager.hidden = true;
+    if (!manager.onclick) manager.hidden = true;
     request?.abort();
     const ctrl = request = new AbortController();
     const read = async path => {
@@ -76,12 +152,13 @@
       if (!r.ok) throw Error();
       return r.json();
     };
+    const revision = ++managerRevision;
     read("manager").then(m => {
-      if (request === ctrl && panel.open) drawManager(m);
+      if (revision !== managerRevision) return;
+      if (request === ctrl && panel.open && !sending) drawManager(m);
     }).catch(() => {
       if (!ctrl.signal.aborted) {
-        manager.hidden = false;
-        manager.textContent = "Manager unavailable. Try Refresh.";
+        $("#allNotices").textContent = "Manager unavailable. Try Refresh.";
       }
     });
     body.textContent = "Loading…";

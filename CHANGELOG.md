@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.40 - 2027-01-01
+
+- You can talk to the manager in All businesses: ask how things stand, or say what you want done and press the button it
+  gives you. Nothing happens without that click. It also answers while its automatic reviews are off.
+
 ## 0.2.39 - 2027-01-01
 
 - All businesses can show only the ones that need you, are stuck or are paused, and opens a business's staff or what's stuck.

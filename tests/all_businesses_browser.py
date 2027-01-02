@@ -29,6 +29,14 @@ def exercise(browser, width):
                 calls.append(path)
                 if path == "/api/manager":
                     manager.update(r.request.post_data_json)
+                elif path.endswith("/say"):
+                    text = r.request.post_data_json["text"]
+                    if text == "retry":
+                        return r.fulfill(status=400, json={"detail": "Try again"})
+                    manager.update(chat=[dict(who="you", text=text), dict(who="manager", text="<sample> answer")])
+                    manager["suggestions"].extend(dict(manager["suggestions"][0], id=str(i), chat=True) for i in range(3))
+                elif path.endswith("/forget"):
+                    manager.update(chat=[])
                 elif path.endswith("/run"):
                     manager.update(report="Fresh report")
                 elif path.endswith("/undo"):
@@ -100,7 +108,29 @@ def exercise(browser, width):
     assert page.locator(".allRow:visible").count() == 3
     assert "42%" in page.locator(".allStats").inner_text()
     assert "Review <sample>" in page.locator("#allManager").inner_text()
+    box = page.locator(".managerCompose textarea")
+    box.fill("Who")
+    box.press("Shift+Enter")
+    box.press_sequentially("needs me?")
+    page.click("#allRefresh")
+    page.get_by_text("42%", exact=False).first.wait_for()
+    assert box.input_value() == "Who\nneeds me?"
     assert not calls
+    box.press("Enter")
+    page.get_by_text("<sample> answer", exact=False).first.wait_for()
+    assert not box.input_value()
+    assert page.locator(".chatActions article").count() == 3
+    assert page.locator("#allManager [data-m=do]").count() == 5
+    assert calls == ["/api/manager/say"]
+    page.once("dialog", lambda d: d.accept())
+    page.click("[data-m=forget]")
+    page.wait_for_selector(".managerLog:empty", state="attached")
+    box.fill("retry")
+    page.click("[data-m=say]")
+    page.locator("#allManager [role=status]").get_by_text("Try again").wait_for()
+    assert box.input_value() == "retry"
+    assert calls == ["/api/manager/say", "/api/manager/forget", "/api/manager/say"]
+    calls.clear()
     page.click("[data-m=toggle]")
     page.wait_for_selector("[data-m=toggle][aria-checked=true]")
     page.click("[data-m=run]")

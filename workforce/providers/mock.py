@@ -79,7 +79,8 @@ class MockProvider(Provider):
     def one_shot_answer(self, system: str, messages: list[dict]) -> str:
         """Demo answers for eval runs (tests replace this to script answers). A judge always says pass."""
         if system.startswith("You manage a group of small businesses"):       # manager.py
-            return '{"report": "Demo report: nothing is stuck, and no business needs you right now.", "suggestions": []}'
+            return ('{"report": "Demo report: nothing is stuck, and no business needs you right now.", '
+                    '"reply": "Demo answer: every business is fine. Ask me anything about them.", "suggestions": []}')
         if "rubric" in system.lower():
             return '{"pass": true, "reason": "Demo judge (mock mode): no real grading."}'
         ask = str(messages[-1].get("content") or "") if messages else ""
