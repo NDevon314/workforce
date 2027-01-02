@@ -100,6 +100,7 @@ class GpuLease:
     spill: bool = False
     host_checked: float = 0.0
     last_use: dict[str, float] = field(default_factory=dict)
+    expires: dict[str, str] = field(default_factory=dict)       # when Ollama lets each model go: it moves with every use
 
     def resident(self, key):
         return bool(key and key[0] in self.ps_seen)
@@ -378,6 +379,9 @@ MEMORY_LOOK_S = 5
 PATIENCE_S = 600                  # a command kept waiting this long may go alone, closer to the limit
 GIVE_UP_S = 6600                  # ...and after this long it's told there was no room
 CARD_TRY_S = 120                  # a job that waits for memory asks for the idle card again this often, to unload what's there
+# Engineers wait and something idle holds memory: unloading it costs whoever needs it next a slow load from the drive. So only
+# what nobody used for IDLE_UNLOAD_S, at most once in UNLOAD_EVERY_S, and only when an engineer can start because of it.
+IDLE_UNLOAD_S, UNLOAD_EVERY_S, WORTH_GB = 300, 1800, 1.5
 LINE_S = 30                       # who hasn't asked for this long (paused, stopped) keeps nobody behind them waiting
 CARD_LOOK_S = 15                  # how often a turn on the card is looked at
 SPILL_GB, SPILL_S = 6.0, 120      # this much graphics memory in system memory, for this long, is a job that doesn't fit
@@ -544,6 +548,9 @@ class ComputePool:
         self.parked: dict = {}               # card jobs that wait for memory, out of the card's line: since when they wait
         self.comfy_warm = False              # ComfyUI still holds the model of the last picture
         self.read_at = float("-inf")
+        self.comfy_last = time.monotonic()      # when something last used ComfyUI, or may have
+        self.comfy_rest: tuple | None = None    # what ComfyUI keeps with no model loaded: (its process, GB, GB of RAM)
+        self.unloaded_at = float("-inf")        # when idle models last had to go for engineers
         self.memory_waiters: dict = {}       # who waits for memory, first come first served: when they last asked
         self.short_of_room = False           # an engineer had to wait and none started since
         self.peaks = {kind: deque(maxlen=40) for kind in SIZES}
@@ -1153,6 +1160,7 @@ class ComputePool:
                 g.holders.remove(who)
                 g.command = ""
                 g.last = "image"  # a script may have loaded ComfyUI models
+                self.comfy_last = time.monotonic()
                 self.last_busy = time.time()
             if ticket in g.turns:
                 g.turns.remove(ticket)
@@ -1378,6 +1386,8 @@ class ComputePool:
             self.on_change()
         if problem:
             await self._free_idle_comfyui(local)
+        else:
+            await self._unload_for_engineers(c, local)
         now = time.time()
         if (self.memory_wait and now - self.memory_since >= MEMORY_NOTE_AFTER_S and now >= self.notice_after
                 and not _alerted_recently(now, MEMORY_NOTE_EVERY_S)):
@@ -1387,28 +1397,31 @@ class ComputePool:
         if not problem or not self._gpu_cfg()["reload_from_system_ram"]:
             return
         for h in local:
-            if h.kind != "ollama":
-                continue
-            g = self._lease(self.group_of(h))
-            if h.inflight or g.llm or g.images or g.command or g.switching or g.outside or self.local_runs:
-                continue
-            now = time.monotonic()
-            idle = {name for name in g.ps_seen if now - g.last_use.get(name, now) >= 60
-                    and not any(k[0] == name for k in g.waiting_keys)}
-            if not idle:
-                continue
-            # Reserve the card across the HTTP calls. A newly queued step must not race an unload.
-            g.switching = "Releasing unused models"
-            try:
-                await self._unload_ollama(c, h, only=idle)
-                await self._count_loads(c, g, h)
-                if not g.resident(g.loaded):
-                    g.loaded = None
-            finally:
-                async with self._cond:
-                    g.switching = ""
-                    self._cond.notify_all()
-                self.on_change()
+            if idle := self._idle_models(h, 60):
+                await self._release_models(c, h, idle)
+
+    def _idle_models(self, h: Host, idle_s: float) -> set[str]:
+        """The models this Ollama keeps loaded that nobody used for idle_s or waits for."""
+        g, now = self._lease(self.group_of(h)), time.monotonic()
+        if h.kind != "ollama" or h.inflight or g.llm or g.images or g.command or g.switching or g.outside or self.local_runs:
+            return set()
+        return {name for name in g.ps_seen if now - g.last_use.get(name, now) >= idle_s
+                and not any(k[0] == name for k in g.waiting_keys)}
+
+    async def _release_models(self, c, h: Host, idle: set[str]) -> None:
+        g = self._lease(self.group_of(h))
+        # Reserve the card across the HTTP calls. A newly queued step must not race an unload.
+        g.switching = "Releasing unused models"
+        try:
+            await self._unload_ollama(c, h, only=idle)
+            await self._count_loads(c, g, h)
+            if not g.resident(g.loaded):
+                g.loaded = None
+        finally:
+            async with self._cond:
+                g.switching = ""
+                self._cond.notify_all()
+            self.on_change()
 
     async def sample_memory(self) -> None:
         """Read the computer's free memory, at most every 30 s: RamPressure counts readings, not calls."""
@@ -1512,7 +1525,8 @@ class ComputePool:
                 mem = MemoryUse(self._size("gpu"), owner=owner, kind="gpu")
                 self.memory_commands.append(mem)
                 return mem
-            if last or not await self._free_comfyui():
+            again = self.comfy_freed and time.monotonic() - self.comfy_freed < PATIENCE_S       # no loading over and over
+            if last or again or not await self._free_comfyui():
                 return None
             await asyncio.sleep(MEMORY_LOOK_S)
 
@@ -1529,7 +1543,7 @@ class ComputePool:
             if min(self.parked, key=self.parked.get) is not ticket:       # the one that waits longest goes first
                 continue
             now = time.monotonic()
-            idle = not (g.turns or g.llm or g.images or g.llm_waiting or g.image_waiting)
+            idle = not (g.turns or g.llm or g.images or g.outside or g.llm_waiting or g.image_waiting)
             if self._card_room(now - since) or now - tried >= (CARD_TRY_S if idle else PATIENCE_S):
                 return
 
@@ -1606,6 +1620,74 @@ class ComputePool:
             return
         await self._free_comfyui()
 
+    async def _comfy_holds(self, c, local) -> tuple[float, float] | None:
+        """(GB reserved, GB of RAM) that an idle ComfyUI would give back. It keeps some after unloading too, often gigabytes:
+        how much is known once it has been asked. None when it's in use, was just used, or has nothing to give."""
+        here, now = [h for h in local if h.kind == "comfyui" and h.up is not False], time.monotonic()
+        if (not here or not self._gpu_cfg()["free_comfyui"] or any(h.inflight or h.queued for h in here)
+                or now - self.comfy_last < IDLE_UNLOAD_S
+                or any(g.turns or g.images or g.image_waiting or g.command or g.outside or g.switching for g in self.leases.values())):
+            return None
+        loaded = None
+        try:
+            if await self._poll_pictures(here):
+                return None
+            devices = (await c.get(f"{here[0].url}/system_stats")).json()["devices"]
+            loaded = sum(d["torch_vram_total"] for d in devices) / 1e9        # Windows reserves memory for the card's too
+        except (RuntimeError, httpx.HTTPError):
+            return None          # it doesn't answer: it may be working
+        except (ValueError, KeyError, TypeError):
+            pass
+        port = self._comfy_port()
+        pid = await self.listener_probe(port) if port else None
+        own = resource_guard.process_gb(pid) if pid else None
+        if loaded is None and own is None:       # no telling: a picture's model, unless it was unloaded and not used since
+            return (IMAGE_GB, 0.0) if self.comfy_warm or not self.comfy_freed else None
+        reserved, ram = (own[0] if own else 0.0) + (loaded or 0.0), own[1] if own else 0.0
+        rest = self.comfy_rest if self.comfy_rest and self.comfy_rest[0] == pid else None
+        if self.comfy_freed and not self.comfy_warm and now - self.comfy_freed >= CARD_LOOK_S and (not rest or reserved < rest[1]):
+            rest = self.comfy_rest = (pid, reserved, ram)
+        _, reserved_then, ram_then = rest or (pid, 1.0 if own else 0.0, 0.5)
+        return max(0.0, reserved - reserved_then), max(0.0, ram - ram_then)
+
+    async def _unload_for_engineers(self, c, local) -> None:
+        """Engineers wait for room: ask for what idle models hold, when that's what keeps the next one from starting."""
+        now, spare = time.monotonic(), resource_guard.spare(self.resources)
+        if (spare is None or not self.short_of_room or now - self.unloaded_at < UNLOAD_EVERY_S
+                or not any(now - asked < LINE_S for asked in self.memory_waiters.values())):
+            return
+        need = self._coming(True) + self._size("engineer") + RESUME_GB - spare
+        if need <= 0:
+            return
+
+        def helps(reserved: float, ram: float) -> float:
+            then = {k: v + {"ram_free": ram, "commit_free": reserved}.get(k, 0) for k, v in self.resources.items()
+                    if k in ("ram_free", "commit_free", "commit_total") and v is not None}
+            return resource_guard.spare(then) - spare
+        found = []
+        if held := await self._comfy_holds(c, local):
+            found.append((*held, None, set()))
+        for h in local if self._gpu_cfg()["reload_from_system_ram"] else []:
+            if idle := self._idle_models(h, IDLE_UNLOAD_S):
+                found.append((sum(h.model_gb.get(name) or 0 for name in idle), 0.0, h, idle))      # on the card: reserved only
+        reserved = ram = 0.0
+        chosen = []
+        for one in sorted(found, key=lambda x: -helps(x[0], x[1])):
+            if helps(reserved + one[0], ram + one[1]) - helps(reserved, ram) < WORTH_GB:
+                continue
+            reserved, ram = reserved + one[0], ram + one[1]
+            chosen.append(one)
+            if helps(reserved, ram) >= need:
+                break
+        else:
+            return           # nobody could start: leave it loaded
+        self.unloaded_at = now
+        for _, _, h, idle in chosen:
+            if h is None:
+                await self._free_comfyui()
+            elif idle := idle & self._idle_models(h, IDLE_UNLOAD_S):
+                await self._release_models(c, h, idle)
+
     def may_start_run(self, rt) -> bool:
         """Whether this engineer's program may start now, first come first served. False while there is no room for it; when
         memory isn't ample, or others waited, one starts every RUN_GAP_S. When none is going, one starts anyway: nothing
@@ -1667,6 +1749,7 @@ class ComputePool:
             return
         async with self._cond:
             was, g.outside = g.outside, outside
+            self.comfy_warm, self.comfy_last = True, time.monotonic()
             if was and not outside:          # their queue is empty: model work may go again
                 g.outside_cleared = False
                 g.last = "image"             # ComfyUI has their model in memory: free it before models load
@@ -1683,11 +1766,16 @@ class ComputePool:
             off = [((m.get("size") or 0) - m["size_vram"], m["size_vram"]) for m in models if m.get("size_vram") is not None]
             g.spill = any(out > on for out, on in off) or len(models) > 1 and sum(out for out, _ in off) >= 512_000_000
             now = {m.get("name") or m.get("model") for m in models} - {None}
+            expires = {m.get("name") or m.get("model"): str(m.get("expires_at") or "") for m in models}
         except (httpx.HTTPError, ValueError):
             return
         if now != g.ps_seen:
             g.host_checked = 0
             g.last_use = {name: g.last_use.get(name, time.monotonic()) for name in now}
+        for name in now & g.expires.keys():
+            if expires[name] != g.expires[name]:         # someone used it, perhaps outside Workforce
+                g.last_use[name] = time.monotonic()
+        g.expires = expires
         for m in sorted(now - g.ps_seen):
             g.loads.append((time.time(), m))
         g.ps_seen = now
@@ -1964,7 +2052,7 @@ class ComputePool:
         finally:
             if picture in self.card_users:
                 self.card_users.remove(picture)
-                self.comfy_warm = True
+                self.comfy_warm, self.comfy_last = True, time.monotonic()
             async with self._cond:
                 chosen.inflight -= 1
                 if lease is not None:

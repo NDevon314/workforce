@@ -241,7 +241,8 @@ const viaLogin = (p) => p === "anthropic" && (S.settings || {}).claude_via === "
 const provName = (p) => viaLogin(p) ? "claude-login" : isGpt(p) ? "gpt" : p;
 const isGpt = (p) => p === "codex" || p === "codex_agent";
 // What stands in for the hired tier right now, in words: a Claude upgrade, a local fallback, or GPT at Claude's limit.
-const standIn = (n) => isGpt((S.config.tiers[n] || {}).provider) ? { cls: "upgrade", what: "GPT, covering for Claude until its limit resets:", mode: "" }
+const standIn = (n, hired) => isGpt((S.config.tiers[n] || {}).provider) ? { cls: "upgrade", what: "GPT, covering for Claude until its limit resets:", mode: "" }
+  : isPaidTier(n) && isGpt((S.config.tiers[hired] || {}).provider) ? { cls: "upgrade", what: "Claude, while GPT use is eased off:", mode: "" }
   : isPaidTier(n) ? { cls: "upgrade", what: "cloud upgrade", mode: " (cloud mode)" } : { cls: "fallback", what: "local fallback", mode: " (local mode)" };
 const viaNote = (p) => viaLogin(p) ? " · runs on your Claude subscription through Claude Code (no API key)" : "";
 function modelName(a) {
@@ -329,7 +330,7 @@ function brainLine(a, tier) {
 function viaLine(p) { return viaLogin(p) ? `<br><span class="muted">Claude subscription via Claude Code (no API key)</span>` : ""; }
 function effNote(a) {
   if (!a.effective_tier) return "";
-  const by = standIn(a.effective_tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
+  const by = standIn(a.effective_tier, a.tier), lbl = esc((S.config.tiers[a.effective_tier] || {}).label || a.effective_tier);
   return `<br><span class="fbnote ${by.cls === "upgrade" ? "up" : ""}">Running on ${by.what} ${lbl}${by.mode}</span>`;
 }
 // The Claude subscription's own 5-hour and weekly limits, as Claude Code last reported them, and Workforce's share.
@@ -372,6 +373,7 @@ function renderGptPlan(st, now = Date.now() / 1000) {
   const el = $("#gptPlanMeter"), p = st.gpt_plan || {}, w = p.windows || {};
   const five = liveWin(w.five_hour, now), week = liveWin(w.seven_day, now);
   const p5 = five.pct == null ? null : Math.round(five.pct), p7 = week.pct == null ? null : Math.round(week.pct);
+  const line = p.pace ? Math.round(p.pace.line) : null, eased = !!p.pace?.eased;      // gpt_pace.py
   const reading = p5 != null || p7 != null, back = p.limited_until > now ? p.limited_until : 0;
   el.hidden = !p.on || (!reading && !p.seen_at && !back && !(st.gpt_usage || {}).tokens);
   if (el.hidden) return;
@@ -379,7 +381,7 @@ function renderGptPlan(st, now = Date.now() / 1000) {
   el.innerHTML = (back ? `ChatGPT <b>limit reached</b> <span class="pm-x">(GPT is back around ${whenText(back, now)})</span>`
     : !reading ? `ChatGPT plan <span class="pm-x">${p.seen_at ? "no current reading" : "no reading yet"}</span>`
     : (p5 != null ? `ChatGPT 5h <b>${p5}%</b> <span class="pm-x">(resets ${hhmm(five.resets_at)})</span>` : `ChatGPT 5h <b>?</b>`) +
-      (p7 != null ? ` <span class="pm-x">· week ${p7}%</span>` : "")) +
+      (p7 != null ? ` <span class="pm-x">· week ${p7}%${line != null ? ` of ${line}% so far${eased ? ", eased off" : ""}` : ""}</span>` : "")) +
     (p5 != null ? `<span class="mbar"><i style="width:${p5}%"></i></span>` : "");
   el.title = [
     st.gpt_usage?.tokens ? `Workforce on ${st.gpt_usage.day} recorded ${st.gpt_usage.tokens.toLocaleString()} tokens including ${(st.gpt_usage.cached_input_tokens || 0).toLocaleString()} cached input tokens.` : "",
@@ -387,6 +389,7 @@ function renderGptPlan(st, now = Date.now() / 1000) {
     "The % is your account's Codex use: Workforce's GPT staff and anything else you run in Codex.",
     five.pct != null ? `5-hour window: ${five.pct}% used, resets ${dayHhmm(five.resets_at)}.` : "5-hour window: no current reading.",
     week.pct != null ? `Weekly: ${week.pct}% used, resets ${dayHhmm(week.resets_at)}.` : "Weekly: no current reading.",
+    line != null ? `So the plan lasts the week, GPT may have used ${line}% by now.` + (eased ? " It's above that, so it's eased off: Claude does new work of GPT staff, and GPT covers for Claude only where a request would stand still. It comes back by itself." : "") : "",
     back ? `The plan's limit is reached: GPT is back around ${dayHhmm(back)}.` : "",
     p.seen_at ? `Last reading ${whenText(p.seen_at, now)}.` : "",
     "Updated every 10 minutes, and right after a GPT step or a hit limit.",

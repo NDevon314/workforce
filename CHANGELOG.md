@@ -1,5 +1,24 @@
 # What's new
 
+## 0.2.51 - 2027-01-02
+
+- When engineers wait for memory, an idle ComfyUI or local model that holds it is asked to unload. Only after five minutes
+  without use, at most every half hour, and only when an engineer can start because of it, since loading it again takes time.
+- A job waiting for the graphics card no longer makes ComfyUI unload more than once in ten minutes.
+
+## 0.2.50 - 2027-01-02
+
+- GPT use now lasts the whole week of your ChatGPT plan. It may use 5% at once and about 13% more each day, up to 95% at the
+  reset. Above that line it's eased off: Claude does the new work of GPT staff, and leaders no longer have to say why they
+  use Claude.
+- While Claude is at its limit too, GPT does a few tasks at a time: 8 just above the line, down to 2 further up. Requests that
+  stood still longest go first. The rest waits in line for Claude's reset. Staff cards say so, and it isn't a failure.
+- What you write is always answered at once, and a task you give someone yourself never waits for this.
+- When OpenAI resets the week early, GPT use goes up again by itself and the feed says so. Two readings have to agree first.
+- The ChatGPT meter shows what is used, what would be fine by now, and "eased off".
+- Nothing changes if only GPT is connected, if GPT is your primary provider, or for a GPT model you picked for someone.
+  `codex.pace: false` in config.yaml turns it off.
+
 ## 0.2.49 - 2027-01-02
 
 - Work starts only when there is room for it in memory, so Windows no longer has to make its page file bigger for your staff.

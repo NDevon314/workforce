@@ -1,15 +1,18 @@
 """One graphics card shared by Ollama and ComfyUI: they take turns instead of both filling its memory."""
 import asyncio
 import json
+import os
+import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from conftest import make_cfg, run, wait_for
 
-from workforce import infra, local_models
+from workforce import compute, infra, local_models
 from workforce.compute import ComputePool, model_key, same_model
 from workforce.org import Org
 from workforce.tools import media
@@ -1186,4 +1189,142 @@ def test_short_of_memory_an_idle_comfyui_lets_its_model_go_and_a_busy_one_doesnt
             pass
         g.ps_seen = set()
         assert pool.comfy_warm and pool._memory_ok(g, "image", None, time.monotonic()), "the next ones need nothing new"
+    run(asyncio.wait_for(go(), 10))
+
+
+def _engineers_wait(box, monkeypatch, commit_free=9.5, **gpu):
+    """Room is a little too small for the next engineer, and nothing used the card for a while."""
+    now = [5000.0]
+    monkeypatch.setattr(compute, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1.8e9 + now[0],
+                                                         strftime=time.strftime, localtime=time.localtime))
+    pool = _shared_pool(host_check_s=1, **gpu)
+    free = {"ram_free": 20, "ram_total": 33, "commit_free": commit_free, "commit_total": 70}
+    pool.resource_probe = lambda: dict(free)
+
+    async def nobody(port):
+        return None
+    pool.listener_probe = nobody
+    box.loaded = []
+    one = object()
+
+    async def later(s, waiting=True):
+        now[0] += s
+        pool.short_of_room, pool.memory_waiters = waiting, {one: now[0]} if waiting else {}
+        await pool.watch_once()
+    return pool, free, later
+
+
+def test_engineers_waiting_get_the_room_of_an_idle_comfyui_but_not_over_and_over(box, monkeypatch):
+    async def go():
+        pool, free, later = _engineers_wait(box, monkeypatch)
+        box.devices = [{"name": "card", "torch_vram_total": 6e9}]
+        async with pool.use("comfyui"):
+            await later(400)
+            assert not box.count("/free"), "a picture is being made"
+        await later(60)
+        assert not box.count("/free"), "the next picture may come any moment"
+        await later(300)
+        assert box.count("/free") == 1 and not pool.memory_wait
+        for _ in range(12):                 # a picture every ten minutes, engineers waiting all along
+            async with pool.use("comfyui"):
+                pass
+            await later(600)
+        assert box.count("/free") == 1 + 4, "at most every half hour"
+        async with pool.use("comfyui"):
+            pass
+        await later(4000, waiting=False)
+        assert box.count("/free") == 5, "nobody waits"
+    run(asyncio.wait_for(go(), 20))
+
+
+def test_nothing_is_unloaded_when_it_wouldnt_let_an_engineer_start(box, monkeypatch):
+    async def go():
+        pool, free, later = _engineers_wait(box, monkeypatch, commit_free=8.6)
+        held = [1.6]
+
+        async def holds(c, local):
+            return held[0], 0.0
+        pool._comfy_holds = holds
+        await later(400)
+        assert not box.count("/free"), "1.6 GB more is still not enough for one"
+        held[0] = 4.0
+        await later(31, waiting=False)
+        assert not box.count("/free")
+        await later(31)
+        assert box.count("/free") == 1
+    run(asyncio.wait_for(go(), 10))
+
+
+def test_what_comfyui_keeps_after_unloading_isnt_counted_as_a_gain(box, monkeypatch):
+    async def go():
+        pool, free, later = _engineers_wait(box, monkeypatch)
+        size = [(5.0, 2.0)]
+
+        async def pid(port):
+            return 77
+        pool.listener_probe, pool._comfy_port = pid, lambda: 8188
+        monkeypatch.setattr(compute.resource_guard, "process_gb", lambda p: size[0])
+        await later(400)
+        assert box.count("/free") == 1
+        size[0] = (4.0, 0.6)                 # it gave back one GB only
+        for _ in range(3):
+            await later(2000)
+        assert box.count("/free") == 1, "asking again brings nothing"
+        size[0] = (12.0, 3.0)
+        await later(31)
+        assert box.count("/free") == 2
+    run(asyncio.wait_for(go(), 10))
+
+
+def test_an_idle_ollama_model_makes_room_for_engineers_and_a_used_one_stays(box, monkeypatch):
+    async def go():
+        pool, free, later = _engineers_wait(box, monkeypatch, free_comfyui=False)
+        h = next(h for h in pool.hosts if h.kind == "ollama")
+        h.model_gb = {LEADER: 9.0}
+        box.loaded = [LEADER]
+        await later(10)
+        pool._lease("local").last_use[LEADER] = compute.time.monotonic()
+        await later(200)
+        assert box.loaded == [LEADER]
+        await later(200)
+        assert box.loaded == [] and pool.unloaded_at > 0
+    run(asyncio.wait_for(go(), 10))
+
+
+def test_a_programs_memory_is_read():
+    got = compute.resource_guard.process_gb(os.getpid())
+    if sys.platform == "darwin":
+        assert got is None
+    else:
+        assert 0.01 < got[1] < 4 and 0.01 < got[0] < 8
+    assert compute.resource_guard.process_gb(2 ** 30 + 1) is None
+
+
+def test_a_local_model_someone_else_uses_isnt_idle(box, monkeypatch):
+    async def go():
+        pool, free, later = _engineers_wait(box, monkeypatch, free_comfyui=False)
+        next(h for h in pool.hosts if h.kind == "ollama").model_gb = {LEADER: 9.0}
+        box.loaded = [LEADER]
+        for i in range(30):              # a chat outside Workforce: Ollama moves the time it lets the model go
+            box.expires_at = f"2099-01-01T00:{i:02}:00Z"
+            await later(30)
+        assert box.loaded == [LEADER]
+        await later(200)
+        assert box.loaded == [LEADER]
+        await later(200)
+        assert box.loaded == []
+    run(asyncio.wait_for(go(), 60))
+
+
+def test_a_comfyui_whose_queue_cant_be_read_isnt_asked_to_unload(box, monkeypatch):
+    async def go():
+        pool, free, later = _engineers_wait(box, monkeypatch)
+        box.devices = [{"name": "card", "torch_vram_total": 6e9}]
+        queue, box.queue = box.queue, {"error": "busy"}
+        await later(400)
+        await later(400)
+        assert not box.count("/free") and pool.unloaded_at < 0
+        box.queue = queue
+        await later(31)
+        assert box.count("/free") == 1
     run(asyncio.wait_for(go(), 10))

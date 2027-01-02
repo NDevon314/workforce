@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import gpt_backup, model_picker, ultra
+from . import gpt_backup, gpt_pace, model_picker, ultra
 from .config import real_provider
 from .models import ERROR, PAUSED
 from .providers import codex_login
@@ -30,9 +30,10 @@ def _fullest(view: dict) -> float | None:
 
 
 def use(org: "Org") -> tuple[float, float] | None:
-    """(Claude %, ChatGPT %) while Claude's plan is the fuller one and GPT engineers can be used, else None."""
+    """(Claude %, ChatGPT %) while Claude's plan is the fuller one and GPT engineers can be used, else None.
+    Not while GPT is eased off: then its week is the one to spare (gpt_pace.py)."""
     if (org.brain_mode == "local" or gpt_backup.primary(org) or "gpt_coder" not in org.cfg["hiring"]["worker_tiers"]
-            or not codex_login.gpt_ready(org.cfg)):
+            or not codex_login.gpt_ready(org.cfg) or gpt_pace.eased(org)):
         return None
     claude, gpt = _fullest(org.ledger.plan_view()), _fullest(org.ledger.gpt_plan_view())
     return (claude, gpt) if claude is not None and gpt is not None and claude - gpt >= MARGIN else None
@@ -58,6 +59,8 @@ def _can_hire(org: "Org", leader: "Agent") -> bool:
 
 def line(org: "Org", leader: "Agent") -> str:
     """For a leader's briefing."""
+    if eased := gpt_pace.briefing(org):
+        return eased
     now = use(org)
     if (not now or not any(_on_claude(org, t) for t in org.cfg["hiring"]["worker_tiers"])
             or not _gpt_engineers(org, leader) and not _can_hire(org, leader)):

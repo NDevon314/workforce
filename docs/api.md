@@ -36,7 +36,8 @@ Topics: [Live state](#live-state-and-settings), [Businesses](#businesses), [Staf
 The settings (also `settings` in `/api/state`) include `ultra` (`{on, auto, resting, why}`) and the two plan meters,
 `claude_plan` and `gpt_plan`: `{seen_at, status, windows: {five_hour, seven_day: {pct, resets_at}}}`. `pct` is null when
 there is no current reading. `gpt_plan` also has `limited_until` (when the plan's limit stops stopping GPT, or 0) and
-`on` (false while GPT is switched off or Codex is signed out).
+`on` (false while GPT is switched off or Codex is signed out), and `pace`: `{line, eased}`, the percentage of the week GPT may
+have used by now and whether it's eased off, or null where no pace is kept.
 
 ## Businesses
 

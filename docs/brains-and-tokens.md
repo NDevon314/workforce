@@ -104,6 +104,15 @@ While you're signed in, leaders can hire GPT or Claude, whichever suits the job.
 
 **Optional backup.** When backup is on and your Claude plan hits its limit, work on it moves to the GPT role above until Claude resets. If only one Claude model is limited, only that model's work moves. Nobody's own setting changes. Cover needs Codex signed in, and doesn't happen in Local mode or for work billed to an API key.
 
+**Making the ChatGPT week last.** GPT may use 5% of your plan's week at once and about 13% more each day, up to 95% at the reset. Above that line Workforce eases GPT off:
+
+- New tasks of GPT staff run on the Claude role beside theirs, and leaders no longer have to say why they use Claude. Nobody's own setting changes.
+- While Claude is at its limit too, GPT does a few tasks at a time, in all businesses together: 8 just above the line, one fewer for each percentage point further up, and never fewer than 2. Work sent back for a fix goes first, then one task for each open request that stands still, the longest wait first. Leaders' turns for open requests go on. A free local model can take writing and research. The rest waits in line until Claude resets. Waiting isn't a failure.
+- Whatever you write is answered at once, by GPT too, and a task you give someone yourself doesn't wait. What runs on GPT finishes there. Work that waits belongs to neither plan: who does it is chosen when it starts, also after a pause or a restart. A GPT model you picked for someone stays. The last 5% is kept for these.
+- It ends by itself once use is 2 percentage points below the line.
+
+OpenAI sometimes resets the week early. When two readings in a row show it, the line starts again and the feed says so. This only happens with a Claude plan connected, never with GPT alone or as your primary provider. Everything you run in Codex counts, also outside Workforce. `codex.pace: false` turns it off.
+
 **When Claude is preferred but unavailable.** A ChatGPT plan is enough. With no Claude key or sign-in, the Claude roles run on the GPT roles above, and the feed says so once. Choose **Local** to keep your plan out of it.
 
 - Sign in to Claude later and work moves back to Claude. Sign out of ChatGPT and the company goes Local.
@@ -115,7 +124,7 @@ While you're signed in, leaders can hire GPT or Claude, whichever suits the job.
 
 **Spending.** After the limit, Codex spends any ChatGPT credits you already bought. To spend nothing, hold no credits and leave automatic reload off.
 
-**Meter.** The header shows, for example, `ChatGPT 5h 37% (resets 14:20) · week 12%`. It updates about every 10 minutes and uses none of your plan. It turns red from 90%, or says the limit is reached and when GPT is back.
+**Meter.** The header shows, for example, `ChatGPT 5h 37% (resets 14:20) · week 12% of 18% so far`: 12% used, where 18% would still last the week. It adds "eased off" when GPT holds back. It updates about every 10 minutes and uses none of your plan. It turns red from 90%, or says the limit is reached and when GPT is back.
 
 **Your own setup stays out.** Staff don't use your personal Codex skills, plugins or MCP servers. Codex can't switch off a personal `AGENTS.md`, so Workforce tells GPT it isn't meant for it.
 
@@ -128,7 +137,7 @@ While you're signed in, leaders can hire GPT or Claude, whichever suits the job.
 | `elevated` | One-time setup as administrator |
 | `""` | Codex decides |
 
-**Other settings** under `codex:`: `enabled` (`true`; `false` never uses GPT), `backup` (`true`; the Settings switch wins), `brain_max_concurrent` and `agent_max_concurrent` (`3` each), `brain_timeout_s` (`600`), `agent_timeout_s` (`3600`), `resume_agents` (`false`; `true` lets an engineer cut off by a restart carry on where they stopped, but Codex then keeps those sessions on this computer).
+**Other settings** under `codex:`: `enabled` (`true`; `false` never uses GPT), `backup` (`true`; the Settings switch wins), `pace` (`true`; `false` never eases GPT off), `brain_max_concurrent` and `agent_max_concurrent` (`3` each), `brain_timeout_s` (`600`), `agent_timeout_s` (`3600`), `resume_agents` (`false`; `true` lets an engineer cut off by a restart carry on where they stopped, but Codex then keeps those sessions on this computer).
 
 **Terms.** As we read OpenAI's pages, this suits one person's own local use with their own sign-in, not selling, hosting or sharing it. This isn't legal advice; check [OpenAI's terms](https://openai.com/policies/row-terms-of-use/).
 

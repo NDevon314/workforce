@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from . import cover_failures, cover_review, daily_tokens, gpt_plan, gpt_tools, plain, prompts, resume, ultra
+from . import cover_failures, cover_review, daily_tokens, gpt_pace, gpt_plan, gpt_tools, plain, prompts, resume, ultra
 from .models import ACTING
 from .providers import ProviderError, codex_login
 from .secrets import redact, scrubbed_env
@@ -65,7 +65,7 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                                 "tier to run this task instead.")
         rt.org.log(rt.agent, "system", f"Shell commands are off or need your approval, so {t.id} runs on {BRAIN_TIER} "
                                        "with Workforce's own tools instead of Codex.")
-        rt._pinned_tier = BRAIN_TIER
+        rt._pinned_tier = rt._base_tier = BRAIN_TIER
         return await rt._run_tool_loop(t)
     resume.drop(rt.org, t.id)       # Codex starts fresh
     turns = _turns(rt.cfg)
@@ -73,6 +73,7 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
         while True:
             await rt.checkpoint()
             if turns.locked():
+                rt.gpt_short = True         # others may use the plan meanwhile (gpt_pace.turns)
                 rt.note_wait("Waiting for another GPT engineer to finish")
             try:
                 async with asyncio.timeout(15):      # not wait_for: on 3.11 it can swallow a Stop
@@ -89,7 +90,7 @@ async def run(rt: "WorkerRuntime", t: "Task", tier_name: str) -> None:
                 break
             turns.release()      # paused, or short of memory: let the others go first
             if not rt.paused:
-                await asyncio.sleep(2)
+                await asyncio.sleep(gpt_pace.LOOK_S)
         try:
             await _run_codex(rt, t, tier_name)
         finally:

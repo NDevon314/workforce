@@ -563,6 +563,8 @@ Work starts only when the computer has room for it. Nothing to set up.
 - A job on the graphics card that waits for memory leaves the card to others. What ComfyUI still has loaded counts as room for it.
 - When there is no room, new engineers and big jobs wait in line. Their card says **Waiting until the computer has enough
   free memory**, and the **Compute** line shows how many wait. They go on by themselves. Closing big programs helps.
+- While engineers wait, a model that ComfyUI or Ollama hasn't used for five minutes is unloaded if that lets one start, at most
+  every half hour.
 - What already runs is never stopped for this. Staff who only use a cloud model as their brain keep working.
 - An engineer can still start a big program without announcing it. The free 3 GB is there for that.
 - On a Mac, work waits when macOS itself reports that memory is critically low.

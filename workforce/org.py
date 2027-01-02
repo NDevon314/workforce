@@ -10,7 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import (budgets, checkins, cover_failures, cover_review, donechecks, gpt_backup, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
+from . import (budgets, checkins, cover_failures, cover_review, donechecks, gpt_backup, gpt_pace, gpt_plan, guardrails, history, infra, kickoff, lesson_history, model_picker, parked, pip,
                plain, plans, recovery, roadmaps)
 from . import claude_sessions, daily_tokens, errorlog, resume, running, ultra
 from .bus import LOG_NAME, EventBus
@@ -69,6 +69,8 @@ class ClaudeLedger:
         # everything on the account (Claude Code, claude.ai, other apps), not just Workforce.
         self.plan: dict = {}
         self.gpt_plan: dict = {}        # the ChatGPT plan's limits, as Codex last reported them (gpt_plan.py)
+        self.gpt_week: dict = {}        # the last of those that was believed, and whether GPT is eased off (gpt_pace.py)
+        self.gpt_turns: tuple | None = None     # (when, which tasks GPT may start) while it is (gpt_pace.turns)
         self.claude_limit: dict = {}    # the plan's limit was hit: until when (gpt_backup.py)
         self.sub_log: list[list] = []   # [minute, tokens]: Workforce's own subscription use, last 7 days
 
@@ -163,6 +165,11 @@ class ClaudeLedger:
         plan = gpt_plan.clean(plan)
         if plan and (plan["seen_at"] or 0) > (self.gpt_plan.get("seen_at") or 0):
             self.gpt_plan = plan
+
+    def merge_saved_gpt_week(self, week: dict | None) -> None:
+        week = gpt_pace.clean(week)
+        if week and week["seen_at"] > (self.gpt_week.get("seen_at") or 0):
+            self.gpt_week = week
 
     def merge_saved(self, saved: dict | None, *, gpt: bool = False) -> None:
         """Companies save copies of one daily meter per provider. Keep the highest total, never sum copies."""
@@ -1933,7 +1940,7 @@ class Org:
                 "claude_via": getattr(self, "claude_via", None),   # "api" | "login" (Claude Code subscription) | None
                 "claude_daily_token_budget": int(self.cfg["limits"].get("claude_daily_token_budget") or 0),
                 "claude_plan": self.ledger.plan_view(),
-                "gpt_plan": {**self.ledger.gpt_plan_view(), "on": self.gpt_plan_on()},
+                "gpt_plan": {**self.ledger.gpt_plan_view(), "on": self.gpt_plan_on(), "pace": gpt_pace.view(self)},
                 "claude_plan_local_pct": float(self.cfg["limits"].get("claude_plan_local_pct") or 0),
                 "company_budget": budgets.Budget(self, None).view() if budgets.Budget(self, None).active else None,
                 "budget_counts_local": bool(self.cfg["limits"].get("budget_counts_local", False)),
@@ -1964,7 +1971,10 @@ class Org:
         """Codex was asked for the ChatGPT plan's limits: keep what it reported and show the meter as it is now. With
         nothing reported (it couldn't say, or is signed out) the dashboards still hear, so a meter that should go, goes."""
         taken = self.ledger.note_gpt_plan(snap)
+        reset = gpt_pace.note(self.ledger) if taken else ""
         for o in self.ledger.orgs:   # one ChatGPT account covers every company
+            if reset and not o.halted:
+                o._feed("system", reset, from_id="system")
             o.bus.emit("settings", o.settings())
             o._dirty = o._dirty or taken
 
@@ -2261,11 +2271,11 @@ class Org:
         elif q.future and not q.future.done():
             q.future.set_result(answer + (f"\n(Saved with the question in {saved})" if saved else ""))
         elif saved:
-            self.notify(q.from_id, {"kind": "answer", "ref": q.id,
+            self.notify(q.from_id, {"kind": "answer", "ref": q.id, "from": by,
                                     "text": decisions.answer_event(q, self.name_of(by), saved) + relay
                                     + self.reply_due(q, self.agents.get(q.from_id))})
         else:
-            self.notify(q.from_id, {"kind": "answer", "ref": q.id,
+            self.notify(q.from_id, {"kind": "answer", "ref": q.id, "from": by,
                                     "text": f"Answer to your question {q.id} (\"{q.text[:200]}\") from {self.name_of(by)}: {answer}{relay}"
                                             + self.reply_due(q, self.agents.get(q.from_id))})
         if by != "human" and by in self.agents:
@@ -3352,6 +3362,7 @@ class Org:
                     ("blocked tasks", lambda: self.retry_blocked(now)),
                     ("held leaders", lambda: self.resume_held(now)),
                     ("GPT standing in", lambda: self._watch_claude(now)),
+                    ("GPT's pace", lambda: gpt_pace.tick(self)),
                     ("GPT backup", lambda: gpt_backup.tick(self)), ("work GPT couldn't do", lambda: cover_failures.tick(self, now)),
                     ("budgets", lambda: budgets.tick(self, now)),
                     ("Claude handback", lambda: cover_review.due(self)),
@@ -3388,7 +3399,7 @@ class Org:
         if self.halted or not rt or rt.paused or a.stuck_infra:
             return []
         queued = [t for i in a.queue if (t := self.tasks.get(i)) and t.status == "queued" and t.assignee_id == a.id]
-        return [t for t in queued if not t.waiting_for and not roadmaps.holds_start(self, t)
+        return [t for t in queued if not t.waiting_for and not roadmaps.holds_start(self, t) and not gpt_pace.waits(self, a, t)
                 and (t.research_only or not plans.waiting(self, self.directives.get(t.directive_id or "")))]
 
     def check_waiting_work(self, now: float | None = None) -> None:
@@ -3703,7 +3714,7 @@ class Org:
                          "ultra": self.ultra, "ultra_auto": self.ultra_auto, "ultra_resting": self.ultra_resting,
                          "claude_daily_token_budget": self.cfg["limits"].get("claude_daily_token_budget", 0),
                          "claude_plan": self.ledger.plan, "claude_sub_log": self.ledger.sub_log,
-                         "gpt_plan": self.ledger.gpt_plan, "gpt_usage": self.ledger.gpt_usage,
+                         "gpt_plan": self.ledger.gpt_plan, "gpt_week": self.ledger.gpt_week, "gpt_usage": self.ledger.gpt_usage,
                          "claude_limit": self.ledger.claude_limit, "gpt_cover_said": self.gpt_cover_said,
                          "cover_reviews": self.cover_reviews, "review_after": self.review_after, "gpt_standin": self.gpt_standin,
                          "claude_plan_local_pct": self.cfg["limits"].get("claude_plan_local_pct", 0),
@@ -3736,6 +3747,7 @@ class Org:
             if "first_started_ts" not in d and (t.status != "queued" or t.bounces or t.handoff_notes or t.result
                                                 or t.restarts or t.recovery):
                 t.first_started_ts = t.updated_ts or t.created_ts   # saved before this field: it had started already
+            t.on_gpt = False      # nothing runs yet
             self.tasks[t.id] = t
         for d in data.get("questions", []):
             q = Question(**known(Question, d))
@@ -3791,6 +3803,7 @@ class Org:
                 self.cfg["limits"]["claude_daily_token_budget"] = st["claude_daily_token_budget"]
             self.ledger.merge_saved_plan(st.get("claude_plan"), st.get("claude_sub_log"))
             self.ledger.merge_saved_gpt_plan(st.get("gpt_plan"))
+            self.ledger.merge_saved_gpt_week(st.get("gpt_week"))
             self.ledger.claude_limit = self.ledger.claude_limit or st.get("claude_limit") or {}
             self.gpt_cover_said = st.get("gpt_cover_said") or {}
             self.cover_reviews = dict(list((st.get("cover_reviews") or {}).items())[-cover_review.MAX_RECORDS:])

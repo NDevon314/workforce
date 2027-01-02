@@ -63,6 +63,36 @@ def most(stats) -> float | None:
     return min((x for x in (ram, promise and promise * (1 - GROWS_AT)) if x), default=None)
 
 
+def process_gb(pid: int) -> tuple[float, float] | None:
+    """(GB reserved, GB of RAM) of one program. None when that can't be read, and on a Mac."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+                rss = next(int(line.split()[1]) * 1024 / 1e9 for line in f if line.startswith("VmRSS:"))
+            return rss, rss
+        except (OSError, ValueError, IndexError, StopIteration):
+            return None
+    if sys.platform != "win32":
+        return None
+
+    class Counters(ct.Structure):
+        _fields_ = [("size", ct.c_uint32), ("faults", ct.c_uint32)] + [
+            (k, ct.c_size_t) for k in ("peak_ram", "ram", "a", "b", "c", "d", "reserved", "peak_reserved")]
+    k32 = ct.WinDLL("kernel32")
+    k32.OpenProcess.restype, k32.OpenProcess.argtypes = ct.c_void_p, [ct.c_uint32, ct.c_int, ct.c_uint32]
+    k32.K32GetProcessMemoryInfo.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_uint32]
+    k32.CloseHandle.argtypes = [ct.c_void_p]
+    process = k32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        now = Counters(ct.sizeof(Counters))
+        ok = k32.K32GetProcessMemoryInfo(process, ct.byref(now), ct.sizeof(now))
+        return (now.reserved / 1e9, now.ram / 1e9) if ok else None
+    finally:
+        k32.CloseHandle(process)
+
+
 PLACE = ""        # where the businesses are saved (companies.py): often another drive than the program's own
 LOW_DISK_GB = 40
 
