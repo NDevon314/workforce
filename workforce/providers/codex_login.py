@@ -371,6 +371,18 @@ _NO_RESULTS = re.compile(
     rf"|\b(?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}(?:{_NOT}|\bnever)\b{_SAME}{{0,12}}\b(?:returned|received|provided|available|arrive\w*|c[ao]me back)\b", re.I)
 
 
+# Said while it reports a task as FAILED, a looser look is enough: one sentence that says "no ... tools" (or tools or a
+# catalog that are unavailable) and where: here, or not "exposed". The "no" has to be about the tools: "all tools worked this
+# turn but no shop fits" and "the search tools returned no results" are real answers.
+_HERE = r"\b(?:expos\w*|(?:this|the|that|last|current|available) (?:\w+ )?(?:dispatch|session|interface|turn|executor|environment|run|step|context|catalog))\b"
+_LIST = r"(?:(?!(?:that|which|who|for|of|to|in|on|from|with|but|because|so|than|as)\b)[\w/'\u2019-]+[ ,]+){0,12}"
+_FAILED_NO_TOOLS = re.compile(
+    rf"(?:^|[.!?\n])(?={_SAME}*{_HERE}){_SAME}*(?:"
+    rf"\b(?:no|without|unavailable|missing|lacks?|lacking) {_LIST}tools\b"
+    rf"|\b(?:tools|catalog)\b (?:\w+ ){{0,3}}(?:unavailable|missing|{_NOT} (?:\w+ )?{_HAS}))"
+    rf"|\breturned no (?:tool|action|executor|call) (?:results?|outputs?|responses?)\b", re.I)
+
+
 def says_no_tools(text: str) -> bool:
     return bool(_NO_TOOLS.search(text or ""))
 
@@ -391,8 +403,25 @@ def gave_up(reply: Reply, messages: list[dict], tools: list[dict]) -> bool:
     said = [reply.text or "", *(str(v) for c in reply.tool_calls for v in c.args.values())]
     offered = {t["name"].lower() for t in tools}
     missing = r"\b(\w+)\b\W{0,3}(?:is not available|is unavailable|isn't available) in this (?:session|executor)\b"
-    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) or
+    failed = any(c.name == "finish" and c.args.get("success") is False for c in reply.tool_calls)
+    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) or failed and _FAILED_NO_TOOLS.search(x) or
                any(name in offered for name in re.findall(missing, x.lower())) for x in said)
+
+
+def retry_reminder(messages: list[dict], tools: list[dict]) -> str:
+    """Use only a known action name, never tool output or previous arguments, in the retry hint."""
+    offered = {t["name"] for t in tools} - ENDS - {"report_progress"}
+    for m in reversed(messages):
+        if m.get("role") != "tool":
+            continue
+        for result in reversed(m.get("results", [])):
+            name = result.get("name")
+            if name in offered and not result.get("is_error") and re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+                return ("[Workforce] The external executor already returned a result for " + name + ". "
+                        "It runs the tool_calls in your final JSON, independently of local tools. "
+                        "Use the latest results. Request the next catalog action without repeating completed work. "
+                        "Encode args as a JSON string. If genuinely blocked, report the specific obstacle.")
+    return REMINDER
 
 
 def without_give_ups(messages: list[dict]) -> list[dict]:
@@ -490,9 +519,10 @@ class CodexLoginProvider(Provider):
                 raise GPTLimit("The ChatGPT plan's limit is reached until about "
                                f"{time.strftime('%H:%M', time.localtime(until))}, so GPT can't work now.", until)
             refused, spent, cached, reply = False, 0, 0, None
+            reminder = REMINDER
             for n in range(TRIES + 1):
                 try:
-                    out, err, rc = await self._once(st["path"], system, messages, tools)
+                    out, err, rc = await self._once(st["path"], system, messages, tools, reminder)
                 except ProviderError:
                     if reply:
                         return reply              # asking again went wrong: the answer it gave still stands
@@ -507,6 +537,7 @@ class CodexLoginProvider(Provider):
                     reply.tokens_out += spent     # tokens_in is also how full its context is: earlier tries go in the other
                     spent += tokens
                     if n + 1 < TRIES and gave_up(reply, messages, tools):
+                        reminder = retry_reminder(messages, tools)
                         continue
                     return reply
                 why = problem or err.strip()[-600:] or f"it stopped with code {rc} without an answer"
@@ -532,7 +563,8 @@ class CodexLoginProvider(Provider):
             from .. import gpt_plan       # here, not at the top: it imports this module
             gpt_plan.after_step(org, limit)
 
-    async def _once(self, path: str, system: str, messages: list[dict], tools: list[dict]) -> tuple[str, str, int]:
+    async def _once(self, path: str, system: str, messages: list[dict], tools: list[dict],
+                    reminder: str = REMINDER) -> tuple[str, str, int]:
         with tempfile.TemporaryDirectory(prefix="workforce-gpt-", ignore_cleanup_errors=True) as tmp:
             cwd = os.path.join(tmp, "empty")          # Codex's folder: nothing of the business is in it
             os.mkdir(cwd)
@@ -550,7 +582,7 @@ class CodexLoginProvider(Provider):
             ends = ENDS & {t["name"] for t in tools}
             said = [b["text"] for b in to_blocks(without_give_ups(messages) if ends else messages)]
             if ends:
-                said.append(REMINDER)
+                said.append(reminder)
             return await self._run(cmd, "\n\n".join(said), cwd)
 
     async def _run(self, cmd: list[str], stdin: str, cwd: str) -> tuple[str, str, int]:

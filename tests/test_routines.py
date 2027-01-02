@@ -193,7 +193,10 @@ def test_the_loop_starts_and_stops_with_the_org(tmp_path, monkeypatch):
         import asyncio
         org = Org(make_cfg(tmp_path))
         await org.start(load=False)
-        await asyncio.sleep(0.1)
+        for _ in range(200):             # a busy computer may need a while
+            if calls:
+                break
+            await asyncio.sleep(0.05)
         assert calls, "the org checks routines in the background"
         await org.stop()
         n = len(calls)

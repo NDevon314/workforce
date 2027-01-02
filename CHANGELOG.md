@@ -1,5 +1,10 @@
 # What's new
 
+## 0.2.43 - 2027-01-01
+
+- GPT staff are asked again in more cases when they give up a task because they "have no tools", though they do. Of 131 failed
+  tasks, 18 ended that way, and 7 of those weren't noticed before.
+
 ## 0.2.42 - 2027-01-01
 
 - Staff get the lessons that fit their task. Everyday words such as "before" and "file" no longer decide which ones they
