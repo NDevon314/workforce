@@ -152,7 +152,7 @@
       ${d.older ? '<div class="docTools">Older version · Read only</div>' : `<div class="docTools">
         <div class="docQuote" hidden><span></span> <button class="linkbtn" data-clearquote>Remove quote</button></div>
         <div class="docActions">
-        <textarea rows="1" maxlength="1900" aria-label="Review note" placeholder="Write a comment or describe a change"></textarea>
+        <textarea rows="1" maxlength="1900" data-draft="doc|${esc(key(d))}" aria-label="Review note" placeholder="Write a comment or describe a change"></textarea>
         <button class="btn small" data-quote hidden>Quote selection</button>
         <button class="btn small" data-review-doc="comment">Comment</button>
         ${d.held ? '<span>Paused. You can decide this when you resume.</span>' : d.card_only ? '<button class="btn primary small" data-card>Review on card</button>' : `<button class="btn small" data-review-doc="change">Ask for a change</button>
@@ -246,7 +246,7 @@
     status.textContent = "Saving…";
     try {
       await post("/api/documents/review",{action,note,quote:selection,path:d.path,version:d.version,qid:d.qid||""},d.biz);
-      drafts.delete(key(d));
+      drafts.delete(key(d)); Drafts.clear("doc|" + key(d));
       refresh();
       if (d === current && dialog.open) {
         current = null;

@@ -49,7 +49,7 @@ async function setup() {
   vm.runInNewContext(source, {
     window, $, UI, S: { agents: { a: { id: "a", name: "A" }, b: { id: "b", name: "B" } } },
     document: Object.assign(new Element(), { createElement: () => new Element(), hasFocus: () => true }),
-    MutationObserver: class { observe() {} }, CSS: { escape: String },
+    Drafts: { pass() {}, clear() {} }, MutationObserver: class { observe() {} }, CSS: { escape: String },
     render() {}, alive: Boolean, titled: () => true, isPhone: () => false,
     esc: String, md: String, selecting: () => false, clock: () => "10:00",
     api: (_, url, body, biz) => url === "/api/chats" ? { chats: [] } : request(gets, url, biz),

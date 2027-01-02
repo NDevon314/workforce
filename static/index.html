@@ -125,7 +125,7 @@
         </div>
         <div class="rhead"><h3><label for="dirText">What should your team do?</label></h3>
           <button class="chip" id="wideBtn" title="Make this panel wider (remembered on this device)">Wide</button></div>
-        <textarea id="dirText" rows="3" placeholder="For example, draft a launch plan for our new shop." aria-describedby="dirHint"></textarea>
+        <textarea id="dirText" data-draft="request" rows="3" placeholder="For example, draft a launch plan for our new shop." aria-describedby="dirHint"></textarea>
         <div class="row">
           <label for="dirTarget">Send to</label>
           <select id="dirTarget"></select>
@@ -240,6 +240,7 @@
   </div>
 </dialog>
 <script src="/static/plain.js"></script>
+<script src="/static/drafts.js"></script>
 <script src="/static/welcome.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/daily-tokens.js"></script>

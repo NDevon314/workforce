@@ -85,7 +85,8 @@ When everything is done, a **Finished.** note shows the last report.
 | **Simple / Advanced** | Switches [view](#simple-and-advanced). |
 | **Needs you** | Simple view: suggested facts or lessons waiting for approval. |
 | **Ultra** | Turns on [Ultra mode](#ultra-mode). |
-| **All businesses** | Every business in one list: what it does, what waits for you, tokens today, Ultra and Pause. **Pause all** stops every business, and **Resume all** starts them again, except the ones you had paused yourself. **Manager** reports across all businesses and is off until you turn it on. |
+| **All businesses** | Every business in one list: what it does, what waits for you, tokens today, Ultra and Pause. **Pause all** stops every business, and **Resume all** starts them again, except the ones you had paused yourself. **Manager** reports across all businesses and is off until you turn it on. You can talk to it at any time: ask how things stand, or say what you want done and press the button it gives you. |
+| **Text you haven't sent** | Saved on this computer while you type, and back in its box after a restart. It goes once you send or empty it, or after 30 days. Text with a password or key in it isn't saved. |
 | **⏸ Pause** | Stops everyone in this business until you unpause. You can still send messages. Its open questions are hidden, with no notifications for them, until you unpause; they're kept. |
 | **Search everything** | See [Search](#search). |
 | Bell | Past notifications. The number is unread ones. |

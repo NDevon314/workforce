@@ -15,7 +15,7 @@ window.welcomeInbox = (() => {
         <a href="/setup#agentSetup" target="_blank" rel="noopener">Open Settings</a>
       </section>
       <label>Business name<input name="business" required placeholder="Kite Workshop" autocomplete="organization"></label>
-      <label>What should your team do?<textarea name="brief" rows="3" required placeholder="Find three ways to sell handmade kites to local schools."></textarea></label>
+      <label>What should your team do?<textarea name="brief" data-draft="welcome" rows="3" required placeholder="Find three ways to sell handmade kites to local schools."></textarea></label>
       <p style="overflow-wrap:anywhere"><span id="savePlace"></span><a href="/setup#storage" target="_blank" rel="noopener">Save folder and settings</a></p>
       <p id="startReason" role="status"></p>
       <div class="welcomeActions"><button class="btn primary" disabled aria-describedby="startReason">Start</button>

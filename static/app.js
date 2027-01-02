@@ -901,13 +901,14 @@ function askOrAnswer(text, ask, send, unsure = looksAsked(text)) {
   $("#askT", m).focus({ preventScroll: true });
 }
 // The answer box on a question card and a plan card.
-const answerRow = (q, hint) => `<div class="row"><textarea rows="1" placeholder="${esc(hint)}" data-qin="${esc(q.id)}"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button><button class="btn" data-qask="${esc(q.id)}" title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-qexplain="${esc(q.id)}" title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>`;
+const answerRow = (q, hint) => `<div class="row"><textarea rows="1" placeholder="${esc(hint)}" data-qin="${esc(q.id)}" data-draft="q|${esc(UI.company)}|${esc(q.id)}|card"></textarea><button class="btn primary" data-answer="${esc(q.id)}">Answer</button><button class="btn" data-qask="${esc(q.id)}" title="Send what you typed as a question. This one stays open.">Ask</button><button class="btn" data-qexplain="${esc(q.id)}" title="Ask them to explain this in plain words. The question stays open.">Explain this</button></div>`;
 // "Ask" and "Explain this" on those cards. The box is emptied only if it still holds what was asked.
 function askCard(id, text) {
   askBack(id, UI.company, questionText(text), () => document.querySelectorAll(`[data-qin="${CSS.escape(id)}"]`).forEach((i) => { if (text && i.value.trim() === text) { i.value = ""; i.style.height = ""; } }));
 }
 // Redraw question cards and keep what you've typed, where the cursor is, and which ones you opened with "Show more".
 function drawCards(el, html) {
+  Drafts.pass();
   const cards = () => [...el.querySelectorAll(".q[data-qid]")].map((c) => [c.dataset.qid, $("[data-qin]", c), $("[data-more]", c)]);
   const was = new Map(cards().map(([id, i, more]) => [id, { v: i.value, h: i.style.height, focus: i === document.activeElement, at: i.selectionStart, end: i.selectionEnd,
     open: more && !more.previousElementSibling.classList.contains("clamp") }]));
@@ -1525,11 +1526,19 @@ const onThisPC = () => ["127.0.0.1", "localhost", "[::1]"].includes(location.hos
 const fmtSize = (n) => n == null ? "" : n > 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + " GB" : n > 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + " MB" : n > 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
 const filePath = (path) => path.replaceAll("\\", "/").replace(/^\.\//, "");
 const parentOf = (p) => filePath(p).split("/").slice(0, -1).join("/") || ".";
-const fileDrafts = new Map();
+// Edits that aren't saved yet outlive a restart too. One that came back counts as changed: what it began from isn't kept.
+const fileDrafts = new (class extends Map {
+  delete(key) { Drafts.clear("file|" + key); return super.delete(key); }
+})();
+Drafts.loaded(() => Drafts.entries().forEach(([k, v]) => {
+  const key = k.startsWith("file|") && k.slice(5);
+  if (!key || fileDrafts.has(key)) return;
+  try { const { text, mtime } = JSON.parse(v); fileDrafts.set(key, { original: null, text, mtime }); } catch {}
+}));
 const draftKey = (path, biz = UI.company) => JSON.stringify([biz, filePath(path)]);
 const fileTime = (rows, path) => rows.find((i) => !i.dir && filePath(i.path) === filePath(path))?.mtime;
 window.addEventListener("beforeunload", (event) => {
-  if ([...fileDrafts.values()].some((d) => d.text !== d.original)) {
+  if ([...fileDrafts].some(([k, d]) => d.text !== d.original && !Drafts.get("file|" + k))) {        // couldn't be kept
     event.preventDefault();
     event.returnValue = true;
   }
@@ -1662,7 +1671,10 @@ async function renderFiles() {
     const draft = fileDrafts.get(draftKey(f));
     editor.value = draft.text;
     editor.readOnly = !!draft.saving;
-    editor.oninput = () => { draft.text = editor.value; };
+    editor.oninput = () => {
+      draft.text = editor.value;
+      Drafts.put("file|" + draftKey(f), draft.text === draft.original ? "" : JSON.stringify({ text: draft.text, mtime: draft.mtime }));
+    };
   }
 }
 function uploadOne(file, dir, onProgress) {
@@ -2034,14 +2046,16 @@ function tierOptions(kind, includeTop) {
   });
 }
 function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
-  const m = $("#modal");
+  const m = $("#modal"), key = (f) => `form|${UI.company}|${title}|${f.name}`;
+  const draft = (f) => f.value ? "" : `data-draft="${esc(key(f))}"`;       // only boxes that open empty
+  const keys = fields.filter((f) => f.name && !f.value).map(key);
   m.innerHTML = `<form class="mbox"><h3>${esc(title)}</h3>${fields.map((f) => {
     if (f.type === "info") return `<div class="hint">${esc(f.text)}</div>`;
     if (f.type === "checkbox") return `<label class="cb"><input type="checkbox" name="${esc(f.name)}" ${f.value ? "checked" : ""}> ${esc(f.label)}</label>`;
     if (f.type === "checks") return `<label>${esc(f.label)}<div class="checks">${f.options.map((o) => `<label class="cb"><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}"> ${esc(o.label)}</label>`).join("")}</div></label>`;
     if (f.type === "select") return `<label>${esc(f.label)}<select name="${esc(f.name)}">${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === f.value ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
-    if (f.type === "textarea") return `<label>${esc(f.label)}<textarea name="${esc(f.name)}" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea></label>`;
-    return `<label>${esc(f.label)}<input name="${esc(f.name)}" type="${esc(f.type || "text")}" value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder || "")}"></label>`;
+    if (f.type === "textarea") return `<label>${esc(f.label)}<textarea name="${esc(f.name)}" ${draft(f)} placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea></label>`;
+    return `<label>${esc(f.label)}<input name="${esc(f.name)}" ${f.type ? "" : draft(f)} type="${esc(f.type || "text")}" value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder || "")}"></label>`;
   }).join("")}<div class="foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}">${esc(submit)}</button></div></form>`;
   m.classList.add("open");
   const fm = $("form", m);
@@ -2057,7 +2071,7 @@ function form({ title, fields, submit = "Save", danger = false, onSubmit }) {
       else if (f.type === "checks") v[f.name] = [...fm.querySelectorAll(`input${named(f.name)}:checked`)].map((i) => i.value);
       else if (f.name) v[f.name] = fm.querySelector(named(f.name)).value.trim();
     });
-    try { await onSubmit(v); closeModal(); } catch {}
+    try { await onSubmit(v); keys.forEach(Drafts.clear); closeModal(); } catch {}
   };
 }
 function closeModal(answerChosen = false) {
@@ -2272,7 +2286,7 @@ async function sendDirective() {
   try {
     const sent = await post("/api/directives", { text, to_id: target.value || null, plan: plan.checked });
     if (company !== UI.company) return;
-    field.value = "";
+    field.value = ""; Drafts.clear("request");
     plan.checked = false;
     autogrow(field, 320);
     const owner = S.agents[sent.to_id]?.name;
@@ -3390,7 +3404,7 @@ function ibxCheckin(e) {
         <span class="iccost">${esc(data.leads_to)}</span>`;
       if (e.picks) return cell(`<div class="icoption done${ibxTag(e, it.n, o.key)[0]}">${content}${ibxTag(e, it.n, o.key)[1]}</div>`, big);
       return cell(e.items.length
-        ? `<label class="icoption"><input type="radio" name="ib-${esc(e.business_id)}-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}">${content}</label>`
+        ? `<label class="icoption"><input type="radio" name="ib-${esc(e.business_id)}-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" data-draft="q|${esc(e.business_id)}|${esc(e.id)}|${esc(it.n)}" value="${esc(o.key)}">${content}</label>`
         : `<button type="button" class="icoption" data-ibopt="${esc(o.key)}">${content}</button>`, big);
     }).join("");
     return `<fieldset class="icgroup"><legend>${it.n ? esc(it.n) + ". " : ""}${esc(e.checkin_cards[i].title)}</legend>
@@ -3410,8 +3424,8 @@ const ibxDoneOpt = (e, n, o) => { const [cls, tag] = ibxTag(e, n, o.key); return
 function ibxForm(e) {
   const rows = e.items.map((it) => it.options.length
     ? `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}${it.found ? `<small class="ibfound">${esc(it.found)}</small>` : ""}</span><span class="ibradios">${it.options.map((o) =>
-        `<label class="ibr${o.recommended ? " rec" : ""}"><input type="radio" name="ib-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.key)}</b> ${esc(o.label)}</label>`).join("")}</span></div>`
-    : `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><input type="text" data-ibfill="${esc(it.n)}" placeholder="Type it in" maxlength="2000"></div>`).join("");
+        `<label class="ibr${o.recommended ? " rec" : ""}"><input type="radio" name="ib-${esc(e.id)}-${esc(it.n)}" data-ibitem="${esc(it.n)}" data-draft="q|${esc(e.business_id)}|${esc(e.id)}|${esc(it.n)}" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.key)}</b> ${esc(o.label)}</label>`).join("")}</span></div>`
+    : `<div class="ibrow"><span class="ibn">${esc(it.n)}</span><span class="ibt">${esc(it.title)}</span><input type="text" data-ibfill="${esc(it.n)}" data-draft="q|${esc(e.business_id)}|${esc(e.id)}|${esc(it.n)}" placeholder="Type it in" maxlength="2000"></div>`).join("");
   return `<div class="ibform">${rows}</div>`;
 }
 const IBX_LONG = 1500;   // a question written by the rules (prompts.TO_THE_BOSS) fits: only longer ones are folded
@@ -3472,7 +3486,7 @@ function ibxCard(e) {
     ${checkin ? checkin.html : e.items.length ? ibxForm(e) : ""}
     ${e.items.some((it) => it.options.length) ? `<div class="hint">Changed your mind? Tap your choice again to clear it, or <button type="button" class="linkbtn" data-ibclear>clear them all</button>.</div>` : ""}
     ${threadHtml(e, e.business_id)}
-    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn primary" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button></div>
+    <div class="row"><textarea rows="1" placeholder="${e.items.length ? "Answer in your own words, or add to your picks…" : "Your own answer, or a question back…"}" data-ibtext data-draft="q|${esc(e.business_id)}|${esc(e.id)}|own"></textarea>${e.items.length ? `<button class="btn primary" data-ibsubmit title="Sends what you picked, what you typed, or both.">Send these answers</button>` : `<button class="btn primary" data-ibfree>${plan ? "Send response" : "Answer"}</button>`}<button class="btn" data-ibask title="Send what you typed as a question instead. This one stays open.">${e.items.length ? "Ask instead" : "Ask"}</button></div>
     <button type="button" class="simpleOnly linkbtn" data-extra aria-expanded="false">Show details</button>
     <button class="btn" data-ibexplain title="Ask them to explain this in plain words. The question stays open.">Explain this</button>
     <div class="simpleOnly cardMeta">Asked by ${esc(e.from)} · ${esc(when(e.ts))}</div>
@@ -3621,6 +3635,7 @@ async function renderInbox() {
   delete UI.inboxTarget;
   delete body.dataset.returnTo;
   if (body.dataset.h !== key || returned) {
+    Drafts.pass();
     const kept = ibxKeep(body), back = holdPlace(body, "[data-ibq]", "ibq");
     body.innerHTML = inboxHtml(d, returned);
     body.dataset.h = key;
@@ -4616,7 +4631,7 @@ function outputDialog(a, comment, send) {
     <h3 id="outputTitle">${comment ? "Ask for changes" : "Approve this output?"}</h3>
     <b>${esc(a.path)}</b>
     ${comment ? `<label>What should ${esc(a.agent_name || "the creator")} change?
-      <textarea autofocus required rows="4" name="comment"></textarea></label>
+      <textarea autofocus required rows="4" name="comment" data-draft="output|${esc(draftKey(a.path))}"></textarea></label>
       <small>It goes back to whoever made it.</small>`
     : `<label><input type="checkbox" name="aside"> Set aside the other ${a.alternatives.length}</label>
       <small>These files will stay available under Set aside.</small>
@@ -4675,7 +4690,7 @@ document.addEventListener("click", (event) => {
     try {
       const result = comment ? await post("/api/artifacts/comment", {path: a.path, text})
         : await post("/api/artifacts/aside", {paths: [a.path], undo});
-      if (comment) outputDrafts.delete(draftKey(a.path, company));
+      if (comment) { outputDrafts.delete(draftKey(a.path, company)); Drafts.clear("output|" + draftKey(a.path, company)); }
       if (company !== UI.company) return;
       if (where === "modal" && UI.galModal === a) closeModal();
       if (where === "lb" && LB.arts?.[LB.i] === a) closeLightbox();

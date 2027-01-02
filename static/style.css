@@ -1620,3 +1620,9 @@ body.welcoming #right { display: none; }
 .allStaff [data-act=stuck] { color:var(--amber); }
 .allEmpty { color:var(--muted); padding:16px 0; }
 @media(max-width:520px) { .allFilters { display:grid; grid-template-columns:1fr 1fr; } }
+.managerLog { max-height:30dvh; overflow:auto; overscroll-behavior:contain; }
+.managerLog > div { white-space:pre-wrap; line-height:1.5; padding:8px 10px; margin-bottom:6px; background:var(--bg); border-radius:10px; margin-right:6%; }
+.managerLog .mine { margin:0 0 6px 6%; background:var(--panel); border:1px solid var(--line2); }
+.managerCompose { display:flex; gap:8px; align-items:stretch; margin:6px 0; }
+.managerCompose textarea { min-width:0; flex:1; font:inherit; font-size:16px; color:var(--text); background:var(--bg); padding:8px; border:1px solid var(--line2); border-radius:8px; resize:vertical; }
+.managerReport { border-top:1px solid var(--line2); margin-top:12px; padding-top:8px; }

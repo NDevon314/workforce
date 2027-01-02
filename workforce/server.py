@@ -299,6 +299,7 @@ def create_app(cfg: dict) -> FastAPI:
     from .manager import Manager, manager_router
     app.state.manager = Manager(companies)
     app.include_router(manager_router(app.state.manager, same_site))
+    from .drafts import Drafts, drafts_router; app.include_router(drafts_router(Drafts(companies), same_site))  # noqa: E702
     from .boss_brief import boss_brief_router; app.include_router(boss_brief_router(cur_org, same_site))  # noqa: E702
     from .audit_api import audit_router; app.include_router(audit_router(cur_org))  # noqa: E702
     from .brain_api import brain_router; app.include_router(brain_router(cur_org, same_site))  # noqa: E702

@@ -176,7 +176,7 @@
     if (C.open !== id) {                    // before the tab shows, or the one left open there would count as read
       keepDraft(); C.pendingDivider = null; C.pinned = true; C.missed = C.loaded = C.retrying = C.loadError = false; C.texts.clear();
       C.open = id; C.still = ["paused", "fired"].includes(a.status) ? a.status : ""; body.innerHTML = ""; more.hidden = true; stateEl.innerHTML = stateEl.dataset.h = "";
-      box.value = C.drafts[key(id)] || "";
+      box.value = C.drafts[key(id)] || ""; box.dataset.draft = "chat|" + key(id); Drafts.pass();
     }
     if (!showing()) goView("messages");
     render();
@@ -194,9 +194,9 @@
     try {
       const m = await post(`/api/chats/${encodeURIComponent(id)}`, { text }, biz);
       if (current(id, biz)) {
-        if (box.value.trim() === text) { box.value = ""; grow(); }
+        if (box.value.trim() === text) { box.value = ""; Drafts.clear("chat|" + k); grow(); }
         put([m]);   // The owner may have scrolled up while the send was pending.
-      } else if ((C.drafts[k] || "").trim() === text) C.drafts[k] = "";
+      } else if ((C.drafts[k] || "").trim() === text) { C.drafts[k] = ""; Drafts.clear("chat|" + k); }
     } catch {} // api() said why. Keep the draft.
     finally { C.sending.delete(k); if (current(id, biz)) drawState(); }
   }
