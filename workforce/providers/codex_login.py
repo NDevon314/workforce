@@ -371,6 +371,18 @@ _NO_RESULTS = re.compile(
     rf"|\b(?:tool|action|executor|call)s?['\u2019]? ?(?:call )?(?:results?|outputs?|responses?)\b{_SAME}{{0,30}}(?:{_NOT}|\bnever)\b{_SAME}{{0,12}}\b(?:returned|received|provided|available|arrive\w*|c[ao]me back)\b", re.I)
 
 
+# Said while it reports a task as FAILED, a looser look is enough: one sentence that says "no ... tools" (or tools or a
+# catalog that are unavailable) and where: here, or not "exposed". The "no" has to be about the tools: "all tools worked this
+# turn but no shop fits" and "the search tools returned no results" are real answers.
+_HERE = r"\b(?:expos\w*|(?:this|the|that|last|current|available) (?:\w+ )?(?:dispatch|session|interface|turn|executor|environment|run|step|context|catalog))\b"
+_LIST = r"(?:(?!(?:that|which|who|for|of|to|in|on|from|with|but|because|so|than|as)\b)[\w/'\u2019-]+[ ,]+){0,12}"
+_FAILED_NO_TOOLS = re.compile(
+    rf"(?:^|[.!?\n])(?={_SAME}*{_HERE}){_SAME}*(?:"
+    rf"\b(?:no|without|unavailable|missing|lacks?|lacking) {_LIST}tools\b"
+    rf"|\b(?:tools|catalog)\b (?:\w+ ){{0,3}}(?:unavailable|missing|{_NOT} (?:\w+ )?{_HAS}))"
+    rf"|\breturned no (?:tool|action|executor|call) (?:results?|outputs?|responses?)\b", re.I)
+
+
 def says_no_tools(text: str) -> bool:
     return bool(_NO_TOOLS.search(text or ""))
 
@@ -391,7 +403,8 @@ def gave_up(reply: Reply, messages: list[dict], tools: list[dict]) -> bool:
     said = [reply.text or "", *(str(v) for c in reply.tool_calls for v in c.args.values())]
     offered = {t["name"].lower() for t in tools}
     missing = r"\b(\w+)\b\W{0,3}(?:is not available|is unavailable|isn't available) in this (?:session|executor)\b"
-    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) or
+    failed = any(c.name == "finish" and c.args.get("success") is False for c in reply.tool_calls)
+    return any(says_no_tools(x) or results and _NO_RESULTS.search(x) or failed and _FAILED_NO_TOOLS.search(x) or
                any(name in offered for name in re.findall(missing, x.lower())) for x in said)
 
 

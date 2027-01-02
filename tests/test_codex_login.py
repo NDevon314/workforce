@@ -251,6 +251,33 @@ def test_ordinary_turn_summaries_do_not_spend_another_model_call():
         assert retry(blocked), blocked
 
 
+def test_a_failed_task_that_blames_missing_tools_is_asked_again():
+    from workforce.providers.base import Reply, ToolCall
+
+    def retry(result, success=False, error=False):
+        end = ToolCall("1", "finish", {"result": result, "success": success})
+        before = [{"role": "tool", "results": [{"name": "web_search", "content": "3 pages", "is_error": error}]}]
+        return codex_login.gave_up(Reply(text="", tool_calls=[end]), before, [{"name": "finish"}, {"name": "web_search"}])
+
+    said = ("Blocked by unavailable workspace-capable tools in this interface. research/bells.md was not created.",
+            "Could not verify research/bells.md: workspace write/read actions returned no tool results.",
+            "Could not complete: no Workforce search, fetch, file, progress, or finish tools were exposed for this dispatch.",
+            "Blocked: this dispatch exposes no usable web research or file-editing tools. I could not read the terms.",
+            "This turn exposes no Workforce research or file tools, so I can\u2019t continue.",
+            "The dispatch has no usable research or file tools exposed, so I cannot assess the remaining sites.")
+    for s in said:                                       # all from real tasks that had their tools
+        assert retry(s), s
+        assert not retry(s, success=True) and not retry(s, error=True), "done, or the tool really failed"
+    for fine in ("The shop needs a sign-in, so no price list could be read.", "No bell in the catalog fits. All tools worked.",
+                 "The test run failed: two of five checks are red.", "The supplier sells no tools.",
+                 "The search returned 3 pages, and none gives a price.",
+                 "All tools worked this turn but no supplier met the requirements.", "The search tools returned no results for that name.",
+                 "The search calls returned no results for that name.", "This run found no supplier that sells tools.",
+                 "The current catalog lists tools, but no bells.", "I used the tools in this session and did not find a price.",
+                 "In this run the tools found no price, and the shop is not available in winter."):
+        assert not retry(fine), fine
+
+
 def test_garbled_arguments_say_what_is_wrong(tmp_path, monkeypatch):
     args, good = codex_login._args, {"path": "a.md", "new_text": "one\ntwo"}
     raw = json.dumps(good)
