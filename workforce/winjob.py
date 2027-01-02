@@ -14,7 +14,7 @@ import sys
 KILL_ON_CLOSE = 0x2000
 PRIORITY_CLASS, BELOW_NORMAL = 0x20, 0x4000    # the job's limit: a program in it can't raise itself again
 NICE = 5
-ACCOUNTING, EXTENDED_LIMITS = 1, 9
+ACCOUNTING, EXTENDED_LIMITS, MEMORY_USAGE = 1, 9, 28
 SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
 
 
@@ -107,6 +107,14 @@ def cpu(job: int | None, pid: int) -> float | None:
     if not job or not _kernel().QueryInformationJobObject(job, ACCOUNTING, ctypes.byref(a), ctypes.sizeof(a), None):
         return None
     return (a.times[0] + a.times[1]) / 1e7      # user and kernel time, in 100 ns
+
+
+def memory(job: int | None) -> float | None:
+    """GB that everything in the job has reserved now. None when that isn't known (always on Linux and macOS)."""
+    now = (ctypes.c_uint64 * 2)()          # now, and the most so far
+    if not job or not _kernel().QueryInformationJobObject(job, MEMORY_USAGE, ctypes.byref(now), ctypes.sizeof(now), None):
+        return None
+    return now[0] / 1e9
 
 
 def end(job: int | None) -> None:

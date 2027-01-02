@@ -118,6 +118,11 @@ def exercise(browser, width, mode):
     }""")
     for surface in ("#qpList", "#questions"):
         assert page.locator(surface + " [data-qskip]").count() == 1
+        assert page.locator(surface + " .ibskipNew").evaluate("""el => {
+            const s = getComputedStyle(el);
+            return s.display === 'flex' && parseFloat(s.borderTopWidth) >= 1 &&
+                   parseFloat(s.marginTop) >= 8 && parseFloat(s.paddingTop) >= 8;
+        }""")
         assert page.locator(surface + " [data-qid=p0]").get_by_text("Skip effect", exact=True).count() == 1
     assert page.eval_on_selector("#qpList", "l => l.scrollTop") > 0
     page.evaluate("() => answerQuestion('p11', 'A')")

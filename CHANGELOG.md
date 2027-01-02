@@ -1,5 +1,18 @@
 # What's new
 
+## 0.2.49 - 2027-01-02
+
+- Work starts only when there is room for it in memory, so Windows no longer has to make its page file bigger for your staff.
+  Workforce counts what it let in but hasn't filled its memory yet, so ten starts in one second don't all pass.
+- 3 GB always stays free for your own programs, and on Windows also the last tenth of what it can promise: below that it
+  makes the page file bigger.
+- Big jobs wait for room too: commands on the graphics card, and programs that Claude engineers announce as big. A job
+  that waits leaves the card to others. One larger than the computer is told so at once.
+- Pictures go on when ComfyUI already has its model loaded.
+- While memory is short, an idle ComfyUI is asked to let its model go. Nothing that runs is ended to make room.
+- Staff who wait say so on their cards, and the Compute line shows how many wait. Waiting isn't a failure.
+- On Windows, engineers see again what their commands on the graphics card print.
+
 ## 0.2.48 - 2027-01-01
 
 - The newest open question puts its business first in the Inbox and All businesses.

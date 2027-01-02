@@ -5,11 +5,15 @@ from pathlib import Path
 import secrets
 import time
 
+from .compute import RUN_WAIT_TEXT
+
 
 HELP = ("For a command needing a local GPU turn, start the helper with Bash run_in_background=true and read its "
         "output. Run Python with the script path in the WF_GPU_HELPER environment variable, then 15, then the program "
         "and arguments. Use 1-60 minutes. Keep the program under the helper in the foreground. The wait for a turn "
-        "doesn't use those minutes. Never ask the owner to pause another business for this.")
+        "doesn't use those minutes. Start any other program that needs 2 GB of memory or more (a render, a model, a big test) "
+        "the same way, with the word memory and the GB it needs instead of the minutes, such as: memory 4 program. It starts "
+        "when the computer has room. Never ask the owner to pause another business for this.")
 
 
 def _deadline_text(minutes):
@@ -32,6 +36,17 @@ async def cli_turns(rt, env):
         rt.agent.activity = text[:300]
         rt.touch()
 
+    async def big_program(gb, worked, writer):
+        """Only room in memory, not the card. No time limit: it ends with its program, or with the task."""
+        before = rt.agent.activity
+        async with rt.org.compute.memory_turn(gb, show_status, owner=rt) as mem:
+            mem.used = lambda: worked.get("mem")
+            if rt.agent.activity == RUN_WAIT_TEXT:
+                show_status(before)
+            writer.write(b"ready\n")
+            await writer.drain()
+            await asyncio.Event().wait()       # until it disconnects
+
     async def serve(reader, writer):
         task = asyncio.current_task()
         clients.add(task)
@@ -50,27 +65,30 @@ async def cli_turns(rt, env):
         try:
             async with asyncio.timeout(5):
                 line = (await reader.readline()).decode().strip().split()
-            if len(line) != 2 or not secrets.compare_digest(line[0], token):
+            big = line[1:2] == ["memory"]
+            if len(line) != 2 + big or not secrets.compare_digest(line[0], token):
                 return
-            minutes = int(line[1])
-            if not 1 <= minutes <= 60:
+            minutes = int(line[-1])
+            if not 1 <= minutes <= (999 if big else 60):
                 return
             worked = {}
 
             async def disconnect():
                 try:
                     while line := await reader.readline():
-                        if line.startswith(b"cpu "):
-                            worked["s"] = float(line[4:])
+                        if line.startswith((b"cpu ", b"mem ")):
+                            worked[line[:3].decode()] = float(line[4:])
                 except (OSError, ValueError):       # killed, not closed: Windows resets the connection, and the turn must end all the same
                     pass
                 if not task.cancelling():
                     task.cancel()
             monitor = asyncio.create_task(disconnect())
+            if big:
+                return await big_program(minutes, worked, writer)
             async with asyncio.timeout(7200) as waiting:
-                async with rt.org.compute.command_turn(rt.agent.name, show_status, tell) as use:
+                async with rt.org.compute.command_turn(rt.agent.name, show_status, tell, rt) as use:
                     waiting.reschedule(None)
-                    use.cpu = lambda: worked.get("s")
+                    use.cpu, use.memory = lambda: worked.get("cpu"), lambda: worked.get("mem")
                     show_status(_deadline_text(minutes))
                     writer.write(b"ready\n")
                     await writer.drain()
@@ -89,7 +107,9 @@ async def cli_turns(rt, env):
                                     await asyncio.shield(monitor)
                             except TimeoutError:
                                 pass
-        except (TimeoutError, ValueError, RuntimeError, OSError):
+        except RuntimeError as e:       # no turn, and why: the helper prints it
+            say(str(e))
+        except (TimeoutError, ValueError, OSError):
             pass
         finally:
             if monitor:

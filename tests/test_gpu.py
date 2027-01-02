@@ -1155,3 +1155,35 @@ def test_rejected_reference_never_submits(tmp_path, box):
         run(media.generate_image(rt, dict(prompt="test", output_path="out.png", reference_image="input.jpg")))
     assert box.count("POST 8188 /upload/image") == 1 and not box.count("POST 8188 /prompt")
     assert rt.org.compute.status()[0]["gpu_lease"]["mode"] == ""
+
+
+def test_short_of_memory_an_idle_comfyui_lets_its_model_go_and_a_busy_one_doesnt(box):
+    async def go():
+        pool = _shared_pool(host_check_s=1)
+        pool.resource_probe = lambda: {"ram_free": 20, "commit_free": 7.5, "commit_total": 70}     # RAM alone looks fine
+        box.loaded = []
+
+        async def look():
+            pool.sample_after = 0
+            await pool.watch_once()
+        async with pool.use("comfyui"):
+            assert sum(gb for _, gb, _ in pool.loading) == 6.0, "engineers leave room for what it loads"
+            pool.last_busy = 0
+            await look()
+            await look()
+            assert pool.memory_wait and not box.count("/free")
+        await look()
+        assert not box.count("/free"), "it has only just finished"
+        pool.last_busy = 0
+        await look()
+        await look()
+        assert box.count("/free") == 1
+        g = pool._lease("local")
+        assert not pool.comfy_warm and not pool._memory_ok(g, "image", None, time.monotonic())
+        assert pool._memory_ok(g, "image", None, time.monotonic() - 601), "pictures don't wait all night"
+        g.ps_seen = {LEADER}
+        async with pool.use("comfyui"):          # let in because a local model could make way
+            pass
+        g.ps_seen = set()
+        assert pool.comfy_warm and pool._memory_ok(g, "image", None, time.monotonic()), "the next ones need nothing new"
+    run(asyncio.wait_for(go(), 10))

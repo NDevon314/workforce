@@ -291,6 +291,7 @@ class CardUse:
     idle_since: float = 0.0
     cpu: object = lambda: None  # () -> seconds of processor time the job has used, None when unknown
     cpu_seen: tuple[float, float] | None = None     # (when, seconds) at the last look
+    memory: object = lambda: None                   # () -> GB the job has reserved, None when unknown
 
     def resting(self, now: float) -> bool:
         """Has the job done next to nothing since the last look? Loading or encoding is work, on an idle card too."""
@@ -363,9 +364,21 @@ def _read_reload_note() -> dict:
 MEMORY_NOTE_AFTER_S = 600         # a short squeeze passes by itself: cards and Setup show it, the feed doesn't
 MEMORY_NOTE_EVERY_S = 6 * 3600
 RUN_GAP_S = 20                    # when memory isn't ample, engineers start this far apart: each takes a while to fill it
-START_GB, AMPLE_GB = 3.0, 8.0     # less room than this: no new engineer; more than this: no gap between them
+AMPLE_GB = 8.0                    # more room than this: no gap between engineers
 COMFY_DOWN_S = 120                # ComfyUI closed this long, with work waiting: open it again
 RUN_WAIT_TEXT = "Waiting until the computer has enough free memory"
+# What work is expected to need, in GB: (until LEARN_RUNS have shown what it really takes, least, the most one run counts
+# for). 47 engineers took 0.5 on average at their highest: most under 0.3, one in six 1-2.5 for a command. Jobs on the card: 2-13.
+SIZES = {"engineer": (0.8, 0.4, 2.5), "gpu": (6.0, 2.0, 12.0)}
+LEARN_RUNS = 10
+RESUME_GB = 1.0                   # once engineers had to wait, this much more room before the next starts: no on and off
+GROW_S = 300                      # a program that hasn't taken its memory by now isn't about to
+LOAD_S, IMAGE_GB = 120, 6.0       # a model being loaded takes its memory within this time; what ComfyUI takes for one
+MEMORY_LOOK_S = 5
+PATIENCE_S = 600                  # a command kept waiting this long may go alone, closer to the limit
+GIVE_UP_S = 6600                  # ...and after this long it's told there was no room
+CARD_TRY_S = 120                  # a job that waits for memory asks for the idle card again this often, to unload what's there
+LINE_S = 30                       # who hasn't asked for this long (paused, stopped) keeps nobody behind them waiting
 CARD_LOOK_S = 15                  # how often a turn on the card is looked at
 SPILL_GB, SPILL_S = 6.0, 120      # this much graphics memory in system memory, for this long, is a job that doesn't fit
 IDLE_PCT, IDLE_S = 5.0, 120       # after ComfyUI stopped: a card this idle for this long is no longer being used
@@ -376,6 +389,30 @@ SPILL_NOTE = ("Your job doesn't fit on the graphics card: about {gb:.0f} GB is i
 COMFY_NOTE = ("ComfyUI stopped during your turn on the graphics card. If your job ran there, it's gone: end your command now "
               "so the next one can use the card, and find out why before you try again.")
 COMFY_OVER = "Workforce ended this turn on the graphics card: ComfyUI stopped during it and the card then sat idle."
+
+
+@dataclass(eq=False)
+class MemoryUse:
+    """Work that was let in: what it's expected to need, and what it had taken at the last reading."""
+    gb: float
+    used: object = None           # () -> GB now, or None when unknown
+    owner: object = None          # the engineer whose command it is: that engineer's own figure includes it
+    kind: str = ""                # which of SIZES it teaches
+    seen: float = 0.0
+    peak: float = 0.0
+    started: float = field(default_factory=lambda: time.monotonic())
+
+    def look(self, less: float = 0.0) -> None:
+        try:
+            now = self.used() if self.used else None
+        except Exception as e:  # noqa: BLE001
+            errorlog.note("reading a program's memory", e)
+            now = None
+        if now is None:          # unknown: what it took is in the computer's own reading by now
+            self.seen = self.gb if time.monotonic() - self.started >= GROW_S else 0.0
+            return
+        self.seen = max(0.0, now - less)
+        self.peak = max(self.peak, self.seen)
 
 
 def _alerted_recently(now: float, within_s: float = 1800, what: str = "alerted_ts") -> bool:
@@ -501,8 +538,19 @@ class ComputePool:
         self.memory_wait = ""
         self.sample_after = 0.0
         self._sampling = asyncio.Lock()
-        self.engineers: set = set()          # the runtimes of the engineer programs going now, in every business
-        self.memory_waiters: set = set()     # ...and of those waiting for memory to start one
+        self.engineers: dict = {}            # the runtimes of the engineer programs going now, in every business: MemoryUse
+        self.memory_commands: list = []      # MemoryUse of their big commands
+        self.loading: list = []              # (until, GB, which) of models being loaded
+        self.parked: dict = {}               # card jobs that wait for memory, out of the card's line: since when they wait
+        self.comfy_warm = False              # ComfyUI still holds the model of the last picture
+        self.read_at = float("-inf")
+        self.memory_waiters: dict = {}       # who waits for memory, first come first served: when they last asked
+        self.short_of_room = False           # an engineer had to wait and none started since
+        self.peaks = {kind: deque(maxlen=40) for kind in SIZES}
+        for kind, seen in self.peaks.items():
+            old = _read_reload_note().get("memory_" + kind)
+            seen.extend(x for x in (old if isinstance(old, list) else []) if type(x) in (int, float) and 0 < x < 1000)
+        self.comfy_freed = 0.0
         self.next_run = 0.0
         self.card_users: list[CardUse] = []
         self.card_after = 0.0
@@ -542,6 +590,7 @@ class ComputePool:
                 if h.kind == "ollama":
                     await self._unload_ollama(c, h)
                 elif h.kind == "comfyui":
+                    self.comfy_warm = False
                     try:
                         await c.post(f"{h.url}/free", json={"unload_models": True, "free_memory": True})
                     except httpx.HTTPError:
@@ -623,7 +672,7 @@ class ComputePool:
             d["gpu_lease"] = self._lease(key).view() if self.shared(key) else None
             from .discover import is_local_url
             if is_local_url(h.url):
-                d["resources"] = {**self.resources, "wait": self.memory_wait, "graphics_total": self.card_gb}
+                d["resources"] = {**self.resources, "wait": self.memory_wait or self._line_text(), "graphics_total": self.card_gb}
                 for lease in self._local_llm_leases():
                     if lease.ollama_mem:
                         d["resources"]["graphics_used"] = lease.ollama_mem[0]
@@ -717,7 +766,10 @@ class ComputePool:
         it's their turn, another model once it has waited. So nobody waits for as long as the loaded model has work."""
         if not self.memory_wait or g not in self._local_llm_leases() or (side == "llm" and g.resident(key)):
             return True
-        if not g.ps_seen and self.resources.get("ram_free", 99) < 1.5:
+        room = resource_guard.room(self.resources)
+        if not g.ps_seen and (self.resources.get("ram_free", 99) < 1.5
+                              or room is not None and room < 1.5 and time.monotonic() - since < PATIENCE_S
+                              and not (side == "image" and self.comfy_warm)):     # its model is in that memory already
             return False          # nothing of ours to make room with: other programs use the memory
         if side == "image":
             return True           # the models are unloaded for it, unless the owner chose to keep both on the card
@@ -870,6 +922,7 @@ class ComputePool:
                         while not await self._unload_ollama(c, h, on_wait) and self.memory_wait and time.monotonic() < end:
                             await asyncio.sleep(0.25)      # short of memory: the model has to be gone first
                 elif work == "free" and gc["free_comfyui"]:
+                    self.comfy_warm = False
                     for h in (h for h in same if h.kind == "comfyui"):
                         try:
                             await c.post(f"{h.url}/free", json={"unload_models": True, "free_memory": True})
@@ -1028,8 +1081,9 @@ class ComputePool:
         return ids
 
     @asynccontextmanager
-    async def command_turn(self, who, on_wait, tell=None):
-        """One local GPU, FIFO with other turns. External clients cannot be locked out.
+    async def command_turn(self, who, on_wait, tell=None, owner=None):
+        """One local GPU, FIFO with other turns, for a job there is room for in memory: without it the card goes to others
+        and the job waits beside the line. External clients cannot be locked out.
         Only wait for their original jobs, never a continuously replenished queue."""
         from .discover import is_local_url
         local = [h for h in self.hosts if is_local_url(h.url)]
@@ -1039,34 +1093,51 @@ class ComputePool:
         g = self._lease(next(iter(keys), "local"))
         ticket = object()
         since = time.monotonic()
-        use = None
+        use = mem = asked = None
         async with self._cond:
             g.turns.append(ticket)
         try:
             earlier = await self._picture_ids(local)
-            while True:
-                async with self._cond:
-                    if (g.turns[0] is ticket and not (g.llm or g.images or g.switching or g.llm_waiting
-                            or g.image_waiting or self.local_runs or self.reserved() or earlier
-                            or any(h.inflight or h.queued for h in local))):
-                        g.command = who
-                        g.holders.append(who)
-                        break
-                    has_it = f"{g.command} has the card, " if g.command else f"{len(earlier)} earlier pictures, " if earlier else ""
-                    on_wait(f"Waiting for GPU turn ({has_it}{g.turns.index(ticket) - bool(g.command)} others first, "
-                            f"{int(time.monotonic() - since) // 60} min so far)")
-                    try:
-                        async with asyncio.timeout(3):
-                            await self._cond.wait()
-                    except TimeoutError:
-                        pass
-                if earlier:
-                    earlier.intersection_update(await self._picture_ids(local))
-            self.on_change()
-            await self._clear(g, "unload", on_wait)
-            if self.reserved():
-                raise RuntimeError("GPU reserved while preparing the command. Try again when it is free.")
+            while not mem:
+                while True:
+                    async with self._cond:
+                        if (g.turns[0] is ticket and not (g.llm or g.images or g.switching or g.llm_waiting
+                                or g.image_waiting or self.local_runs or self.reserved() or earlier
+                                or any(h.inflight or h.queued for h in local))):
+                            g.command = who
+                            g.holders.append(who)
+                            break
+                        has_it = f"{g.command} has the card, " if g.command else f"{len(earlier)} earlier pictures, " if earlier else ""
+                        on_wait(f"Waiting for GPU turn ({has_it}{g.turns.index(ticket) - bool(g.command)} others first, "
+                                f"{int(time.monotonic() - since) // 60} min so far)")
+                        try:
+                            async with asyncio.timeout(3):
+                                await self._cond.wait()
+                        except TimeoutError:
+                            pass
+                    if earlier:
+                        earlier.intersection_update(await self._picture_ids(local))
+                self.on_change()
+                await self._clear(g, "unload", on_wait)
+                if self.reserved():
+                    raise RuntimeError("GPU reserved while preparing the command. Try again when it is free.")
+                mem = await self._card_memory(time.monotonic() - since, owner)
+                if mem:
+                    self.parked.pop(ticket, None)
+                else:
+                    asked = asked or time.monotonic()
+                    self.parked[ticket] = since
+                    async with self._cond:
+                        g.holders.remove(who)
+                        g.command = ""
+                        g.turns.remove(ticket)
+                        self._cond.notify_all()
+                    self.on_change()
+                    await self._wait_beside(g, ticket, asked, since, on_wait)
+                    async with self._cond:
+                        g.turns.insert(1 if g.command else 0, ticket)      # its place was before those in line now
             use = CardUse(tell=tell, command=True)
+            mem.used = lambda: use.memory()
             if port := self._comfy_port():
                 use.comfy = await self.listener_probe(port) or 0
             self.card_users.append(use)
@@ -1075,13 +1146,16 @@ class ComputePool:
         finally:
             if use in self.card_users:
                 self.card_users.remove(use)
+            self._memory_over(ticket, mem)
+            self.parked.pop(ticket, None)
             # No await before releasing: a second cancellation can interrupt a condition wait.
-            if g.turns[0] is ticket and g.command:
+            if g.turns and g.turns[0] is ticket and g.command:
                 g.holders.remove(who)
                 g.command = ""
                 g.last = "image"  # a script may have loaded ComfyUI models
                 self.last_busy = time.time()
-            g.turns.remove(ticket)
+            if ticket in g.turns:
+                g.turns.remove(ticket)
             self.on_change()
             async with self._cond:
                 self._cond.notify_all()
@@ -1302,6 +1376,8 @@ class ComputePool:
             async with self._cond:
                 self._cond.notify_all()
             self.on_change()
+        if problem:
+            await self._free_idle_comfyui(local)
         now = time.time()
         if (self.memory_wait and now - self.memory_since >= MEMORY_NOTE_AFTER_S and now >= self.notice_after
                 and not _alerted_recently(now, MEMORY_NOTE_EVERY_S)):
@@ -1345,6 +1421,8 @@ class ComputePool:
                 errorlog.note("reading the computer's memory", e)
                 self.resources = {}
             self.sample_after = time.monotonic() + 30
+            self._look_at_work()
+            self.read_at = time.monotonic()
             self.ram_pressure.observe(self.resources)
             self.on_change()
             low, now = resource_guard.low_disk(self.resources), time.time()      # also without a graphics card or local models
@@ -1353,30 +1431,209 @@ class ComputePool:
                 _remember_alerted(now, "disk_ts")
                 self._alert(low)
 
-    # ------------------------------------------------------------------ engineer programs and the computer's memory
+    # ------------------------------------------------------------------ work and the computer's memory
+    # What's let in has to fit in the room there is now (resource_guard.spare: the owner's own programs keep theirs), on top
+    # of what earlier work was let in for but hasn't taken yet. Nothing that runs is ever ended for room.
+    async def _read_again(self) -> None:
+        """A reading of a few seconds ago at most: something has just ended or been unloaded. RamPressure keeps its own pace."""
+        await self.sample_memory()
+        async with self._sampling:
+            if time.monotonic() - self.read_at < MEMORY_LOOK_S:
+                return
+            try:
+                self.resources = await asyncio.to_thread(self.resource_probe)
+            except Exception as e:  # noqa: BLE001
+                errorlog.note("reading the computer's memory", e)
+                return
+            self._look_at_work()
+            self.read_at = time.monotonic()
+
+    def _learn(self, u: MemoryUse) -> None:
+        if u.kind and u.peak:
+            self.peaks[u.kind].append(round(u.peak, 2))
+            if not self.cfg.get("mock_mode"):
+                _remember_alerted(list(self.peaks[u.kind]), "memory_" + u.kind)      # a restart doesn't forget it
+
+    def _size(self, kind: str) -> float:
+        """What such work takes on average: many run side by side. One odd run hardly moves it."""
+        first, least, top = SIZES[kind]
+        seen = self.peaks[kind]
+        gb = max(least, sum(min(x, top) for x in seen) / len(seen)) if len(seen) >= LEARN_RUNS else first
+        all_of_it = resource_guard.most(self.resources)
+        return min(gb, 0.25 * all_of_it) if all_of_it else gb       # a guess never keeps a small computer from working
+
+    def _look_at_work(self) -> None:
+        """With each reading, what every program has taken by then: the two have to belong together."""
+        for u in self.memory_commands:
+            u.look()
+        for rt, u in self.engineers.items():
+            u.look(sum(c.seen for c in self.memory_commands if c.owner is rt))
+
+    def _coming(self, engineers: bool) -> float:
+        """GB that work already let in may still take. A new engineer also leaves room for the commands of those already
+        working, all together, and at least for those that only just started. A command is what that room is for."""
+        now = time.monotonic()
+        self.loading = [x for x in self.loading if x[0] > now]
+        gb = sum(x[1] for x in self.loading) + sum(max(0.0, u.gb - u.seen) for u in self.memory_commands if now - u.started < GROW_S)
+        if engineers:
+            those = self.engineers.values()
+            gb += max(0.0, sum(u.gb - min(u.seen, 3 * u.gb) for u in those),
+                      sum(max(0.0, u.gb - u.seen) for u in those if now - u.started < GROW_S))
+        return gb
+
+    def _first_in_line(self, who) -> bool:
+        now = time.monotonic()
+        return next((x for x, asked in self.memory_waiters.items() if x is who or now - asked < LINE_S), who) is who
+
+    def _line_text(self) -> str:
+        n = len(self.parked) + sum(time.monotonic() - asked < LINE_S for asked in self.memory_waiters.values())
+        return f"{n} waiting until there is enough free memory" if n else ""
+
+    def _may_start_command(self, ticket, gb: float, sure: bool, waited: float) -> bool:
+        """When no other big command runs, one that waited long may go closer to the limit: staff who wait for each other
+        would never free the memory."""
+        room, spare = resource_guard.room(self.resources), resource_guard.spare(self.resources)
+        alone = not self.memory_commands and waited >= PATIENCE_S
+        if room is None:
+            return not self.ram_pressure.short or alone
+        if alone and room >= (gb + 0.5 if sure else 3):
+            return True
+        return (not sure or self._first_in_line(ticket)) and spare - self._coming(False) >= gb
+
+    def _card_room(self, waited: float) -> bool:
+        return self._may_start_command(None, self._size("gpu"), False, waited)
+
+    async def _card_memory(self, waited: float, owner) -> MemoryUse | None:
+        """Room for a job that has just got the card, or None at once. What ComfyUI has loaded counts as room: it's asked
+        to let go of it."""
+        for last in (False, True):
+            await self._read_again()
+            if self._card_room(waited):
+                mem = MemoryUse(self._size("gpu"), owner=owner, kind="gpu")
+                self.memory_commands.append(mem)
+                return mem
+            if last or not await self._free_comfyui():
+                return None
+            await asyncio.sleep(MEMORY_LOOK_S)
+
+    async def _wait_beside(self, g: GpuLease, ticket, asked: float, since: float, on_wait) -> None:
+        """A card job without room waits here, where it's in nobody's way, until it's worth asking for the card again."""
+        tried = time.monotonic()
+        while True:
+            now = time.monotonic()
+            if now - asked >= GIVE_UP_S:
+                raise RuntimeError(self._no_room(now - asked, self._size("gpu")))
+            on_wait(RUN_WAIT_TEXT)
+            await asyncio.sleep(MEMORY_LOOK_S)
+            await self._read_again()
+            if min(self.parked, key=self.parked.get) is not ticket:       # the one that waits longest goes first
+                continue
+            now = time.monotonic()
+            idle = not (g.turns or g.llm or g.images or g.llm_waiting or g.image_waiting)
+            if self._card_room(now - since) or now - tried >= (CARD_TRY_S if idle else PATIENCE_S):
+                return
+
+    @staticmethod
+    def _no_room(waited: float, gb: float) -> str:
+        return (f"Not started: in {waited / 60:.0f} minutes there was never {gb:.0f} GB of memory free. "
+                "Nothing is broken. Make the job smaller, or do other work first and try again later.")
+
+    async def _memory_turn(self, ticket, on_wait, gb: float, owner=None) -> MemoryUse:
+        """Wait until there is room for a program that needs gb, and count it from then on. It stops others from passing it
+        for PATIENCE_S, then goes to the end of the line. The caller ends it with _memory_over, however it goes."""
+        since = time.monotonic()
+        turn_over = since + PATIENCE_S
+        while True:
+            await self.sample_memory()
+            most = resource_guard.most(self.resources)
+            if most and gb > most - resource_guard.KEEP_RAM_GB:
+                raise RuntimeError(f"Not started: {gb:g} GB of memory is more than this computer can ever free (about "
+                                   f"{max(0.0, most - resource_guard.KEEP_RAM_GB):.0f} GB). Waiting won't help: make the job smaller, or split it.")
+            waited = time.monotonic() - since
+            if self._may_start_command(ticket, gb, True, waited):
+                self.memory_waiters.pop(ticket, None)
+                mem = MemoryUse(gb, owner=owner)
+                self.memory_commands.append(mem)
+                return mem
+            if waited >= GIVE_UP_S:
+                raise RuntimeError(self._no_room(waited, gb))
+            self.memory_waiters[ticket] = time.monotonic()
+            on_wait(RUN_WAIT_TEXT)
+            if time.monotonic() >= turn_over:      # nobody waits for ever behind one that doesn't fit: smaller work goes now
+                self.memory_waiters.pop(ticket, None)
+                turn_over = time.monotonic() + PATIENCE_S
+            await asyncio.sleep(MEMORY_LOOK_S)
+
+    def _memory_over(self, ticket, mem: MemoryUse | None) -> None:
+        self.memory_waiters.pop(ticket, None)
+        if mem in self.memory_commands:
+            self.memory_commands.remove(mem)
+            self._learn(mem)
+
+    @asynccontextmanager
+    async def memory_turn(self, gb: float, on_wait, owner=None):
+        """Room in memory for one big command that doesn't need the graphics card."""
+        ticket, mem = object(), None
+        try:
+            mem = await self._memory_turn(ticket, on_wait, gb, owner=owner)
+            yield mem
+        finally:
+            self._memory_over(ticket, mem)
+
+    async def _free_comfyui(self) -> bool:
+        """Ask this computer's ComfyUI to let its models go. It does that between two pictures, never during one. False
+        when there was nobody to ask."""
+        from .discover import is_local_url
+        if self.cfg.get("mock_mode") or not self._gpu_cfg()["free_comfyui"]:
+            return False
+        asked = False
+        for h in self.hosts:
+            if h.kind == "comfyui" and h.up is not False and is_local_url(h.url):
+                self.comfy_freed, self.comfy_warm = time.monotonic(), False
+                self.loading = [x for x in self.loading if x[2] != "comfyui"]
+                try:
+                    async with net.client(timeout=httpx.Timeout(20, connect=3)) as c:
+                        asked = (await c.post(f"{h.url}/free", json={"unload_models": True, "free_memory": True})).is_success or asked
+                except httpx.HTTPError:
+                    pass
+        return asked
+
+    async def _free_idle_comfyui(self, local) -> None:
+        """Short of memory: an idle ComfyUI keeps its last model, which can be more than all engineers together."""
+        if (any(h.inflight for h in local if h.kind == "comfyui")
+                or any(g.images or g.command or g.outside or g.switching for g in self.leases.values())
+                or time.time() - self.last_busy < 60 or self.comfy_freed and time.monotonic() - self.comfy_freed < PATIENCE_S):
+            return
+        await self._free_comfyui()
+
     def may_start_run(self, rt) -> bool:
-        """Whether this engineer's program may start now. False while memory is short; when it isn't ample, or others
-        waited, one starts every RUN_GAP_S. When none is going, one starts anyway: nothing of Workforce's would ever
-        free the memory. A paused one isn't going, and neither is a single one that waits for the card or a picture.
-        The caller ends it with run_over, however it goes."""
+        """Whether this engineer's program may start now, first come first served. False while there is no room for it; when
+        memory isn't ample, or others waited, one starts every RUN_GAP_S. When none is going, one starts anyway: nothing
+        of Workforce's would ever free the memory. A paused one isn't going, and neither is a single one that waits for
+        the card or a picture. The caller ends it with run_over, however it goes."""
         if rt in self.engineers:
             return True
         here = [r for r in self.engineers if not (r.paused or r.held)]
         going = len(here) > 1 or any(not r.queued for r in here)
-        now, room = time.monotonic(), resource_guard.room(self.resources)
-        short = self.ram_pressure.short or room is not None and room < START_GB
+        now, room, spare = time.monotonic(), resource_guard.room(self.resources), resource_guard.spare(self.resources)
+        gb = self._size("engineer")
+        short = spare - self._coming(True) < gb + (RESUME_GB if self.short_of_room else 0) if spare is not None else self.ram_pressure.short
         spaced = bool(self.memory_waiters) or room is not None and room < AMPLE_GB
-        if going and (short or spaced and now < self.next_run):
-            self.memory_waiters.add(rt)
+        if going and (short or not self._first_in_line(rt) or spaced and now < self.next_run):
+            self.short_of_room = self.short_of_room or short
+            self.memory_waiters[rt] = now
             return False
+        self.short_of_room = False
         self.next_run = now + RUN_GAP_S
-        self.memory_waiters.discard(rt)
-        self.engineers.add(rt)
+        self.memory_waiters.pop(rt, None)
+        self.engineers[rt] = MemoryUse(gb, used=getattr(rt, "memory_used", None), kind="engineer")
         return True
 
     def run_over(self, rt) -> None:
-        self.engineers.discard(rt)
-        self.memory_waiters.discard(rt)
+        self.memory_waiters.pop(rt, None)
+        over = self.engineers.pop(rt, None)
+        if over:
+            self._learn(over)
 
     async def _check_host_memory(self, c: httpx.AsyncClient, g: GpuLease, same: list[Host]) -> None:
         """Windows can report shared memory even when Ollama reports a full GPU load."""
@@ -1568,6 +1825,8 @@ class ComputePool:
         if h.up is None or h.up == was:
             return
         noted[id(h)] = h.up
+        if h.kind == "comfyui":
+            self.comfy_warm = False
         if was is None and h.up:
             return
         if h.up:
@@ -1657,6 +1916,12 @@ class ComputePool:
                         chosen = free[0]
                         chosen.inflight += 1
                         lease = self._shared_lease(chosen)
+                        if lease is not None and is_local_url(chosen.url):      # engineers leave room for what it loads
+                            which = "comfyui" if side == "image" else key and key[0]
+                            gb = ((0 if self.comfy_warm else IMAGE_GB) if side == "image"
+                                  else 0 if not key or lease.resident(key) else chosen.model_gb.get(which) or 0)
+                            if gb and not any(x[2] == which and x[0] > time.monotonic() for x in self.loading):
+                                self.loading.append((time.monotonic() + LOAD_S, gb, which))
                         if lease is not None:
                             work = self._take(lease, side, label, key=key)
                         break
@@ -1699,6 +1964,7 @@ class ComputePool:
         finally:
             if picture in self.card_users:
                 self.card_users.remove(picture)
+                self.comfy_warm = True
             async with self._cond:
                 chosen.inflight -= 1
                 if lease is not None:

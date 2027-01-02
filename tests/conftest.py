@@ -219,7 +219,7 @@ def _isolate_local_compute(monkeypatch):
     import httpx
     from workforce import resource_guard
 
-    monkeypatch.setattr(resource_guard, "sample", lambda: {"ram_free": 8, "disk_free": 200})
+    monkeypatch.setattr(resource_guard, "sample", lambda: {"ram_free": 32, "disk_free": 200})
     real = httpx.AsyncHTTPTransport.handle_async_request
 
     async def isolated(self, request):

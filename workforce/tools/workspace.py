@@ -339,6 +339,7 @@ async def _start_job(rt, command: str, cwd, *, turn=None, minutes=0, use=None) -
         started = False
         if use:
             use.cpu = lambda: winjob.cpu(job.held, proc.pid)
+            use.memory = lambda: winjob.memory(job.held)
 
         async def watch_gpu():
             nonlocal started
@@ -397,7 +398,7 @@ async def run_command(rt, args):
         minutes = args.get("gpu_minutes", 15)
         if type(minutes) is not int or not 1 <= minutes <= 60:
             raise ToolError("gpu_minutes must be 1 to 60.")
-        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait, getattr(rt, "card_note", None))
+        turn = rt.org.compute.command_turn(rt.agent.name, rt.note_wait, getattr(rt, "card_note", None), rt)
         transfer = False
         try:
             async with asyncio.timeout(7200):
@@ -454,6 +455,7 @@ async def _foreground(rt, args, cwd, gpu_limit=None, use=None):
 
     if use:
         use.cpu = lambda: winjob.cpu(held, proc.pid)
+        use.memory = lambda: winjob.memory(held)
     cutter = asyncio.create_task(cut()) if use else None
     try:
         async with asyncio.timeout(timeout):       # as above

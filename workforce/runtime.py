@@ -270,6 +270,11 @@ class BaseRuntime:
         if held:
             self._held.append((proc, held))
 
+    def memory_used(self) -> float | None:
+        """GB that their program, with everything it started, has reserved now. None when that isn't known."""
+        known = [gb for _, job in self._held if (gb := winjob.memory(job)) is not None]
+        return sum(known) if known else None
+
     def kill_process(self) -> None:
         """End the run that's going, with everything it started. What a finished run left open stays (end_leftovers)."""
         proc, held = self._proc, getattr(self, "_held", [])     # one call to a model (evals.OneShot) holds nothing

@@ -31,12 +31,36 @@ def _linux_memory():
     return {"ram_free": round(kb["MemAvailable"] * 1024 / 1e9, 1), "ram_total": round(kb["MemTotal"] * 1024 / 1e9, 1)}
 
 
+GROWS_AT = 0.1    # Windows makes its page file bigger when less than about this part of what it can promise is left
+
+
 def room(stats) -> float | None:
-    """GB that programs can still get: free memory, or what Windows can still promise when that's less (at 0 programs
-    fail, however much memory is free). None when it isn't known, and on a Mac, whose own word counts instead."""
+    """GB that programs can still get: free memory, or, when that's less, what Windows can still promise before it makes
+    its page file bigger. It does that on its own, and each time the next programs would fill the new room too. None
+    when it isn't known, and on a Mac, whose own word counts instead."""
     if "pressure" in stats:
         return None
-    return min((stats[k] for k in ("ram_free", "commit_free") if stats.get(k) is not None), default=None)
+    ram, promise = stats.get("ram_free"), stats.get("commit_free")
+    if promise is not None:
+        promise -= GROWS_AT * (stats.get("commit_total") or 0)
+    return min((x for x in (ram, promise) if x is not None), default=None)
+
+
+KEEP_RAM_GB, KEEP_PROMISE_GB = 3.0, 1.5     # the owner's: free memory, and what Windows can promise besides that last tenth
+
+
+def spare(stats) -> float | None:
+    """GB of room() for new work, with the owner's part left alone. It can be less than nothing. None when unknown."""
+    if room(stats) is None:
+        return None
+    return min(room({k: v for k, v in stats.items() if k in keys}) - keep for keys, keep in (
+        (("ram_free",), KEEP_RAM_GB), (("commit_free", "commit_total"), KEEP_PROMISE_GB)) if stats.get(keys[0]) is not None)
+
+
+def most(stats) -> float | None:
+    """GB there could be with every other program closed. None when it isn't known."""
+    ram, promise = stats.get("ram_total"), stats.get("commit_total")
+    return min((x for x in (ram, promise and promise * (1 - GROWS_AT)) if x), default=None)
 
 
 PLACE = ""        # where the businesses are saved (companies.py): often another drive than the program's own
@@ -89,7 +113,8 @@ def sample():
     status = Status(ct.sizeof(Status))
     if ct.windll.kernel32.GlobalMemoryStatusEx(ct.byref(status)):
         result.update(ram_free=round(status.free / 1e9, 1), ram_total=round(status.total / 1e9, 1),
-                      commit_free=round(status.commit_free / 1e9, 1))
+                      commit_free=round(status.commit_free / 1e9, 1),
+                      commit_total=round(status.commit_limit / 1e9, 1))
     pages = []
 
     @ct.WINFUNCTYPE(ct.c_int, ct.c_void_p, ct.POINTER(FileInfo), ct.c_wchar_p)
