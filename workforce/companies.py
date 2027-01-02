@@ -267,11 +267,13 @@ class Companies:
         org = self.orgs.get(cid)
         if org:
             alive = [a for a in org.agents.values() if a.alive]
+            shown = decisions.shown_questions(org)
             m.update({
                 "staff": len(alive),
                 "working": sum(1 for a in alive if a.status in ("thinking", "acting")),
                 "stuck": sum(1 for a in alive if a.stuck),
-                "questions": len(decisions.shown_questions(org)),
+                "questions": len(shown),
+                "latest_question_ts": shown[-1].ts if shown else 0,
                 "open_tasks": sum(1 for t in org.tasks.values() if t.open),
                 "tokens": sum(a.tokens_in + a.tokens_out for a in org.agents.values()),
                 "brain_mode": org.brain_mode,
@@ -335,7 +337,7 @@ class Companies:
         org.kickoff_next = kickoff and prepare is None
         org._dirty = True
         if brief.strip():
-            org.directive(brief.strip())
+            org.directive(brief.strip(), typed=True)
         for other in self.active_orgs():
             other.bus.emit("companies", {"list": self.list()})
         return self.summary(cid)

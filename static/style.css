@@ -1252,6 +1252,8 @@ a.fp { text-decoration: underline dotted; text-underline-offset: 2px; overflow-w
 }
 .ibq.stale, .ibq.stale:hover, .ibq.stale:focus-within { opacity: 1; border-left-color: var(--amber); }
 .ibq .ibskip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.ibq .ibskipNew { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); color:var(--muted); }
+.ibskipNew button { min-height:36px; }
 .ibskip span { flex: 1 1 180px; }
 .askdlg .foot { flex-wrap: wrap; }
 .askdlg .foot .btn { flex: 1 1 130px; }

@@ -265,7 +265,11 @@ Open questions from every business, grouped by business. Check the business and 
 - **✓ Accept recommended** shows every answer first, then sends them. It skips questions with no single
   recommendation. It also skips Workforce's own questions, such as budgets and approvals.
 - **Review skipped** lists what was left out and why. Those still need you.
-- Old or repeated questions are dimmed. **Skip this question** removes one, and says what happens next.
+- Open questions are newest first within each business. The business with the newest question appears first. Follow-ups keep the original question time.
+- **Skip this question** appears in Inbox, the Questions for you panel and the side list when allowed.
+  Read the effect before confirming. Skip never sends typed text. A successful skip clears the draft.
+  Skipping a plan leaves it unapproved, a proposal is declined and a gated action is refused. Budget stops require a decision.
+  Old or repeated questions are dimmed.
 - **Open in …** jumps to that business.
 - **Answered** shows past decisions. You can search them.
 
@@ -436,7 +440,17 @@ Everything your team made with Workforce, newest first. Nothing here waits for y
 - Staff can suggest facts. Nobody sees one until you click **Approve**. **Reject** deletes it.
 - **Replaces: …** on a suggestion means approving also removes those facts.
 
-The team may ask you for missing facts with a "Brain gap:" question.
+It fills by itself, without questions to you:
+
+- What you choose on a question with options is saved as a fact.
+- The team may save a short request or answer you wrote. It's your whole message, starting with "The boss said".
+- If you never said what the business makes or who it's for, the team writes down its best guess, marked **Team's
+  assumption**. Anything you say wins over it. **Edit** makes it your own fact; **Delete** removes it, and the team doesn't
+  guess that again.
+
+What mentions a password or a login is never saved like this, and neither is a line from a chat.
+
+Everything else the team suggests still waits for your **Approve**.
 
 ## Playbook
 
@@ -550,6 +564,9 @@ you to confirm and stays on until you turn it off. Budgets, approvals and plans 
   to Claude when you're signed in with a Claude plan. The lighter GPT staff use the GPT lead's model and think harder.
 - A model you picked for someone yourself stays.
 - When the stronger model reaches its own limit, staff go back to their usual one. The card shows what each person runs on.
+
+On **Automatic**, Ultra uses most of each 5-hour session of your Claude plan, keeps some for normal work and your own chats,
+and rests when the week's limit is used too early. [How it shares the plan out](brains-and-tokens.md#ultra-mode).
 
 It does nothing in Local mode. **Ultra (resting)** means your Claude plan is nearly used up or a budget is spent.
 The reason is shown beside it.

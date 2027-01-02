@@ -1,5 +1,5 @@
 """The Brain: facts about the business that every agent reads, suggested facts waiting for approval, the API, old saves,
-and the once-a-day gap question."""
+and how it fills by itself."""
 import json
 import math
 import time
@@ -111,45 +111,195 @@ def test_brain_survives_a_restart_and_old_saves_load_empty(tmp_path):
     run(go())
 
 
-def test_gap_question_at_most_once_a_day_and_never_after_an_answer(tmp_path):
+def test_an_open_gap_card_goes_quietly_and_an_answered_one_stays(tmp_path):
     async def go():
         org, ceo, cos = await _org(tmp_path)
-        assert brain.maybe_ask_gap(org) is None, "not before the boss has used the business"
-        _boss_directive(org)
-        now = time.time()
-        q = brain.maybe_ask_gap(org, now)
-        assert q and q.from_id == cos.id and q.to_id == "human" and q.text.startswith(brain.GAP_HEAD)
-        assert all(x in q.text for x in ("What you sell", "Target customer", "Brand voice")), "the 3 most useful gaps"
-        assert brain.maybe_ask_gap(org, now + 10) is None, "one at a time"
-        org.withdraw_question(q.id, by="system", reason="test")
-        assert brain.maybe_ask_gap(org, now + 3600) is None, "at most once a day"
-        q2 = brain.maybe_ask_gap(org, now + 25 * 3600)
-        assert q2, "a day later it may ask again"
-        sent = []
-        real_notify = org.notify
-        org.notify = lambda to, ev, **kw: (sent.append((to, ev)), real_notify(to, ev, **kw))[1]
-        org.answer(q2.id, by="human", answer="Hand-made mugs\nCoffee lovers\nWarm and plain")
-        org.notify = real_notify
-        assert q2.status == "answered" and not sent, "saved to the Brain; the asker isn't sent the answer"
-        got = {c["category"]: c["text"] for c in org.brain}
-        assert got == {"product": "Hand-made mugs", "customers": "Coffee lovers", "brand": "Warm and plain"}
-        assert all(c["status"] == "active" and c["source"] == "boss answer" for c in org.brain)
-        assert "Boss: Hand-made mugs" in prompts.boss_decisions(org)
-        for c in list(org.brain):
-            brain.delete(org, c["id"])
-        assert brain.missing(org), "facts are missing again"
-        assert brain.maybe_ask_gap(org, now + 30 * 86400) is None, "but the boss already answered: never again"
+        text = brain.OLD_GAP + "\nSaved to the Brain, so nobody asks again. One line each; skip any you like:\n- What you sell: in a line"
+        done = org.ask(cos.id, text, to_id="human")
+        org.answer(done.id, by="human", answer="Hand-made mugs")
+        brain.add(org, "Hand-made mugs", "product", source="boss answer")
+        left, other = org.ask(cos.id, text, to_id="human"), org.ask(cos.id, "Brain gap: what do you sell?", to_id="human")
+        await org.stop()
+        org2 = Org(make_cfg(tmp_path))
+        feed = len(org.feed)
+        await org2.start(load=True)
+        q = org2.questions
+        assert q[left.id].status == "cancelled" and q[left.id].answered_by == "system" and not q[left.id].answer
+        assert q[done.id].status == "answered" and q[other.id].status == "open"
+        assert [c["text"] for c in org2.brain] == ["Hand-made mugs"]
+        assert not [f for f in list(org2.feed)[feed:] if f.question_id == left.id], "no message about it"
+        assert not [e for a in org2.agents.values() for e in a.inbox if e.get("ref") == left.id]
+        await org2.stop()
+    run(go())
+
+
+def test_a_short_message_of_the_bosss_is_saved_at_once_and_only_whole(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        d = org.directive("Open a kite shop. We sell  paper kites,\nnever plastic ones.", typed=True)
+        d.ts = 1_800_000_000
+        say = lambda text, **kw: _call(org, cos, "add_brain_fact", {"fact": text, "boss_words": True, **kw})
+        await say("sell paper kites", category="product")
+        card = org.brain[0]
+        assert card["text"] == "The boss said: Open a kite shop. We sell paper kites, never plastic ones." and card["status"] == "active"
+        assert card["source"] == brain.WORDS and card["by"] == cos.id and card["ts"] == d.ts, "dated when they said it"
+        for bad in ("We sell wooden kites.", "it"):
+            with pytest.raises(ToolError, match="can't be saved as the boss's words"):
+                await say(bad)
+        with pytest.raises(ToolError, match="not both"):
+            await say("We sell paper kites", assumption=True)
+        brain.update(org, card["id"], text="We sell silk kites.")
+        assert card["source"] == "boss" and card["by"] == "human"
+        with pytest.raises(ToolError, match="deleted or changed"):
+            await say("We sell paper kites")
         await org.stop()
     run(go())
 
 
-def test_gap_question_skipped_with_five_facts(tmp_path):
+def test_which_texts_count_as_the_bosss(tmp_path):
+    from workforce import boss_words, chat
+
     async def go():
-        org, *_ = await _org(tmp_path)
+        org, ceo, cos = await _org(tmp_path)
+        chat.add(org, ceo, "agent", "Our lamps are for hotels.")
+        org.directive("Lamps for big hotels.", to_id=ceo.id, by=cos.id, typed=True)
+        org.directive("Lamps for small hotels.")                    # Workforce or a model put it together
+        org.directive("Here is the old pitch, use none of it. " + "x " * 150 + "Lamps for old hotels.", typed=True)
+        org.directive("Lamps for new hotels. Wait, should we? No, scrap that.", typed=True)
+        org.directive("The shop's password is lamp-seven.", typed=True)
+        q = org.ask(ceo.id, "Who do we sell to?\nA) Only hotels and inns\nB) Only cafes (recommended)", to_id="human")
+        org.answer(q.id, by="human", answer="B) Only cafes")
+        for w in ("lamps are for hotels", "lamps for big hotels", "lamps for small hotels", "lamps for old hotels",
+                  "lamps for new hotels", "lamp-seven", "only cafes", "only hotels and inns"):
+            assert boss_words.find(org, w) is None, w
+        q = org.ask(ceo.id, "Two markets to choose from.\nWhich one should we avoid?", to_id="human")
+        org.answer(q.id, by="human", answer="Small cafes mostly")
+        assert boss_words.find(org, "small cafes")[0] == (
+            'The boss said, on "Two markets to choose from. Which one should we avoid?": Small cafes mostly')
+        await org.stop()
+    run(go())
+
+
+def test_a_chat_line_is_never_saved_nor_an_older_text_it_may_take_back(tmp_path):
+    from workforce import boss_words, chat
+
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        org.directive("We sell glass lamps.", typed=True)
+        assert boss_words.find(org, "glass lamps")
+        chat.add(org, ceo, "boss", "No more glass lamps, ever.")
+        chat.add(org, ceo, "workforce", "Nothing has been started from this message.")
+        chat.add(org, ceo, "boss", "We sell tin lamps.")
+        assert boss_words.find(org, "glass lamps") is None and boss_words.find(org, "tin lamps") is None
+        await org.stop()
+    run(go())
+
+
+def test_logins_and_numbers_that_are_private_are_not_saved():
+    from workforce.boss_words import _SECRET
+    for t in ("the wifi code is 99887766 ok", "card 4111 1111 1111 1111 for ads", "my ssn is 123-45-6789", "Password:", "the login is joe"):
+        assert _SECRET.search(t), t
+    for t in ("Prices run $20-40.", "We open 9-17 from 2027-03-01.", "Mugs for tokyo fans"):
+        assert not _SECRET.search(t), t
+
+
+def test_saying_it_again_makes_it_the_newest(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        for ts, text in ((100, "We sell hats."), (200, "We only sell mugs."), (300, "We sell hats.")):
+            org.directive(text, typed=True).ts = ts
+            brain.add_words(org, ceo.id, text, "product")
+        assert [(c["text"], c["ts"]) for c in brain.active(org)] == [
+            ("The boss said: We sell hats.", 300), ("The boss said: We only sell mugs.", 200)]
+        await org.stop()
+    run(go())
+
+
+def test_saving_at_once_never_approves_a_suggestion(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        mine = brain.add(org, "Never sell hats.", "rules")
+        org.directive("We sell hats.", typed=True)
+        for text in ("The boss said: We sell hats.", brain.ASSUMED + "Hats."):
+            brain.add(org, text, "product", by=ceo.id, suggested=True, replaces=[mine["id"]])
+        brain.add_words(org, ceo.id, "We sell hats.", "product")
+        got = brain.assume(org, ceo.id, "Hats.", "product")
+        assert mine in org.brain and got["assumed"] and sum(c["status"] == "suggested" for c in org.brain) == 2
+        await org.stop()
+    run(go())
+
+
+def test_an_assumption_says_so_and_gives_way_to_the_boss(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        guess = lambda text, cat="customers", **kw: _call(org, cos, "add_brain_fact", {"fact": text, "category": cat, "assumption": True, **kw})
+        for cat in ("rules", "pricing", "brand", "other"):
+            with pytest.raises(ToolError, match="Only these may be assumed"):
+                await guess("x y z", cat)
+        await guess("Busy parents.")
+        await guess("Busy grandparents.")
+        (card,) = org.brain
+        assert card["text"] == brain.ASSUMED + "Busy grandparents." and card["assumed"] and card["by"] == cos.id, "one per topic"
+        late = brain.add(org, "We open at nine.", "other")
+        late["ts"] = 1                                   # older, and still before it
+        for p in (prompts.leader_system(org, ceo), prompts.worker_system(
+                org, org.hire(kind="worker", tier="junior", title="Writer", specialty="", parent_id=ceo.id, by="human"))):
+            assert "isn't the boss's word" in p and p.index("We open at nine") < p.index("Busy grandparents")
+        assert "they've said more" not in prompts.leader_system(org, ceo)
+        org.directive("The toys are for schools.", typed=True)
+        out = await _call(org, cos, "add_brain_fact", {"fact": "The toys are for schools.", "category": "customers", "boss_words": True})
+        assert card["id"] in out and card["id"] in prompts.leader_system(org, ceo).split("they've said more on that topic since")[1][:60]
+        with pytest.raises(ToolError, match="only the team's own assumption"):
+            await _call(org, cos, "add_brain_fact", {"fact": "The toys are for schools.", "boss_words": True, "replaces": [late["id"]]})
+        await _call(org, cos, "add_brain_fact", {"fact": "The toys are for schools.", "boss_words": True, "replaces": [card["id"]]})
+        assert [c["text"] for c in org.brain] == ["We open at nine.", "The boss said: The toys are for schools."]
+        assert "isn't the boss's word" not in prompts.leader_system(org, ceo)
+        await org.stop()
+    run(go())
+
+
+def test_the_boss_edits_or_deletes_an_assumption(tmp_path):
+    async def go():
+        org, ceo, _ = await _org(tmp_path)
+        a = brain.assume(org, ceo.id, "Kites.", "product")
+        brain.update(org, a["id"], text=brain.ASSUMED + "Paper kites.")
+        assert a["text"] == "Paper kites." and "assumed" not in a and a["source"] == "boss" and a["by"] == "human"
+        b = brain.assume(org, ceo.id, "Children.", "customers")
+        brain.update(org, b["id"], pinned=True)
+        with pytest.raises(OrgError, match="pinned"):
+            brain.assume(org, ceo.id, "Parents.", "customers")
+        brain.update(org, b["id"], category="other")
+        brain.delete(org, b["id"])
+        await org.stop()
+        org2 = Org(make_cfg(tmp_path))
+        await org2.start(load=True)
+        with pytest.raises(OrgError, match="deleted"):
+            brain.assume(org2, ceo.id, "Children.", "customers")
+        assert brain.missing(org2) == []
+        await org2.stop()
+    run(go())
+
+
+def test_one_leader_is_asked_to_fill_the_gaps_and_the_boss_never_is(tmp_path):
+    async def go():
+        org, ceo, cos = await _org(tmp_path)
+        head = "## Missing from the Brain"
+        assert head not in prompts.comms_briefing(org, cos, []), "not before the boss asked for something"
         _boss_directive(org)
-        for i, cat in enumerate(["brand", "product", "pricing", "customers", "rules"]):
-            brain.add(org, f"fact {i}", cat)
-        assert brain.maybe_ask_gap(org) is None
+        text = prompts.comms_briefing(org, cos, [])
+        assert head in text and "category product" in text and "category customers" in text and "Launch the shop" in text
+        assert head not in text[:max(text.find(prompts.NOW), 0)] and head not in prompts.briefing(org, ceo, [])
+        brain.add(org, 'The boss decided, on "What first?": One kite', "product", source="check-in")
+        brain.add(org, "Who it's for: Children", "customers", source="kickoff answer")
+        text = prompts.comms_briefing(org, cos, [])
+        assert "category product" in text and "category customers" not in text, "a first step isn't what the business makes"
+        d = next(iter(org.directives.values()))
+        d.kickoff = {"state": "ask"}
+        assert head not in prompts.comms_briefing(org, cos, []), "the first questions come first"
+        d.kickoff = {}
+        brain.assume(org, cos.id, "Kites.", "product")
+        assert head not in prompts.comms_briefing(org, cos, [])
+        assert not [q for q in org.questions.values() if q.to_id == "human"]
         await org.stop()
     run(go())
 
@@ -291,8 +441,8 @@ def test_manual_limits_and_long_owner_answers(tmp_path):
         assert fact["text"] == "f" * 300 and goal["text"] == "g" * 200
         assert len(org.brain) == len(org.goals) == 1 and not org.goal_proposals
         words = "keep this " * 400 + "including the end"
-        q = SimpleNamespace(text=brain.gap_text(org), to_id="human", answer=words, checkin={})
-        assert brain.on_answer(org, q)[0]["text"] == words
+        q = SimpleNamespace(checkin={})
+        assert brain.add(org, words, automatic=True)["text"] == words
         checkins._remember(org, None, q, {0: words}, "human")
         assert brain.get(org, q.checkin["facts"][0])["text"].endswith(words)
         assert fact["text"] in brain.prompt_block(org)

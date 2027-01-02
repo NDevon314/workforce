@@ -588,11 +588,11 @@ def with_notes(org, q, answer: str, note: str = "") -> tuple[str, list[str]]:
     `note`. Nothing they type is dropped. (the answer with a line per note, []) when the answer is only saved and read by
     agents; (the answer unchanged, the notes) where Workforce reads the answer itself (a plan's A must stay A), so the
     notes go to whoever asked."""
-    from . import brain, budgets
+    from . import budgets
     notes = boss_notes(org, q, note)
     if not notes:
         return answer, []
-    if (read(org, q)[1] or q.roadmap_for or q.text.startswith(brain.GAP_HEAD) or budgets._find_by_qid(org, q.id)):
+    if (read(org, q)[1] or q.roadmap_for or budgets._find_by_qid(org, q.id)):
         return answer, notes
     return answer + "\n" + "\n".join(f"{ADDED}: {t}" for t in notes), []
 
@@ -873,7 +873,7 @@ def history(orgs, meta, business="", search="", offset=0, limit=30, qid=""):
 
 
 def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dict:
-    """Open questions to the boss in every business (in the order given), newest first in each."""
+    """Open questions to the boss across businesses, newest first by original ask time."""
     now = time.time() if now is None else now
     meta = meta or {}
     from .activity_monitor import nobody_working
@@ -888,6 +888,9 @@ def inbox(orgs: list, meta: dict | None = None, now: float | None = None) -> dic
         groups.append({**biz, "waiting_on_you": bool(rows) and nobody_working(org),
                        "count": len(rows), "held": kept, "stale": sum(r["stale"] for r in rows),
                        "ready": sum(r["ready"] for r in rows)})
+    out.sort(key=lambda q: (q["ts"], q["id"]), reverse=True)
+    latest = {q["business_id"]: q["ts"] for q in reversed(out)}
+    groups.sort(key=lambda b: latest.get(b["id"], 0), reverse=True)
     return {"count": len(out), "stale": sum(r["stale"] for r in out), "businesses": groups, "questions": out}
 
 
@@ -937,6 +940,20 @@ def accept_recommended(orgs: list, ids: list, fill: dict | None = None, business
                                                   "question": q.text[:300]})
         answered.append({"id": qid, "business_id": biz, "answer": q.answer, "kind": kind})
     return {"answered": answered, "skipped": skipped}
+
+
+def dashboard_questions(org, rows):
+    """Enrich only open owner cards. Load file-backed handlers at most once per batch."""
+    handled = None
+    for row in rows:
+        q = org.questions.get(row.get("id"))
+        if q and q.to_id == "human" and q.status == "open":
+            if handled is None:
+                handled = _handled(org)
+            can, effect = dismiss_effect(org, q, read(org, q, handled)[0], handled)
+            yield {**row, "can_dismiss": can, "dismiss_effect": effect}
+        else:
+            yield row
 
 
 def dismiss_effect(org, q, kind: str, handled: dict) -> tuple[bool, str]:

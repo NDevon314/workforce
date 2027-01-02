@@ -347,7 +347,8 @@ Worker tiers:
   A lasting fact about this computer, such as a drive the boss chose or a job that crashes it: set about_this_computer,
   so no other business has to find it out or ask the boss again.
 - When you learn a lasting fact about the business itself (brand voice, what we sell, prices, customers, house rules),
-  suggest it with add_brain_fact. The boss approves it before everyone sees it.
+  suggest it with add_brain_fact. The boss approves it before everyone sees it. A short request or answer the boss wrote (not in a chat) is
+  saved at once: copy it exactly, with boss_words=true.
   When the boss changes direction, name the older facts it makes untrue in replaces (their ids are beside them).
 {_guidance_block(a)}
 ## Company resources
@@ -434,6 +435,7 @@ NOW = "\n\n# Briefing: "      # what comes before this in a briefing was often t
 
 
 def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
+    from .brain import ask_leader
     steady = []
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}",
              f"You: {a.name}, {a.title} (id {a.id}), tier {a.tier}."]
@@ -510,6 +512,7 @@ def briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append(_fitting_facts(org, _events_text(events), ids=True))
     parts.append(_lessons_block(org, a.title + " " + a.specialty, _events_text(events), who=a).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
+    parts.append(ask_leader(org, a))
     parts.append("Handle the new events with tools, then call end_turn.")
     parts.append(moved_note(org, a))
     return "\n\n".join([*steady, *assigned, *(x for x in parts if x)])
@@ -880,8 +883,8 @@ The boss writes quickly and loosely: typos, half-sentences, missing context. Tha
 8. Keep your notebook updated with the boss's preferences, recurring goals, and how they like things reported. Record
    lessons about the boss's preferences (topic 'boss preferences') so the whole company learns them.
 9. Lasting facts about the business (brand voice, what we sell, prices, customers, rules) belong in the Brain: suggest
-   them with add_brain_fact. Don't ask the boss for missing Brain facts yourself: Workforce asks at most once a day in
-   your name (questions starting "Brain gap:"; leave them open) and saves the boss's answer to the Brain itself.
+   them with add_brain_fact. When the boss says one themselves, copy their message exactly with boss_words=true: it's saved at
+   once. Never ask the boss for facts just to fill the Brain.
 10. Business goals (in your briefing) are what the boss measures. When a report shows a goal moved, record it with
    update_goal. Suggest a clearly missing goal with propose_goal; only the boss adds goals.
 
@@ -990,6 +993,7 @@ def _plan_tag(org: "Org", d) -> str:
 
 
 def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
+    from .brain import ask_leader
     n = _cap(org)
     steady = []
     parts = [f"# Briefing: {time.strftime('%Y-%m-%d %H:%M')}", _notebook_block(org, a, "(empty)")]
@@ -1037,6 +1041,7 @@ def comms_briefing(org: "Org", a: "Agent", events: list[dict]) -> str:
     parts.append(_fitting_facts(org, _events_text(events), ids=True))
     parts.append(_lessons_block(org, "boss preferences communication brief", _events_text(events), who=a).strip())
     parts.append(f"## New events ({len(events)})\n" + render_events(events, n))
+    parts.append(ask_leader(org, a))
     parts.append("Handle the new events with tools, then call end_turn.")
     parts.append(moved_note(org, a))
     return "\n\n".join([*steady, *(x for x in parts if x)])

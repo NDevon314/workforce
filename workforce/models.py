@@ -267,6 +267,7 @@ class Directive:
     kickoff: dict = field(default_factory=dict)   # a new business's first directive: {state, qid, items, answer} (kickoff.py)
     checkin: dict = field(default_factory=dict)   # when the boss last chose something for it: {first, ts, told, qid, decided} (checkins.py)
     chat_id: str = ""  # originating staff conversation, saved across restarts
+    typed: bool = False  # the boss typed `text` themselves: Workforce or a model didn't write or wrap it (boss_words.py)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)

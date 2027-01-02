@@ -140,8 +140,16 @@ With Ultra on, more work runs side by side, leaders can have 12 direct reports i
 
 It does nothing in Local mode. It rests when a budget has stopped the business, or your Claude plan reaches `limits.ultra_rest_pct` (default `90`%, `0` = never).
 
-On automatic (`ultra_auto`), it also rests when the plan would run out before its 5-hour or weekly reset at the present
-pace, and comes back when there's room, so each session is used well without running dry early.
+On automatic (`ultra_auto`), it shares the plan out over the time until each reset, and rests while more than this is used:
+
+| Limit | At the start | Then | Comes back |
+|---|---|---|---|
+| 5-hour | 20% | 15% more each hour, 95% at the reset | 5% below that line |
+| Weekly | 12%, about one full session | about 12% more each day, and never past `ultra_rest_pct` | 2% below that line |
+
+What's above the line is kept for normal work and your own Claude chats. Normal work goes on while Ultra rests, so a very
+busy session can still run out early. A week holds far fewer full sessions than it has hours for: when the weekly line is
+reached, Ultra rests even if the session is nearly unused. With a lower `ultra_rest_pct`, both lines are lower too.
 
 ## Saving Claude tokens
 

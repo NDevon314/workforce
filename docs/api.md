@@ -411,8 +411,11 @@ Each fact:
 ```
 
 - `status` is `active` (in every agent's prompt) or `suggested` (a leader proposed it; not in prompts until approved).
-- `source` says where it came from: `boss`, `feed`, `your answer`, `boss answer` (an answer to a Brain gap question),
-  or the job title of the leader who suggested it.
+- `source` says where it came from: `boss`, `feed`, `your answer`, `check-in`, `kickoff answer`,
+  `the boss's words` (a short request or answer the boss wrote, saved by a leader), `assumption`, or the job title of the leader who suggested
+  it. Older facts may have `boss answer` (an answer to the "Brain gap" question, which is no longer asked).
+- `assumed: true` marks the team's own assumption on what the business makes or who it's for. Changing its text makes it the
+  boss's fact and drops the mark.
 - Text is trimmed to 300 characters. Adding the same text twice returns the existing fact.
 
 ## Directive task tree

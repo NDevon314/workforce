@@ -55,19 +55,40 @@ async def record_lesson(rt, args):
 
 @ltool("add_brain_fact",
        "Suggest a lasting fact about this business for the Brain, the short list of facts every agent reads (brand "
-       "voice, what we sell, prices, target customers, house rules). The boss approves it before anyone sees it. "
+       "voice, what we sell, prices, target customers, house rules). The boss approves it before anyone sees it, "
+       "except with boss_words or assumption. "
        "Only facts the boss told you or that are settled, not plans or guesses. One fact per call, under 300 characters. "
        "A suggestion of yours that's out of date: withdraws.",
        {"fact": S("The fact, e.g. 'Prices run $20-40; never discount below $15.'"),
         "category": S("What it's about.", enum=["brand", "product", "rules", "pricing", "customers", "other"]),
         "withdraws": S("Id (bf_…) of your own waiting suggestion that this fact corrects. With an empty fact it's only taken back."),
         "replaces": A("Ids (bf_…) of facts this one makes untrue, e.g. when the boss changed direction. They're removed when "
-                      "the boss approves this one.")},
+                      "the boss approves this one."),
+        "boss_words": B("true when the fact is a short request the boss wrote (not in a chat), or their answer to a question, copied exactly: "
+                        "it's saved at once, as the whole message. Of replaces it takes only the team's own assumption."),
+        "assumption": B("true when the boss hasn't said it and it's your best reading. Only for category product (what the "
+                        "business makes) or customers (who it's for), once the work makes it clear. Saved at once, marked as the "
+                        "team's assumption, in place of the last one on that topic.")},
        ["fact"])
 @_org_err
 async def add_brain_fact(rt, args):
+    from .. import brain
     from ..brain import add, withdraw
     replaces = id_list(args.get("replaces"))
+    words, guess = said_yes(args.get("boss_words")), said_yes(args.get("assumption"))
+    if words or guess:
+        if words and guess:
+            raise ToolError("The boss wrote it (boss_words) or they didn't (assumption): not both.")
+        if str(args.get("withdraws") or "").strip():
+            raise ToolError("withdraws is for your waiting suggestions: take it back in a call of its own.")
+        if guess and replaces:
+            raise ToolError("An assumption only takes the place of the last one on its topic, by itself. Leave replaces out.")
+        c = (brain.add_words(rt.org, rt.agent.id, args["fact"], args.get("category") or "other", replaces) if words
+             else brain.assume(rt.org, rt.agent.id, args["fact"], args.get("category") or "other"))
+        left = [x for x in brain.active(rt.org) if words and x.get("assumed")]
+        return f"Everyone reads it now ({c['id']}): {c['text']}" + "".join(
+            f"\nStill there: {x['text']} ({x['id']}). If the boss's words say otherwise, send this again with it in replaces."
+            for x in left)
     if old := str(args.get("withdraws") or "").strip():
         c = withdraw(rt.org, rt.agent.id, old, args.get("fact") or "", args.get("category") or "", source=rt.agent.title,
                      replaces=replaces)

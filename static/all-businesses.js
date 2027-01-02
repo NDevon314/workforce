@@ -176,7 +176,7 @@
       const activityById = new Map((activity.businesses || []).map(b => [b.id,b]));
       const stuck = c => !c.paused && !!(c.stuck || activityById.get(c.id)?.blocked?.length ||
         activityById.get(c.id)?.staff?.some(a => a.state === "blocked"));
-      const rows = active().sort((a,b) => (b.questions || 0) - (a.questions || 0) ||
+      const rows = active().sort((a,b) => (b.latest_question_ts || 0) - (a.latest_question_ts || 0) || (b.questions || 0) - (a.questions || 0) ||
         Number(stuck(b)) - Number(stuck(a)) || Number(!!a.paused) - Number(!!b.paused));
       const filters = [
         ["all", "All", () => true], ["waiting", "Needs you", c => c.questions > 0],

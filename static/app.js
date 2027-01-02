@@ -876,7 +876,7 @@ function threadHtml(q, biz) {
     ${t[t.length - 1].by === "human" && !t[t.length - 1].note && (q.status || "open") === "open" ? `<div class="qwait">Waiting for their explanation. The question stays open.</div>` : ""}</div>`;
 }
 // Part of the redraw keys: a new message redraws the card. (The length alone stops changing once old messages drop off.)
-const threadKey = (q) => { const t = q.thread || []; return t.length ? `~${t.length}.${t[t.length - 1].ts}` : ""; };
+const threadKey = (q) => { const t = q.thread || []; return (q.dismiss_effect || "") + (t.length ? `~${t.length}.${t[t.length - 1].ts}` : ""); };
 // done(): runs once it's sent, e.g. to empty the box.
 async function askBack(id, business, text, done) {
   try {
@@ -968,8 +968,22 @@ function planCard(q) {
     ${roadmapChanges(q)}
     <div class="qr"><button class="btn small primary" data-qreply="${esc(q.id)}" data-send="A" title="Approve: work goes out">Approve plan</button><button class="btn small" data-planchange="${esc(q.id)}" title="Type what to change; the leader revises and sends it again">Request changes</button><button class="btn small" data-qreply="${esc(q.id)}" data-send="C" title="Close this directive">Stop request</button></div>
     ${threadHtml(q)}
-    ${answerRow(q, "What should change? Or ask about it…")}</div>`;
+    ${answerRow(q, "What should change? Or ask about it…")}${questionSkip(q)}</div>`;
 }
+function skipQuestion(business, name, asker, q, title) {
+  if (!q.can_dismiss || !business) return;
+  if (!confirm(`Skip this question from ${asker} in ${name}?\n\n${ibxShort(title, 120)}\n\n${q.dismiss_effect}\n\nAnything you typed will not be sent. The draft is cleared only after the skip succeeds.`)) return;
+  return submitAnswer(business, q.id, async () => {
+    await post("/api/decisions/dismiss", { id: q.id, business });
+    const prefix = `q|${business}|${q.id}|`;
+    for (const [key] of Drafts.entries()) if (key.startsWith(prefix)) Drafts.clear(key);
+  }, "Question skipped.");
+}
+
+function questionSkip(q) {
+  return q.can_dismiss ? `<div class="ibskip ibskipNew"><button type="button" class="linkbtn" data-qskip="${esc(q.id)}">Skip this question</button><span>${esc(q.dismiss_effect)}</span></div>` : "";
+}
+
 function qCard(q) {
   if (q.plan_for) return planCard(q);
   const lines = String(q.text || "").trim().split("\n"), i = lines.findIndex((l) => l.trim());
@@ -986,12 +1000,12 @@ function qCard(q) {
     ${q.multi && q.ambiguous ? `<div class="hint">${BY_NUMBER}</div>` : q.multi ? `<div class="qr"><button class="btn small primary" data-mview="inbox" title="One row per item, recommended choices already picked">Answer all items in the Inbox</button></div>` : ""}
     ${qr.length ? `<div class="qr">${qr.map((o) => q.roadmap_for && /<your note>/.test(o.text) ? `<button class="btn small" data-planchange="${q.id}" title="Type what to change">Request changes</button>` : `<button class="btn small ${o.rec ? "primary" : ""}" data-qreply="${q.id}" data-send="${esc(o.send)}" title="Answer: ${esc(o.send)}">${esc(q.roadmap_for && roadmapLabel(q, o.send[0]) || o.text)}</button>`).join("")}</div>` : ""}
     ${threadHtml(q)}
-    ${answerRow(q, "Your answer, or a question back…")}</div>`;
+    ${answerRow(q, "Your answer, or a question back…")}${questionSkip(q)}</div>`;
 }
 // A business you paused keeps its questions, and shows them when you resume it (decisions.py: held).
 const questionsHeld = () => !!(UI.companies || []).find((c) => c.id === UI.company)?.paused;
 const toYou = () => Object.values(S.questions).filter((q) => q.status === "open" && q.to_id === "human");
-const openQuestions = () => (questionsHeld() ? [] : toYou().sort((a, b) => b.ts - a.ts));
+const openQuestions = () => (questionsHeld() ? [] : toYou().sort((a, b) => b.ts - a.ts || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)));
 const heldLine = (n) => `Paused. ${n === 1 ? "1 question is" : `${n} questions are`} waiting for when you resume.`;
 function renderQuestions() {
   const qs = openQuestions();
@@ -1002,13 +1016,16 @@ function renderQuestions() {
   const key = held + ":" + qs.map((q) => q.id + threadKey(q) + (S.directives[q.plan_for]?.plan?.version || "") + (q.roadmap_changes?.length ? JSON.stringify(q.roadmap_changes).length : "")).join(",");
   if (el.dataset.k === key) return;
   el.dataset.k = key;
+  const restore = holdPlace(el, "[data-qid]", "qid");
   drawCards(el, held ? `<div class="hint">${heldLine(held)}</div>` : qs.map(qCard).join(""));
+  restore();
 }
 // The questions-only panel, opened from the red "questions for you" bubble on any tab (and the phone's Talk badge).
 function renderQPanel(qs = openQuestions()) {
   const box = $("#qpanel");
   if (box.hidden) return;
-  const others = (UI.companies || []).filter((c) => c.id !== UI.company && !c.archived && c.questions);
+  const others = (UI.companies || []).filter((c) => c.id !== UI.company && !c.archived && c.questions)
+    .sort((a,b) => (b.latest_question_ts || 0) - (a.latest_question_ts || 0));
   const more = others.reduce((n, c) => n + c.questions, 0);
   $("#qpTitle").textContent = qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} for you` : "No questions for you";
   $("#qpOther").innerHTML = more ? `<button class="linkbtn" data-qpco="${esc(others[0].id)}">${more} more in ${others.length > 1 ? "other businesses" : esc(others[0].name)} →</button>` : "";
@@ -1017,7 +1034,9 @@ function renderQPanel(qs = openQuestions()) {
   const list = $("#qpList"), key = qs.map((q) => q.id + threadKey(q)).join(",") || "-" + held;
   if (list.dataset.k === key) return;
   list.dataset.k = key;
+  const restore = holdPlace(list, "[data-qid]", "qid");
   drawCards(list, qs.length ? qs.map(qCard).join("") : `<div class="empty">${held ? heldLine(held) : "All answered. Nothing is waiting on you here."}</div>`);
+  restore();
 }
 function openQPanel() {
   const box = $("#qpanel");
@@ -1128,16 +1147,33 @@ function renderFeed() {
 }
 // Before a list is redrawn: remember the row at the top of what you're reading. Call the result afterwards to put that
 // row back in the same spot, so new rows above it don't push it away. At the very top it stays at the top.
+function visibleInList(row, el) {
+  const rect = row.getBoundingClientRect();
+  let top = 0, bottom = innerHeight;
+  for (let node = el; node; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY === "visible") continue;
+    const bounds = node.getBoundingClientRect();
+    top = Math.max(top, bounds.top);
+    bottom = Math.min(bottom, bounds.bottom);
+  }
+  return rect.bottom > top && rect.top < bottom && bottom > top;
+}
 function holdPlace(el, rows, id) {
   let box = el;      // what scrolls: the list itself, or the panel around it (phone layout)
   while (box && !(box.scrollTop > 0)) box = box.parentElement;
+  const active = document.activeElement.closest(rows);
+  const focused = active && el.contains(active) && visibleInList(active, el) ? active : null;
+  if (!box && focused) {
+    box = el;
+    while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+  }
   if (!box) return () => {};
   const top = box.getBoundingClientRect().top;
-  const row = [...el.querySelectorAll(rows)].find((x) => x.getBoundingClientRect().bottom > top);
+  const row = focused || [...el.querySelectorAll(rows)].find((x) => x.getBoundingClientRect().bottom > top);
   if (!row) return () => {};
-  const key = row.dataset[id], was = row.getBoundingClientRect().top;
+  const company = row.dataset.ibco, key = row.dataset[id], was = row.getBoundingClientRect().top;
   return () => {
-    const now = [...el.querySelectorAll(rows)].find((x) => x.dataset[id] === key);
+    const now = [...el.querySelectorAll(rows)].find((x) => x.dataset[id] === key && x.dataset.ibco === company);
     if (now) box.scrollTop += now.getBoundingClientRect().top - was;
   };
 }
@@ -2190,6 +2226,12 @@ document.addEventListener("click", (e) => {
   if (dt) { e.preventDefault(); e.stopPropagation(); openDirectiveTree(dt.dataset.dtree); return; }
   const pc = e.target.closest("[data-planchange]");
   if (pc) { const inp = pc.closest(".q").querySelector("[data-qin]"); if (!/^B\)/.test(inp.value)) inp.value = "B) Change it: " + inp.value; inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); return; }
+  const skip = e.target.closest("[data-qskip]");
+  if (skip) {
+    const q = S.questions[skip.dataset.qskip];
+    if (q) skipQuestion(UI.company, UI.companyMeta?.name || UI.company, nameOf(q.from_id), q, q.text);
+    return;
+  }
   const qr = e.target.closest("[data-qreply]");
   if (qr) {
     const id = qr.dataset.qreply;
@@ -3059,7 +3101,7 @@ function brainCard(c) {
   return `<div class="bfact${sug ? " sug" : ""}${c.pinned ? " pinned" : ""}" data-bf="${esc(c.id)}">
     <div class="bt">${c.pinned ? `<span title="Pinned: always first">📌</span> ` : ""}${esc(c.text)}</div>${gone.length ? `
     <div class="muted">Replaces: ${gone.map((x) => esc(x.text)).join(" · ")}</div>` : ""}
-    <div class="bm"><span class="badge">${esc(BRAIN_LABEL[c.category] || c.category)}</span><span>${esc(c.source || "")}${c.by && c.by !== "human" ? " · " + esc(nameOf(c.by)) : ""} · ${ago(c.ts)} ago</span>
+    <div class="bm"><span class="badge">${esc(BRAIN_LABEL[c.category] || c.category)}</span>${c.assumed ? `<span class="badge" title="You haven't said this. Edit it to make it your own fact, or delete it.">Team's assumption</span>` : ""}<span>${esc(c.source || "")}${c.by && c.by !== "human" ? " · " + esc(nameOf(c.by)) : ""} · ${ago(c.ts)} ago</span>
       <span class="bacts">${sug ? `<button class="btn small primary" data-bfact="approve">Approve</button>`
         : `<button class="chip" data-bfact="pin">${c.pinned ? "Unpin" : "Pin"}</button>`}
       <button class="chip" data-bfact="edit">Edit</button><button class="chip" data-bfact="del">${sug ? "Reject" : "Delete"}</button></span></div></div>`;
@@ -3492,12 +3534,13 @@ function ibxCard(e) {
     <div class="simpleOnly cardMeta">Asked by ${esc(e.from)} · ${esc(when(e.ts))}</div>
     <div class="ibacts">${e.items.length || plan ? "" : ibxCan(e) ? `<button class="btn primary" data-ibaccept>✓ Accept recommended</button>` : `<span class="muted">${esc(e.skip_reason)}</span>`}
       ${!e.stale ? "" : `<div class="ibskip">${e.can_dismiss ? `<button class="btn" data-ibdismiss>Skip this question</button>` : ""}<span>${esc(e.dismiss_effect)}</span></div>`}
-      <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div></div>`;
+      <button class="linkbtn" data-ibopen>Open in ${esc(e.business.name)}</button></div>
+    ${!e.stale && e.can_dismiss ? `<div class="ibskip ibskipNew"><button type="button" class="linkbtn" data-ibdismiss>Skip this question</button><span>${esc(e.dismiss_effect)}</span></div>` : ""}</div>`;
 }
 function inboxHtml(d, returned) {
   if (!returned && !d.count && !d.businesses.some((b) => b.held)) return `<div class="empty">You're caught up. No open questions across your businesses.</div>`;
   return d.businesses.filter((b) => b.count || b.held || b.id === returned)
-    .sort((a,b) => Number(!!b.waiting_on_you) - Number(!!a.waiting_on_you)).map((b) => {
+    .map((b) => {
     const rows = d.questions.filter((e) => e.business_id === b.id);
     return `<section class="ibgroup" data-ibbiz="${esc(b.id)}"><div class="ibhead"><span class="codot" style="background:${esc(ibxColor(b.color))}"></span>
       <h3 class="section-h">${esc(b.name)}${b.held ? "" : ` <span class="muted">· ${esc(b.count)}</span>`}</h3>
@@ -3634,11 +3677,20 @@ async function renderInbox() {
   const returned = UI.inboxTarget || body.dataset.returnTo;
   delete UI.inboxTarget;
   delete body.dataset.returnTo;
-  if (body.dataset.h !== key || returned) {
+  if (body.dataset.h !== key || returned || body.dataset.deferred) {
+    // A group moving up can require negative scrollTop. Keep the reading order
+    // during editing, then apply the newest-first order on the next idle refresh.
+    const editing = !returned && [...body.querySelectorAll("[data-ibq]")].some(row =>
+      (row.contains(document.activeElement) || row.querySelector("[data-ibtext]")?.value) && visibleInList(row, body));
+    if (editing && body.dataset.h === key) return;
     Drafts.pass();
     const kept = ibxKeep(body), back = holdPlace(body, "[data-ibq]", "ibq");
-    body.innerHTML = inboxHtml(d, returned);
+    const order = new Map([...body.querySelectorAll("[data-ibbiz]")].map((g,i) => [g.dataset.ibbiz,i]));
+    const businesses = editing ? [...d.businesses].sort((a,b) =>
+      (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity)) : d.businesses;
+    body.innerHTML = inboxHtml({ ...d, businesses }, returned);
     body.dataset.h = key;
+    body.dataset.deferred = businesses.some((b,i) => b !== d.businesses[i]) ? "1" : "";
     kept();
     back();
   }
@@ -3862,7 +3914,7 @@ function showAnswerReceipt(result, business, id, name) {
   };
 }
 
-async function submitAnswer(business, id, send) {
+async function submitAnswer(business, id, send, receipt = "Answer sent.") {
   const key = JSON.stringify([business, id]);
   if (pendingAnswers.has(key)) return;
   pendingAnswers.add(key);
@@ -3894,7 +3946,7 @@ async function submitAnswer(business, id, send) {
     if (!sent) buttons.forEach((button) => button.disabled = false);
     else cards.filter((card) => card.isConnected).forEach((card) => {
       card.inert = true;
-      card.insertAdjacentHTML("afterbegin", '<div role="status">Answer sent. Waiting for refresh.</div>');
+      card.insertAdjacentHTML("afterbegin", `<div role="status">${receipt} Waiting for refresh.</div>`);
     });
   }
 }
@@ -4012,8 +4064,8 @@ document.addEventListener("click", (ev) => {
   }
   if (t.dataset.ibaccept !== undefined) { const plan = ibxPlan(e); if (plan.why) toast(`Not sent: ${plan.why}.`, "error"); else ibxAccept([{ e, plan }]); return; }
   if (t.dataset.ibdismiss !== undefined) {
-    if (!confirm(`Skip this question from ${e.from_name} in ${e.business.name}?\n\n${ibxShort(ibxHead(e), 120)}\n\n${e.dismiss_effect}`)) return;
-    submitAnswer(e.business_id, e.id, () => post("/api/decisions/dismiss", { id: e.id, business: e.business_id, note: own }));
+    if (!e.can_dismiss) return;
+    skipQuestion(e.business_id, e.business.name, e.from_name, e, ibxHead(e));
     return;
   }
   if (t.dataset.ibopen !== undefined) { switchCompany(e.business_id); openQPanel(); }

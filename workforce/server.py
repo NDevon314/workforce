@@ -186,7 +186,9 @@ def create_app(cfg: dict) -> FastAPI:
     metrics = _Current(lambda: companies.metrics[cur_id()])
 
     def full_snapshot() -> dict:
+        from .decisions import dashboard_questions
         snap = org.snapshot()
+        snap["questions"] = list(dashboard_questions(org, snap["questions"]))
         snap["recovery_ms"] = app.state.recovery_ms
         snap["metrics"] = metrics.compute()
         cid = cur_id()
@@ -496,6 +498,10 @@ def create_app(cfg: dict) -> FastAPI:
                 batch = [ev]
                 while not q.empty() and len(batch) < 200:
                     batch.append(q.get_nowait())
+                if any(ev["type"] == "question" for ev in batch):
+                    from .decisions import dashboard_questions
+                    cards = dashboard_questions(o, (ev["data"] for ev in batch if ev["type"] == "question"))
+                    batch = [{**ev, "data": next(cards)} if ev["type"] == "question" else ev for ev in batch]
                 await sock.send_text(json.dumps({"type": "batch", "data": batch}, default=str))
         except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
             pass
@@ -504,7 +510,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/directives")
     async def directive(body: DirectiveIn):
-        d = guard(lambda: org.directive(body.text, body.to_id or None, plan=body.plan))
+        d = guard(lambda: org.directive(body.text, body.to_id or None, plan=body.plan, typed=True))
         return d.to_dict()
 
     @app.post("/api/hire")
@@ -514,7 +520,7 @@ def create_app(cfg: dict) -> FastAPI:
                          parent_id=body.parent_id or None, by="human", name=body.name)
             if body.first_task:
                 if a.kind == "leader":
-                    org.directive(body.first_task, to_id=a.id)
+                    org.directive(body.first_task, to_id=a.id, typed=True)
                 else:
                     org.assign(by="human", assignee_id=a.id, title=body.first_task[:80], instructions=body.first_task)
             elif a.kind == "leader":

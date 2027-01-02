@@ -60,7 +60,7 @@ class ClaudeLedger:
 
     def __init__(self) -> None:
         self.pace: list[tuple[float, float, float]] = []   # (when, 5-hour percent, its reset) of the last hour (ultra.py)
-        self.pace_rest = 0.0       # Ultra on automatic rests since then: the plan would run out too early
+        self.pace_rest: set[str] = set()     # the plan windows Ultra on automatic rests for (ultra.too_fast)
         self.restarting = False     # a restart is waiting for a good moment (restart.py): nobody starts anything new
         self.usage = {"day": time.strftime("%Y-%m-%d"), "tokens": 0, "cost_usd": 0.0}
         self.gpt_usage = {"day": self.usage["day"], "tokens": 0}   # GPT on the ChatGPT plan: kept apart from Claude's
@@ -273,6 +273,7 @@ class Org:
         self.found_tools = None              # programs and skills staff tried, for all businesses (found_tools.py)
         self.shared = None                   # the Playbook all businesses read (shared_playbook.py); Companies sets it
         self.brain: list[dict] = []          # facts about the business every agent reads (brain.py)
+        self.brain_declined: list[str] = []  # topics and facts the boss deleted: no leader saves them by itself again
         self.goals: list[dict] = []          # measurable business goals leaders steer by (goals.py)
         self.goal_proposals: dict = {}       # question id -> a goal a leader proposed, waiting for the boss
         self.eval_sets: list[dict] = []      # saved test cases per role, re-run on demand (evals.py)
@@ -307,6 +308,8 @@ class Org:
             self.load_state()
             resume.sweep(self)
             claude_sessions.sweep(self)
+            from .brain import retire_gap_cards
+            retire_gap_cards(self)
             if not self.cfg["hiring"].get("personal_names", False):
                 self.use_title_names()
         try:
@@ -2037,9 +2040,9 @@ class Org:
                                                             f"organization: {text[:400]}"}, wake=False)
 
     def directive(self, text: str, to_id: str | None = None, by: str = "human", origin_id: str | None = None,
-                  plan: bool = False, said: str = "") -> Directive:
+                  plan: bool = False, said: str = "", typed: bool = False) -> Directive:
         """said: the boss's own words, when `text` wraps them in more (a chat's summary). Whether it's big enough to
-        need a plan goes by what they said, not by the wrapping."""
+        need a plan goes by what they said, not by the wrapping. typed: `text` is exactly what the boss typed."""
         comms = self.comms_agent()
         if to_id:
             target = self.live(to_id)
@@ -2052,7 +2055,8 @@ class Org:
             target = tops[0]
         if target.kind != "leader":
             raise OrgError("Directives go to leaders. Use a message for a worker.")
-        d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"))
+        d = Directive(new_id("dr"), text, target.id, from_id=by, origin_id=origin_id, plan_first=bool(plan and by == "human"),
+                      typed=typed and by == "human")
         if origin_id and origin_id in self.directives:
             d.chat_id = self.directives[origin_id].chat_id
         opens = by == "human" and self.kickoff_next      # the first request of a new business
@@ -2230,12 +2234,6 @@ class Org:
             except Exception as e:      # a copy for reading: it never stops the answer
                 self.log_watchdog_error("chat", e)
             self.audit("human", "answer", q.id, {"asked_by": q.from_id, "question": q.text[:1000], "answer": answer[:2000]})
-            from .brain import GAP_HEAD, on_answer
-            if q.to_id == "human" and q.text.startswith(GAP_HEAD):
-                on_answer(self, q)   # an answer to a Brain gap question becomes Brain facts; that's all it's for
-                if q.future and not q.future.done():
-                    q.future.set_result(answer)
-                return q
             from .goals import on_answer as goal_answer
             if goal_answer(self, q):   # A) Add / B) Don't on a leader's proposed goal
                 return q
@@ -3367,12 +3365,6 @@ class Org:
                     tick()
                 except Exception as e:  # noqa: BLE001
                     self.log_watchdog_error(name, e)
-            if not self.cfg.get("mock_mode") and not self.ledger.restarting:
-                from .brain import maybe_ask_gap
-                try:
-                    maybe_ask_gap(self, now)
-                except Exception as e:
-                    errorlog.note("brain gap question", e)
 
     def _research_tick(self) -> None:
         from . import research
@@ -3697,6 +3689,7 @@ class Org:
             "reverted_lessons": {k: v for k, v in self.reverted_lessons.items()
                                  if time.time() - v < lesson_history.REVERT_HOLD_S},
             "brain": self.brain,
+            "brain_declined": self.brain_declined,
             "goals": self.goals,
             "goal_proposals": self.goal_proposals,
             "eval_sets": self.eval_sets,
@@ -3760,6 +3753,7 @@ class Org:
         self.company_budget = dict(data.get("company_budget") or {})
         budgets.migrate(self)
         self.brain = [c for c in data.get("brain") or [] if isinstance(c, dict) and c.get("text")]
+        self.brain_declined = [str(x) for x in data.get("brain_declined") or []]
         from . import goals as _goals
         self.goals = _goals.load(data.get("goals"))
         self.goal_proposals = _goals.load_proposals(data.get("goal_proposals"))

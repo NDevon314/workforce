@@ -81,7 +81,7 @@ def welcome_router(companies, same_site) -> APIRouter:
             raise HTTPException(400, str(e))
         org = companies.orgs[cid]
         org.kickoff_next = True
-        org.directive(body.brief.strip())
+        org.directive(body.brief.strip(), typed=True)
         return out
 
     @r.post("/api/welcome/skip", dependencies=[Depends(same_site)])

@@ -3,6 +3,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import pytest
 from conftest import fake_program, make_cfg, run, wait_for
 from fastapi.testclient import TestClient
 
@@ -425,27 +426,26 @@ def test_on_automatic_it_follows_the_pace_of_the_plan(tmp_path, monkeypatch):
         org, _ = await _org(tmp_path)
         clock = [1_800_000_000.0]
         monkeypatch.setattr(time, "time", lambda: clock[0])
-        resets = clock[0] + 4 * 3600
+        resets, week_resets = clock[0] + 5 * 3600, clock[0] + 3 * 86400
 
-        def reads(pct, after_min=0, week=10):
-            nonlocal resets
+        def reads(pct, after_min=0, week=40):
             clock[0] += after_min * 60
             org.note_plan({"unifiedWindows": {"five_hour": {"utilization": pct / 100, "resetsAt": resets},
-                                              "seven_day": {"utilization": week / 100, "resetsAt": clock[0] + 3 * 86400}}})
+                                              "seven_day": {"utilization": week / 100, "resetsAt": week_resets}}})
             return ultra.active(org)
         org.set_ultra(True)
-        reads(20)
-        assert reads(50, 20), "switched on by hand, only the 90% rest counts"
+        assert reads(50), "switched on by hand, only the 90% rest counts"
         org.set_ultra(True, auto=True)
-        assert org.settings()["ultra"]["auto"] and not ultra.active(org)      # 30% in 20 minutes: gone within the hour
+        assert org.settings()["ultra"]["auto"] and not ultra.active(org)      # half of it at the very start
         assert "lasts until" in org.settings()["ultra"]["why"]
-        assert not reads(50, 10), "not back within 20 minutes"
-        assert reads(51, 25), "slow enough now"
-        assert reads(52, 30) and len(_feed(org, "Ultra mode is resting")) <= 1
-        assert not reads(53, 20, week=75), "the week would run out"
-        clock[0] = resets + 60                                                # a new session, the week has room
+        assert not reads(50, 120), "at the line, 50% after 2 hours, it isn't back yet"
+        assert reads(50, 25), "more than 5 below the line"
+        assert reads(53, 1) and len(_feed(org, "Ultra mode is back")) == 1
+        assert not reads(53, 1, week=75), "the week would run out"
+        assert not reads(1, 60, week=75), "an empty session changes nothing about that"
+        clock[0] = resets + 60                                                # a new session, and the week has room
         resets += 5 * 3600
-        assert reads(1, 0, week=30)
+        assert reads(1, 0, week=50)
         org.save_state()
         again = Org(org.cfg)
         assert again.load_state() and again.ultra and again.ultra_auto
@@ -453,6 +453,78 @@ def test_on_automatic_it_follows_the_pace_of_the_plan(tmp_path, monkeypatch):
         assert org.settings()["ultra"] == {"on": False, "auto": False, "resting": False, "why": ""} and not org.ultra_auto
         await org.stop()
     run(go())
+
+
+NOW, H = 1_800_000_000.0, 3600
+
+
+def _ledger(five=None, left_h=2.5, week=None, left_days=3.5):
+    """A plan that has used this much, with this long until its resets."""
+    windows = {}
+    if five is not None:
+        windows["five_hour"] = {"pct": five, "resets_at": NOW + left_h * H}
+    if week is not None:
+        windows["seven_day"] = {"pct": week, "resets_at": NOW + left_days * 24 * H}
+    return SimpleNamespace(pace=[], pace_rest=set(), plan={"windows": windows})
+
+
+def test_automatic_keeps_going_when_little_of_the_session_is_used():
+    assert not ultra.too_fast(_ledger(18, 4.75), NOW), "a quick start is no reason to rest"
+    assert ultra.too_fast(_ledger(40, 4.5), NOW), "it would leave too little for the normal work"
+    assert not ultra.too_fast(_ledger(70, 1), NOW) and ultra.too_fast(_ledger(81, 1), NOW)
+
+
+def test_automatic_goes_a_little_further_just_before_the_reset(tmp_path):
+    async def go():
+        org, _ = await _org(tmp_path)
+        org.set_ultra(True, auto=True)
+        _used(org, 92, resets_in=300)
+        assert ultra.active(org)
+        _used(org, 95, resets_in=300)
+        assert not ultra.active(org), "the last 5% stays free"
+        org.ledger.pace_rest.clear()
+        _used(org, 91, resets_in=3600)
+        assert not ultra.active(org)
+        org.set_ultra(True)
+        _used(org, 92, resets_in=300)
+        assert not ultra.active(org), "switched on by hand it rests at 90%"
+        await org.stop()
+    run(go())
+
+
+def test_automatic_rests_when_the_week_is_nearly_gone(tmp_path):
+    async def go():
+        org, _ = await _org(tmp_path)
+        org.set_ultra(True, auto=True)
+        week = {"utilization": 0.91, "resetsAt": time.time() + 3600}          # also close to the weekly reset
+        org.note_plan({"unifiedWindows": {"five_hour": {"utilization": 0.01, "resetsAt": time.time() + 600}, "seven_day": week}})
+        assert not ultra.active(org) and "weekly" in org.settings()["ultra"]["why"]
+        await org.stop()
+    run(go())
+    assert "weekly" in ultra.too_fast(_ledger(0, 5, week=60), NOW), "the week comes before an empty session"
+    assert not ultra.too_fast(_ledger(0, 5, week=50), NOW)
+    assert not ultra.too_fast(_ledger(0, 5, week=11, left_days=6.99), NOW), "a new week starts with room for one full session"
+
+
+def test_automatic_listens_to_a_lower_rest_limit():
+    assert not ultra.too_fast(_ledger(0, 5), NOW, most=40), "it can always start"
+    assert ultra.too_fast(_ledger(45, 0.01), NOW, most=40) and not ultra.too_fast(_ledger(45, 0.01), NOW)
+
+
+@pytest.mark.parametrize("normal, in_ultra", [(3, 12), (10, 30), (14, 45)])
+def test_automatic_fills_a_session_without_switching_back_and_forth(normal, in_ultra):
+    """Percent an hour, in both ways of working, in readings of whole percents as Claude Code gives them."""
+    ledger, used, switched, on = _ledger(0, 5), 0.0, [], True
+    for minute in range(300):
+        ledger.plan["windows"]["five_hour"]["pct"] = int(used)
+        now_on = not ultra.too_fast(ledger, NOW + minute * 60)
+        if now_on != on:
+            switched.append(minute)
+        on = now_on
+        used += (in_ultra if on else normal) / 60
+    assert min(60, in_ultra * 5 - 1) <= used <= 96
+    assert normal == 3 or used >= 89
+    assert all(b - a >= 9 for a, b in zip(switched, switched[1:])) and len(switched) <= 10
 
 
 def test_off_in_every_business_at_once(tmp_path):

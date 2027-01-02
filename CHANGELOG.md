@@ -1,5 +1,26 @@
 # What's new
 
+## 0.2.48 - 2027-01-01
+
+- The newest open question puts its business first in the Inbox and All businesses.
+- You can skip eligible questions in Inbox and Questions for you right away. Each card explains what will happen before you confirm.
+
+## 0.2.47 - 2027-01-01
+
+- The "Brain gap: 3 quick facts" question is gone, also where it was still open. What you answered before stays.
+- Shared facts fill by themselves. The team can save a short request or answer you wrote, word for word, without asking. If you never said what
+  the business makes or who it's for, it writes down its best guess, marked as the team's assumption. What you say wins over
+  it, and you can edit or delete it under More → Shared facts.
+- Anything else the team suggests still waits for your approval.
+
+## 0.2.46 - 2027-01-01
+
+- Ultra on Automatic uses more of each Claude 5-hour session. A short busy spell no longer makes it rest while little is
+  used: it may use 20% at once and 15% more each hour, up to 95% at the reset. It used to stop at 90%.
+- It switches between on and resting less often.
+- The weekly limit still comes first: Ultra rests when the week is used too early. At the start of a week there is room for
+  about one full session.
+
 ## 0.2.45 - 2027-01-01
 
 - Once a day, scratch folders of tasks that ended more than three days ago are deleted for good (`.cache/<task id>`). A folder

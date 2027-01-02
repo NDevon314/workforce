@@ -329,7 +329,15 @@ def test_inbox_across_two_businesses_kinds_and_stale(tmp_path):
         one.ask(ceo1.id, "Internal note for the CoS", to_id=cos1.id)          # not to the boss: not in the inbox
 
         box = decisions.inbox([one, two], {"one": {"name": "Mug Shop", "color": "#123"}})
+        assert [q["ts"] for q in box["questions"]] == sorted((q["ts"] for q in box["questions"]), reverse=True)
         by_id = {e["id"]: e for e in box["questions"]}
+        for org in (one, two):
+            for card in decisions.dashboard_questions(org, org.snapshot()["questions"]):
+                if card["id"] in by_id:
+                    for field in ("can_dismiss", "dismiss_effect"):
+                        assert card[field] == by_id[card["id"]][field]
+                else:
+                    assert "can_dismiss" not in card
         assert box["count"] == 7 and set(by_id) == {plain.id, multi.id, goal.id, plan.id, old.id, newer.id, aged.id}
         assert [b["id"] for b in box["businesses"]] == ["one", "two"]
         assert box["businesses"][0]["name"] == "Mug Shop" and box["businesses"][1]["name"] == "Two"
@@ -353,6 +361,9 @@ def test_inbox_across_two_businesses_kinds_and_stale(tmp_path):
         assert {e["id"]: e["ready"] for e in box["questions"] if e["recommended_answer"]} == {
             plain.id: True, multi.id: True, newer.id: True, aged.id: True}
         # Newest first within a business.
+        multi.ts = newer.ts + 10
+        changed = decisions.inbox([one, two])
+        assert changed["businesses"][0]["id"] == "two" and changed["questions"][0]["id"] == multi.id
         ones = [x["id"] for x in box["questions"] if x["business_id"] == "one"]
         assert ones.index(newer.id) < ones.index(old.id)
         await one.stop()

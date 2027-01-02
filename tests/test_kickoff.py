@@ -78,7 +78,7 @@ def test_a_short_brief_gets_the_questions_then_a_plan(tmp_path):
         assert org.directive_moving(d)
 
         org.answer(q.id, by="human", answer="1B 2A 4C\n3: Puzzle fans who like hard games")
-        assert kickoff.state(org, d) == "" and not brain.gap_due(org)
+        assert kickoff.state(org, d) == ""
         facts = {(c["category"], c["text"]) for c in brain.active(org)}
         assert facts == {("product", "First finished thing: A full first level"), ("rules", "Spending: Nothing for now"),
                          ("customers", "Who it's for: Puzzle fans who like hard games"),

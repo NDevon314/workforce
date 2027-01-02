@@ -1,5 +1,9 @@
 # Workforce documentation
 
+**[Running your businesses](people.md)** for owners and staff
+
+**[AI quick reference](ai.md)** for assistants diagnosing Workforce
+
 New here? Start with [Getting started](getting-started.md): one page. The rest is detail for when you need it.
 
 | Page | What's in it |

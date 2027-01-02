@@ -1,7 +1,7 @@
 """Ultra mode: a switch per business (Org.ultra). The boss accepts a much higher bill in tokens for faster, better work:
 stronger models, more side-by-side work, deeper runs, second checks. Nothing here changes cfg: everything asks active() at the moment of
-use, so switching off puts it all back. On automatic (Org.ultra_auto) it also rests while the plan would run out before
-its reset, and comes back when there's room. It rests while the Claude plan is nearly used up or a budget has stopped the
+use, so switching off puts it all back. On automatic (Org.ultra_auto) it also rests while the plan is used ahead of a line
+that reaches nearly all of it at the reset, and comes back when there's room. It rests while the Claude plan is nearly used up or a budget has stopped the
 business, and does nothing in local mode. Approvals, plans, budgets and models the boss picked for someone stay as they
 are."""
 from __future__ import annotations
@@ -18,9 +18,13 @@ LOCAL_WHY = "Local mode is on, so Ultra does nothing."
 
 
 SPANS = {"five_hour": (5 * 3600, "5-hour"), "seven_day": (7 * 86400, "weekly")}
-TOO_FAST, ROOMY = 95, 82         # percent of the plan used at the reset, at this pace: rest from the first, back below the second
+TOO_FAST = 95                    # percent of the plan used at the reset, at this pace: it would run out (forecast, for the manager)
+# Ultra on automatic may use the plan up to a line that climbs to 95% at the reset. What's above the line is for normal work
+# and the boss's own chats. Where the line starts: 20% of a session, so 15% is kept for each hour to come, and 12% of a week,
+# about what one full session takes.
+START = {"five_hour": 20, "seven_day": 12}
+BACK = {"five_hour": 5, "seven_day": 2}      # having rested, back this far below the line: at least 20 minutes, or 4 hours
 LOOK_BACK_S = 900                # the pace of the last 15 minutes or more, once there's that much to go by
-KEEP_S = 1200                    # having rested, stay that way for 20 minutes: no switching back and forth
 
 
 def note_pace(ledger, now: float) -> None:
@@ -48,18 +52,32 @@ def forecast(ledger, name: str, now: float) -> float | None:
     return used + used / since * left
 
 
-def too_fast(ledger, now: float) -> str:
+def line(name: str, resets: float, now: float, most: float = 90) -> float:
+    """Percent of this window Ultra on automatic may have used by now. It ends 5 above the usual rest (most), at 95 by
+    default. A lower `most` lowers all of it."""
+    left = min(1.0, max(0.0, (resets - now) / SPANS[name][0]))
+    most = most or 90
+    top = max(most, min(most + 5, TOO_FAST))
+    return top * (1 - (1 - START[name] / TOO_FAST) * left)
+
+
+def too_fast(ledger, now: float, most: float = 90) -> str:
     """For Ultra on automatic: why it holds back so the Claude plan lasts until its reset, or "" while there's room."""
-    ahead = {n: f for n in SPANS if (f := forecast(ledger, n, now)) is not None}
-    if ledger.pace_rest and (now - ledger.pace_rest < KEEP_S or any(f > ROOMY for f in ahead.values())) and ahead:
-        pass
-    elif any(f >= TOO_FAST for f in ahead.values()):
-        ledger.pace_rest = now
-    else:
-        ledger.pace_rest = 0.0
+    over = []
+    for name in SPANS:
+        w = (ledger.plan.get("windows") or {}).get(name) or {}
+        used, resets = w.get("pct"), float(w.get("resets_at") or 0)
+        if used is None or now >= resets:
+            ledger.pace_rest.discard(name)
+            continue
+        if used >= line(name, resets, now, most) - (BACK[name] if name in ledger.pace_rest else 0):
+            ledger.pace_rest.add(name)
+            over.append((resets, name))
+        else:
+            ledger.pace_rest.discard(name)
+    if not over:
         return ""
-    name = max(ahead, key=ahead.get)
-    resets = float(ledger.plan["windows"][name]["resets_at"])
+    resets, name = max(over)             # the one that lasts longest
     return (f"so the Claude plan's {SPANS[name][1]} use lasts until {time.strftime('%b %d, %H:%M', time.localtime(resets))}. "
             "It comes back by itself when there's room.")
 
@@ -74,10 +92,12 @@ def why_resting(org: "Org", now: float | None = None) -> str:
     for name, label in (("five_hour", "5-hour"), ("seven_day", "weekly")):
         w = (org.ledger.plan.get("windows") or {}).get(name) or {}
         used, resets = w.get("pct"), w.get("resets_at")
+        if org.ultra_auto and name == "five_hour":       # its line goes a little further, close to the reset (too_fast)
+            continue
         if most > 0 and used is not None and resets and now < float(resets) and used >= most:
             over.append((float(resets), label, used))
     if not over:
-        return too_fast(org.ledger, now) if org.ultra_auto else ""
+        return too_fast(org.ledger, now, most) if org.ultra_auto else ""
     resets, label, used = max(over)      # the one that lasts longest
     return (f"the Claude plan's {label} use is at {used:.0f}% (Ultra rests at {most:.0f}%), until "
             f"{time.strftime('%b %d, %H:%M', time.localtime(resets))}.")

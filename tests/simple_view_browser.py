@@ -69,7 +69,7 @@ def exercise(browser, width):
           const el = document.createElement("div");
           el.innerHTML = inboxHtml({count:2, questions:[], businesses:[
             {name:"Busy",id:"a",count:1},{name:"Quiet",id:"b",count:1,waiting_on_you:true}]});
-          return el.firstElementChild.dataset.ibbiz === "b" && el.querySelectorAll(".ibWaiting").length === 1;
+          return el.firstElementChild.dataset.ibbiz === "a" && el.querySelectorAll(".ibWaiting").length === 1;
         }""")
         nav = "#mnav button:visible" if width < 760 else ".tabs .tab:visible"
         print(width, page.locator(nav).all_inner_texts(), page.evaluate("document.body.scrollWidth"))

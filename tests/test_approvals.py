@@ -55,6 +55,24 @@ def test_gated_call_asks_the_boss_and_waits_without_counting_as_stuck(tmp_path):
     run(go())
 
 
+def test_skipping_an_approval_refuses_the_action(tmp_path):
+    from workforce import decisions
+
+    async def go():
+        org, rt, w = await _setup(tmp_path)
+        try:
+            job = asyncio.ensure_future(rt.exec_tool(ToolCall("c1", "run_command", {"command": "echo example"})))
+            assert await wait_for(lambda: _gate_question(org) is not None, timeout=5)
+            q = _gate_question(org)
+            assert decisions.dismiss_effect(org, q, "plain", decisions._handled(org)) == (True, "The action is refused.")
+            decisions.dismiss(org, q.id)
+            result = await asyncio.wait_for(job, 5)
+            assert result["is_error"] and q.status == "cancelled" and w.status != BLOCKED
+        finally:
+            await org.stop()
+    run(go())
+
+
 def test_approve_runs_the_tool(tmp_path):
     async def go():
         org, rt, w = await _setup(tmp_path)
